@@ -27,9 +27,12 @@ struct MessageSendOptions {
     bool silent = false;
     long long scheduled_at_ms = 0;
     int schedule_repeat_period = 0;
+    // Text cloud-draft policy; media endpoints currently accept only the default.
+    bool clear_draft = true;
 
     [[nodiscard]] bool is_default() const noexcept {
-        return reply_to_message_id.empty() && !silent && scheduled_at_ms == 0 && schedule_repeat_period == 0;
+        return reply_to_message_id.empty() && !silent && scheduled_at_ms == 0
+            && schedule_repeat_period == 0 && clear_draft;
     }
     bool operator==(const MessageSendOptions&) const = default;
 };

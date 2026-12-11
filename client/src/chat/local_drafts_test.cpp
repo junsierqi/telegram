@@ -490,6 +490,108 @@ void preserving_send_recovery() {
             "Retired preserving operation changed a new account's ordinary input");
 }
 
+void nonclearing_send_recovery() {
+    for (const bool dirty : {false, true}) {
+        auto store = fixture();
+        backend::ConversationDraft primary{"private", "Retained rich input", "primary-reply", 123, {}};
+        primary.formatting.spans.push_back({0, 8, "**"});
+        const auto revision = store.stage_local_draft(primary);
+        if (!dirty) {
+            require(store.acknowledge_local_draft("private", revision), "Could not confirm nonclearing fixture");
+        }
+        backend::MessageSendOptions options;
+        options.clear_draft = false;
+        const auto id = store.add_pending_text_send("private", "Independent message", options);
+        const auto pending = store.pending_text_send("private", id);
+        require(pending && !pending->options.clear_draft
+                    && !store.link_local_draft_send(*pending, revision, primary)
+                    && store.link_local_draft_send(*pending, revision, primary, true),
+                "Nonclearing operation acquired consuming authority or lost explicit preservation");
+        const auto bytes = encode(store);
+        auto decoded = fixture();
+        std::istringstream input(bytes);
+        require(decoded.load_from_stream(input), "Nonclearing original intent could not cold restore");
+        const auto retry = decoded.retry_pending_text_send("private", id);
+        require(retry && retry->request_id == pending->request_id && !retry->options.clear_draft,
+                "Cold retry changed the original nonclearing policy");
+        decoded.merge_cloud_drafts({primary});
+        const auto before = *decoded.local_draft("private");
+        auto wrong = acknowledged(*retry);
+        wrong.request_id = "another-request";
+        decoded.resolve_pending_message("private", id, wrong);
+        wrong = acknowledged(*retry);
+        wrong.sender_user_id = "foreign";
+        decoded.resolve_pending_message("private", id, wrong);
+        wrong = acknowledged(*retry);
+        wrong.ok = false;
+        decoded.resolve_pending_message("private", id, wrong);
+        require(decoded.local_draft("private")->submitted_request_id == retry->request_id,
+                "Wrong or failed nonclearing ACK revoked original rights");
+        const auto result = acknowledged(*retry);
+        decoded.resolve_pending_message("private", id, result);
+        const auto* local = decoded.local_draft("private");
+        require(local && local->revision == before.revision && local->dirty == before.dirty
+                    && local->draft.text == primary.text && local->draft.reply_to_message_id == primary.reply_to_message_id
+                    && local->draft.formatting.spans.size() == 1 && local->draft.updated_at_ms == before.draft.updated_at_ms
+                    && local->submitted_request_id.empty() && !local->submitted_preserves_draft,
+                "Nonclearing ACK consumed or reasserted independent input");
+        const auto settled = encode(decoded);
+        decoded.resolve_pending_message("private", id, result);
+        require(encode(decoded) == settled, "Duplicate nonclearing ACK changed settled state");
+
+        for (const auto& change : {std::string("absence"), std::string("cloud"), std::string("aba"),
+                std::string("deleted")}) {
+            auto changed = store;
+            if (change == "absence") {
+                changed.merge_cloud_drafts({});
+                const auto* next = changed.local_draft("private");
+                require(next && (dirty ? next->revision == revision && next->draft.text == primary.text
+                                          && next->submitted_request_id == pending->request_id
+                                      : next->revision > revision && next->draft.text.empty()
+                                          && next->submitted_request_id.empty() && !next->dirty),
+                        "Nonclearing operation incorrectly blocked full snapshot absence or lost dirty input");
+            } else if (change == "cloud") {
+                changed.merge_cloud_drafts({{"private", "New cloud input", "new-reply", 456, {}}});
+                require(changed.local_draft("private")->draft.text == (dirty ? primary.text : "New cloud input"),
+                        "Cloud replacement ignored ordinary dirty precedence");
+            } else if (change == "aba") {
+                (void)changed.stage_local_draft({"private", "New input", "", 0, {}});
+                (void)changed.stage_local_draft(primary);
+            } else {
+                changed.apply_message_deleted("private", id);
+            }
+            const auto snapshot = *changed.local_draft("private");
+            changed.resolve_pending_message("private", id, acknowledged(*pending));
+            local = changed.local_draft("private");
+            require(local && local->revision == snapshot.revision && local->dirty == snapshot.dirty
+                        && local->draft.text == snapshot.draft.text
+                        && local->draft.reply_to_message_id == snapshot.draft.reply_to_message_id,
+                    "Old nonclearing ACK changed a replacement or reasserted input");
+        }
+
+        for (const auto& value : {std::string("null"), std::string("0"), std::string("\"false\"")}) {
+            auto malformed = bytes;
+            replace(malformed, ",\"send_clear_draft\":false", ",\"send_clear_draft\":" + value);
+            const auto original = encode(store);
+            std::istringstream bad(malformed);
+            require(!store.load_from_stream(bad) && encode(store) == original,
+                    "Malformed draft policy partially published a cache");
+        }
+        auto unkeyed = bytes;
+        replace(unkeyed, ",\"send_request_id\":\"" + pending->request_id + "\"", "");
+        std::istringstream bad(unkeyed);
+        require(!store.load_from_stream(bad), "Unkeyed false policy became a retryable operation");
+        auto orphan = bytes;
+        replace(orphan, ",\"submitted_request_id\":\"" + pending->request_id + "\"",
+                ",\"submitted_request_id\":\"orphan-request\"");
+        std::istringstream dangling(orphan);
+        require(decoded.load_from_stream(dangling)
+                    && decoded.local_draft("private")->submitted_request_id.empty()
+                    && decoded.local_draft("private")->draft.text == primary.text,
+                "Orphan nonclearing binding retained authority or discarded input");
+    }
+}
+
 void preserving_send_codec() {
     auto store = fixture();
     const auto pending = pending_reply(store);
@@ -648,6 +750,7 @@ int main() {
         bound_send_codec();
         clean_bound_cloud_recovery();
         preserving_send_recovery();
+        nonclearing_send_recovery();
         preserving_send_codec();
         binding_permissions_are_stable();
         normalized_input_binding();

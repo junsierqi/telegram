@@ -2323,6 +2323,7 @@ class ServerApplication:
                     scheduled_at_ms=payload.scheduled_at_ms,
                     formatting=payload.formatting,
                     schedule_repeat_period=payload.schedule_repeat_period,
+                    clear_draft=payload.clear_draft,
                 )
                 replayed = False
                 if request_id:
@@ -2334,11 +2335,10 @@ class ServerApplication:
                         self._publish_sent_message(message_result, session_id)
                     else:
                         self._push_scheduled_snapshot(payload.conversation_id, session.user_id, session_id)
-                # M99: a successful send clears any draft this user had for
-                # the conversation — Telegram parity. Silent no-op if no
-                # draft exists.
+                # The default clears the original current draft. Independent
+                # sends can preserve it; replay never applies either effect again.
                 try:
-                    if not replayed:
+                    if not replayed and payload.clear_draft:
                         self.drafts_service.clear_if_current(draft_before_send)
                 except ServiceError:
                     # The delivered message has already been committed and fanned out.
@@ -5522,6 +5522,7 @@ class ServerApplication:
             last_story_title=str(features.get("last_story_title", "")),
             last_gift_title=str(features.get("last_gift_title", "")),
             scheduled_repeats_supported=True,
+            text_send_clear_draft_supported=True,
         )
 
     def _error_response(

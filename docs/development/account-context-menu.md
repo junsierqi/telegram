@@ -439,7 +439,7 @@ draft9/9. This is separate from the actual full Qt application runtime; no indep
 linked isolated Qt application is claimed. All ten sources were frozen during validation;
 the final delta is documentation only and all seven code hashes match both snapshots.
 
-The current Python text-send API still clears drafts after a non-replayed successful
+At this checkpoint the Python text-send API still cleared drafts after a non-replayed successful
 send. A preserving association therefore compensates with a new dirty revision and
 upload; this is not complete reference `clearDraft` parity. The mandatory next
 vertical adds explicit `clear_draft`, confirmed capability, immutable protected
@@ -449,3 +449,50 @@ Then continue Forward recipient and Viewer Draw/photo-editor complete payload
 handoff, remaining peer/media/account/full-page/CI work, native mobile stage three
 and Wallet stage four. Complete REQ-5/MB-7 and desktop/service stages one and two
 remain open. Evidence: `artifacts/archive-drafts-final-review-v10.json`.
+
+## TASK-255: Immutable text-send draft policy and visible refusal feedback
+
+The text service now accepts strict `clear_draft`, defaults to the legacy true
+behavior and advertises text-only support through the exact-user account features
+response. Missing/explicit true keep existing receipt fingerprints; false is part
+of the immutable original intent. Membership and Reply authorization remain in
+Python. New independent Archive operations choose false only from the accepted
+primary's provider/user/scope/session/generation cache; unique ordinary submissions
+keep true. Retry reuses the protected original option and never falls back from
+false to true when current support is unknown or withdrawn.
+
+A supported false send preserves cloud input directly. Strict completion only
+releases its matching association, keeping revision, dirty state and input intact
+without a compensating save. The legacy true compensation remains separately
+tested. Clean false input accepts confirmed full-list absence; dirty input retains
+its ordinary precedence. This is not a cross-device CAS or cross-domain transaction.
+
+Unsupported false retry now displays the existing native toast with a readable
+reason. Only that request's own feedback is removed on success or a changed error;
+later unrelated feedback is preserved. Manual inspection first exposed a hidden
+status-bar-only error and then a stale refusal after successful Retry. Both before
+sets are retained, without claiming an automated before-failure run. Native tests
+now check visible text/opacity and immediate cleanup after data settlement.
+
+Actual Qt 6.11.3 working-tree builds, portable components, service30, SDK27 and
+native8 passed. Native8 covers supported false, original true after capability
+upgrade, original false refusal/recovery and the original unknown-support true
+scene in both themes. Version transitions are declared response fixtures; actual
+Qt controls, TCP, protected cold cache and SQLite execute. The 64-command regression
+chain includes original legacy2, twelve other original Archive sends and broad44
+including protected Outbox4; the remaining original two Archive send cases are
+the legacy scenes in native8, not duplicate executions. Original overall130 passed
+with native audio and unchanged 300s. Earlier ordinary/Reply Quit matrices were
+not rerun for this task and remain historical evidence.
+
+Ten current frames were viewed and hashed in
+`artifacts/send-clear-policy-manual-v3.json`. Supported and recovered sends retain
+ordinary input with one canonical Reply; refusal explains the unsupported policy,
+and the successful state has no obsolete error toast. The before-Retry uncertain
+canonical-plus-local presentation, `1 members` grammar and full reference pixels
+remain unaccepted. API false behavior also has formatted service coverage; native
+Archive cases still use the one-member group, not every private/media branch.
+
+Next complete media policy and Forward/Viewer complete action-payload handoff,
+remaining peer/compose/account/full-page/CI work, then native mobile three and
+Wallet four. REQ-5/MB-7 and complete desktop/service stages one and two remain open.

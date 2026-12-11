@@ -619,8 +619,9 @@ private:
     [[nodiscard]] MessageResult send_text(const std::string& conversation_id, const std::string& reply_to,
                                           const std::string& text, bool silent, long long scheduled_at_ms,
                                           const backend::TextFormatting* formatting, const std::string& request_id = {},
-                                          int schedule_repeat_period = 0);
+                                          int schedule_repeat_period = 0, bool clear_draft = true);
     [[nodiscard]] AckResult check_schedule_repeat_support(const backend::MessageSendOptions& options);
+    [[nodiscard]] AckResult check_text_draft_support(const backend::MessageSendOptions& options);
     [[nodiscard]] MessageResult edit_text(const std::string& conversation_id, const std::string& message_id,
         const std::string& text, const backend::TextFormatting* formatting);
     void dispatcher_loop();

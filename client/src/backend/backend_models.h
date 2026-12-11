@@ -657,6 +657,7 @@ struct AccountFeaturesResult {
     std::string error_code;
     std::string error_message;
     bool scheduled_repeats_supported{false};
+    bool text_send_clear_draft_supported{false};
 };
 
 enum class PresenceApproximation { Unknown, Recently, Week, Month, LongAgo };

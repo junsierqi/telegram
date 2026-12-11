@@ -30,6 +30,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QGraphicsOpacityEffect>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -367,7 +368,10 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     const bool archive_before_probe = config["archive_before_probe"].toBool();
     const auto archive_send_case = config["archive_send_case"].toString("none");
     const bool archive_send = archive_send_case != "none";
-    const bool archive_preserve = archive_send_case == "preserve-cold";
+    const bool archive_policy_supported = archive_send_case == "preserve-supported"
+        || archive_send_case == "preserve-downgrade";
+    const bool archive_preserve = archive_send_case == "preserve-cold" || archive_policy_supported
+        || archive_send_case == "preserve-upgrade";
     const bool archive_send_cold = archive_send_case == "cold-retry" || archive_send_case == "cold-committed"
         || archive_send_case == "cache-failure" || archive_preserve;
     const QString archive_reply_text = "Runtime Archive bound Reply";
@@ -665,12 +669,15 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                             && local->submitted_preserves_draft == archive_preserve,
                         "Cold Archive cache lost its explicit submitted request binding");
                 const auto submitted_revision = local->revision;
+                const bool submitted_dirty = local->dirty;
                 QString pending_id;
                 const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
                 if (peer) {
                     for (const auto& message : peer->messages) {
                         const auto pending = alice->session()->store().pending_text_send("runtime_private_alice", message.message_id);
                         if (pending && pending->request_id == local->submitted_request_id) {
+                            require(pending->options.clear_draft == !archive_policy_supported,
+                                    "Cold Archive Retry recomputed its original draft policy");
                             pending_id = QString::fromStdString(pending->local_message_id);
                         }
                     }
@@ -678,15 +685,45 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 require(!pending_id.isEmpty(), "Cold Archive cache lost the original pending outbox operation");
                 capture_window(draft_view.host, "runtime-archive-before-cold-retry");
                 draft_view.retry_outbox(pending_id);
+                if (archive_send_case == "preserve-downgrade") {
+                    require(wait_for([&] {
+                        const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+                        return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                            return message.message_id == pending_id.toStdString()
+                                && message.delivery_state == "failed" && message.delivery_error.starts_with("unsupported_provider");
+                        });
+                    }), "Downgraded provider did not refuse the original false policy");
+                    const auto* unchanged = alice->session()->store().local_draft("runtime_private_alice");
+                    require(unchanged && unchanged->revision == submitted_revision
+                                && unchanged->dirty == submitted_dirty
+                                && unchanged->submitted_request_id == original["request_id"].toString().toStdString(),
+                            "Capability refusal changed the preserved input or original binding");
+                    require(wait_for([&] {
+                        const auto* toast = draft_view.host->findChild<QLabel*>("nativeToast");
+                        const auto* opacity = toast ? qobject_cast<QGraphicsOpacityEffect*>(toast->graphicsEffect()) : nullptr;
+                        return toast && toast->isVisible() && toast->text().contains("cannot keep your draft")
+                            && opacity && opacity->opacity() >= 0.95;
+                    }), "Capability refusal was hidden instead of explaining why the draft was kept");
+                    capture_window(draft_view.host, "runtime-archive-policy-refused");
+                    mark("runtime-archive-policy-release");
+                    draft_view.retry_outbox(pending_id);
+                }
                 require(wait_for([&] {
                     const auto* current = alice->session()->store().local_draft("runtime_private_alice");
                     return current && current->draft.text == (archive_preserve ? archive_reply_text.toStdString() : "")
-                        && current->draft.reply_to_message_id.empty() && current->revision > submitted_revision
+                        && current->draft.reply_to_message_id.empty()
+                        && (archive_policy_supported ? current->revision == submitted_revision
+                            && current->dirty == submitted_dirty : current->revision > submitted_revision)
                         && current->submitted_request_id.empty() && !current->dirty && alice->drafts_idle()
                         && !alice->session()->store().pending_text_send("runtime_private_alice", pending_id.toStdString())
                         && draft_view.text() == (archive_preserve ? archive_reply_text : QString())
                         && draft_view.reply_target().isEmpty() && draft_view.composer_mode().isEmpty();
                 }), "Actual cold Archive Retry did not settle its consuming or preserving draft effect");
+                if (archive_send_case == "preserve-downgrade") {
+                    const auto* toast = draft_view.host->findChild<QLabel*>("nativeToast");
+                    require(!toast || !toast->isVisible() || !toast->text().contains("cannot keep your draft"),
+                            "Successful Retry left its old capability refusal visible");
+                }
                 capture_window(draft_view.host, "runtime-archive-send-settled");
                 mark("runtime-archive-send-settled");
             }
@@ -1150,6 +1187,13 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                             && draft_view.reply_actions_enabled(),
                         "Actual Archive Reply controls were not ready before Send");
                 if (archive_preserve) {
+                    if (archive_policy_supported) {
+                        require(wait_for([&] { return alpha.text_draft_policy_supported(); }),
+                                "Real account draft policy capability did not reach the exact primary cache");
+                    } else {
+                        require(!alpha.text_draft_policy_supported(),
+                                "Legacy preserving fixture unexpectedly advertised new draft policy");
+                    }
                     // Declared legacy overlap only. Normal navigation must
                     // continue to reuse the existing presenter instead.
                     alpha.select_peer("runtime_private_alice");
@@ -1279,13 +1323,26 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 require(bound && bound->revision == submitted_revision && !bound->submitted_request_id.empty()
                             && bound->submitted_preserves_draft == archive_preserve,
                         "Archive Reply was not bound to its original local revision");
+                const auto* pending_peer = conversation(alice->session()->store(), "runtime_private_alice");
+                std::optional<chat::PendingTextSend> original_pending;
+                if (pending_peer) {
+                    for (const auto& message : pending_peer->messages) {
+                        auto pending = alice->session()->store().pending_text_send("runtime_private_alice", message.message_id);
+                        if (pending && pending->request_id == bound->submitted_request_id) {
+                            original_pending = std::move(pending);
+                        }
+                    }
+                }
+                require(original_pending && original_pending->options.clear_draft == !archive_policy_supported,
+                        "New Archive operation did not persist its selected draft policy");
                 QSaveFile intent_file(folder.filePath("archive-outbox-intent.json"));
                 require(intent_file.open(QIODevice::WriteOnly), "Archive intent evidence could not open");
                 const auto intent_bytes = QJsonDocument(QJsonObject{
                     {"request_id", QString::fromStdString(bound->submitted_request_id)},
                     {"revision", static_cast<qint64>(submitted_revision)}, {"reply_target", target},
                     {"text", archive_reply_text}, {"case", archive_send_case},
-                    {"preserves_draft", bound->submitted_preserves_draft}}).toJson();
+                    {"preserves_draft", bound->submitted_preserves_draft},
+                    {"clear_draft", original_pending->options.clear_draft}}).toJson();
                 require(intent_file.write(intent_bytes) == intent_bytes.size() && intent_file.commit(),
                         "Archive intent evidence could not commit");
                 if (archive_send_cold) {

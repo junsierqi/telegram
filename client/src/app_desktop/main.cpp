@@ -12519,6 +12519,7 @@ private:
                 || (presentation_closed_ && (!context || !context->isVisible()))) {
             return;
         }
+        native_toast_->setProperty("textDraftPolicyRequestId", QVariant{});
         auto* feedbackOwner=context?context->window():this;for(auto* widget:feedbackOwner->findChildren<QWidget*>("storyFeedbackToast",Qt::FindDirectChildrenOnly))if(auto* toast=dynamic_cast<desktop_ui::NativeStoryFeedbackToast*>(widget))toast->dismissAnimated();
         if(native_toast_context_) native_toast_context_->removeEventFilter(this);
         QObject::disconnect(native_toast_context_destroyed_); native_toast_context_=context;
@@ -15214,19 +15215,74 @@ private:
     }
 
     void request_header_account_features() {
-        if(!client_ || store_.current_user_id().empty()) return;
-        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
-        if(header_features_owner_.lock()==provider && header_features_generation_==generation && header_features_user_==user) return;
-        header_features_owner_=provider; header_features_generation_=generation; header_features_user_=user; header_premium_.reset();
-        if(desktop_ui::is_preview_backend(*provider)) { const auto result=provider->account_features_get(); if(result.ok && result.user_id==user) header_premium_=result.premium; return; }
-        std::thread([this,guard=QPointer<DesktopWindow>(this),provider,generation,user] {
-            const auto result=provider->account_features_get();
-            QMetaObject::invokeMethod(qApp,[this,guard,provider,generation,user,result] {
-                if(!guard || shutting_down_ || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || header_features_owner_.lock()!=provider || header_features_generation_!=generation || header_features_user_!=user) return;
-                if(result.ok && result.user_id==user) header_premium_=result.premium;
-                for(auto* field:findChildren<NativeTaggedTextEdit*>("profileModalBio"))if(auto* info=dynamic_cast<NativeProfileInfoText*>(field))info->refreshLinks();
-            },Qt::QueuedConnection);
+        if (!client_ || store_.current_user_id().empty()) {
+            header_text_draft_policy_supported_ = false;
+            return;
+        }
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto user = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto session = provider->session_id();
+        if (header_features_owner_.lock() == provider && header_features_generation_ == generation
+                && header_features_user_ == user && header_features_scope_ == scope
+                && header_features_session_ == session) {
+            return;
+        }
+        header_features_owner_ = provider;
+        header_features_generation_ = generation;
+        header_features_user_ = user;
+        header_features_scope_ = scope;
+        header_features_session_ = session;
+        header_premium_.reset();
+        header_text_draft_policy_supported_ = false;
+        const auto accept = [this, provider, generation, user, scope, session](const auto& result) {
+            if (shutting_down_ || client_ != provider || session_generation_ != generation
+                    || store_.current_user_id() != user || store_.account_scope() != scope
+                    || provider->user_id() != user || provider->session_id() != session
+                    || header_features_owner_.lock() != provider || header_features_generation_ != generation
+                    || header_features_user_ != user || header_features_scope_ != scope
+                    || header_features_session_ != session) {
+                return;
+            }
+            if (result.ok && result.user_id == user) {
+                header_premium_ = result.premium;
+                header_text_draft_policy_supported_ = result.text_send_clear_draft_supported;
+            }
+        };
+        if (desktop_ui::is_preview_backend(*provider)) {
+            accept(provider->account_features_get());
+            return;
+        }
+        std::thread([this, guard = QPointer<DesktopWindow>(this), provider, accept] {
+            const auto result = provider->account_features_get();
+            QMetaObject::invokeMethod(qApp, [this, guard, accept, result] {
+                if (!guard) {
+                    return;
+                }
+                accept(result);
+                for (auto* field : findChildren<NativeTaggedTextEdit*>("profileModalBio")) {
+                    if (auto* info = dynamic_cast<NativeProfileInfoText*>(field)) {
+                        info->refreshLinks();
+                    }
+                }
+            }, Qt::QueuedConnection);
         }).detach();
+    }
+
+    bool accepted_text_draft_policy() const {
+        const auto* owner = account_owner_ ? account_owner_.data() : this;
+        return accepted_account_view() && owner->accepted_account_view()
+            && owner->client_ == client_ && owner->presented_session_ == presented_session_
+            && owner->store_.current_user_id() == store_.current_user_id()
+            && owner->store_.account_scope() == store_.account_scope()
+            && owner->header_features_owner_.lock() == client_
+            && owner->header_features_generation_ == owner->session_generation_
+            && owner->header_features_user_ == store_.current_user_id()
+            && owner->header_features_scope_ == store_.account_scope()
+            && owner->header_features_session_ == client_->session_id()
+            && client_->user_id() == store_.current_user_id()
+            && owner->header_text_draft_policy_supported_;
     }
 
     bool header_has_creation(const desktop_ui::DesktopConversation& peer) const {
@@ -41677,6 +41733,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(!clipboardSequence || native_clipboard_sequence()==clipboardSequence) QApplication::clipboard()->setMimeData(clipboard.release());
         });
         ensure_modal_host(); modal_host_->dismissAll(); auto fixture=gui_smoke_reference_sync(); auto saved=gui_smoke_conversation("mime_saved","Saved Messages",{"alice"},{},0); saved.peer_kind="user"; fixture.conversations.push_back(saved); client_=desktop_ui::make_preview_backend(fixture,"alice"); ++session_generation_; store_.clear(); store_.set_account_scope("mime-fixture"); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); logged_in_=true; connecting_=false; header_premium_=false; sidebar_folder_=SidebarFolder::All; selected_native_folder_.clear(); chat_filter_->clear(); compose_stashes_.clear(); apply_composer_snapshot({}); render_store(); settle();
+        {
+            const auto count = [&] {
+                const auto sync = client_->conversation_sync();
+                require(sync.ok, "Preview media policy fixture could not sync");
+                std::size_t result = 0;
+                for (const auto& peer : sync.conversations) {
+                    result += peer.messages.size();
+                }
+                return result;
+            };
+            const auto before = count();
+            backend::MessageSendOptions unsupported;
+            unsupported.clear_draft = false;
+            int callbacks = 0;
+            const auto peer = store_.selected_conversation_id();
+            require(client_->send_attachment_with_options(peer, "", "policy.txt", "text/plain", "owned", unsupported)
+                        .error_code == "unsupported_provider"
+                        && client_->send_attachment_chunked_with_options(peer, "", "policy.txt", "text/plain", "owned",
+                            unsupported, {}, [&](auto, auto) { ++callbacks; }).error_code == "unsupported_provider"
+                        && client_->send_configured_attachment(peer, "", "policy.txt", "text/plain", "owned", unsupported, {})
+                            .error_code == "unsupported_provider"
+                        && callbacks == 0 && count() == before,
+                    "Preview accepted unsupported media draft policy or mutated upload state");
+        }
         const auto publish=[&](std::unique_ptr<QMimeData> data) {
             static quint64 serial=0;
             const auto key=QStringLiteral("application/x-td-preview-clipboard-token");
@@ -44003,8 +44083,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void check_preview_profile_privacy() {
-        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();const auto savedDrafts=composer_drafts_;const auto savedDraftPeer=composer_draft_peer_;const auto savedBefore=composer_before_edit_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;const auto savedPremium=header_premium_;const auto savedFeatureOwner=header_features_owner_;const auto savedFeatureGeneration=header_features_generation_;const auto savedFeatureUser=header_features_user_;
-        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;header_premium_=savedPremium;header_features_owner_=savedFeatureOwner;header_features_generation_=savedFeatureGeneration;header_features_user_=savedFeatureUser;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);composer_drafts_=savedDrafts;composer_draft_peer_=savedDraftPeer;composer_before_edit_=savedBefore;});
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();const auto savedDrafts=composer_drafts_;const auto savedDraftPeer=composer_draft_peer_;const auto savedBefore=composer_before_edit_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;const auto savedPremium=header_premium_;const auto savedFeatureOwner=header_features_owner_;const auto savedFeatureGeneration=header_features_generation_;const auto savedFeatureUser=header_features_user_;const auto savedFeatureScope=header_features_scope_;const auto savedFeatureSession=header_features_session_;const auto savedDraftPolicy=header_text_draft_policy_supported_;
+        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;header_premium_=savedPremium;header_features_owner_=savedFeatureOwner;header_features_generation_=savedFeatureGeneration;header_features_user_=savedFeatureUser;header_features_scope_=savedFeatureScope;header_features_session_=savedFeatureSession;header_text_draft_policy_supported_=savedDraftPolicy;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);composer_drafts_=savedDrafts;composer_draft_peer_=savedDraftPeer;composer_before_edit_=savedBefore;});
         if(modal_host_)modal_host_->dismissAll();const auto fixtureSync=gui_smoke_reference_sync();const auto fixture=desktop_ui::make_preview_backend(fixtureSync,"alice");fixture->connect("preview",0);fixture->login("alice","preview","profile-privacy");quint64 fixtureGeneration=session_generation_;
         const auto scope=[&](bool alternate){client_=fixture;++session_generation_;fixtureGeneration=session_generation_;store_.clear();store_.set_account_scope(alternate ? "profile-privacy-fixture-b" : "profile-privacy-fixture-a");store_.set_current_user("alice");store_.apply_sync(fixtureSync);store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot({});composer_->setText("Preserve profile privacy composer");};scope(false);
         desktop_ui::ProfilePrivacySmokeActions actions;actions.output=qstr(args_.smoke_save_dir);actions.person=store_.selected_conversation() ? peer_user_id_for(*store_.selected_conversation()) : QString();actions.privacy=[this]()->QDialog*{show_native_privacy_page();return modal_host_?modal_host_->activeDialog():nullptr;};actions.active=[this]{return modal_host_?modal_host_->activeDialog():nullptr;};actions.search=[this]{show_settings_search_dialog();};actions.close=[this]{if(modal_host_)modal_host_->dismissAll();};actions.invalidate=[this]{++session_generation_;};actions.restoreOwner=[&]{client_=fixture;session_generation_=fixtureGeneration;};actions.setScope=scope;actions.setAvailable=[&](bool available){client_=available ? fixture : backend::make_backend();++session_generation_;fixtureGeneration=session_generation_;};
@@ -44015,8 +44095,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void check_preview_account_inactivity() {
-        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedFeatureOwner=header_features_owner_;const auto savedFeatureGeneration=header_features_generation_;const auto savedFeatureUser=header_features_user_;const auto savedPremium=header_premium_;const auto savedDraft=composer_snapshot();const auto savedDrafts=composer_drafts_;const auto savedDraftPeer=composer_draft_peer_;const auto savedBefore=composer_before_edit_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;
-        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;header_features_owner_=savedFeatureOwner;header_features_generation_=savedFeatureGeneration;header_features_user_=savedFeatureUser;header_premium_=savedPremium;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);composer_drafts_=savedDrafts;composer_draft_peer_=savedDraftPeer;composer_before_edit_=savedBefore;});
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedFeatureOwner=header_features_owner_;const auto savedFeatureGeneration=header_features_generation_;const auto savedFeatureUser=header_features_user_;const auto savedFeatureScope=header_features_scope_;const auto savedFeatureSession=header_features_session_;const auto savedDraftPolicy=header_text_draft_policy_supported_;const auto savedPremium=header_premium_;const auto savedDraft=composer_snapshot();const auto savedDrafts=composer_drafts_;const auto savedDraftPeer=composer_draft_peer_;const auto savedBefore=composer_before_edit_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;
+        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;header_features_owner_=savedFeatureOwner;header_features_generation_=savedFeatureGeneration;header_features_user_=savedFeatureUser;header_features_scope_=savedFeatureScope;header_features_session_=savedFeatureSession;header_text_draft_policy_supported_=savedDraftPolicy;header_premium_=savedPremium;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);composer_drafts_=savedDrafts;composer_draft_peer_=savedDraftPeer;composer_before_edit_=savedBefore;});
         const auto sync=gui_smoke_reference_sync();const auto first=desktop_ui::make_preview_backend(sync,"alice"),second=desktop_ui::make_preview_backend(sync,"alice");auto fixture=first;quint64 fixtureGeneration=session_generation_;
         const auto useOther=[&](bool other){fixture=other?second:first;client_=fixture;++session_generation_;fixtureGeneration=session_generation_;store_.clear();store_.set_account_scope(other?"inactivity-fixture-b":"inactivity-fixture-a");store_.set_current_user("alice");store_.apply_sync(sync);store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot({});composer_->setText("Preserve inactivity composer");};
         if(modal_host_)modal_host_->dismissAll();useOther(false);const auto recent=QSettings().value(settings_search_recent_key());const auto restoreRecent=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=first;store_.set_account_scope("inactivity-fixture-a");store_.set_current_user("alice");if(recent.isValid())QSettings().setValue(settings_search_recent_key(),recent);else QSettings().remove(settings_search_recent_key());});
@@ -48451,6 +48531,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return view->composer_reply_mode_ == "Reply" ? view->composer_reply_target_id_ : QString();
         };
         actions.reply_actions_enabled = [get] { return get()->reply_ && get()->reply_->isEnabled(); };
+        actions.text_draft_policy_supported = [get] { return get()->accepted_text_draft_policy(); };
         actions.composer_mode = [get] { return get()->composer_reply_mode_; };
         actions.restore_drafts_fixture = [get](const backend::DraftListResult& drafts) {
             get()->restore_server_drafts(drafts);
@@ -64023,6 +64104,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         finish_submitted_composer_edit(peer, submitted, false);
     }
 
+    void update_text_draft_policy_feedback(const backend::MessageResult& result, const PendingTextSend& intent) {
+        if (intent.options.clear_draft || !native_toast_) {
+            return;
+        }
+        const auto request = qstr(intent.request_id);
+        if (!result.ok && result.error_code == "unsupported_provider") {
+            const auto message = result.error_message.empty()
+                ? QStringLiteral("This server cannot keep your draft while sending this message.")
+                : qstr(result.error_message);
+            show_native_toast(message, this, 5000);
+            if (native_toast_->isVisible() && native_toast_->text() == message.left(600)) {
+                native_toast_->setProperty("textDraftPolicyRequestId", request);
+            }
+        } else if (native_toast_->property("textDraftPolicyRequestId").toString() == request) {
+            native_toast_timer_->stop();
+            native_toast_fade_->stop();
+            native_toast_->hide();
+            native_toast_->setProperty("textDraftPolicyRequestId", QVariant{});
+        }
+    }
+
     std::optional<PendingTextSend> start_project_text_send(const std::string& peer, const std::string& text,
                                                            const backend::MessageSendOptions& options,
                                                            const backend::TextFormatting& formatting,
@@ -64040,7 +64142,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             statusBar()->showMessage(qstr(message));
             return {};
         }
-        const auto local = store_.add_pending_text_send(peer, text, options, formatting);
+        auto original_options = options;
+        if (preserved_revision && !submitted_revision && accepted_text_draft_policy()) {
+            original_options.clear_draft = false;
+        }
+        const auto local = store_.add_pending_text_send(peer, text, original_options, formatting);
         auto intent = store_.pending_text_send(peer, local);
         const auto submitted_input = revision && input
             ? std::optional<backend::ConversationDraft>{input->draft} : std::nullopt;
@@ -64084,7 +64190,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             && current->draft.text.empty() && current->draft.reply_to_message_id.empty()
             && current->submitted_request_id.empty();
         const bool preserved = result.ok && bound && bound->submitted_preserves_draft && current
-            && current->revision > bound->revision && current->dirty && current->submitted_request_id.empty()
+            && (intent.options.clear_draft ? current->revision > bound->revision && current->dirty
+                                         : current->revision == bound->revision && current->dirty == bound->dirty)
+            && current->submitted_request_id.empty() && !current->submitted_preserves_draft
             && current->draft.text == bound->draft.text
             && current->draft.reply_to_message_id == bound->draft.reply_to_message_id
             && composer_snapshot_state(ordinary_draft_snapshot(current->draft))
@@ -64117,7 +64225,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
             }
         }
-        if (consumed || preserved) {
+        if (consumed || (preserved && intent.options.clear_draft)) {
             if (const auto* canonical = runtime->session()->store().local_draft(intent.conversation_id)) {
                 account_runtimes_->queue_drafts(provider, {{qstr(intent.conversation_id), canonical->draft}});
             }
@@ -64206,6 +64314,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     window->observe_forward_comment(intent, scope, result);
                     window->save_cache();
                     window->render_store();
+                    window->update_text_draft_policy_feedback(result, intent);
                 },
                 Qt::QueuedConnection);
         }).detach();
@@ -64383,6 +64492,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             statusBar()->showMessage("Message scheduled");
                         }
                     }
+                    if (intent) {
+                        update_text_draft_policy_feedback(sent, *intent);
+                    }
                     if (completed) {
                         completed(sent.ok);
                     }
@@ -64489,6 +64601,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     save_cache();
                     render_store();
+                    if (intent) {
+                        update_text_draft_policy_feedback(sent, *intent);
+                    }
                     if (completed) {
                         completed(sent);
                     }
@@ -69409,8 +69524,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPointer<QMenu> send_options_menu_;
     std::weak_ptr<backend::ChatBackend> header_features_owner_;
     std::string header_features_user_;
+    std::string header_features_scope_;
+    std::string header_features_session_;
     std::uint64_t header_features_generation_=0;
     std::optional<bool> header_premium_;
+    bool header_text_draft_policy_supported_ = false;
     NativeTopBarButton* header_call_ {nullptr};
     NativeHeaderActions* header_actions_ {nullptr};
     QToolButton* details_toggle_btn_ {nullptr};

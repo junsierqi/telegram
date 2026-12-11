@@ -59,6 +59,7 @@ struct Message {
     std::optional<bool> media_unread;
     std::optional<backend::PinMessageAction> pin_action;
     std::optional<backend::MessageMentionStatus> mention_status;
+    bool send_clear_draft{true};
 };
 
 // A copy of one original text intent; retries never read the current composer.

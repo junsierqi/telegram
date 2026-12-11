@@ -137,6 +137,7 @@ def main() -> int:
                         help="Wait for the real primary draft ACK before the declared overlapping Archive send.")
     parser.add_argument("--archive-send-case", default="none", choices=(
         "none", "close", "superseded", "aba", "cold-retry", "cold-committed", "cache-failure", "preserve-cold",
+        "preserve-supported", "preserve-upgrade", "preserve-downgrade",
     ))
     parser.add_argument("--quit-entry", default="shortcut", choices=("shortcut", "tray", "qt", "last-window"))
     args = parser.parse_args()
@@ -290,6 +291,7 @@ def main() -> int:
     closed_reply_draft_operations: list[dict] = []
     legacy_archive_draft_writes: list[dict] = []
     archive_send_operations: list[dict] = []
+    archive_policy_draft_writes: list[dict] = []
     window_secret_audits: list[dict] = []
     quit_cache_early_writes: list[str] = []
     desktop_alice_device = ""
@@ -474,6 +476,16 @@ def main() -> int:
         nonlocal folder_conflicted_once
         nonlocal window_call_id
         nonlocal conference_release_held
+        policy_send = (args.archive_send_case != "none"
+                       and message.get("type") in ("message_send", "message_send_formatted")
+                       and message.get("payload", {}).get("text") == "Runtime Archive bound Reply")
+        policy_draft_before = app.drafts_service.get("u_alice", "runtime_private_alice") if policy_send else None
+        if (args.archive_send_case in ("preserve-supported", "preserve-downgrade")
+                and message.get("type") in ("draft_save_request", "formatted_draft_save_request")
+                and message.get("actor_user_id") == "u_alice"
+                and message.get("payload", {}).get("conversation_id") == "runtime_private_alice"
+                and archive_send_operations and not (root / "runtime-archive-send-settled").exists()):
+            archive_policy_draft_writes.append({"phase": phase, "type": message["type"]})
         conference_operation = (args.case == "account-windows" and phase == "prepare"
                                 and message.get("type") in (
                                     "conference_create_request", "conference_leave_request",
@@ -605,6 +617,13 @@ def main() -> int:
                 and message.get("payload", {}).get("text") == old_send_text else None
             )
             response = dispatch(message, **options)
+        if response.get("type") == "account_features_response":
+            legacy_policy = args.legacy_archive_clean or args.archive_send_case == "preserve-cold"
+            legacy_policy = legacy_policy or args.archive_send_case == "preserve-upgrade" and phase == "prepare"
+            downgraded_policy = (args.archive_send_case == "preserve-downgrade" and phase == "restart"
+                                 and not (root / "runtime-archive-policy-release").exists())
+            if legacy_policy or downgraded_policy:
+                response["payload"].pop("text_send_clear_draft_supported", None)
         if (args.archive_send_case != "none" and message.get("type") in ("message_send", "message_send_formatted")
                 and message.get("payload", {}).get("text") == "Runtime Archive bound Reply"):
             assert message.get("session_id") == desktop_credentials["u_alice"]
@@ -612,6 +631,10 @@ def main() -> int:
                 archive_send_operations.append({
                     "phase": phase, "request_id": message["payload"]["request_id"],
                     "response_type": response["type"], "replayed": response.get("payload", {}).get("replayed"),
+                    "clear_draft": message["payload"].get("clear_draft", True),
+                    "draft_before": asdict(policy_draft_before) if policy_draft_before else None,
+                    "draft_after": asdict(app.drafts_service.get("u_alice", "runtime_private_alice"))
+                    if app.drafts_service.get("u_alice", "runtime_private_alice") else None,
                     "while_cache_blocked": (root / "runtime-archive-cache-blocked").exists()
                     and not (root / "runtime-archive-cache-recovered").exists(),
                 })
@@ -1305,6 +1328,11 @@ def main() -> int:
                         assert (root / "runtime-archive-before-send-draft-confirmed").exists()
                         assert rows["u_alice"] is None, "Committed send did not leave the confirmed cloud draft absent"
                         assert not (root / "runtime-reply-completion-timeout").exists()
+                    if args.archive_send_case in ("preserve-supported", "preserve-upgrade", "preserve-downgrade"):
+                        assert (root / "runtime-archive-before-send-draft-confirmed").exists()
+                        assert not (root / "runtime-reply-completion-timeout").exists()
+                        assert (rows["u_alice"] == "Runtime Archive bound Reply"
+                                if args.archive_send_case != "preserve-upgrade" else rows["u_alice"] is None)
                 versions = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", result.stdout)
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
                 assert "[qt-platform] windows" in result.stdout
@@ -1458,6 +1486,9 @@ def main() -> int:
                 "cold-committed": "",
                 "cache-failure": "",
                 "preserve-cold": "Runtime Archive bound Reply",
+                "preserve-supported": "Runtime Archive bound Reply",
+                "preserve-upgrade": "Runtime Archive bound Reply",
+                "preserve-downgrade": "Runtime Archive bound Reply",
             }[args.archive_send_case])
         observed = {}
         reply_seed = ""
@@ -1477,11 +1508,14 @@ def main() -> int:
             receipt = durable.state.message_send_receipts[("u_alice", intent["request_id"])]
             assert (receipt.message_id == replies[0]["message_id"]
                     and receipt.conversation_id == "runtime_private_alice")
-            assert intent["preserves_draft"] == (args.archive_send_case == "preserve-cold")
+            assert intent["preserves_draft"] == args.archive_send_case.startswith("preserve-")
+            preserving_policy = args.archive_send_case in ("preserve-supported", "preserve-downgrade")
+            assert intent["clear_draft"] == (not preserving_policy)
             assert (root / "runtime-archive-send-settled").exists()
             assert not (root / "runtime-reply-completion-timeout").exists()
             expected_operations = ([("prepare", False), ("restart", True)]
-                                   if args.archive_send_case in ("cold-committed", "preserve-cold") else
+                                   if args.archive_send_case in ("cold-committed", "preserve-cold", "preserve-supported",
+                                                                "preserve-upgrade", "preserve-downgrade") else
                                    [("restart", False)] if args.archive_send_case in ("cold-retry", "cache-failure")
                                    else [("prepare", False)])
             assert [(row["phase"], row["replayed"]) for row in archive_send_operations] == expected_operations
@@ -1489,9 +1523,15 @@ def main() -> int:
                 assert (root / "runtime-archive-resend-rejected").exists()
             assert all(row["request_id"] == intent["request_id"] and row["response_type"] == "message_deliver"
                        and not row["while_cache_blocked"] for row in archive_send_operations)
+            assert all(row["clear_draft"] == intent["clear_draft"] for row in archive_send_operations)
+            if preserving_policy:
+                assert not archive_policy_draft_writes, archive_policy_draft_writes
+                assert all(row["draft_before"] and row["draft_before"] == row["draft_after"]
+                           for row in archive_send_operations), archive_send_operations
             (root / "archive-send-proof.json").write_text(json.dumps({
                 "intent": intent, "operations": archive_send_operations, "server_reply_count": len(replies),
                 "fresh_sqlite_reload": True, "normal_client_restart": True,
+                "draft_writes_while_preserving_send_unsettled": archive_policy_draft_writes,
                 "boundary": "Client cold restart only; service remains live during this scenario.",
             }, indent=2) + "\n", encoding="utf-8")
         for user, (peer, text) in expected.items():

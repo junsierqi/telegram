@@ -224,10 +224,10 @@ std::string formatting_bytes(const backend::TextFormatting& formatting) {
     return output.str();
 }
 
-bool validate_local_draft_send_binding(ChatStore& store, LocalDraftState& local) {
+std::optional<PendingTextSend> validated_local_draft_send(ChatStore& store, LocalDraftState& local) {
     if (local.submitted_request_id.empty()) {
         local.submitted_preserves_draft = false;
-        return false;
+        return {};
     }
     for (const auto& conversation : store.conversation_view()) {
         if (conversation.conversation_id != local.draft.conversation_id) {
@@ -240,7 +240,7 @@ bool validate_local_draft_send_binding(ChatStore& store, LocalDraftState& local)
             if (const auto pending = store.pending_text_send(conversation.conversation_id, message.message_id);
                     pending && store.link_local_draft_send(*pending, local.revision, local.draft,
                         local.submitted_preserves_draft)) {
-                return true;
+                return pending;
             }
             break;
         }
@@ -249,7 +249,7 @@ bool validate_local_draft_send_binding(ChatStore& store, LocalDraftState& local)
     // A stale association grants no rights, while the ordinary input remains.
     local.submitted_request_id.clear();
     local.submitted_preserves_draft = false;
-    return false;
+    return {};
 }
 
 std::string lower_copy(std::string_view value) {
@@ -584,7 +584,8 @@ bool ChatStore::link_local_draft_send(const PendingTextSend& intent, std::uint64
         const std::optional<backend::ConversationDraft>& submitted_input, bool preserve_draft) {
     const auto pending = pending_text_send(intent.conversation_id, intent.local_message_id);
     const auto found = account_data().local_drafts.find(intent.conversation_id);
-    if (!pending || found == account_data().local_drafts.end() || (preserve_draft && !submitted_input)) {
+    if (!pending || found == account_data().local_drafts.end() || (preserve_draft && !submitted_input)
+            || (!preserve_draft && !pending->options.clear_draft)) {
         return false;
     }
     // Editors may submit typed Markdown as normalized text/formatting. The
@@ -625,12 +626,13 @@ std::uint64_t ChatStore::local_drafts_revision() const {
 }
 
 void ChatStore::merge_cloud_drafts(const std::vector<backend::ConversationDraft>& drafts) {
-    // A send can clear the cloud draft before its client completion arrives.
-    // Absence alone cannot settle it; accepted new cloud contents still replace
-    // a clean input and revoke the old operation's consumption rights.
+    // A clearing send can remove the cloud draft before its completion arrives.
+    // A preserving send cannot account for absence in a successful full list.
+    // Accepted new cloud contents still replace a clean input and revoke rights.
     std::unordered_set<std::string> unresolved;
     for (auto& [peer, local] : account_data().local_drafts) {
-        if (validate_local_draft_send_binding(*this, local)) {
+        if (const auto pending = validated_local_draft_send(*this, local);
+                pending && pending->options.clear_draft) {
             unresolved.insert(peer);
         }
     }
@@ -1140,6 +1142,7 @@ std::string ChatStore::add_pending_text_send(const std::string& conversation_id,
     pending->scheduled_at_ms = options.scheduled_at_ms;
     pending->scheduled = options.scheduled_at_ms > 0;
     pending->schedule_repeat_period = options.schedule_repeat_period;
+    pending->send_clear_draft = options.clear_draft;
     return local_id;
 }
 
@@ -1162,7 +1165,7 @@ std::optional<PendingTextSend> ChatStore::pending_text_send(const std::string& c
         message->contact_card || message->poll || message->checklist || message->call_action || message->pin_action ||
         !message->story_reply_to_id.empty() || !message->forwarded_from_message_id.empty() ||
         !backend::valid_message_send_options({message->reply_to_message_id, message->silent, message->scheduled_at_ms,
-                                              message->schedule_repeat_period})) {
+                                              message->schedule_repeat_period, message->send_clear_draft})) {
         return {};
     }
     return PendingTextSend{
@@ -1171,7 +1174,8 @@ std::optional<PendingTextSend> ChatStore::pending_text_send(const std::string& c
         message->sender_user_id,
         message->send_request_id,
         message->text,
-        {message->reply_to_message_id, message->silent, message->scheduled_at_ms, message->schedule_repeat_period},
+        {message->reply_to_message_id, message->silent, message->scheduled_at_ms,
+            message->schedule_repeat_period, message->send_clear_draft},
         message->formatting};
 }
 
@@ -1201,7 +1205,7 @@ std::string ChatStore::add_pending_attachment_message(const std::string& convers
                                                              long long created_at_ms,
                                                              std::optional<media::DocumentMedia> document_media,
                                                              const backend::MessageSendOptions& options) {
-    if (!backend::valid_message_send_options(options)) {
+    if (!backend::valid_message_send_options(options) || !options.clear_draft) {
         return {};
     }
     Message message;
@@ -1260,6 +1264,10 @@ void ChatStore::resolve_pending_message(const std::string& conversation_id,
             if (pending && link_local_draft_send(*pending, draft->revision, draft->draft, preserve)) {
                 if (!preserve) {
                     (void)stage_local_draft({conversation_id, "", "", 0, {}});
+                } else if (!pending->options.clear_draft) {
+                    auto& retained = account_data().local_drafts.at(conversation_id);
+                    retained.submitted_request_id.clear();
+                    retained.submitted_preserves_draft = false;
                 } else if (account_data().local_draft_revision != (std::numeric_limits<std::uint64_t>::max)()) {
                     // The independent sender has no permission to consume this
                     // input. A new version also rejects any earlier draft ACK.
@@ -2090,6 +2098,9 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
             if (!message.send_request_id.empty()) {
                 out << ",\"send_request_id\":";
                 write_string(out, message.send_request_id);
+                if (!message.send_clear_draft) {
+                    out << ",\"send_clear_draft\":false";
+                }
             }
             out << ",\"attachment_id\":";
             write_string(out, message.attachment_id);
@@ -2506,6 +2517,16 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.formatting = transport::read_text_formatting(msg_object);
                     message.poll = transport::read_poll(msg_object);
                     message.checklist = transport::read_checklist(msg_object);
+                    if (const auto* clear_value = find_member(msg_object, "send_clear_draft")) {
+                        const auto* clear = std::get_if<bool>(&clear_value->storage);
+                        if (!clear || (!*clear && string_or_empty(msg_object, "send_request_id").empty())) {
+                            if (error) {
+                                *error = "invalid_text_send_intent";
+                            }
+                            return false;
+                        }
+                        message.send_clear_draft = *clear;
+                    }
                     if (const auto* key = find_member(msg_object, "send_request_id")) {
                         const auto* value = key->as_string();
                         if (!value ||
@@ -2521,7 +2542,8 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                               !message.story_reply_to_id.empty() || !message.forwarded_from_message_id.empty() ||
                               !backend::valid_message_send_options({message.reply_to_message_id, message.silent,
                                                                     message.scheduled_at_ms,
-                                                                    message.schedule_repeat_period}) ||
+                                                                    message.schedule_repeat_period,
+                                                                    message.send_clear_draft}) ||
                               !send_request_ids.insert(*value).second))) {
                             if (error) {
                                 *error = "invalid_text_send_intent";
@@ -2550,7 +2572,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
     decoded.account_data().account_scope = saved_scope;
     decoded.account_data().current_user_id = string_or_empty(object, "current_user_id");
     for (auto& entry : decoded.account_data().local_drafts) {
-        (void)validate_local_draft_send_binding(decoded, entry.second);
+        (void)validated_local_draft_send(decoded, entry.second);
     }
     // Legacy snapshots carry local IDs but no allocator state. Recover only
     // representable numbers; opaque IDs remain unchanged and collision-checked.
@@ -2595,6 +2617,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
     else if(const auto known=account_data().deleted_message_ids.find(message.conversation_id);known!=account_data().deleted_message_ids.end() && known->second.contains(message.message_id)) message.deleted=true;
     if(message.deleted) {
         message.send_request_id.clear();
+        message.send_clear_draft = true;
         message.text.clear();
         message.story_reply_to_id.clear();
         message.call_action.reset();

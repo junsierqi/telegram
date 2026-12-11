@@ -1232,7 +1232,7 @@ draft9/9. This is separate from the actual full Qt application runtime; no indep
 linked isolated Qt application is claimed. All ten sources were frozen during validation;
 the final delta is documentation only and all seven code hashes match both snapshots.
 
-The authoritative cloud-clear policy is still incomplete: existing text sends clear
+At this checkpoint the authoritative cloud-clear policy was still incomplete: text sends cleared
 the current draft on non-replayed success. Client protection reasserts an unchanged
 primary as a new dirty version after strict completion, but cannot establish the
 reference's explicit `clearDraft` behavior or cross-device conflict/CAS parity.
@@ -1249,3 +1249,42 @@ handoff and remaining desktop/service/peer/media/account/full-page/CI acceptance
 REQ-5/MB-7 and stages one/two remain open before native mobile three and Wallet four.
 See `artifacts/archive-drafts-final-review-v10.json` and
 `artifacts/fullpage-member-count-parity-gap.md`.
+
+## TASK-255: Explicit text cloud-clear policy
+
+Python text DTOs and direct service boundaries now validate strict Boolean
+`clear_draft`, default true. An exact-user account features response advertises
+`text_send_clear_draft_supported`; capability does not authorize membership or
+Reply access. False first commits and replays preserve cloud body, Reply target,
+formatting and timestamp without a compensating upload. Default true retains the
+existing conditional clear and post-commit error handling. Message/receipt storage
+is still atomic under its existing transaction; this adds no message-plus-draft
+transaction or cross-device CAS guarantee.
+
+Receipt fingerprints include only the non-default false policy, so prior true
+receipts and omitted/explicit true calls remain compatible without schema changes.
+The Qt-free Core and protected account cache retain the original option with its
+keyed intent. Retry confirms false support and the same user/session before sending;
+missing/malformed/foreign capability refuses before message effects, without changing
+the option. Strict false completion unlinks preservation without changing local
+revision/dirty state. Clean full-list absence and dirty-input precedence remain
+explicit, while original true keeps its legacy compensation.
+
+Real TCP/JSON/SQLite service30 and portable SDK27 passed, including actual service
+process replacement in the service suite, original credential recovery and actual
+SDK user/session rebinding. Native8 across both themes checks protected client-cold
+retry, original true after capability upgrade and original false refusal/recovery.
+Capability transitions are response fixtures; these native cases keep the service
+live. Original protected Outbox4 separately replaces client/service processes.
+The 64-command regression chain and original overall130 with required native audio
+and original 300s limit passed. PostgreSQL live, all private/media branches and
+physical/mobile paths are not accepted by these checks.
+
+Ten current native frames were actually viewed. Refusal is readable and its own
+toast disappears immediately after successful Retry without changing draft data.
+Uncertain canonical/local duplicate presentation and the known group singular
+grammar still require full-reference acceptance. Complete shared-media policy is
+mandatory next: media false currently fails explicitly before upload/progress/model
+effects, rather than silently accepting an unimplemented option. Continue complete
+Forward/Viewer action handoff and remaining desktop/service/compose/account/pages/CI;
+REQ-5/MB-7 and stages one/two stay open before native mobile three and Wallet four.

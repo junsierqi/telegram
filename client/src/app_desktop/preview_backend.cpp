@@ -851,6 +851,10 @@ public:
     MessageResult send_attachment_with_options(const std::string& id,const std::string& caption,const std::string& filename,const std::string& mime,const std::string& content,const MessageSendOptions& options,std::optional<media::DocumentMedia> attributes=std::nullopt)override {
         std::lock_guard lock(mutex_);
         if(!valid_message_send_options(options))return preview_error<MessageResult>("invalid_send_options","Invalid media send options.");
+        if (!options.clear_draft) {
+            return preview_error<MessageResult>(
+                "unsupported_provider", "Keeping the cloud draft for media isn't supported by this provider.");
+        }
         if (options.schedule_repeat_period != 0) {
             return preview_error<MessageResult>("unsupported_provider",
                                                 "Repeating scheduled messages require the project service.");
@@ -929,6 +933,10 @@ public:
 
     MessageResult send_attachment_chunked_with_options(const std::string& id,const std::string& caption,const std::string& filename,const std::string& mime,const std::string& content,const MessageSendOptions& options,std::optional<media::DocumentMedia> attributes=std::nullopt,ChunkedUploadProgressCallback progress={},std::size_t=256*1024)override {
         if(!valid_message_send_options(options))return preview_error<MessageResult>("invalid_send_options","Invalid media send options.");
+        if (!options.clear_draft) {
+            return preview_error<MessageResult>(
+                "unsupported_provider", "Keeping the cloud draft for media isn't supported by this provider.");
+        }
         if (options.schedule_repeat_period != 0) {
             return preview_error<MessageResult>("unsupported_provider",
                                                 "Repeating scheduled messages require the project service.");

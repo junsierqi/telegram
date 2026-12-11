@@ -9,6 +9,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from copy import deepcopy
+from dataclasses import asdict
 import hashlib
 import json
 import multiprocessing
@@ -124,16 +125,29 @@ def expect_error(function, *codes: ErrorCode) -> None:
         raise AssertionError("Expected operation rejection")
 
 
-def process_restart(storage: dict, *, formatted: bool = False) -> dict:
+def process_restart(storage: dict, *, formatted: bool = False, clear_draft: bool = True) -> dict:
     payload = {"conversation_id": CONVERSATION, "text": PROCESS_TEXT,
                "request_id": "owned-process-operation", "reply_to_message_id": "msg_1", "silent": True}
     kind = MessageType.MESSAGE_SEND_FORMATTED if formatted else MessageType.MESSAGE_SEND
     if formatted:
         payload["formatting"] = {"spans": [{"offset": 0, "length": 5, "tags": "**"}], "blocks": []}
+    original_draft = None
+    if not clear_draft:
+        payload["clear_draft"] = False
+        initial = ServerApplication(**storage)
+        original_draft, cleared = initial.drafts_service.save(
+            "u_alice", CONVERSATION, "Independent draft across process restart",
+            reply_to_message_id="msg_1",
+            formatting={"spans": [{"offset": 0, "length": 11, "tags": "**"}], "blocks": []},
+        )
+        assert not cleared
     with process_service(storage, drop=True) as (address, old_pid, committed):
         with Peer(address) as peer:
             peer.login("alice")
             credential, actor = peer.credential, peer.actor
+            if not clear_draft:
+                features = peer.request(MessageType.ACCOUNT_FEATURES_GET_REQUEST, {})
+                assert features["payload"]["text_send_clear_draft_supported"] is True
             peer.socket.settimeout(.5)
             lost = False
             try:
@@ -145,6 +159,8 @@ def process_restart(storage: dict, *, formatted: bool = False) -> dict:
     first = ServerApplication(**storage)
     assert len(matching(first, PROCESS_TEXT)) == 1
     assert first_ids == [matching(first, PROCESS_TEXT)[0]["message_id"]]
+    if original_draft is not None:
+        assert first.drafts_service.get("u_alice", CONVERSATION) == original_draft
     with process_service(storage) as (address, new_pid, _):
         assert old_pid != new_pid
         with Peer(address) as peer:
@@ -159,13 +175,134 @@ def process_restart(storage: dict, *, formatted: bool = False) -> dict:
                 assert replay["formatting"] == payload["formatting"]
     durable = ServerApplication(**storage)
     assert len(matching(durable, PROCESS_TEXT)) == 1 and len(durable.state.message_send_receipts) == 1
+    if original_draft is not None:
+        assert durable.drafts_service.get("u_alice", CONVERSATION) == original_draft
     return {"service_pids": [old_pid, new_pid], "committed_reply_dropped": True,
             "durable_matching_messages": 1, "credential_resumed_without_login": True,
-            "formatted_text_route": formatted}
+            "formatted_text_route": formatted, "clear_draft": clear_draft,
+            "independent_draft_preserved": original_draft is not None}
 
 
 def formatted_process_restart(storage: dict) -> dict:
     return process_restart(storage, formatted=True)
+
+
+def preserving_process_restart(storage: dict) -> dict:
+    return process_restart(storage, formatted=True, clear_draft=False)
+
+
+def clear_policy_retention(storage: dict) -> dict:
+    app = ServerApplication(**storage)
+    results = []
+    with local_server(app) as address, Peer(address) as peer:
+        peer.login("alice")
+        features = peer.request(MessageType.ACCOUNT_FEATURES_GET_REQUEST, {})
+        assert features["type"] == "account_features_response"
+        assert features["payload"]["user_id"] == "u_alice"
+        assert features["payload"]["text_send_clear_draft_supported"] is True
+        with patch.object(app.drafts_service, "clear_if_current", wraps=app.drafts_service.clear_if_current) as cleared:
+            for route in ("plain", "formatted", "scheduled"):
+                saved = peer.request(MessageType.FORMATTED_DRAFT_SAVE_REQUEST, {
+                    "conversation_id": CONVERSATION, "text": "Primary retained Reply input",
+                    "reply_to_message_id": "msg_1",
+                    "formatting": {"spans": [{"offset": 0, "length": 7, "tags": "**"}], "blocks": []},
+                })
+                assert saved["type"] == "draft_save_response" and not saved["payload"]["cleared"]
+                original = ServerApplication(**storage).drafts_service.get("u_alice", CONVERSATION)
+                assert original is not None
+                request = {
+                    "conversation_id": CONVERSATION, "text": "Independent " + route + " message",
+                    "request_id": "clear-policy-" + route, "clear_draft": False,
+                }
+                kind = MessageType.MESSAGE_SEND
+                if route == "formatted":
+                    kind = MessageType.MESSAGE_SEND_FORMATTED
+                    request["formatting"] = {
+                        "spans": [{"offset": 0, "length": 11, "tags": "**"}], "blocks": [],
+                    }
+                if route == "scheduled":
+                    request["scheduled_at_ms"] = app.chat_service._now_ms() + 3_600_000
+                first = peer.request(kind, request)
+                assert first["type"] == "message_deliver" and not first["payload"]["replayed"]
+                replay = peer.request(kind, request)
+                assert replay["type"] == "message_deliver" and replay["payload"]["replayed"]
+                assert replay["payload"]["message_id"] == first["payload"]["message_id"]
+                conflict = peer.request(kind, {**request, "clear_draft": True})
+                assert conflict["type"] == "error" and conflict["payload"]["code"] == "invalid_input_payload"
+                durable = ServerApplication(**storage)
+                retained = durable.drafts_service.get("u_alice", CONVERSATION)
+                assert retained == original and cleared.call_count == 0
+                receipt = durable.state.message_send_receipts[("u_alice", request["request_id"])]
+                assert receipt.message_id == first["payload"]["message_id"]
+                assert first["payload"]["scheduled"] == (route == "scheduled")
+                if route != "scheduled":
+                    assert len(matching(durable, request["text"])) == 1
+                results.append({"route": route, "draft": asdict(retained), "replay_same_message": True})
+    assert len(ServerApplication(**storage).state.message_send_receipts) == 3
+    return {"routes": results, "advertised_text_support": True, "draft_clear_calls": 0,
+            "same_nonce_changed_policy_rejected": True, "fresh_storage_reload": True}
+
+
+def clear_policy_compatibility_and_errors(storage: dict) -> dict:
+    app = ServerApplication(**storage)
+    app.state.conversations["clear-policy-bob-only"] = ConversationRecord(
+        "clear-policy-bob-only", ["u_bob"], peer_kind="user")
+    invalid_values = (None, 0, 1, "false", "true", [], {})
+    with local_server(app) as address, Peer(address) as peer:
+        peer.login("alice")
+        app.drafts_service.save("u_alice", CONVERSATION, "Before default send")
+        request = {"conversation_id": CONVERSATION, "text": "Legacy clear policy bytes",
+                   "request_id": "clear-policy-legacy"}
+        first = peer.request(MessageType.MESSAGE_SEND, request)
+        assert first["type"] == "message_deliver" and not first["payload"]["replayed"]
+        legacy_intent = {
+            "conversation_id": CONVERSATION, "text": request["text"], "reply_to_message_id": "",
+            "silent": False, "scheduled_at_ms": 0, "formatting": None,
+        }
+        legacy_hash = hashlib.sha256(json.dumps(
+            legacy_intent, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ).encode("ascii")).hexdigest()
+        durable = ServerApplication(**storage)
+        assert durable.state.message_send_receipts[("u_alice", request["request_id"])].fingerprint == legacy_hash
+        assert durable.drafts_service.get("u_alice", CONVERSATION) is None
+        original, _ = app.drafts_service.save(
+            "u_alice", CONVERSATION, "New input after default operation", reply_to_message_id="msg_1")
+        replay = peer.request(MessageType.MESSAGE_SEND, {**request, "clear_draft": True})
+        assert replay["type"] == "message_deliver" and replay["payload"]["replayed"]
+        assert replay["payload"]["message_id"] == first["payload"]["message_id"]
+        changed = peer.request(MessageType.MESSAGE_SEND, {**request, "clear_draft": False})
+        assert changed["type"] == "error" and changed["payload"]["code"] == "invalid_input_payload"
+        for index, value in enumerate(invalid_values):
+            invalid = peer.request(MessageType.MESSAGE_SEND, {
+                "conversation_id": CONVERSATION, "text": "Invalid policy must not send",
+                "request_id": "clear-policy-invalid-" + str(index), "clear_draft": value,
+            })
+            assert invalid["type"] == "error" and invalid["payload"]["code"] == "invalid_input_payload"
+            expect_error(lambda: app.chat_service.send_message_once(
+                **arguments("clear-policy-direct-invalid"), clear_draft=value), ErrorCode.INVALID_INPUT_PAYLOAD)
+        forged = peer.request(MessageType.MESSAGE_SEND, {
+            "conversation_id": CONVERSATION, "text": "Foreign policy actor",
+            "request_id": "clear-policy-foreign", "clear_draft": False,
+        }, actor="u_bob")
+        assert forged["type"] == "error" and forged["payload"]["code"] == "session_actor_mismatch"
+        denied = peer.request(MessageType.MESSAGE_SEND, {
+            "conversation_id": "clear-policy-bob-only", "text": "Forbidden policy peer",
+            "request_id": "clear-policy-denied", "clear_draft": False,
+        })
+        assert denied["type"] == "error" and denied["payload"]["code"] == "conversation_access_denied"
+        missing_reply = peer.request(MessageType.MESSAGE_SEND, {
+            "conversation_id": CONVERSATION, "text": "Missing policy Reply",
+            "request_id": "clear-policy-missing-reply", "clear_draft": False,
+            "reply_to_message_id": "owned-missing-reply",
+        })
+        assert (missing_reply["type"] == "error"
+                and missing_reply["payload"]["code"] == ErrorCode.UNKNOWN_MESSAGE.value), missing_reply
+    durable = ServerApplication(**storage)
+    assert durable.drafts_service.get("u_alice", CONVERSATION) == original
+    assert len(durable.state.message_send_receipts) == 1 and len(matching(durable, request["text"])) == 1
+    return {"missing_and_true_original_fingerprint": legacy_hash, "default_send_cleared": True,
+            "replay_and_errors_preserved_new_draft": True, "invalid_bool_values": len(invalid_values),
+            "actor_membership_reply_rejected": True, "fresh_storage_reload": True}
 
 
 def legacy_and_identity(storage: dict) -> dict:
@@ -485,7 +622,9 @@ def main() -> int:
     args = parser.parse_args()
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     frozen = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in SOURCES}
-    cases = (process_restart, formatted_process_restart, legacy_and_identity, invalid_and_conflicting, replay_side_effects,
+    cases = (process_restart, formatted_process_restart, preserving_process_restart,
+             clear_policy_retention, clear_policy_compatibility_and_errors,
+             legacy_and_identity, invalid_and_conflicting, replay_side_effects,
              lifecycle_replay, scheduled_and_expired, access_and_lineage, failed_save_and_concurrency,
              rollback_snapshot_barrier, owner_cleanup, migration_and_corruption)
     records = []

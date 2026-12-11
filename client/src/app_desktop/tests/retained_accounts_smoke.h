@@ -56,6 +56,7 @@ struct AccountWindowSmokeActions {
     std::function<void(const backend::DraftListResult&)> restore_drafts_fixture;
     std::function<QString()> reply_target;
     std::function<bool()> reply_actions_enabled;
+    std::function<bool()> text_draft_policy_supported;
 };
 
 struct RetainedAccountsSmokeActions {

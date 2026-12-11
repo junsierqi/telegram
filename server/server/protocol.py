@@ -1039,6 +1039,7 @@ class MessageSendRequestPayload:
     formatting: dict[str, Any] | None = None
     request_id: str = ""
     schedule_repeat_period: int = 0
+    clear_draft: bool = True
 
 
 @dataclass(slots=True)
@@ -1579,6 +1580,7 @@ class AccountFeaturesResponsePayload:
     last_story_title: str = ""
     last_gift_title: str = ""
     scheduled_repeats_supported: bool = False
+    text_send_clear_draft_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -3750,6 +3752,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             trusted=bool(payload["trusted"]),
         )
     if message_type in (MessageType.MESSAGE_SEND, MessageType.MESSAGE_SEND_FORMATTED):
+        clear_draft = payload.get("clear_draft", True)
+        if type(clear_draft) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return MessageSendRequestPayload(
             conversation_id=payload["conversation_id"],
             text=payload["text"],
@@ -3763,6 +3768,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             formatting=payload["formatting"] if message_type == MessageType.MESSAGE_SEND_FORMATTED else None,
             request_id=payload.get("request_id", ""),
             schedule_repeat_period=payload.get("schedule_repeat_period", 0),
+            clear_draft=clear_draft,
         )
     if message_type == MessageType.SERVICE_COMMAND:
         return ServiceCommandRequestPayload(

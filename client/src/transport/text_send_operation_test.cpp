@@ -87,16 +87,75 @@ void normal(ControlPlaneClient& client) {
                                  (deleted.ok ? " (unexpected success)" : " (rejected)"));
     }
 }
+
+void draft_policy(ControlPlaneClient& client, const std::string& mode) {
+    MessageSendOptions options;
+    options.clear_draft = false;
+    const auto result = client.send_text_once(peer, text, "owned-sdk-preserving", options);
+    if (mode == "policy-supported") {
+        require(result.ok && !result.replayed, "Advertised nonclearing operation failed");
+        const auto replay = client.send_text_once(peer, text, "owned-sdk-preserving", options);
+        require(replay.ok && replay.replayed && replay.message_id == result.message_id,
+                "Nonclearing replay duplicated operation");
+        options.clear_draft = true;
+        const auto conflict = client.send_text_once(peer, text, "owned-sdk-preserving", options);
+        require(!conflict.ok && conflict.error_code == "invalid_input_payload",
+                "Changed draft policy reused a committed nonce");
+    } else {
+        require(!result.ok && result.message_id.empty() && result.request_id.empty()
+                    && result.error_code == (mode == "policy-foreign" ? "invalid_session" : "unsupported_provider"),
+                "Unconfirmed draft policy was sent or lost its structured refusal");
+        if (mode == "policy-recover") {
+            const auto retry = client.send_text_once(peer, text, "owned-sdk-preserving", options);
+            require(retry.ok && !retry.replayed, "Original false policy did not recover after support returned");
+        }
+    }
+}
+
+class RebindingClient final : public ControlPlaneClient {
+public:
+    explicit RebindingClient(bool change_user) : change_user_(change_user) {}
+
+    telegram_like::client::backend::AccountFeaturesResult account_features_get() override {
+        const auto result = ControlPlaneClient::account_features_get();
+        require(result.ok, "Original account features query failed before rebinding");
+        const auto previous = session_id();
+        const auto rebound = login(change_user_ ? "bob" : "alice", change_user_ ? "bob_pw" : "alice_pw",
+                                   "owned-draft-policy-rebind");
+        require(rebound.ok && session_id() != previous, "Actual authenticated capability-query rebind failed");
+        return result;
+    }
+
+private:
+    bool change_user_;
+};
+
+void changing_identity(const char* host, unsigned short port, bool change_user) {
+    RebindingClient client(change_user);
+    require(client.connect(host, port) && client.login("alice", "alice_pw", "owned-policy-original").ok,
+            "Original authenticated rebind fixture failed");
+    MessageSendOptions options;
+    options.clear_draft = false;
+    const auto result = client.send_text_once(peer, text, "owned-sdk-rebinding", options);
+    require(!result.ok && result.error_code == "invalid_session" && result.message_id.empty(),
+            "Original false intent crossed an authenticated user or session change");
+    client.disconnect();
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc >= 4, "Expected host, port and mode");
+        const std::string mode = argv[3];
+        if (mode == "policy-change-user" || mode == "policy-change-session") {
+            changing_identity(argv[1], static_cast<unsigned short>(std::stoi(argv[2])), mode == "policy-change-user");
+            std::cout << "Authenticated capability-query rebind refused before send\n";
+            return 0;
+        }
         ControlPlaneClient client;
         local_boundaries(client);
         require(!client.send_text_once(peer, text, "unauthenticated").ok, "Unauthenticated send accepted");
         require(client.connect(argv[1], static_cast<unsigned short>(std::stoi(argv[2]))), "Owned SDK connect failed");
-        const std::string mode = argv[3];
         if (mode == "resume") {
             require(argc == 5, "Expected private recovery fixture");
             std::ifstream input(argv[4]);
@@ -111,6 +170,8 @@ int main(int argc, char** argv) {
             local_boundaries(client);
             if (mode == "normal") {
                 normal(client);
+            } else if (mode.starts_with("policy-")) {
+                draft_policy(client, mode);
             } else if (mode == "first") {
                 require(argc == 5, "Expected private recovery fixture");
                 const auto result = client.send_text_once(peer, text, operation);

@@ -1150,7 +1150,9 @@ MessageResult ControlPlaneClient::send_text_once(const std::string& conversation
         result.error_message = "Invalid text send operation.";
         return result;
     }
-    if (user_id_.empty()) {
+    const auto expected_actor = user_id_;
+    const auto expected_session = session_id_;
+    if (expected_actor.empty()) {
         MessageResult result;
         result.error_code = "invalid_session";
         return result;
@@ -1162,8 +1164,22 @@ MessageResult ControlPlaneClient::send_text_once(const std::string& conversation
         result.error_message = support.error_message;
         return result;
     }
+    const auto draft_support = check_text_draft_support(options);
+    if (!draft_support.ok) {
+        MessageResult result;
+        result.error_code = draft_support.error_code;
+        result.error_message = draft_support.error_message;
+        return result;
+    }
+    if (expected_actor != user_id_ || expected_session != session_id_) {
+        MessageResult result;
+        result.error_code = "invalid_session";
+        result.error_message = "The account changed before sending this message.";
+        return result;
+    }
     return send_text(conversation_id, options.reply_to_message_id, text, options.silent, options.scheduled_at_ms,
-                     formatting.empty() ? nullptr : &formatting, request_id, options.schedule_repeat_period);
+                     formatting.empty() ? nullptr : &formatting, request_id, options.schedule_repeat_period,
+                     options.clear_draft);
 }
 
 AckResult ControlPlaneClient::check_schedule_repeat_support(const backend::MessageSendOptions& options) {
@@ -1187,16 +1203,41 @@ AckResult ControlPlaneClient::check_schedule_repeat_support(const backend::Messa
     return {true, {}, {}};
 }
 
+AckResult ControlPlaneClient::check_text_draft_support(const backend::MessageSendOptions& options) {
+    if (options.clear_draft) {
+        return {true, {}, {}};
+    }
+    const auto actor = user_id_;
+    const auto session = session_id_;
+    if (actor.empty() || session.empty()) {
+        return {false, "invalid_session", "Sign in before sending this message."};
+    }
+    const auto features = account_features_get();
+    if (!features.ok) {
+        return {false, features.error_code, features.error_message};
+    }
+    if (features.user_id != actor || user_id_ != actor || session_id_ != session) {
+        return {false, "invalid_session", "The account changed while checking server capabilities."};
+    }
+    if (!features.text_send_clear_draft_supported) {
+        return {false, "unsupported_provider", "This server cannot keep your draft while sending this message."};
+    }
+    return {true, {}, {}};
+}
+
 MessageResult ControlPlaneClient::send_text(const std::string& conversation_id, const std::string& reply_to_message_id,
                                             const std::string& text, bool silent, long long scheduled_at_ms,
                                             const backend::TextFormatting* formatting, const std::string& request_id,
-                                            int schedule_repeat_period) {
+                                            int schedule_repeat_period, bool clear_draft) {
     MessageResult result;
     const std::string expected_user_id = user_id_;
     std::string payload = "{\"conversation_id\":" + quote(conversation_id)
                         + ",\"text\":" + quote(text);
     if (!request_id.empty()) {
         payload += ",\"request_id\":" + quote(request_id);
+    }
+    if (!clear_draft) {
+        payload += ",\"clear_draft\":false";
     }
     if (!reply_to_message_id.empty()) {
         payload += ",\"reply_to_message_id\":" + quote(reply_to_message_id);
@@ -1850,6 +1891,11 @@ MessageResult ControlPlaneClient::upload_attachment(
     }
     if (!backend::valid_message_send_options(options)) {
         result.error_code = "invalid_attachment_payload";
+        return result;
+    }
+    if (!options.clear_draft) {
+        result.error_code = "unsupported_provider";
+        result.error_message = "Keeping the cloud draft for media isn't supported by this provider.";
         return result;
     }
 
@@ -2654,6 +2700,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.user_id = extract_string(*payload_obj, "user_id");
     result.premium = extract_bool(*payload_obj, "premium");
     result.scheduled_repeats_supported = extract_bool(*payload_obj, "scheduled_repeats_supported");
+    result.text_send_clear_draft_supported = extract_bool(*payload_obj, "text_send_clear_draft_supported");
     result.stars_balance = static_cast<int>(extract_number(*payload_obj, "stars_balance"));
     result.wallet_balance = static_cast<int>(extract_number(*payload_obj, "wallet_balance"));
     result.gifts_available = static_cast<int>(extract_number(*payload_obj, "gifts_available"));

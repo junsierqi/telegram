@@ -15,7 +15,8 @@ returns the same authoritative message identity with `replayed: true`. Legacy
 acknowledgement and push payloads retain their existing shape.
 
 The receipt binds conversation, exact text, reply, silent flag, original requested
-schedule and normalized formatting. Changing any of these while reusing a key
+schedule, normalized formatting and the original text draft-clear policy. Changing
+any of these while reusing a key
 returns `invalid_input_payload` with an explanatory message. A different account
 has its own key namespace. Keys do not grant access to a conversation or message.
 
@@ -60,7 +61,8 @@ TCP/SQLite and a real service process restart. Deliberately corrupted ACKs are
 separate fixtures. Transport tests alone do not accept desktop or durable Core flows.
 
 The portable store creates a new 128-bit random `send_request_id` for each new
-text intent, retaining text, reply, formatting, silent flag and original schedule.
+text intent, retaining text, reply, formatting, silent flag, original schedule and
+draft-clear policy.
 `pending_text_send` returns a copy of that intent; `retry_pending_text_send` moves
 only a failed owned text entry back to pending. Repeated retry clicks cannot
 start another request while it is pending. Interrupted keyed cache entries load
@@ -84,3 +86,55 @@ JSON/SQLite. Its raw Core JSON cache is a fixture. The separate
 cache, executable/service restart and native Retry with SQLite; its screenshots
 require inspection. Attachment upload retry and composite forward/comment
 recovery remain separate required work, not accepted by text transport tests.
+
+## Text cloud-draft policy
+
+Both text routes accept `clear_draft`, a strict Boolean with default `true`.
+Non-Boolean values fail protocol and direct service validation before effects.
+Successful non-replayed `true` sends retain the existing conditional cloud clear;
+`false` sends preserve the current cloud draft directly, including Reply target,
+formatting and timestamp. Replays never repeat the draft effect. The false policy
+is included in the receipt fingerprint; missing and explicit true retain the old
+fingerprint bytes. Reusing a nonce with a changed policy conflicts.
+
+An exact-user `account_features_response` advertises
+`text_send_clear_draft_supported`. This is a protocol capability, not permission.
+The desktop reuses its asynchronous features cache, bound to provider, generation,
+user, service scope and authorization session. New independent text sends use false
+only when preserving a distinct ordinary input under confirmed support. Unknown
+support keeps the legacy true policy and its compensation. Consuming ordinary
+submissions keep true; a consuming local association with false is rejected.
+
+The original policy is stored before the send RPC. Optional protected-cache
+`send_clear_draft:false` metadata belongs only to a keyed text intent; old caches
+default to true and malformed or unkeyed false metadata fails atomically. Retry
+retains the original nonce and Boolean rather than recomputing it from the current
+window or server capabilities. The SDK rechecks support in its worker for false,
+rejects missing/malformed/foreign support and user/session changes before the
+message RPC, and never downgrades the original option to true.
+
+A strict false ACK releases its matching preservation association without changing
+ordinary input, local revision or dirty state, and without a compensating upload.
+A clean false association does not block absence in a successful full cloud list;
+ordinary dirty-input precedence remains. True keeps the legacy unresolved-absence
+protection and new-dirty-version reassertion. This does not establish atomic
+message-plus-draft writes or cross-device conflict/CAS behavior; the existing
+post-commit draft-clear failure handling is unchanged.
+
+An unsupported original false operation remains retryable and shows a native
+explanation. Feedback is associated with its original nonce and withdrawn when
+that operation succeeds or its error changes; a later unrelated toast is preserved.
+Media APIs retain their existing reply/silent/schedule behavior. For this new
+field they accept only the legacy true default and explicitly refuse false before
+upload, progress or model effects. This preserves their current behavior, not an
+accepted media draft-clear implementation. Complete media policy remains required
+before media and Viewer action acceptance.
+
+Verification includes 30 real TCP/JSON/SQLite service cases, 27 portable SDK checks
+including actual authenticated user/session rebinding, and eight native client-cold
+scenarios across both themes. Capability withdrawal/recovery uses explicit response
+fixtures; the native service remains live. Existing protected Outbox separately
+covers client/service process restart. Ten current frames were actually inspected,
+64 regression commands passed, and the original overall 130/130 passed with required
+native audio and the unchanged 300s application bound. These are bounded checks,
+not all-peer/media, reference pixel, PostgreSQL live or complete-stage acceptance.

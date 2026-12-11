@@ -80,7 +80,11 @@ from ..protocol import (
     conversation_scope_ids,
 )
 from ..message_sends import (
-    MessageSendReceipt, forward_intent_fingerprint, send_intent_fingerprint, validate_send_request_id,
+    MessageSendReceipt,
+    forward_intent_fingerprint,
+    send_intent_fingerprint,
+    validate_clear_draft,
+    validate_send_request_id,
     validate_schedule_repeat_period,
 )
 from ..notification_activity import (
@@ -806,6 +810,7 @@ class ChatService:
         scheduled_at_ms: int = 0,
         formatting: dict | None = None,
         schedule_repeat_period: int = 0,
+        clear_draft: bool = True,
     ) -> MessageDeliverPayload:
         delivery, _ = self._send_text(
             conversation_id=conversation_id,
@@ -816,6 +821,7 @@ class ChatService:
             scheduled_at_ms=scheduled_at_ms,
             formatting=formatting,
             schedule_repeat_period=schedule_repeat_period,
+            clear_draft=clear_draft,
             request_id="",
         )
         return delivery
@@ -832,6 +838,7 @@ class ChatService:
         scheduled_at_ms: int = 0,
         formatting: dict | None = None,
         schedule_repeat_period: int = 0,
+        clear_draft: bool = True,
     ) -> tuple[MessageDeliverPayload, bool]:
         if not validate_send_request_id(request_id):
             raise ServiceError(
@@ -846,6 +853,7 @@ class ChatService:
             scheduled_at_ms=scheduled_at_ms,
             formatting=formatting,
             schedule_repeat_period=schedule_repeat_period,
+            clear_draft=clear_draft,
             request_id=request_id,
         )
 
@@ -861,11 +869,13 @@ class ChatService:
         formatting: dict | None,
         request_id: str,
         schedule_repeat_period: int = 0,
+        clear_draft: bool = True,
     ) -> tuple[MessageDeliverPayload, bool]:
         if not all(
             isinstance(value, str) for value in (conversation_id, text, reply_to_message_id)
         ):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        clear_draft = validate_clear_draft(clear_draft)
         period = validate_schedule_repeat_period(schedule_repeat_period)
         if period and (
             type(scheduled_at_ms) is not int or not 0 < scheduled_at_ms <= 253_402_300_799_999
@@ -895,6 +905,7 @@ class ChatService:
                     scheduled_at_ms,
                     formatting,
                     period,
+                    clear_draft,
                 )
                 if request_id
                 else ""

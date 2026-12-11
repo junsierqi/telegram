@@ -31,6 +31,10 @@ int main(int argc, char** argv) {
         const backend::MessageSendOptions plain;
         require(plain.is_default() && backend::valid_message_send_options(plain),
                 "Default options changed");
+        auto preserving = plain;
+        preserving.clear_draft = false;
+        require(!preserving.is_default() && backend::valid_message_send_options(preserving),
+                "Explicit text draft policy was mistaken for default options");
         const backend::MessageSendOptions options{"opaque-parent", true, 4102444800000LL};
         require(!options.is_default() && backend::valid_message_send_options(options),
                 "Portable options lost intent");
@@ -44,6 +48,15 @@ int main(int argc, char** argv) {
                         .error_code == "transport_error",
                 "Disconnected project upload did not fail");
         int callbacks = 0;
+        require(project->send_attachment_with_options("room", "", "f.bin",
+                    "application/octet-stream", "bytes", preserving).error_code == "unsupported_provider"
+                    && project->send_attachment_chunked_with_options("room", "", "f.bin",
+                        "application/octet-stream", "bytes", preserving, {},
+                        [&](auto, auto) { ++callbacks; }).error_code == "unsupported_provider"
+                    && project->ChatBackend::send_configured_attachment("room", "", "f.bin",
+                        "application/octet-stream", "bytes", preserving, {}).error_code == "unsupported_provider"
+                    && callbacks == 0,
+                "Unsupported media draft policy reached transport or progress callbacks");
         require(project->send_attachment_chunked_with_options(
                            "room", "", "f.bin", "application/octet-stream", "bytes", options, {},
                            [&](auto, auto) { ++callbacks; })
@@ -72,6 +85,13 @@ int main(int argc, char** argv) {
         store.apply_sync(seed);
         store.set_selected_conversation("room");
         const auto before = store.conversation_view().size();
+        std::ostringstream before_policy;
+        require(store.save_to_stream(before_policy), "Could not snapshot media policy fixture");
+        require(store.add_pending_attachment_message("room", "", "f.bin", "application/octet-stream",
+                    5, 1, {}, preserving).empty(), "Unsupported media policy created a pending row");
+        std::ostringstream after_policy;
+        require(store.save_to_stream(after_policy) && before_policy.str() == after_policy.str(),
+                "Rejected media draft policy partially mutated model or allocator");
         require(store.add_pending_attachment_message("room", "", "f.bin",
                                                      "application/octet-stream", 5, 1, {}, invalid)
                         .empty() &&

@@ -47,6 +47,14 @@ def validate_send_request_id(value: object) -> str:
     return value
 
 
+def validate_clear_draft(value: object) -> bool:
+    if type(value) is not bool:
+        raise ServiceError(
+            ErrorCode.INVALID_INPUT_PAYLOAD, "The draft clearing policy must be a Boolean."
+        )
+    return value
+
+
 def send_intent_fingerprint(
     conversation_id: str,
     text: str,
@@ -55,6 +63,7 @@ def send_intent_fingerprint(
     scheduled_at_ms: int,
     formatting: dict | None,
     schedule_repeat_period: int = 0,
+    clear_draft: bool = True,
 ) -> str:
     # The original requested time remains part of the intent after it passes.
     # JSON escaping gives one portable encoding without locale-dependent bytes.
@@ -69,6 +78,8 @@ def send_intent_fingerprint(
     # Keep existing persisted one-off fingerprints byte-for-byte compatible.
     if schedule_repeat_period:
         intent["schedule_repeat_period"] = schedule_repeat_period
+    if not validate_clear_draft(clear_draft):
+        intent["clear_draft"] = False
     encoded = json.dumps(intent, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(encoded.encode("ascii")).hexdigest()
 
