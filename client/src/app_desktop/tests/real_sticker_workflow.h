@@ -1,11 +1,13 @@
 #pragma once
 
 #include <QString>
+#include <QImage>
 #include <functional>
 #include <memory>
 #include <string>
 
 class QDialog;
+class QWidget;
 
 namespace telegram_like::client::backend {
 class ChatBackend;
@@ -34,6 +36,10 @@ struct RealTemplateStickerWorkflow {
     std::function<void(const QString&)> name_shortcut;
     std::function<void(const QString&, const QString&)> send_saved;
     std::function<void()> close_dialogs;
+    std::function<QWidget*()> photo_viewer;
+    std::function<QImage()> viewer_image;
+    std::function<QString()> viewer_message;
+    std::function<int()> viewer_rotation;
 };
 
 void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actions);

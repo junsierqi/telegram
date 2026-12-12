@@ -9,14 +9,12 @@
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/media/native_gif_playback.h"
 #include "app_desktop/media/native_file_card.h"
+#include "app_desktop/media/native_photo_content.h"
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
-#include <QBuffer>
-#include <QCryptographicHash>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QHash>
-#include <QImageReader>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPaintEvent>
@@ -206,22 +204,7 @@ public:
     }
     void accept_photo(const media::PhotoItem& photo, backend::AttachmentFetchResult result) {
         const QPointer<TemplateBubble> life(this);
-        QImage image;
-        if (result.ok && result.attachment_id == photo.attachment_id && result.mime_type == photo.mime_type
-            && result.content.size() == static_cast<std::size_t>(photo.size_bytes)
-            && result.content.size() <= media::photo_max_bytes) {
-            auto bytes = QByteArray::fromStdString(result.content);
-            if (QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().toStdString() == photo.sha256) {
-                QBuffer buffer(&bytes);
-                buffer.open(QIODevice::ReadOnly);
-                QImageReader reader(&buffer, "PNG");
-                if (reader.size() == QSize(photo.width, photo.height)) {
-                    reader.setScaledSize(reader.size().scaled(430, 430, Qt::KeepAspectRatio));
-                    image = reader.read();
-                }
-            }
-        }
-        frame_ = std::move(image);
+        frame_ = decode_owned_photo(photo, result, QSize(430, 430));
         error_ = frame_.isNull() ? QString("Photo is unavailable.") : QString();
         setProperty("templatePhotoState", frame_.isNull() ? "failed" : "ready");
         if (!life) {
@@ -389,6 +372,16 @@ protected:
     void mousePressEvent(QMouseEvent* event) override {
         if (selectionMouseEvent(event)) {
             return;
+        }
+        if (message_.photo && event->button() == Qt::LeftButton
+            && gif_rect_.contains(event->position().toPoint()) && valid()) {
+            const auto callback = history_->photoOpenRequested;
+            const auto id = message_.id;
+            if (callback) {
+                event->accept();
+                callback(id);
+                return;
+            }
         }
         if (message_.file && event->button() == Qt::LeftButton && file_rect_.contains(event->position().toPoint())
             && valid()) {

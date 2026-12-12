@@ -911,3 +911,77 @@ File icon/colors match ordinary outgoing files; photo previews retain their
 original title. These are bounded Windows captures with declared media fixtures,
 not complete-page or physical native file-dialog acceptance. Initial failed
 tests/builds and superseded diagnostic images remain separate from final evidence.
+
+## Private template photo viewer (TASK-272)
+
+Template photo clicks now route to the existing `NativePhotoViewer`, account
+viewer resource and `NativePhotoImageLoader`. Its items retain the actual template
+message ID, attachment ID and caption; they do not create a conversation or invent
+chat sender/date metadata. Navigation, zoom, rotation and geometry use the same
+viewer engine as ordinary photos. Supported source actions are Back to template,
+Copy and Save As (or Retry on a failed load); forwarding, profile navigation and
+destructive viewer actions are outside this slice.
+
+`decode_owned_photo` is the one private-photo validation/decoding path for the
+template thumbnail, original clipboard copy and full viewer. It checks the owned
+descriptor, fetch result ID/name/MIME/size, actual body SHA, PNG dimensions and
+decoded size. Only thumbnail callers pass a 430-pixel bound; viewer and clipboard
+keep original pixels. Rotation changes presentation, while Copy and Save As
+preserve the original. Save As uses the existing staged downloader with expected
+metadata/SHA and `private-template` download origin.
+
+The viewer captures provider, actor, account scope, generation, source page and
+template revision. Existing context invalidation closes a stale viewer; changing
+selection cancels obsolete image loads. Copy retains the existing clipboard
+sequence guard, and saving checks the selected item after the picker and before
+publication. No new Python API/schema or Core Qt dependency is introduced; the
+existing service still checks current owner/template references and private SHA.
+The existing account lock closes owned top-level windows; account retirement
+also closes the shared viewer and advances the session generation. These
+established paths remain in use, alongside the new source revision guard.
+
+Final optimized Windows Qt 6.11.3 app SHA-256:
+`8278ff1669cdaf5746f0dd30ebcb0f377ef4635beab81f626579a331562f3824`.
+`artifacts/template-viewer-final-native-light-v1.log` and `-dark-v1.log` each exit
+0 with the original 130/130, native audio and unchanged 300-second process limit.
+The actual workflow opens a private photo through its bubble, compares full
+pixels, navigates to a distinct purple photo and back, rotates, copies original
+pixels and saves exact original PNG bytes. Temporary photo cleanup advances the
+source revision and closes the viewer; reopening then closing the source closes
+it again. The temporary photo is removed before the original six-message prefix
+continues to its seven-message file batch. Parent checks require the new marker,
+captures and a persisted private-template download row with actual owner peer
+and no chat message ID. Seven explicit altered-result fixtures reject ID, name,
+MIME, length, body hash, dimension and failure-state mismatches.
+
+Fourteen final images were individually inspected: original/next/rotated viewer,
+manual photo template, file template, automatic photo template and profile gallery
+in each theme. These are bounded Windows captures of declared media fixtures.
+Native OS file dialogs, physical desktop, all codecs, full-page parity and other
+platforms are not accepted here. The chooser fixture temporarily uses actual Qt
+dialogs and restores the previous dialog policy.
+
+Existing photo API regression (14 fixture invocations), private ranges in three
+storage modes and the unchanged Qt staged-download binary's three-process run
+pass against current sources. Current and candidate Core binaries from TASK-271
+are reused with all 213 relevant source inputs unchanged; fresh real Python PIDs
+are 31660 to 36668 and 12656 to 26856. They retain the prior text/media/cache/push
+and receipt assertions. This remains graceful restart with in-memory credentials
+and declared initial Premium, not cold upload recovery or purchase evidence.
+Ordinary native download integration passes in both themes on diagnostic app
+`a742c58aa4e9eb4f8a96ac0a373770f72573d9aac6de7dcc72f84acd398481ad`;
+only navigation test data/assertions changed before the final app was relinked
+and the complete two-theme regression ran. Candidate desktop evidence is four
+changed Qt objects at `/Od /Ob0`, including the final test recompile, not a full
+candidate app link/runtime. All 2598 current/candidate files match, and index
+identity checks pass separately for the candidate and working tree. Same-agent
+review checks the quality contract, actual shared consumers, source/selection
+guards, original assertions and simpler alternatives before the local commit.
+
+The first build failed on missing `this` captures in the menu callbacks; it was
+corrected, and the failure log remains. The first diagnostic pass used two photos
+with identical colors; the final navigation fixture uses different actual pixels
+to avoid accepting index-only navigation. Old diagnostic pictures are not final
+evidence. No installed workflow skill or user verification program was changed.
+This milestone leaves template video/album/forwarding/destructive viewer actions,
+cold queues, full Business/pages/platforms and overall stages one/two open.

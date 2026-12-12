@@ -64,6 +64,7 @@
 #include "app_desktop/tests/recurring_schedule_smoke.h"
 #include "app_desktop/media/video_details_probe.h"
 #include "app_desktop/media/native_photo_preparation.h"
+#include "app_desktop/media/native_photo_content.h"
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/accounts/account_runtime.h"
@@ -7135,7 +7136,7 @@ private:
     std::shared_ptr<std::atomic<quint64>> serial_; std::optional<Request> pending_; bool busy_=false;
 };
 
-enum class NativePhotoContext {Message,Profile};
+enum class NativePhotoContext {Message,Profile,Template};
 struct NativePhotoViewerItem {
     QString id,attachment,filename,sender,date,caption;
     QImage image;
@@ -33063,6 +33064,22 @@ protected:
                 telegram_like::client::downloads::SaveIntent::SaveAs, {}, {}, qstr(file.filename), file, source_valid);
         };
         editor->history()->fileSaveRequested = saveFile;
+        editor->history()->photoOpenRequested = [this, state, current, valid, page = QPointer<QDialog>(page)](
+                const QString& message_id) {
+            if (!valid() || !state->quick_reply_service || !current->snapshot) {
+                return;
+            }
+            const auto revision = current->snapshot->revision;
+            const auto source_valid = [current, valid, revision] {
+                return valid() && current->snapshot && current->snapshot->revision == revision;
+            };
+            open_template_photo_viewer(current->snapshot->messages, message_id, source_valid, [page, source_valid] {
+                if (page && source_valid()) {
+                    page->raise();
+                    page->activateWindow();
+                }
+            });
+        };
         editor->history()->messageContextMenuRequested=[this,current,valid,active,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync,editor,saveFile](QString messageId,QPoint point){
             if(!active()||!current->snapshot)return;const auto revision=current->snapshot->revision;
             const auto menuValid=[current,valid,revision,messageId]{return valid()&&current->snapshot&&current->snapshot->revision==revision&&std::any_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});};
@@ -55928,6 +55945,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 sticker_templates.open_replies = open_replies;
                 sticker_templates.name_shortcut = name_shortcut;
                 sticker_templates.close_dialogs = [this] { modal_host_->dismissAll(); };
+                sticker_templates.photo_viewer = [this]() -> QWidget* {
+                    return photo_viewer_ && !photo_viewer_->closed()
+                        && photo_viewer_->objectName() == "templatePhotoViewer" ? photo_viewer_.data() : nullptr;
+                };
+                sticker_templates.viewer_image = [this] {
+                    return photo_viewer_ && !photo_viewer_->closed() ? photo_viewer_->currentImage() : QImage();
+                };
+                sticker_templates.viewer_message = [this] {
+                    return photo_viewer_ && photo_viewer_->currentItem() ? photo_viewer_->currentItem()->id : QString();
+                };
+                sticker_templates.viewer_rotation = [this] { return photo_viewer_ ? photo_viewer_->rotation() : 0; };
                 sticker_templates.send_saved = [&](const QString& trigger, const QString& id) {
                     select_shortcut(trigger, id, true);
                 };
@@ -68071,6 +68099,135 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return 0;
     }
     QPointer<NativePhotoViewer> photo_viewer_;
+    void open_template_photo_viewer(const std::vector<desktop_ui::PreviewBusinessTemplateMessage>& messages,
+            const QString& message_id, std::function<bool()> source_valid, std::function<void()> return_to_source) {
+        if (!client_ || !source_valid()) {
+            return;
+        }
+        std::vector<NativePhotoViewerItem> items;
+        QHash<QString, client_media::PhotoItem> photos;
+        int selected = -1;
+        for (const auto& message : messages) {
+            if (!message.photo || !client_media::valid_photo_item(*message.photo)) {
+                continue;
+            }
+            if (qstr(message.id) == message_id) {
+                selected = static_cast<int>(items.size());
+            }
+            const auto& photo = *message.photo;
+            photos.insert(qstr(photo.attachment_id), photo);
+            items.push_back({qstr(message.id), qstr(photo.attachment_id), qstr(photo.filename), {}, {},
+                message.body.text, {}, true, false, {}, NativePhotoContext::Template});
+        }
+        if (selected < 0) {
+            return;
+        }
+        if (photo_viewer_) {
+            photo_viewer_->close();
+        }
+        auto* viewer = new NativePhotoViewer(std::move(items), selected, this);
+        photo_viewer_ = viewer;
+        if (!bind_account_viewer(viewer)) {
+            viewer->deleteLater();
+            return;
+        }
+        viewer->setObjectName("templatePhotoViewer");
+        const QPointer<NativePhotoViewer> page(viewer);
+        const auto owner = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id(), scope = store_.account_scope();
+        const auto valid = [root = QPointer<DesktopWindow>(this), page, owner, generation, actor, scope, source_valid] {
+            return root && page && !page->closed() && root->photo_viewer_ == page && !root->shutting_down_
+                && root->client_ == owner && root->session_generation_ == generation
+                && root->store_.current_user_id() == actor && root->store_.account_scope() == scope && source_valid();
+        };
+        viewer->contextValid = valid;
+        auto* loader = new NativePhotoImageLoader(viewer, [owner, photos](const QString& attachment,
+                const std::function<bool()>& current) {
+            const auto found = photos.constFind(attachment);
+            if (found == photos.cend() || !current()) {
+                return NativePhotoLoadResult();
+            }
+            const auto fetched = owner->fetch_attachment(str(attachment));
+            const auto image = current() ? desktop_ui::decode_owned_photo(*found, fetched) : QImage();
+            return NativePhotoLoadResult{image, image.isNull() ? QString("Could not load photo. Try again.") : QString()};
+        }, [page](const QString& id, NativePhotoLoadResult result) {
+            if (!page || !page->currentItem() || page->currentItem()->id != id) {
+                return;
+            }
+            if (result.image.isNull()) {
+                page->setError(id, result.error);
+            } else {
+                page->setImage(id, std::move(result.image));
+            }
+        }, valid);
+        viewer->selectionChanged = [loader] { loader->cancel(); };
+        viewer->requestImage = [page, loader, valid](int) {
+            if (valid() && page->currentItem()) {
+                loader->request(page->currentItem()->id, page->currentItem()->attachment);
+            }
+        };
+        const auto item_current = [page, valid](const QString& id) {
+            return valid() && page->currentItem() && page->currentItem()->id == id;
+        };
+        viewer->copyRequested = [this, page, photos, valid, item_current](int) {
+            if (!valid() || !page->currentItem()) {
+                return;
+            }
+            const auto item = *page->currentItem();
+            copy_owned_attachment_image(item.attachment, [item_current, id = item.id] { return item_current(id); },
+                photos.value(item.attachment));
+        };
+        viewer->saveRequested = [this, page, photos, valid, item_current](int) {
+            if (!valid() || !page->currentItem()) {
+                return;
+            }
+            const auto item = *page->currentItem();
+            const auto path = choose_viewer_save_path(page, item.filename);
+            if (path.isEmpty() || !item_current(item.id)) {
+                return;
+            }
+            const auto photo = photos.value(item.attachment);
+            const client_media::AttachmentItem expected{photo.id, photo.attachment_id, photo.filename,
+                photo.mime_type, photo.size_bytes, photo.sha256};
+            save_attachment(item.attachment, path, {}, telegram_like::client::downloads::SaveIntent::SaveAs,
+                {}, {}, item.filename, expected, [item_current, id = item.id] { return item_current(id); });
+        };
+        viewer->moreRequested = [this, page, valid, return_to_source](QPoint point) {
+            if (!valid() || !page->currentItem()) {
+                return;
+            }
+            auto* menu = new QMenu(page);
+            menu->setObjectName("templatePhotoViewerMenu");
+            menu->setAttribute(Qt::WA_DeleteOnClose);
+            configure_native_viewer_menu(menu);
+            const auto add = [this, page, menu, valid](const QString& label, const QString& icon,
+                    std::function<void()> callback) {
+                add_native_icon_menu_action(menu, label, icon, [page, valid, callback = std::move(callback)] {
+                    if (page && valid()) {
+                        callback();
+                    }
+                });
+            };
+            add("Back to template", "call_show_in_chat", [page, return_to_source] {
+                page->close();
+                return_to_source();
+            });
+            if (!page->currentImage().isNull()) {
+                add("Copy", "copy", [page] { page->copyRequested(page->currentIndex()); });
+                add("Save As...", "menu_download", [page] { page->saveRequested(page->currentIndex()); });
+            } else {
+                add("Retry", "menu_download", [page] { page->select(page->currentIndex()); });
+            }
+            menu->popup(QPoint(point.x() - menu->sizeHint().width(), point.y() - menu->sizeHint().height()));
+        };
+        viewer->show();
+        viewer->raise();
+        viewer->activateWindow();
+        viewer->setFocus();
+        viewer->select(selected);
+    }
+
     bool open_photo_viewer(const QString& messageId,const std::string& sourcePeer={},
             const std::shared_ptr<const MessageSourceSnapshot>& captured={}) {
         if(!client_ || messageId.isEmpty()) return false;
@@ -68319,16 +68476,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 // Native clipboard ownership may change before Qt emits dataChanged.
                 if((source_current && !source_current()) || changed || request!=clipboard_image_request_ || nativeSequence!=native_clipboard_sequence() || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope) return;
                 if(!result.ok) { show_native_toast("Couldn't copy the image."); return; }
-                if (photo && (result.attachment_id != photo->attachment_id || result.mime_type != photo->mime_type
-                    || result.content.size() != static_cast<std::size_t>(photo->size_bytes)
-                    || result.content.size() > client_media::photo_max_bytes
-                    || QCryptographicHash::hash(QByteArray::fromStdString(result.content), QCryptographicHash::Sha256)
-                        .toHex().toStdString() != photo->sha256)) {
-                    show_native_toast("Couldn't copy the image.");
-                    return;
-                }
-                const auto image=QImage::fromData(reinterpret_cast<const uchar*>(result.content.data()),int(result.content.size()));
-                if(image.isNull() || (photo && image.size() != QSize(photo->width, photo->height))) { show_native_toast("Couldn't copy the image."); return; }
+                const auto image = photo ? desktop_ui::decode_owned_photo(*photo, result)
+                    : QImage::fromData(reinterpret_cast<const uchar*>(result.content.data()), int(result.content.size()));
+                if(image.isNull()) { show_native_toast("Couldn't copy the image."); return; }
                 QApplication::clipboard()->setImage(image);
             },Qt::QueuedConnection);
         }).detach();

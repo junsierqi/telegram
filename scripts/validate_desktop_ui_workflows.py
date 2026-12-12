@@ -541,7 +541,22 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert retry.is_file()
             if args.evidence_dir:
                 shutil.copy2(retry, args.evidence_dir / retry.name)
-            assert result.stdout.count("desktop picked, cancelled, edited and saved immutable private photo template bytes") == 2
+            # Original manual/Away photo flows plus one temporary navigation photo.
+            assert result.stdout.count("desktop picked, cancelled, edited and saved immutable private photo template bytes") == 3
+            assert "desktop opened original private photo viewer, navigated, rotated, copied, saved and retired stale sources" in result.stdout
+            for filename in ("quick-reply-photo-viewer.png", "quick-reply-photo-viewer-next.png",
+                             "quick-reply-photo-viewer-rotated.png",
+                             "quick-reply-photo-viewer-saved.png"):
+                capture = Path(tmp) / filename
+                assert capture.is_file(), f"Missing actual private photo viewer evidence: {filename}"
+                if args.evidence_dir:
+                    shutil.copy2(capture, args.evidence_dir / filename)
+            downloads = json.loads((Path(tmp) / "local-download-index.json").read_text(encoding="utf-8"))["files"]
+            photo_saves = [entry for entry in downloads
+                           if Path(entry["path"]).name == "quick-reply-photo-viewer-saved.png"]
+            assert len(photo_saves) == 1, "Missing or duplicate actual private photo download history"
+            assert photo_saves[0]["origin"] == "private-template" and photo_saves[0]["peer"] == "u_alice"
+            assert photo_saves[0]["account"] and photo_saves[0]["message_id"] == ""
             assert result.stdout.count("actual photo timeline kept independent image bytes without generic file controls") == 2
             assert "desktop rejected a mismatched photo ACK and retried its frozen intent" in result.stdout
             assert "desktop edited a photo at the twenty-message limit and retained its original media" in result.stdout

@@ -44,6 +44,7 @@ public:
     std::function<void(QString,QString)> linkActivated;
     std::function<void(QString,QPoint)> messageContextMenuRequested;
     std::function<void(QString)> fileSaveRequested;
+    std::function<void(QString)> photoOpenRequested;
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void scrollContentsBy(int dx,int dy) override;

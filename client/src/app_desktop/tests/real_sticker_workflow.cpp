@@ -7,6 +7,7 @@
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/emoji/native_sticker_panel.h"
 #include "app_desktop/media/native_photo_preparation.h"
+#include "app_desktop/media/native_photo_content.h"
 #include "backend/chat_backend.h"
 #include <QAction>
 #include <QApplication>
@@ -161,6 +162,11 @@ std::pair<NativeEmojiPanel*, QPushButton*> template_gif_choice(QDialog* page, co
 
 bool choose_template_path(QWidget* owner, const QString& path, const QString& filter,
                           const std::function<void()>& trigger) {
+    const bool native_dialogs_disabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+    const auto restore_dialog_policy = qScopeGuard([&] {
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, native_dialogs_disabled);
+    });
     bool selected = false;
     QTimer picker;
     picker.setInterval(10);
@@ -198,7 +204,7 @@ QDialog* open_template_attachment(QDialog* page, QPushButton* attach, const QStr
 
 media::PhotoItem append_template_photo(QDialog* page, NativeBusinessTemplateEditor* editor,
         const std::shared_ptr<backend::ChatBackend>& service, const QString& output, const QString& prefix,
-        const QString& caption) {
+        const QString& caption, const QColor& color = QColor("#29a39a")) {
     const auto original_draft = editor->composer()->richState();
     NativeRichTextState photo_caption;
     photo_caption.text = caption;
@@ -208,7 +214,7 @@ media::PhotoItem append_template_photo(QDialog* page, NativeBusinessTemplateEdit
     editor->composer()->setRichState(photo_caption);
     const auto path = QDir(output).filePath(prefix + "-source.png");
     QImage original(960, 540, QImage::Format_RGB32);
-    original.fill(QColor("#29a39a"));
+    original.fill(color);
     require(original.save(path, "PNG"), "the native template photo fixture could not be written");
     auto* attach = page->findChild<QPushButton*>("businessTemplateAttach");
     require(attach && attach->isVisible() && attach->isEnabled(), "the photo attachment control is unavailable");
@@ -1133,6 +1139,114 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     stored = actions.service->quick_reply(id.toStdString());
     require(stored.ok && stored.messages.size() == 6 && stored.messages.back().photo == photo_asset,
         "the canonical mixed photo template is incomplete");
+    {
+        require(actions.photo_viewer && actions.viewer_image && actions.viewer_message && actions.viewer_rotation,
+            "the actual template photo viewer adapter is missing");
+        const auto original = actions.service->fetch_attachment(photo_asset.attachment_id);
+        const auto pixels = QImage::fromData(QByteArray::fromStdString(original.content));
+        require(original.ok && pixels.size() == QSize(photo_asset.width, photo_asset.height)
+            && decode_owned_photo(photo_asset, original) == pixels,
+            "the private photo decoder did not retain the original pixels");
+        for (int fault = 0; fault < 7; ++fault) {
+            auto altered = original;
+            auto metadata = photo_asset;
+            if (fault == 0) {
+                altered.attachment_id += "-wrong";
+            } else if (fault == 1) {
+                altered.filename += ".wrong";
+            } else if (fault == 2) {
+                altered.mime_type = "image/jpeg";
+            } else if (fault == 3) {
+                ++altered.size_bytes;
+            } else if (fault == 4) {
+                altered.content.front() ^= 1;
+            } else if (fault == 5) {
+                ++metadata.width;
+            } else {
+                altered.ok = false;
+            }
+            require(decode_owned_photo(metadata, altered).isNull(),
+                "a declared corrupt private photo response was accepted");
+        }
+        const auto navigation_photo = append_template_photo(page, editor, actions.service, actions.output_directory,
+            "quick-reply-viewer-extra", "Extra viewer photo", QColor("#7253a8"));
+        const auto navigation_fetched = actions.service->fetch_attachment(navigation_photo.attachment_id);
+        const auto navigation_pixels = QImage::fromData(QByteArray::fromStdString(navigation_fetched.content));
+        require(navigation_fetched.ok && !navigation_pixels.isNull() && navigation_pixels != pixels,
+            "the real navigation photo must have distinct original pixels");
+        const auto extra_id = history->messages().back().id;
+        require(history->messages().size() == 7 && navigation_photo.id != photo_asset.id,
+            "the real viewer navigation setup lost the original template");
+        const auto open_photo = [&] {
+            auto* bubble = bubble_for(photo_id);
+            require(bubble, "the actual template photo bubble is missing");
+            history->ensureWidgetVisible(bubble);
+            const QPointF point(30, 30);
+            const QPointF global(bubble->mapToGlobal(point.toPoint()));
+            QMouseEvent press(QEvent::MouseButtonPress, point, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(bubble, &press);
+            require(wait_for([&] { return actions.photo_viewer() && actions.viewer_message() == photo_id
+                && actions.viewer_image() == pixels; }),
+                "clicking the template photo did not open its original full image");
+            return QPointer<QWidget>(actions.photo_viewer());
+        };
+        auto viewer = open_photo();
+        require(viewer->grab().save(QDir(actions.output_directory).filePath("quick-reply-photo-viewer.png")),
+            "the actual full-photo viewer capture failed");
+        auto* next = viewer->findChild<QToolButton*>("viewerNext");
+        auto* previous = viewer->findChild<QToolButton*>("viewerPrevious");
+        require(next && previous && next->isVisible(), "the private photo collection has no navigation");
+        next->click();
+        require(wait_for([&] { return actions.viewer_message() == extra_id
+            && actions.viewer_image() == navigation_pixels; }),
+            "native Next did not select and load the second private photo");
+        require(viewer->grab().save(QDir(actions.output_directory).filePath("quick-reply-photo-viewer-next.png")),
+            "the distinct private photo navigation capture failed");
+        previous->click();
+        require(wait_for([&] { return actions.viewer_message() == photo_id && actions.viewer_image() == pixels; }),
+            "native Previous did not recover the first original photo");
+        viewer->findChild<QToolButton*>("viewerRotate")->click();
+        require(actions.viewer_rotation() == 270 && actions.viewer_image() == pixels,
+            "native viewer rotation changed original photo pixels or did not rotate");
+        require(viewer->grab().save(QDir(actions.output_directory).filePath("quick-reply-photo-viewer-rotated.png")),
+            "the actual rotated viewer capture failed");
+        viewer->findChild<QToolButton*>("viewerMore")->click();
+        auto* menu = viewer->findChild<QMenu*>("templatePhotoViewerMenu");
+        require(menu && menu->actions().size() == 3, "the template viewer exposed unsupported chat actions");
+        QApplication::clipboard()->clear();
+        trigger(menu, "Copy");
+        require(wait_for([&] { return QApplication::clipboard()->image() == pixels; }),
+            "viewer Copy did not preserve the original full pixels after rotation");
+        const auto saved_path = QDir(actions.output_directory).filePath("quick-reply-photo-viewer-saved.png");
+        require(choose_template_path(viewer, saved_path, {}, [&] {
+            viewer->findChild<QToolButton*>("viewerSave")->click();
+        }) && wait_for([&] { return QFileInfo::exists(saved_path); }),
+            "the actual private photo viewer Save As did not finish");
+        QFile saved(saved_path);
+        require(saved.open(QIODevice::ReadOnly) && saved.readAll().toStdString() == original.content,
+            "the rotated viewer Save As changed the original PNG bytes");
+        saved.close();
+        viewer->close();
+        require(wait_for([&] { return !actions.photo_viewer(); }), "the native viewer did not close");
+        viewer = open_photo();
+        // Removing the temporary photo advances the captured source revision.
+        trigger(context_menu(extra_id), nativeBusinessLabel("lng_context_delete_msg"));
+        confirm("businessTemplateDeleteMessage");
+        require(wait_for([&] { return history->messages().size() == 6 && !actions.photo_viewer(); }),
+            "source revision change did not close the stale template viewer");
+        require(!actions.service->fetch_attachment(navigation_photo.attachment_id).ok
+            && actions.service->fetch_attachment(photo_asset.attachment_id).ok,
+            "viewer navigation cleanup retained the extra private bytes or removed the original");
+        viewer = open_photo();
+        page->reject();
+        require(wait_for([&] { return !actions.photo_viewer(); }), "closing the source retained its private viewer");
+        open_existing();
+        history = editor->history();
+        stored = actions.service->quick_reply(id.toStdString());
+        require(stored.ok && stored.messages.size() == 6 && stored.messages.back().photo == photo_asset,
+            "viewer actions changed the canonical template or its original photo");
+        std::cout << "[ok ] desktop opened original private photo viewer, navigated, rotated, copied, saved and retired stale sources\n";
+    }
     const auto file_asset = append_template_file(page, editor, actions.service,
         actions.output_directory, "quick-reply-file", "File template caption");
     const auto file_message_id = editor->history()->messages().back().id;
