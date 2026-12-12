@@ -82,6 +82,7 @@ from ..protocol import (
 from ..message_sends import (
     MessageSendReceipt,
     forward_intent_fingerprint,
+    intent_fingerprint,
     media_intent_fingerprint,
     send_intent_fingerprint,
     validate_clear_draft,
@@ -1071,6 +1072,21 @@ class ChatService:
             conversation = self.require_message_delivery(conversation_id, actor)
             if conversation.effective_peer_kind != "user":
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND, "Use quick replies in a private chat.")
+            fingerprint = intent_fingerprint({
+                "kind": "quick_reply", "conversation_id": conversation_id,
+                "id": reply["id"], "revision": reply["revision"],
+            })
+            previous = self._state.message_send_receipts.get((actor, send_key))
+            if previous is not None:
+                if (previous.conversation_id != conversation_id
+                        or previous.fingerprint != fingerprint):
+                    raise ServiceError(
+                        ErrorCode.QUICK_REPLY_CONFLICT,
+                        "This send was already used for another shortcut or destination.",
+                    )
+                # Cleared messages stay cleared; replay acknowledges the committed batch.
+                return [], True
+            # Retain replay support for messages committed before durable batch receipts.
             for item in reversed(conversation.messages):
                 if item.get("quick_reply_send_key") == send_key and item["sender_user_id"] == actor:
                     if (item["quick_reply_id"], item["quick_reply_revision"]) != (reply["id"], reply["revision"]):
@@ -1086,7 +1102,10 @@ class ChatService:
                 }
                 for item in reply["messages"]
             ]
-            self._commit_new_messages(conversation, messages, now)
+            receipt = MessageSendReceipt(
+                actor, send_key, conversation_id, messages[0]["message_id"], fingerprint,
+            )
+            self._commit_new_messages(conversation, messages, now, send_receipt=receipt)
             return [
                 MessageDeliverPayload(conversation_id, item["message_id"], actor, item["text"],
                                       created_at_ms=now, formatting=item["formatting"])

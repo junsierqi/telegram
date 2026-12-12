@@ -390,3 +390,43 @@ index source verification and changed-object compilation support interface
 compatibility, while the actual full optimized app supplies runtime evidence.
 This is same-agent validation/review and does not establish other-platform or
 whole-page visual acceptance.
+
+## Quick reply batch receipts (TASK-264)
+
+`ChatService.send_quick_reply` now uses the existing `MessageSendReceipt`,
+`intent_fingerprint` and `_commit_new_messages` transaction. The authenticated
+actor and send key identify a batch; its tagged fingerprint binds the private
+conversation, shortcut ID and revision. All batch messages and the receipt are
+saved together and rolled back together on persistence failure. No new storage
+table, RPC, client retry mechanism or permission authority is introduced.
+
+A matching receipt returns the existing `messages=[]`, `replayed=true` response,
+including after Saved history is cleared and service state is reloaded. It does
+not recreate deliberately removed messages or publish another delivery. Current
+template entitlement/revision and conversation delivery checks still apply.
+Reuse for a different destination, shortcut revision or operation is rejected;
+another authenticated account has its own operation namespace. The desktop's
+existing stable-key retry and replay synchronization require no interface change.
+
+Legacy message rows retain their existing replay check. Sends made before this
+change do not acquire receipts retrospectively; if their rows were already
+erased, their former identity cannot be reconstructed. This change does not
+establish multimedia templates, persistent client batch recovery, other-platform
+or full-page acceptance.
+
+The actual TCP clear/reload probe duplicated messages on both SQLite and JSON
+before the fix. The new regression failed against the original service. The
+extended existing validator checks both stores, concurrent duplicate requests,
+exact delivery counts, clear/reload replay, actor/target/revision/operation
+isolation, current entitlement, failed-save rollback and legacy row replay.
+Evidence is retained under `artifacts/quick-reply-receipt-*`; fault injection and
+the legacy no-receipt setup are explicit fixtures. State reload here constructs
+a new service application from durable storage; it is not a separate OS-process
+restart test.
+
+The affected shared text-send, preserving-media, forwarding and Saved-history
+validators passed. The unchanged optimized Windows executable also passed the
+original 130/130 desktop workflows against this service, with required native
+audio, compiled/loaded Qt 6.11.3 and the original 300-second process limit;
+`artifacts/quick-reply-receipt-final-overall-v1.log` retains that result. No new
+desktop build or visual acceptance is claimed for this service-only behavior.
