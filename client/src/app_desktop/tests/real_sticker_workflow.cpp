@@ -960,6 +960,71 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         }), "the current template context menu did not open");
         return menu.data();
     };
+    const auto add_template_gif = [&](const QString& message_id, const media::GifItem& source,
+            const backend::AttachmentFetchResult& original, const QString& prefix) {
+        const auto draft = editor->composer()->richState();
+        const auto before = actions.service->quick_reply(id.toStdString());
+        const auto initial = actions.service->gif_catalog_query({actions.actor, "", "", 1});
+        require(before.ok && initial.state == media::GifState::Ready, "the GIF Add source is unavailable");
+        auto* menu = context_menu(message_id);
+        require(!menu->actions().isEmpty() && menu->actions().front()->text() == "Add to GIFs"
+                && menu->actions().front()->property("nativeMenuIconKey").toString() == "menu_gif"
+                && !menu->actions().front()->icon().isNull(), "the source GIF Add action/order/icon is missing");
+        require(menu->grab().save(QDir(actions.output_directory).filePath(prefix + "-add-menu.png")),
+            "the actual Add to GIFs menu capture failed");
+        trigger(menu, "Add to GIFs");
+        require(wait_for([&] { return !page->property("templateGifSaveBusy").toBool(); }),
+            "the actual template GIF Add did not finish");
+        const auto saved = actions.service->gif_catalog_query({actions.actor, "", "", 1});
+        require(saved.state == media::GifState::Ready && saved.items.size() == initial.items.size() + 1
+                && saved.revision == initial.revision + 1, "Add to GIFs did not create exactly one library copy");
+        const auto copy = saved.items.front();
+        const auto fetched = actions.service->fetch_attachment(copy.attachment_id);
+        require(copy.saved && copy.id != source.id && copy.attachment_id != source.attachment_id
+                && copy.filename == source.filename && copy.mime_type == source.mime_type
+                && copy.document == source.document && fetched.ok && fetched.content == original.content,
+            "the saved GIF was not an independent exact original copy");
+        trigger(context_menu(message_id), "Add to GIFs");
+        require(wait_for([&] { return !page->property("templateGifSaveBusy").toBool(); }),
+            "the repeated GIF Add did not finish");
+        const auto repeated = actions.service->gif_catalog_query({actions.actor, "", "", 1});
+        const auto after = actions.service->quick_reply(id.toStdString());
+        require(repeated.items == saved.items && repeated.revision == saved.revision
+                && after.ok && after.revision == before.revision && after.messages.size() == before.messages.size()
+                && editor->composer()->richState() == draft, "repeated Add toggled membership or mutated the template/draft");
+        const auto [selector, cell] = template_gif_choice(page, copy, {});
+        require(cell && cell->isVisible() && wait_for([&] {
+            for (auto* item : selector->findChildren<QPushButton*>("gifCatalogItem")) {
+                if (item->isVisible() && item->property("gifFrameNumber").toInt() < 1) {
+                    return false;
+                }
+            }
+            return true;
+        }), "the actual saved GIF library did not render its visible entries");
+        require(selector->grab().save(QDir(actions.output_directory).filePath(prefix + "-library.png")),
+            "the actual saved GIF library capture failed");
+        const auto visible_id = cell->property("gifId").toString();
+        const auto visible_frames = cell->property("gifFrameNumber").toInt();
+        selector->hide();
+        require(editor->composer()->richState() == draft,
+            "viewing the saved library consumed the independent template draft");
+        QFile proof(QDir(actions.output_directory).filePath(prefix + "-add.json"));
+        require(proof.open(QIODevice::WriteOnly), "the actual GIF library evidence could not open");
+        const QJsonObject evidence{{"source", QString::fromStdString(source.id)},
+            {"saved", QString::fromStdString(copy.id)}, {"mime_type", QString::fromStdString(copy.mime_type)},
+            {"library_id", visible_id}, {"library_frames", visible_frames},
+            {"size", qint64(fetched.content.size())}, {"revision", qint64(saved.revision)},
+            {"sha256", QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray(fetched.content.data(), qsizetype(fetched.content.size())), QCryptographicHash::Sha256).toHex())}};
+        require(proof.write(QJsonDocument(evidence).toJson()) > 0, "the GIF library evidence could not save");
+        return copy;
+    };
+    const auto remove_saved_gif = [&](const media::GifItem& copy) {
+        const auto library = actions.service->gif_catalog_query({actions.actor, "", "", 1});
+        require(library.state == media::GifState::Ready
+                && actions.service->gif_catalog_set_saved(actions.actor, library.scope, library.revision, copy, false),
+            "the test-owned saved GIF could not be removed through the existing library");
+    };
     const auto context_save = [&](const QString& message_id, const media::AttachmentItem& attachment,
             const backend::AttachmentFetchResult& original, const QString& prefix, bool gif = false) {
         require(bool(actions.photo_viewer), "the private media viewer observation callback is missing");
@@ -1008,8 +1073,11 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         const auto extension = QFileInfo(QString::fromStdString(attachment.filename)).suffix();
         const auto cancelled_path = QDir(actions.output_directory).filePath(prefix + "-context-cancel." + extension);
         auto* menu = context_menu(message_id);
-        require(menu->actions().size() >= 2 && menu->actions()[0]->text() == "Save As..."
-                    && menu->actions()[1]->text() == "Copy Image",
+        const int save_index = gif ? 1 : 0;
+        require(menu->actions().size() >= save_index + 2
+                    && (!gif || menu->actions()[0]->text() == "Add to GIFs")
+                    && menu->actions()[save_index]->text() == "Save As..."
+                    && menu->actions()[save_index + 1]->text() == "Copy Image",
             "the private media menu lost its Save As/Copy Image order");
         require(menu->grab().save(QDir(actions.output_directory).filePath(prefix + "-context-menu.png")),
             "the actual private media context menu capture failed");
@@ -1197,6 +1265,8 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         gif_asset->filename, gif_asset->mime_type, 8LL * 1024 * 1024);
     require(gif_metadata.has_value(), "the private GIFV original metadata is unavailable");
     context_save(gif_id, *gif_metadata, gif_original, "quick-reply-gif", true);
+    const auto saved_gif = add_template_gif(gif_id, *gif_asset, gif_original, "quick-reply-gif");
+    remove_saved_gif(saved_gif);
 
     const auto legacy_catalog = actions.service->gif_catalog_query({actions.actor, "legacy-selector", {}, 1});
     require(legacy_catalog.state == media::GifState::Ready, "the existing legacy GIF source is unavailable");
@@ -1224,11 +1294,18 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         legacy_asset->filename, legacy_asset->mime_type, 8LL * 1024 * 1024);
     require(legacy_metadata.has_value(), "the private legacy GIF original metadata is unavailable");
     context_save(legacy_id, *legacy_metadata, legacy_original, "quick-reply-legacy-gif", true);
+    const auto saved_legacy = add_template_gif(legacy_id, *legacy_asset, legacy_original, "quick-reply-legacy-gif");
     trigger(context_menu(legacy_id), nativeBusinessLabel("lng_context_delete_msg"));
     confirm("businessTemplateDeleteMessage");
     require(wait_for([&] { return history->messages().size() == 5; })
                 && editor->composer()->richState() == draft && history->messages().back().gif == gif_asset,
         "removing the temporary legacy GIF changed the canonical template or draft");
+    const auto independent_legacy = actions.service->fetch_attachment(saved_legacy.attachment_id);
+    require(independent_legacy.ok && independent_legacy.content == legacy_original.content
+            && !actions.service->fetch_attachment(legacy_asset->attachment_id).ok,
+        "template removal did not revoke the source independently of the saved GIF copy");
+    remove_saved_gif(saved_legacy);
+    std::cout << "[ok ] desktop added private GIFV and image GIF to the library without toggling or changing the template\n";
     std::cout << "[ok ] desktop cancelled and saved original private GIFV and image GIF from context menus without a viewer\n";
     const auto photo_asset = append_template_photo(page, editor, actions.service,
         actions.output_directory, "quick-reply-photo", "Photo template caption");

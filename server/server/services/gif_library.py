@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict
 from uuid import uuid4
 
@@ -34,11 +35,15 @@ class GifLibraryService:
     """Account-owned copies survive source-message removal without widening its ACL."""
 
     def __init__(self, state: InMemoryState, blobs: AttachmentBlobStore, chat: ChatService,
-                 *, clock: Callable[[], float] = time.time) -> None:
+                 *, clock: Callable[[], float] = time.time,
+                 template_item: Callable[[str, str], GifItemPayload | None] | None = None,
+                 template_fetch: Callable[[str, str], AttachmentFetchResponsePayload | None] | None = None) -> None:
         self._state = state
         self._blobs = blobs
         self._chat = chat
         self._clock = clock
+        self._template_item = template_item
+        self._template_fetch = template_fetch
 
     @staticmethod
     def _scope(user_id: str) -> str:
@@ -171,9 +176,31 @@ class GifLibraryService:
         if saved:
             return self._saved_item(saved)
         candidate = self._candidates(user_id).get(gif_id)
-        if not candidate:
-            raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
-        return candidate[0]
+        if candidate:
+            return candidate[0]
+        if self._template_item:
+            item = self._template_item(user_id, gif_id)
+            if item is not None:
+                return item
+        raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+
+    def _source_body(self, user_id: str, item: GifItemPayload) -> tuple[AttachmentFetchResponsePayload, bytes]:
+        try:
+            fetched = self.fetch(user_id, item.attachment_id)
+            if fetched is None and self._template_fetch:
+                fetched = self._template_fetch(user_id, item.attachment_id)
+            if fetched is None:
+                fetched = self._chat.fetch_attachment(
+                    attachment_id=item.attachment_id, requester_user_id=user_id,
+                )
+            contents = base64.b64decode(fetched.content_b64, validate=True)
+        except (OSError, ValueError):
+            raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT) from None
+        if (fetched.attachment_id != item.attachment_id or not contents
+                or len(contents) > MAX_GIF_BYTES or len(contents) != fetched.size_bytes
+                or fetched.mime_type != item.mime_type):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        return fetched, contents
 
     def source_for_template(self, user_id: str, gif_id: str) -> tuple[dict, bytes]:
         """Detach an authorized source before the template creates its own asset.
@@ -185,18 +212,7 @@ class GifLibraryService:
         self._check_id(gif_id)
         with self._state.gif_libraries_lock, self._chat.message_mutation():
             item = self._resolve_item(user_id, gif_id, self._library(user_id))
-            try:
-                fetched = self.fetch(user_id, item.attachment_id)
-                if fetched is None:
-                    fetched = self._chat.fetch_attachment(
-                        attachment_id=item.attachment_id, requester_user_id=user_id,
-                    )
-                contents = base64.b64decode(fetched.content_b64, validate=True)
-            except (OSError, ValueError):
-                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT) from None
-            if (not contents or len(contents) > MAX_GIF_BYTES
-                    or len(contents) != fetched.size_bytes or fetched.mime_type != item.mime_type):
-                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+            _, contents = self._source_body(user_id, item)
             return asdict(item), contents
 
     def set_saved(self, user_id: str, scope: str, revision: int,
@@ -204,7 +220,12 @@ class GifLibraryService:
         self._check_id(gif_id)
         if type(enabled) is not bool:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        with self._state.gif_libraries_lock:
+        # Only copying reads a message/template source. Unsave callers may
+        # already own account_settings_lock; acquiring message locks there
+        # would invert the existing automatic-reply/catalogue withdrawal order.
+        with self._state.gif_libraries_lock, (
+            self._chat.message_mutation() if enabled else nullcontext()
+        ):
             current = self._check_revision(user_id, scope, revision)
             selected = next((item for item in current.items
                              if gif_id in (item.gif_id, item.source_attachment_id)), None)
@@ -217,16 +238,10 @@ class GifLibraryService:
                 if len(current.items) >= MAX_SAVED_GIFS:
                     raise ServiceError(ErrorCode.GIF_LIBRARY_LIMIT)
                 candidate = self._candidates(user_id).get(gif_id)
-                if not candidate:
-                    raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
-                item, caption = candidate
-                try:
-                    fetched = self._chat.fetch_attachment(attachment_id=item.attachment_id, requester_user_id=user_id)
-                    contents = base64.b64decode(fetched.content_b64, validate=True)
-                except (OSError, ValueError):
-                    raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT) from None
-                if not contents or len(contents) > MAX_GIF_BYTES or fetched.mime_type != item.mime_type:
-                    raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+                item, caption = candidate if candidate else (
+                    self._resolve_item(user_id, gif_id, current), "",
+                )
+                fetched, contents = self._source_body(user_id, item)
                 identifier = SAVED_GIF_PREFIX + uuid4().hex
                 try:
                     key = self._blobs.put(identifier, contents)

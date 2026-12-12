@@ -570,6 +570,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                     shutil.copy2(capture, args.evidence_dir / filename)
             downloads = json.loads((Path(tmp) / "local-download-index.json").read_text(encoding="utf-8"))["files"]
             assert "desktop cancelled and saved original private GIFV and image GIF from context menus without a viewer" in result.stdout
+            assert "desktop added private GIFV and image GIF to the library without toggling or changing the template" in result.stdout
             gif_context_proofs = {}
             gif_context_bodies = {}
             for prefix, extension, mime in (("quick-reply-gif", "mp4", "video/mp4"),
@@ -584,6 +585,17 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 saved_body = Path(tmp) / f"{prefix}-context-saved.{extension}"
                 assert saved_body.is_file() and saved_body.stat().st_size == int(proof["size"]) > 0
                 gif_context_bodies[prefix] = saved_body.read_bytes()
+                add_proof = json.loads((Path(tmp) / f"{prefix}-add.json").read_text(encoding="utf-8"))
+                assert add_proof["source"] == proof["attachment"]
+                assert add_proof["saved"].startswith("saved_gif_") and add_proof["saved"] != add_proof["source"]
+                assert add_proof["library_id"] == add_proof["saved"]
+                assert add_proof["library_frames"] >= (1 if mime == "image/gif" else 2)
+                assert add_proof["mime_type"] == mime and add_proof["size"] == len(gif_context_bodies[prefix])
+                assert add_proof["sha256"] == hashlib.sha256(gif_context_bodies[prefix]).hexdigest()
+                for filename in (f"{prefix}-add.json", f"{prefix}-add-menu.png", f"{prefix}-library.png"):
+                    assert (Path(tmp) / filename).is_file()
+                    if args.evidence_dir:
+                        shutil.copy2(Path(tmp) / filename, args.evidence_dir / filename)
                 assert not (Path(tmp) / f"{prefix}-context-cancel.{extension}").exists()
                 gif_context_proofs[prefix] = proof
                 for filename in (f"{prefix}-context-save.json", saved_body.name,

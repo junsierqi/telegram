@@ -33111,12 +33111,33 @@ protected:
                 }
             });
         };
-        editor->history()->messageContextMenuRequested=[this,current,valid,active,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync,editor,saveMedia](QString messageId,QPoint point){
+        editor->history()->messageContextMenuRequested=[this,current,valid,active,state,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync,editor,saveMedia](QString messageId,QPoint point){
             if(!active()||!current->snapshot)return;const auto revision=current->snapshot->revision;
             const auto menuValid=[current,valid,revision,messageId]{return valid()&&current->snapshot&&current->snapshot->revision==revision&&std::any_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});};
             auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMessageMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
             const auto message=std::find_if(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});if(message==current->snapshot->messages.end()){delete menu;return;}
             const auto body=message->body;
+            if (message->gif) {
+                const auto gif = *message->gif;
+                auto* action = add_peer_menu_action(menu, "Add to GIFs", "menu_gif",
+                    [this, state, page, menuValid, gif] {
+                        if (!menuValid() || page->property("templateGifSaveBusy").toBool()) {
+                            return;
+                        }
+                        page->setProperty("templateGifSaveBusy", true);
+                        run_project_invite_task(page, [actor = state->actor, gif](auto& provider) {
+                            const auto library = provider.gif_catalog_query({actor, "", "", 1});
+                            return library.state == client_media::GifState::Ready
+                                && provider.gif_catalog_set_saved(actor, library.scope, library.revision, gif, true);
+                        }, [this, page, menuValid](bool saved) {
+                            page->setProperty("templateGifSaveBusy", false);
+                            if (menuValid()) {
+                                show_native_toast(saved ? "GIF saved." : "The GIF could not be saved. Try again.", page);
+                            }
+                        }, false);
+                    });
+                action->setEnabled(!page->property("templateGifSaveBusy").toBool());
+            }
             if (message->file || message->photo || message->gif) {
                 add_peer_menu_action(menu, "Save As...", message->photo ? "menu_save_image" : "menu_download",
                     [saveMedia, messageId, menuValid] {

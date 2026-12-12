@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..protocol import (
     MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES, AttachmentFetchChunkResponsePayload,
-    AttachmentFetchResponsePayload, ErrorCode, ServiceError,
+    AttachmentFetchResponsePayload, ErrorCode, GifItemPayload, ServiceError,
 )
 from ..state import InMemoryState
 from .attachment_store import AttachmentBlobStore
@@ -189,6 +189,15 @@ class QuickReplyMediaService:
             )
         except (OSError, ValueError, KeyError, TypeError):
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT) from None
+
+    def gif_item(self, actor: str, identifier: str) -> GifItemPayload | None:
+        if not identifier.startswith(MEDIA_PREFIX):
+            return None
+        with self._state.account_settings_lock, self._state.persistence_guard():
+            asset = self._owned_asset(actor, identifier)
+            if asset.get("kind", "gif") != "gif":
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+            return GifItemPayload(**self._descriptor(identifier, asset))
 
     def fetch(self, actor: str, attachment_id: str) -> AttachmentFetchResponsePayload | None:
         if not isinstance(attachment_id, str):

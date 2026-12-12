@@ -2,6 +2,7 @@
   "account": "menu/profile",
   "add": "menu/add",
   "advanced": "menu/experimental",
+  "menu_gif": "menu/gif",
   "archive": "menu/archive",
   "attach": "chat/input_attach",
   "back": "title_back",

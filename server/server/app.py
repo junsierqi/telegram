@@ -354,7 +354,11 @@ class ServerApplication:
             self.state, attachments, self.chat_service, decoder=NotificationAudioDecoder(notification_audio_decoder),
             limits=notification_tone_limits, clock=self.clock,
         )
-        self.gif_library = GifLibraryService(self.state, attachments, self.chat_service, clock=self.clock)
+        self.gif_library = GifLibraryService(
+            self.state, attachments, self.chat_service, clock=self.clock,
+            template_item=lambda actor, identifier: self.quick_reply_media.gif_item(actor, identifier),
+            template_fetch=lambda actor, identifier: self.quick_reply_media.fetch(actor, identifier),
+        )
         self.sticker_library = StickerLibraryService(self.state, attachments, self.chat_service)
         self.quick_reply_media = QuickReplyMediaService(
             self.state, attachments, source_reader=self.gif_library.source_for_template,
