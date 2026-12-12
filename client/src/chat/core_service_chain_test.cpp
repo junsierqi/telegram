@@ -198,9 +198,25 @@ struct TemplateRestartSnapshot {
     std::string cleared_attachment;
     backend::BusinessAutomation automatic;
     std::vector<backend::SyncedMessage> automatic_messages;
+    std::string gif_source_bytes;
+    std::string cleared_gif_attachment;
 };
 
-TemplateRestartSnapshot prepare_template_restart(Client& alice, Client& bob, const std::string& source_id) {
+void verify_template_gif_copy(Client& recipient, const auto& copy,
+                             const backend::QuickReplyMessage& source, const std::string& bytes) {
+    require(source.gif && copy.sender_user_id == "u_alice" && copy.text == source.text
+        && copy.document_media == source.gif->document && copy.attachment_id != source.gif->attachment_id
+        && copy.formatting.blocks.empty() && copy.formatting.spans.size() == 1
+        && copy.formatting.spans[0].offset == 0 && copy.formatting.spans[0].length == 4
+        && copy.formatting.spans[0].tags == "__",
+        "The typed GIF copy changed its caption, formatting, document or ownership");
+    const auto fetched = recipient.api->fetch_attachment(copy.attachment_id);
+    require(fetched.ok && fetched.content == bytes && fetched.mime_type == source.gif->mime_type,
+        "The typed GIF recipient copy lost its actual bytes");
+}
+
+TemplateRestartSnapshot prepare_template_restart(Client& alice, Client& bob,
+        const std::string& source_id, const std::string& gif_source_id) {
     const auto own = alice.api->open_direct_conversation("u_alice");
     require(own.ok, "The Core template Saved target could not be opened");
     const auto saved_peer = own.conversation.conversation_id;
@@ -225,13 +241,30 @@ TemplateRestartSnapshot prepare_template_restart(Client& alice, Client& bob, con
     require(reply.ok && reply.messages.size() == 2 && reply.messages[1].sticker
         && reply.messages[1].sticker->id == source_id,
         "The Core did not save the canonical sticker template");
+    const auto gif_source = alice.api->fetch_attachment(gif_source_id);
+    require(gif_source.ok, "The existing Core GIF source is unavailable");
+    update = {};
+    update.operation = backend::QuickReplyOperation::Append;
+    update.revision = reply.revision;
+    update.gif_id = gif_source_id;
+    update.text = "Core GIF caption";
+    update.formatting.spans.push_back({0, 4, "__"});
+    reply = alice.api->quick_reply(id, update);
+    require(reply.ok && reply.messages.size() == 3 && reply.messages[2].gif
+        && reply.messages[2].gif->id == reply.messages[2].gif->attachment_id
+        && reply.messages[2].gif->id != gif_source_id && !reply.messages[2].gif->saved,
+        "The typed GIF template did not create its own canonical asset");
+    const auto owned_gif = alice.api->fetch_attachment(reply.messages[2].gif->attachment_id);
+    require(owned_gif.ok && owned_gif.content == gif_source.content
+        && !bob.api->fetch_attachment(owned_gif.attachment_id).ok,
+        "The typed GIF template asset changed bytes or leaked to a different owner");
     const auto unsent = alice.api->conversation_history_page(saved_peer);
     require(unsent.ok && unsent.conversations.size() == 1
         && unsent.conversations.front().messages.empty(), "Template save created a hidden Saved message");
     const auto delivered = alice.api->send_quick_reply(peer, id, reply.revision, template_private_key);
     const auto cleared = alice.api->send_quick_reply(saved_peer, id, reply.revision, template_cleared_key);
-    require(delivered.ok && !delivered.replayed && delivered.messages.size() == 2
-        && cleared.ok && !cleared.replayed && cleared.messages.size() == 2,
+    require(delivered.ok && !delivered.replayed && delivered.messages.size() == 3
+        && cleared.ok && !cleared.replayed && cleared.messages.size() == 3,
         "The Core template did not send its two independent batches");
     require(delivered.messages[0].text == reply.messages[0].text && delivered.messages[1].text.empty()
         && !delivered.messages[1].attachment_id.empty()
@@ -239,6 +272,10 @@ TemplateRestartSnapshot prepare_template_restart(Client& alice, Client& bob, con
         && cleared.messages[1].attachment_id != source_id
         && cleared.messages[1].attachment_id != delivered.messages[1].attachment_id,
         "The mixed template changed order or shared an attachment identity");
+    verify_template_gif_copy(bob, delivered.messages[2], reply.messages[2], gif_source.content);
+    verify_template_gif_copy(alice, cleared.messages[2], reply.messages[2], gif_source.content);
+    require(delivered.messages[2].attachment_id != cleared.messages[2].attachment_id,
+        "The two typed GIF batches shared an ordinary recipient attachment");
     require(alice.api->clear_saved_messages(saved_peer, false).ok,
         "The pre-restart Saved template batch could not be cleared");
     const auto empty = alice.api->conversation_history_page(saved_peer);
@@ -260,18 +297,20 @@ TemplateRestartSnapshot prepare_template_restart(Client& alice, Client& bob, con
     const auto customer = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
         return row.message_id == incoming.message_id;
     });
-    require(customer != rows.end() && std::distance(customer, rows.end()) == 3,
+    require(customer != rows.end() && std::distance(customer, rows.end()) == 4,
         "The Core automatic reply was missing, duplicated or recursive");
     const auto text = std::next(customer);
     const auto sticker = std::next(text);
+    const auto gif = std::next(sticker);
     require(text->sender_user_id == "u_alice" && text->text == reply.messages[0].text
         && text->formatting.spans.size() == 1 && text->formatting.spans[0].tags == "**"
         && sticker->sender_user_id == "u_alice" && sticker->text.empty()
         && sticker->document_media == reply.messages[1].sticker->document
         && sticker->attachment_id != source_id && sticker->attachment_id != delivered.messages[1].attachment_id,
         "The Core automatic template changed formatting, order or copy identity");
+    verify_template_gif_copy(bob, *gif, reply.messages[2], gif_source.content);
     return {std::move(reply), saved_peer, delivered.messages, cleared.messages[1].attachment_id,
-        automatic, {*text, *sticker}};
+        automatic, {*text, *sticker, *gif}, gif_source.content, cleared.messages[2].attachment_id};
 }
 
 void verify_template_restart(Client& alice, Client& bob, const TemplateRestartSnapshot& expected,
@@ -279,7 +318,7 @@ void verify_template_restart(Client& alice, Client& bob, const TemplateRestartSn
     const auto restored = alice.api->quick_reply(expected.reply.id);
     require(restored.ok && restored.premium && restored.id == expected.reply.id
         && restored.name == expected.reply.name && restored.revision == expected.reply.revision
-        && restored.messages.size() == 2,
+        && restored.messages.size() == 3,
         "Actual service process restart lost template identity, entitlement or revision");
     const auto& text = restored.messages[0];
     require(text.id == expected.reply.messages[0].id && text.text == expected.reply.messages[0].text
@@ -290,6 +329,16 @@ void verify_template_restart(Client& alice, Client& bob, const TemplateRestartSn
     require(sticker.id == expected.reply.messages[1].id && sticker.text.empty()
         && sticker.formatting.empty() && sticker.sticker == expected.reply.messages[1].sticker,
         "Actual process restart changed the canonical template sticker");
+    const auto& gif = restored.messages[2];
+    require(gif.id == expected.reply.messages[2].id && gif.gif == expected.reply.messages[2].gif
+        && gif.text == expected.reply.messages[2].text && gif.formatting.blocks.empty()
+        && gif.formatting.spans.size() == 1 && gif.formatting.spans[0].offset == 0
+        && gif.formatting.spans[0].length == 4 && gif.formatting.spans[0].tags == "__",
+        "Actual process restart changed the canonical GIF template or rich caption");
+    const auto owned_gif = alice.api->fetch_attachment(gif.gif->attachment_id);
+    require(owned_gif.ok && owned_gif.content == expected.gif_source_bytes
+        && !bob.api->fetch_attachment(gif.gif->attachment_id).ok,
+        "Actual process restart lost the private GIF asset or its owner boundary");
     const auto original = alice.api->fetch_attachment(sticker.sticker->attachment_id);
     require(original.ok && original.content == source_bytes,
         "Actual process restart changed template source bytes");
@@ -312,6 +361,11 @@ void verify_template_restart(Client& alice, Client& bob, const TemplateRestartSn
     const auto cloned = bob.api->fetch_attachment(expected.delivered[1].attachment_id);
     require(cloned.ok && cloned.content == source_bytes && cloned.mime_type == sticker.sticker->mime_type,
         "Actual process restart lost independently owned recipient bytes");
+    require(std::distance(first, rows.end()) >= 3
+        && std::next(first, 2)->message_id == expected.delivered[2].message_id
+        && std::next(first, 2)->attachment_id == expected.delivered[2].attachment_id,
+        "Actual process restart changed the ordered manual GIF recipient identity");
+    verify_template_gif_copy(bob, *std::next(first, 2), gif, expected.gif_source_bytes);
     const auto retained_replay = alice.api->send_quick_reply(peer, restored.id, restored.revision, template_private_key);
     const auto cleared_replay = alice.api->send_quick_reply(
         expected.saved_peer, restored.id, restored.revision, template_cleared_key);
@@ -322,7 +376,8 @@ void verify_template_restart(Client& alice, Client& bob, const TemplateRestartSn
         == "quick_reply_conflict", "The restarted receipt accepted a different destination");
     const auto saved = alice.api->conversation_history_page(expected.saved_peer);
     require(saved.ok && saved.conversations.size() == 1 && saved.conversations.front().messages.empty()
-        && !alice.api->fetch_attachment(expected.cleared_attachment).ok,
+        && !alice.api->fetch_attachment(expected.cleared_attachment).ok
+        && !alice.api->fetch_attachment(expected.cleared_gif_attachment).ok,
         "Actual process restart recreated cleared template rows or attachment bytes");
     const auto replayed_history = bob.api->conversation_history_page(peer);
     require(replayed_history.ok && replayed_history.conversations.size() == 1
@@ -351,6 +406,11 @@ void verify_template_restart(Client& alice, Client& bob, const TemplateRestartSn
     const auto automatic_bytes = bob.api->fetch_attachment(expected.automatic_messages[1].attachment_id);
     require(automatic_bytes.ok && automatic_bytes.content == source_bytes,
         "Actual process restart lost the automatic recipient copy");
+    require(std::distance(automatic_text, rows.end()) >= 3
+        && std::next(automatic_text, 2)->message_id == expected.automatic_messages[2].message_id
+        && std::next(automatic_text, 2)->attachment_id == expected.automatic_messages[2].attachment_id,
+        "Actual process restart changed the automatic GIF copy identity");
+    verify_template_gif_copy(bob, *std::next(automatic_text, 2), gif, expected.gif_source_bytes);
     const auto follow_up = bob.api->send_message(peer, "Core customer after service replacement");
     const auto cooled = bob.api->conversation_history_page(peer);
     require(follow_up.ok && cooled.ok && cooled.conversations.size() == 1
@@ -362,6 +422,7 @@ void verify_template_restart(Client& alice, Client& bob, const TemplateRestartSn
     require(alice.api->business_automation("away", disabled).ok,
         "The automatic restart rule could not be disabled");
     std::cout << "automatic sticker restart verified" << std::endl;
+    std::cout << "GIF template restart verified" << std::endl;
 }
 
 std::string verify_gif_library(Client& alice, Client& bob, unsigned short port) {
@@ -1292,7 +1353,7 @@ int main(int argc, char** argv) {
         require(feedback.ok && feedback.poll && feedback.poll->explanation_photo_id == explanation_photo,
                 "The valid vote did not reveal the quiz feedback photo");
         b.apply_poll_update(feedback);
-        const auto template_restart = prepare_template_restart(alice, bob, saved_sticker.first);
+        const auto template_restart = prepare_template_restart(alice, bob, saved_sticker.first, saved_gif_id);
         catch_up(alice, a); catch_up(bob, b);
         require(a.save_to_file((directory / "alice.json").string()) && b.save_to_file((directory / "bob.json").string()), "Cache save failed");
         const auto shared_photos = alice.api->shared_media_page(peer, "media", 0, 100);

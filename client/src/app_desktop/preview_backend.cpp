@@ -1902,6 +1902,9 @@ public:
     }
     PreviewBusinessTemplateResult mutate_business_template(const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewBusinessTemplateMutation request){
         std::lock_guard lock(mutex_);
+        if (!request.gif_id.empty()) {
+            return template_error("template_provider_unavailable", "GIF templates require the project service.");
+        }
         if(!business_templates_available_)return template_error("template_provider_unavailable","Template messages are unavailable on this server.");
         if(actor!=user_id_||scope.empty()||scope!=business_template_scope_)return template_error("template_context_changed","This template is unavailable in this account context.");
         const auto found=business_templates_.find(id);if(found==business_templates_.end())return template_error("template_deleted","This Quick Reply is no longer available.");

@@ -1,5 +1,6 @@
 #include "app_desktop/emoji/native_gif_panel.h"
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/media/native_gif_playback.h"
 #include "files/prepared_file_content.h"
 #include "backend/chat_backend.h"
 #include <QApplication>
@@ -18,11 +19,17 @@
 
 namespace telegram_like::client::app_desktop {
 namespace {
-constexpr auto maximum_preview_bytes = 64LL * 1024 * 1024; // Local decoding budget, not a Telegram upload limit.
+backend::AttachmentFetchResult fetch_gif_item(const std::shared_ptr<backend::ChatBackend>& provider,
+        const media::GifItem& item, const media::GifPage& page) {
+    const auto fresh = provider->gif_catalog_item(page.request.actor, page.scope, page.revision, item.id);
+    return fresh && *fresh == item ? provider->fetch_attachment(item.attachment_id)
+        : backend::AttachmentFetchResult{};
+}
+
 class GifCell final : public QPushButton {
 public:
     QImage frame;
-    std::unique_ptr<NativeCachedVideoPlayer> player;
+    std::unique_ptr<NativeGifPlayback> player;
     bool requested = false;
     explicit GifCell(QWidget *parent) : QPushButton(parent) {
         setMinimumSize(80, 92);
@@ -245,13 +252,12 @@ struct NativeGifPanel::Impl {
         }
         const auto gen = generation;
         const auto page = catalog->page();
-        for (auto &cell : cells) {
+        for (auto& cell : cells) {
             if (!cell) {
                 continue;
             }
             const auto rect = QRect(cell->mapTo(scroll->viewport(), QPoint()), cell->size());
-            const bool visible = rect.intersects(scroll->viewport()->rect());
-            if (!visible) {
+            if (!rect.intersects(scroll->viewport()->rect())) {
                 cell->player.reset();
                 cell->requested = false;
                 cell->setProperty("gifPreviewState", "idle");
@@ -260,97 +266,77 @@ struct NativeGifPanel::Impl {
             if (cell->requested) {
                 continue;
             }
-            const auto *current = catalog->find(cell->property("gifId").toString().toStdString());
+            const auto* current = catalog->find(cell->property("gifId").toString().toStdString());
             if (!current) {
                 continue;
             }
             cell->requested = true;
-            cell->setProperty("gifPreviewState", "loading");
             cell->setProperty("gifPreviewError", QString());
-            auto item = *current;
-            auto backend = provider.backend;
-            QPointer<NativeGifPanel> life(owner);
-            QPointer<GifCell> target(cell);
-            QThreadPool::globalInstance()->start([life, target, backend, item, page, gen] {
-                const auto fresh = backend->gif_catalog_item(page.request.actor, page.scope, page.revision, item.id);
-                backend::AttachmentFetchResult result;
-                if (fresh && *fresh == item) {
-                    result = backend->fetch_attachment(item.attachment_id);
+            const auto item = *current;
+            const auto backend = provider.backend;
+            const QPointer<NativeGifPanel> life(owner);
+            const QPointer<GifCell> target(cell);
+            NativeGifPlayback::Callbacks callbacks;
+            callbacks.state = [target](QString state) {
+                if (target) {
+                    target->setProperty("gifPreviewState", std::move(state));
                 }
-                QMetaObject::invokeMethod(
-                    qApp,
-                    [life, target, item, result = std::move(result), gen] {
-                        if (!life || !target) {
-                            return;
-                        }
-                        auto &s = *life->impl_;
-                        QString discarded;
-                        if (gen != s.generation) {
-                            discarded = "generation";
-                        } else if (!s.valid()) {
-                            discarded = "context";
-                        } else if (!s.catalog->find(item.id)) {
-                            discarded = "catalog";
-                        } else if (!QRect(target->mapTo(s.scroll->viewport(), QPoint()), target->size())
-                                        .intersects(s.scroll->viewport()->rect())) {
-                            discarded = "viewport";
-                        }
-                        if (!discarded.isEmpty()) {
-                            if (target) {
-                                target->setProperty("gifPreviewState", "discarded");
-                                target->setProperty("gifPreviewError", discarded);
-                            }
-                            return;
-                        }
-                        if (!result.ok || result.attachment_id != item.attachment_id || result.content.empty() ||
-                            result.content.size() > maximum_preview_bytes || result.mime_type != item.mime_type) {
-                            target->setProperty("gifPreviewState", "failed");
-                            target->setProperty("gifPreviewError", QString::fromStdString(result.error_code));
-                            return;
-                        }
-                        target->setProperty("gifPreviewState", "decoding");
-                        NativeCachedVideoPlayer::Callbacks callbacks;
-                        callbacks.ready = [target] {
-                            if (target) {
-                                target->setProperty("gifPreviewReady", true);
-                            }
-                        };
-                        callbacks.position = [target](qint64 value) {
-                            if (target) {
-                                target->setProperty("gifPreviewPosition", value);
-                            }
-                        };
-                        callbacks.duration = [target](qint64 value) {
-                            if (target) {
-                                target->setProperty("gifPreviewDuration", value);
-                            }
-                        };
-                        callbacks.waiting = [target](bool value) {
-                            if (target) {
-                                target->setProperty("gifPreviewWaiting", value);
-                            }
-                        };
-                        callbacks.error = [target](QString error) {
-                            if (target) {
-                                target->setProperty("gifPreviewState", "failed");
-                                target->setProperty("gifPreviewError", std::move(error));
-                            }
-                        };
-                        callbacks.frame = [target](QImage image, qint64, qint64) {
-                            if (target) {
-                                target->frame = std::move(image);
-                                target->setProperty("gifPreviewState", "playing");
-                                target->setProperty("gifFrameNumber", target->property("gifFrameNumber").toInt() + 1);
-                                target->update();
-                            }
-                        };
-                        target->player = std::make_unique<NativeCachedVideoPlayer>(
-                            ::telegram_like::client::files::PreparedFileContent::fromBytes(
-                                QByteArray(result.content.data(), qsizetype(result.content.size()))),
-                            QString::fromStdString(item.filename), target, std::move(callbacks), true, false);
-                    },
-                    Qt::QueuedConnection);
-            });
+            };
+            callbacks.ready = [target] {
+                if (target) {
+                    target->setProperty("gifPreviewReady", true);
+                }
+            };
+            callbacks.position = [target](qint64 value) {
+                if (target) {
+                    target->setProperty("gifPreviewPosition", value);
+                }
+            };
+            callbacks.duration = [target](qint64 value) {
+                if (target) {
+                    target->setProperty("gifPreviewDuration", value);
+                }
+            };
+            callbacks.waiting = [target](bool value) {
+                if (target) {
+                    target->setProperty("gifPreviewWaiting", value);
+                }
+            };
+            callbacks.error = [target](QString error) {
+                if (target) {
+                    target->setProperty("gifPreviewError", std::move(error));
+                }
+            };
+            callbacks.frame = [target](QImage image) {
+                if (target) {
+                    target->frame = std::move(image);
+                    if (!target->frame.isNull()) {
+                        target->setProperty("gifFrameNumber", target->property("gifFrameNumber").toInt() + 1);
+                    }
+                    target->update();
+                }
+            };
+            cell->player = std::make_unique<NativeGifPlayback>(std::move(callbacks), cell);
+            cell->player->load(item, [backend, item, page] { return fetch_gif_item(backend, item, page); },
+                [life, target, item, gen]() -> QString {
+                    if (!life || !target) {
+                        return "context";
+                    }
+                    auto& state = *life->impl_;
+                    if (gen != state.generation) {
+                        return "generation";
+                    }
+                    const bool valid = state.valid();
+                    if (!life || !target || !valid) {
+                        return "context";
+                    }
+                    const auto* current = state.catalog->find(item.id);
+                    if (!current || *current != item) {
+                        return "catalog";
+                    }
+                    return QRect(target->mapTo(state.scroll->viewport(), QPoint()), target->size())
+                        .intersects(state.scroll->viewport()->rect()) ? QString() : QString("viewport");
+                });
         }
     }
     void activate(const std::string &id, bool caption) {
@@ -368,11 +354,7 @@ struct NativeGifPanel::Impl {
         QPointer<NativeGifPanel> life(owner);
         busy = true;
         QThreadPool::globalInstance()->start([life, backend, item, page, gen, caption] {
-            const auto fresh = backend->gif_catalog_item(page.request.actor, page.scope, page.revision, item.id);
-            backend::AttachmentFetchResult result;
-            if (fresh && *fresh == item) {
-                result = backend->fetch_attachment(item.attachment_id);
-            }
+            auto result = fetch_gif_item(backend, item, page);
             QMetaObject::invokeMethod(
                 qApp,
                 [life, item, result = std::move(result), gen, caption] {
@@ -393,7 +375,7 @@ struct NativeGifPanel::Impl {
                     s.busy = false;
                     const auto *current = s.catalog->find(item.id);
                     if (!current || *current != item || !result.ok || result.attachment_id != item.attachment_id ||
-                        result.content.empty() || result.content.size() > maximum_preview_bytes ||
+                        result.content.empty() || result.content.size() > NativeGifPlayback::maximum_content_bytes ||
                         result.mime_type != item.mime_type) {
                         s.state->setText(QObject::tr("This GIF is no longer available. Search again."));
                         s.state->show();

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
 import re
 import tempfile
@@ -67,6 +69,12 @@ class AttachmentBlobStore:
         if not path.is_relative_to(self._root_dir):
             raise FileNotFoundError(key)
         return path.read_bytes()
+
+    def get_verified(self, key: str, content_b64: str, size_bytes: int, sha256: str) -> bytes:
+        contents = self.get(key) if key else base64.b64decode(content_b64, validate=True)
+        if len(contents) != size_bytes or hashlib.sha256(contents).hexdigest() != sha256:
+            raise ValueError("Attachment content does not match its metadata.")
+        return contents
 
     def get_range(self, key: str, offset: int, length: int) -> bytes:
         self._validate_key(key)

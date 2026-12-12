@@ -1135,20 +1135,21 @@ class ChatService:
                 }
                 message.update(message_id=self._allocate_message_id(conversation),
                                sender_user_id=actor, created_at_ms=now_ms)
-                if sticker := item.get("sticker"):
+                if media := item.get("sticker") or item.get("gif"):
+                    content_b64 = item["sticker_content_b64" if item.get("sticker") else "gif_content_b64"]
                     attachment_id = "att_" + secrets.token_hex(16)
-                    contents = base64.b64decode(item["sticker_content_b64"], validate=True)
+                    contents = base64.b64decode(content_b64, validate=True)
                     pending_blob = f"{attachment_id}.bin"
                     storage_key = self._attachment_store.put(attachment_id, contents)
                     attachments.append(AttachmentRecord(
                         attachment_id=attachment_id, conversation_id=conversation.conversation_id,
-                        uploader_user_id=actor, filename=sticker["filename"],
-                        mime_type=sticker["mime_type"], size_bytes=len(contents),
-                        content_b64="" if storage_key else item["sticker_content_b64"], storage_key=storage_key,
+                        uploader_user_id=actor, filename=media["filename"],
+                        mime_type=media["mime_type"], size_bytes=len(contents),
+                        content_b64="" if storage_key else content_b64, storage_key=storage_key,
                     ))
                     pending_blob = ""
                     message["attachment_id"] = attachment_id
-                    message["document_media"] = deepcopy(sticker["document_media"])
+                    message["document_media"] = deepcopy(media["document_media"])
                 messages.append(message)
         except (OSError, ValueError):
             self._discard_attachment_blob(pending_blob)

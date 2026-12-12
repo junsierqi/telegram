@@ -1,6 +1,7 @@
 #include "app_desktop/tests/gif_runtime_smoke.h"
 
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/media/native_gif_playback.h"
 #include "app_desktop/tests/fixtures/animation_mp4.h"
 #include "backend/chat_backend.h"
 
@@ -18,7 +19,11 @@
 #include <QTabBar>
 #include <QThread>
 
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 
 namespace telegram_like::client::app_desktop {
@@ -126,6 +131,107 @@ void verify_gif_runtime(const GifRuntimeSmokeActions& actions) {
         }
         return predicate();
     };
+    {
+        const auto catalogue = actions.provider->gif_catalog_query(
+            {actions.provider->user_id(), "desktop-library-animation", {}, 1});
+        const auto found = std::find_if(catalogue.items.begin(), catalogue.items.end(), [&](const auto& item) {
+            return item.attachment_id == source.attachment_id;
+        });
+        require(catalogue.state == media::GifState::Ready && found != catalogue.items.end(),
+            "the shared GIF playback component needs an actual canonical source");
+        const auto item = *found;
+        QImage frame;
+        QString failure;
+        int frames = 0;
+        NativeGifPlayback::Callbacks callbacks;
+        callbacks.frame = [&](QImage image) {
+            frame = std::move(image);
+            if (!frame.isNull()) {
+                ++frames;
+            }
+        };
+        callbacks.error = [&](QString error) { failure = std::move(error); };
+        NativeGifPlayback playback(callbacks);
+        playback.load(item, [provider = actions.provider, item] {
+            return provider->fetch_attachment(item.attachment_id);
+        }, [] { return QString(); }, false);
+        require(wait("component-poster", [&] { return frames > 0 || !failure.isEmpty(); })
+            && failure.isEmpty() && !frame.isNull(), "the paused GIF did not decode its real poster");
+        const auto poster = frame.copy();
+        QElapsedTimer paused;
+        paused.start();
+        require(wait("component-paused", [&] { return paused.elapsed() >= 200; })
+            && frames == 1 && frame == poster, "a paused GIF advanced beyond its real first poster");
+        playback.set_animated(true);
+        require(wait("component-resumed", [&] { return frame != poster || !failure.isEmpty(); })
+            && failure.isEmpty() && frames >= 2 && frame != poster,
+            "resuming the shared GIF player did not advance actual pixels");
+        playback.clear();
+        struct HeldFetch {
+            std::mutex mutex;
+            std::condition_variable ready;
+            bool started = false, released = false, finished = false, fetched = false;
+        };
+        for (const bool destroy : {false, true}) {
+            auto gate = std::make_shared<HeldFetch>();
+            frames = 0;
+            failure.clear();
+            bool retired = false;
+            auto held = std::make_unique<NativeGifPlayback>(callbacks);
+            held->load(item, [provider = actions.provider, item, gate] {
+                {
+                    std::unique_lock lock(gate->mutex);
+                    gate->started = true;
+                    gate->ready.notify_all();
+                    if (!gate->ready.wait_for(lock, std::chrono::seconds(5), [&] { return gate->released; })) {
+                        throw std::runtime_error("The owned GIF fetch barrier timed out");
+                    }
+                }
+                auto result = provider->fetch_attachment(item.attachment_id);
+                {
+                    std::lock_guard lock(gate->mutex);
+                    gate->finished = true;
+                    gate->fetched = result.ok;
+                }
+                return result;
+            }, [&] { return retired ? QString("context") : QString(); });
+            const auto release = [&] {
+                std::lock_guard lock(gate->mutex);
+                gate->released = true;
+                gate->ready.notify_all();
+            };
+            try {
+                require(wait("component-held-fetch", [&] {
+                    std::lock_guard lock(gate->mutex);
+                    return gate->started;
+                }), "the real shared GIF fetch never reached its controlled barrier");
+                if (destroy) {
+                    held.reset();
+                } else {
+                    retired = true;
+                    held->clear();
+                }
+                release();
+                require(wait("component-retired-fetch", [&] {
+                    std::lock_guard lock(gate->mutex);
+                    return gate->finished;
+                }), "the retired GIF did not complete its real source fetch");
+                QElapsedTimer drained;
+                drained.start();
+                require(wait("component-retired-drain", [&] { return drained.elapsed() >= 100; }),
+                    "the retired GIF callback drain timed out");
+                {
+                    std::lock_guard lock(gate->mutex);
+                    require(gate->fetched && frames == 0 && failure.isEmpty(),
+                        "a retired GIF applied a late result or used a fabricated successful fetch");
+                }
+            } catch (...) {
+                release();
+                throw;
+            }
+        }
+        std::cout << "[ok ] shared GIF playback kept a paused poster, resumed real frames and retired held real fetches\n";
+    }
     search->setPlainText("desktop-library-animation");
     require(wait("search", [&] { return cells().size() == 1; }),
             "real GIF search did not return the uploaded document");

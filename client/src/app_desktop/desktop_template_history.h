@@ -3,7 +3,9 @@
 #include "app_desktop/desktop_rich_text.h"
 #include "animation/sticker_playback.h"
 #include "media/sticker_catalog.h"
+#include "media/gif_catalog.h"
 #include <QScrollArea>
+#include <cstddef>
 #include <functional>
 #include <memory>
 
@@ -15,6 +17,7 @@ struct NativeTemplateMessage {
     QString id;
     NativeRichTextState body;
     std::optional<media::StickerItem> sticker;
+    std::optional<media::GifItem> gif;
     bool operator==(const NativeTemplateMessage&)const=default;
 };
 
@@ -28,7 +31,10 @@ public:
     bool setMessageSelected(const QString& id,bool selected);
     void clearSelection();
     void set_sticker_scope(animation::StickerPlaybackScope scope);
+    void set_media_scope(animation::StickerPlaybackScope scope);
+    QImage media_frame(const QString& id) const;
     QImage sticker_frame(const QString& id) const;
+    std::function<bool(std::size_t)> gifAnimationAllowed;
     std::function<bool()> contextValid;
     std::function<void()> selectionChanged;
     std::function<void(QString,QString)> linkActivated;

@@ -32,6 +32,7 @@ from ..protocol import AccountInactivityResponsePayload, CallStatePayload, Error
 from ..state import InMemoryState, TOMBSTONE_USER_ID
 from ..sticker_library import prune_sticker_assets, quick_reply_sticker_ids
 from .attachment_store import message_attachment_ids
+from .quick_reply_media import MEDIA_FEATURE, quick_reply_media_metadata
 from .conference_invitation import ConferenceInvitationService
 from .call_messages import CallMessageIndex, call_history_message_visible
 from .two_fa import TwoFAService, verify_totp
@@ -273,6 +274,7 @@ class AccountLifecycleService:
                 "reaction_notification_settings", {}))
             notification_tones = [tone.descriptor() for tone in self._state.notification_tones.values()
                                   if tone.user_id == user_id]
+            template_media = quick_reply_media_metadata(self._state.account_features.get(user_id, {}))
         with self._state.gif_libraries_lock:
             library = self._state.gif_libraries.get(user_id)
             saved_gifs = [
@@ -329,6 +331,7 @@ class AccountLifecycleService:
             "conferences": conferences,
             "saved_gifs": saved_gifs,
             "sticker_library": sticker_library,
+            "quick_reply_media": template_media,
         }
 
     # ---- delete ----
@@ -600,7 +603,11 @@ class AccountLifecycleService:
             for key in ("group_invite_always_allow_user_ids", "group_invite_never_allow_user_ids"):
                 if user_id in settings.get(key, ()):
                     settings[key] = [entry for entry in settings[key] if entry != user_id]
-        state.account_features.pop(user_id, None)
+        features = state.account_features.pop(user_id, {})
+        orphaned_media.extend(
+            asset["storage_key"] for asset in features.get(MEDIA_FEATURE, {}).values()
+            if asset.get("storage_key")
+        )
         for features in state.account_features.values():
             for config in features.get("business_automation", {}).values():
                 rule = config["rule"]

@@ -605,3 +605,83 @@ used the normal optimized build. Same-agent review checked consumers, ownership,
 lock order, rollback, old assertions and evidence boundaries. Arbitrary
 photo/file/GIF templates, whole Business pages, physical desktop, Linux/macOS,
 mobile, Wallet and overall stages remain open.
+
+### TASK-268: durable document GIF/GIFV shortcut templates
+
+The additive `gif_id` and typed `GifItem` fields use the existing canonical
+catalogue and SDK reader. A template owns its media in the account's private
+`quick_reply_media` feature; saving it creates no Saved GIF or hidden chat row.
+Caption edits retain that asset. Source-message deletion and source unsaving
+leave it readable; removing the last template reference revokes it and retires
+its blob. Delivered copies are ordinary independent attachments. Owner reads
+verify size and SHA-256. Export/archive includes public metadata, and account
+removal stages references before deleting detached blobs after commit.
+
+Manual sends and Greeting/Away reuse content preparation, attachment cloning,
+durable message/receipt transactions and the existing postcommit notification
+boundary. Automatic readers acquire account/persistence guards without taking
+GIF/sticker catalogue locks after message locks. No table or migration was added.
+The selector and template share `NativeGifPlayback`, a thin controller around
+the existing cached decoder. Core remains Qt-free. Native captions reuse rich
+text, with the existing 1024 UTF-16-unit normalization limit. Ordinary selection
+preserves the compose draft; caption selection consumes it after acknowledgement;
+caption edits restore the separate draft. Preview-only GIF mutations explicitly
+require the real project service.
+
+Real TCP checks passed separately in current and complete isolated candidate
+trees for JSON, SQLite and physical blobs. They cover GIF/GIFV, rich captions,
+Premium/foreign/stale/size rejection, source lifetime, twenty-message mixed order,
+save/write failures and concurrent snapshot exclusion, corrupt bytes, stable
+replay, last-reference/account cleanup and public export. Existing Business
+scenarios retain text and three sticker formats, adding GIF/GIFV for priority,
+cooldown, scheduled release, source unsaving, lost ACK, notification failure and
+reload. Evidence: `artifacts/gif-templates-api-final-v1.log`,
+`artifacts/gif-templates-api-candidate-final-v1.log`,
+`artifacts/gif-templates-automatic-api-current-final-v1.log` and
+`artifacts/gif-templates-automatic-api-candidate-v1.log`.
+
+Actual Qt-free Core/Python PID replacement passed in both trees: current
+23956 -> 10276 and candidate 11424 -> 27956. See
+`artifacts/gif-templates-core-current-runtime-v2.log` and
+`artifacts/gif-templates-core-candidate-runtime-v2.log`. This case uses a static
+GIF and verifies private asset identity/caption, independent manual/automatic
+bytes, cleared Saved replay, receipts and cooldown. It is a graceful restart
+with warm client credentials and declared first-process Premium fixture data.
+Encoded media, controlled time/faults and held real fetch timing are fixtures.
+
+The final optimized Windows Qt 6.11.3 app passed both original 130-scenario
+native runs with native audio and the unchanged 300-second limit. Both drivers
+exited zero and strict durable-data assertions passed. Runtime checks include
+actual GIFV frame changes, paused poster/resume, late real fetch retirement,
+selector/caption/edit/reopen/draft behavior and manual/automatic recipient bytes.
+Final evidence: `artifacts/gif-caption-repair-native-light-v1.log` and
+`artifacts/gif-caption-repair-native-dark-v1.log`. Executable SHA-256:
+`2cea178416bd18f9a257e0eb2f9369d84e663840b99e9507a60ed0a456e2465e`.
+
+Visual review caught a shared timeline defect before commit: captioned GIFV
+also received generic file download/name controls. The shared layout now reuses
+its native-GIF predicate; actual GIF file-card hit rectangles are empty while
+the original ordinary-file hit/interaction tests still pass. Sixteen final
+captures were inspected, eight per theme: selector, template caption, manual
+and automatic GIF timelines, rule page and three sticker timelines. These are
+Windows offscreen captures; some non-target media is temporarily loading after
+picker changes. Animation has separate runtime pixel assertions. This is not
+full-page, physical desktop or all-format native acceptance.
+
+Failure history is retained: initial API and candidate Core login timeouts
+passed unchanged-deadline reruns; the first light parent incorrectly read media
+attributes from an attachment instead of its source message and was corrected.
+Earlier complete light/dark functional runs exposed the visual defect during
+image review, so both themes were rerun after the shared repair. No partial
+marker or pre-repair picture was substituted for final acceptance.
+
+Affected GIF/sticker/storage/attachment/scheduled/lifecycle/forwarding checks,
+snapshot and polls, media-preservation 21 checks, recurring SDK/process and four
+text-outbox restart/ACK-loss cases passed. Complete candidate/current sources
+match; current and candidate Core linked and ran. Candidate desktop evidence is
+eight changed compilation units with `/Od /Ob0`, not a candidate full link or
+runtime. The actual desktop uses the optimized linked app above. Same-agent
+review checked the quality contract, callers, ownership, locks, old assertions,
+cleanup and alternatives. Arbitrary photo/file templates, inline bots, complete
+Business/full-page/physical/platform acceptance, mobile, Wallet and overall
+stages remain open.

@@ -228,6 +228,7 @@ from .services.emoji_status import EmojiStatusService
 from .services.voice_privacy import VoicePrivacyService
 from .services.business_hours import BusinessHoursService
 from .services.quick_replies import QuickReplyService
+from .services.quick_reply_media import QuickReplyMediaService
 from .services.business_automation import BusinessAutomationService
 from .services.business_links import BusinessLinkService
 from .services.business_intro import BusinessIntroService
@@ -349,7 +350,13 @@ class ServerApplication:
         )
         self.gif_library = GifLibraryService(self.state, attachments, self.chat_service, clock=self.clock)
         self.sticker_library = StickerLibraryService(self.state, attachments, self.chat_service)
-        self.quick_replies = QuickReplyService(self.state, self.sticker_library)
+        self.quick_reply_media = QuickReplyMediaService(
+            self.state, attachments, source_reader=self.gif_library.source_for_template,
+        )
+        self.quick_replies = QuickReplyService(
+            self.state, self.sticker_library, self.quick_reply_media,
+            mutation_guard=self.chat_service.message_mutation,
+        )
         # M116: optional Redis hot-state cache. Default None preserves the
         # pre-M116 direct-state read path; callers (server/main.py) bind a
         # bridge when --redis-url / --redis-fake is passed.
@@ -2607,6 +2614,8 @@ class ServerApplication:
                 if fetched is None:
                     fetched = self.sticker_library.fetch(session.user_id, payload.attachment_id)
                 if fetched is None:
+                    fetched = self.quick_reply_media.fetch(session.user_id, payload.attachment_id)
+                if fetched is None:
                     fetched = self.chat_service.fetch_attachment(
                         attachment_id=payload.attachment_id,
                         requester_user_id=session.user_id,
@@ -4398,6 +4407,7 @@ class ServerApplication:
                     notification_tones=export.get("notification_tones", []),
                     reaction_notification_settings=export.get("reaction_notification_settings", {}),
                     private_message_pins=export.get("private_message_pins", []),
+                    quick_reply_media=export.get("quick_reply_media", []),
                 ),
             ).to_dict()
             if not result["payload"]["notification_tones"]:
@@ -4406,6 +4416,8 @@ class ServerApplication:
                 result["payload"].pop("private_message_pins")
             if not result["payload"]["reaction_notification_settings"]:
                 result["payload"].pop("reaction_notification_settings")
+            if not result["payload"]["quick_reply_media"]:
+                result["payload"].pop("quick_reply_media")
             return result
 
         if message_type == MessageType.ACCOUNT_ARCHIVE_INDEX_REQUEST:
@@ -4432,6 +4444,8 @@ class ServerApplication:
                     metadata["notification_tones"] = snapshot["notification_tones"]
                 if "other" in payload.sections and snapshot.get("reaction_notification_settings"):
                     metadata["reaction_notification_settings"] = snapshot["reaction_notification_settings"]
+                if "other" in payload.sections and snapshot.get("quick_reply_media"):
+                    metadata["quick_reply_media"] = snapshot["quick_reply_media"]
                 avatar = snapshot["profile"]["avatar_attachment_id"]
                 if "profile" in metadata:
                     metadata["profile"].pop("avatar_attachment_id")

@@ -25,8 +25,10 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMessageAuthenticationCode>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QPushButton>
+#include <QStyleOptionViewItem>
 #include <QTabBar>
 #include <QThread>
 #include <QTimer>
@@ -117,6 +119,62 @@ QModelIndex visible_message_index(const std::string& message, QPointer<BubbleLis
         }
     }
     return {};
+}
+
+media::GifItem template_gif_source(const std::shared_ptr<backend::ChatBackend>& service,
+                                   const std::string& actor) {
+    const auto page = service->gif_catalog_query({actor, "desktop-library-animation", {}, 1});
+    require(page.state == media::GifState::Ready, "the template GIF catalogue is unavailable");
+    const auto item = std::find_if(page.items.begin(), page.items.end(), [](const auto& candidate) {
+        return media::valid_gif_item(candidate) && candidate.mime_type == "video/mp4";
+    });
+    require(item != page.items.end(), "the actual animated GIFV source is missing");
+    return *item;
+}
+
+std::pair<NativeEmojiPanel*, QPushButton*> template_gif_choice(QDialog* page, const media::GifItem& item) {
+    page->findChild<QPushButton*>("businessTemplateEmoji")->click();
+    auto* selector = page->findChild<NativeEmojiPanel*>("businessTemplateEmojiPanel");
+    require(selector, "the template GIF selector did not open");
+    selector->setHoverEnabled(false);
+    selector->findChild<QTabBar*>("emojiPanelTabs")->setCurrentIndex(2);
+    auto* search = selector->findChild<NativeTaggedTextEdit*>("gifPanelSearch");
+    require(search, "the template GIF selector has no search");
+    search->setPlainText("desktop-library-animation");
+    QPointer<QPushButton> cell;
+    require(wait_for([&] {
+        for (auto* candidate : selector->findChildren<QPushButton*>("gifCatalogItem")) {
+            if (candidate->property("gifId").toString().toStdString() == item.id
+                && candidate->property("gifFrameNumber").toInt() >= 2) {
+                cell = candidate;
+                return true;
+            }
+        }
+        return false;
+    }), "the template GIF selector did not decode and animate the real source");
+    return {selector, cell.data()};
+}
+
+void verify_timeline_gif(const std::string& message, const QString& capture) {
+    QPointer<BubbleListView> timeline;
+    const auto index = [&] { return visible_message_index(message, timeline); };
+    require(wait_for([&] {
+        const auto current = index();
+        return current.isValid() && current.data(BubbleMessageModel::GifLoadedRole).toBool()
+            && !current.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull();
+    }), "the copied template GIF did not decode in the actual timeline");
+    const auto first = index().data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage().copy();
+    require(wait_for([&] {
+        return index().data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage() != first;
+    }), "the copied template GIF did not advance real timeline frames");
+    const auto* delegate = dynamic_cast<BubbleDelegate*>(timeline->itemDelegate());
+    QStyleOptionViewItem option;
+    option.widget = timeline;
+    option.rect = timeline->visualRect(index());
+    require(delegate && delegate->attachmentCardRect(option, index()).isEmpty(),
+        "the copied GIF timeline exposed generic file controls beneath its animation");
+    require(timeline && timeline->grab().save(capture), "the actual GIF timeline capture failed");
+    std::cout << "[ok ] actual GIF timeline kept animation/caption without generic file controls\n";
 }
 
 QString fixture_factor(const QByteArray& secret, qint64 unix_seconds) {
@@ -221,6 +279,16 @@ void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& act
             "the automatic template selector did not hide");
         source_ids.push_back(QString::fromStdString(source.id));
     }
+    const auto gif_source = template_gif_source(actions.service, actions.actor);
+    const auto [gif_selector, gif_cell] = template_gif_choice(editor_page, gif_source);
+    const QPointer<NativeEmojiPanel> selected_gif(gif_selector);
+    gif_cell->click();
+    require(wait_for([&] { return editor->history()->messages().size() == 5; }),
+        "the automatic template did not append its GIF");
+    require(wait_for([&] { return !selected_gif || !selected_gif->isVisible(); }),
+        "the automatic GIF selector did not hide");
+    const auto gif_asset = editor->history()->messages().back().gif;
+    require(gif_asset && gif_asset->id != gif_source.id, "the automatic GIF has no independent owner asset");
     const auto template_id = editor_page->property("businessTemplateId").toString().toStdString();
     editor_page->reject();
     require(page->grab().save(QDir(actions.output_directory).filePath("automatic-sticker-rule.png")),
@@ -239,7 +307,7 @@ void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& act
     const auto customer = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
         return row.message_id == incoming.message_id;
     });
-    require(customer != rows.end() && std::distance(customer, rows.end()) == 5,
+    require(customer != rows.end() && std::distance(customer, rows.end()) == 6,
         "the desktop automatic batch is missing, duplicated or recursive");
     const auto text = std::next(customer);
     require(text->text == "Desktop away reply" && text->sender_user_id == actions.actor,
@@ -248,7 +316,7 @@ void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& act
     QJsonArray attachment_ids;
     QPointer<BubbleListView> timeline;
     int source_index = 0;
-    for (auto row = std::next(text); row != rows.end(); ++row, ++source_index) {
+    for (auto row = std::next(text); source_index < int(sources.size()); ++row, ++source_index) {
         const auto& source = sources[source_index];
         const auto original = actions.service->fetch_attachment(source.attachment_id);
         const auto copy = actions.customer->fetch_attachment(row->attachment_id);
@@ -273,6 +341,20 @@ void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& act
         message_ids.push_back(QString::fromStdString(row->message_id));
         attachment_ids.push_back(QString::fromStdString(row->attachment_id));
     }
+    const auto& gif_row = rows.back();
+    const auto original_gif = actions.service->fetch_attachment(gif_source.attachment_id);
+    const auto copied_gif = actions.customer->fetch_attachment(gif_row.attachment_id);
+    require(gif_row.sender_user_id == actions.actor && gif_row.text.empty()
+        && gif_row.document_media == gif_source.document && original_gif.ok && copied_gif.ok
+        && original_gif.content == copied_gif.content && gif_row.attachment_id != gif_asset->attachment_id
+        && gif_row.attachment_id != gif_source.attachment_id,
+        "the automatic GIF copy lost canonical bytes or reused an owner identity");
+    message_ids.push_back(QString::fromStdString(gif_row.message_id));
+    verify_timeline_gif(gif_row.message_id, QDir(actions.output_directory).filePath("automatic-gif-timeline.png"));
+    const QJsonObject gif_proof{{"source_id", QString::fromStdString(gif_source.attachment_id)},
+        {"asset_id", QString::fromStdString(gif_asset->attachment_id)},
+        {"attachment_id", QString::fromStdString(gif_row.attachment_id)},
+        {"message_id", QString::fromStdString(gif_row.message_id)}};
     page = actions.open_rule();
     require(page, "the saved automatic sticker rule did not reopen");
     enabled = page->findChild<QPushButton*>("businessAutomationEnabled");
@@ -287,11 +369,12 @@ void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& act
     require(proof.open(QIODevice::WriteOnly), "the measured automatic sticker proof could not be written");
     proof.write(QJsonDocument(QJsonObject{{"template_id", QString::fromStdString(template_id)},
         {"incoming_id", QString::fromStdString(incoming.message_id)}, {"message_ids", message_ids},
-        {"source_ids", source_ids}, {"attachment_ids", attachment_ids},
+        {"source_ids", source_ids}, {"attachment_ids", attachment_ids}, {"gif", gif_proof},
         {"before_revision", double(before.rule.revision)}, {"enabled_revision", double(saved.rule.revision)},
         {"disabled_revision", double(disabled.rule.revision)}}).toJson());
     actions.show_conversation(actions.original_conversation);
     std::cout << "[ok ] desktop configured, delivered and animated real automatic sticker templates\n";
+    std::cout << "[ok ] desktop configured, delivered and animated a real automatic GIF template\n";
 }
 
 void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actions) {
@@ -522,7 +605,7 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         == history->sticker_frame(first_id).convertToFormat(QImage::Format_ARGB32),
         "the sticker image did not copy from the shared player");
 
-    const auto stored = actions.service->quick_reply(id.toStdString());
+    auto stored = actions.service->quick_reply(id.toStdString());
     require(stored.ok && stored.messages.size() == 4 && stored.messages[0].sticker
         && stored.messages[1].text == "Template sticker text" && stored.messages[2].sticker
         && stored.messages[3].sticker, "the canonical mixed template is incomplete");
@@ -552,6 +635,79 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         require(page->grab().save(QDir(actions.output_directory).filePath(
             "quick-reply-sticker-" + QString::number(index) + ".png")), "template screenshot failed");
     }
+    const auto gif_source = template_gif_source(actions.service, actions.actor);
+    const auto draft = editor->composer()->richState();
+    const auto [gif_selector, gif_cell] = template_gif_choice(page, gif_source);
+    require(gif_selector->grab().save(QDir(actions.output_directory).filePath("quick-reply-gif-selector.png")),
+        "the actual template GIF selector capture failed");
+    const QPointer<NativeEmojiPanel> selected_gif(gif_selector);
+    gif_cell->click();
+    require(wait_for([&] { return history->messages().size() == 5; }), "the template did not append its GIF");
+    require(editor->composer()->richState() == draft, "the ordinary GIF choice consumed the independent draft");
+    require(wait_for([&] { return !selected_gif || !selected_gif->isVisible(); }),
+        "the template GIF selector did not hide");
+    const auto gif_id = history->messages().back().id;
+    const auto gif_asset = history->messages().back().gif;
+    require(gif_asset && gif_asset->id != gif_source.id, "the template reused its source GIF identity");
+    trigger(context_menu(gif_id), nativeBusinessLabel("lng_context_edit_msg"));
+    NativeRichTextState caption;
+    caption.text = "GIF template caption";
+    caption.spans = {{0, 3, "**"}};
+    editor->composer()->setRichState(caption);
+    page->findChild<QPushButton*>("businessTemplateSend")->click();
+    require(wait_for([&] { return history->messages().back().body == caption; }),
+        "the native GIF caption edit did not reach its canonical template");
+    require(history->messages().back().gif == gif_asset && editor->composer()->richState() == draft,
+        "editing a GIF caption replaced its asset or lost the compose draft");
+
+    // Exercise the selector's separate caption action, then remove exactly its additional message.
+    const auto [caption_selector, caption_cell] = template_gif_choice(page, gif_source);
+    caption_cell->customContextMenuRequested(caption_cell->rect().center());
+    QPointer<QMenu> caption_menu;
+    require(wait_for([&] {
+        caption_menu = caption_selector->findChild<QMenu*>("gifCatalogMenu");
+        return caption_menu && caption_menu->isVisible();
+    }), "the GIF caption action menu did not open");
+    trigger(caption_menu, "Send GIF with caption");
+    require(wait_for([&] { return history->messages().size() == 6; }),
+        "the GIF caption selection did not save its message");
+    require(history->messages().back().body == draft && editor->composer()->text().isEmpty(),
+        "the accepted GIF caption selection did not consume exactly its captured draft");
+    const auto extra_gif_id = history->messages().back().id;
+    trigger(context_menu(extra_gif_id), nativeBusinessLabel("lng_context_delete_msg"));
+    confirm("businessTemplateDeleteMessage");
+    require(history->messages().size() == 5, "the extra GIF caption message was not removed");
+    editor->composer()->setRichState(draft);
+
+    QWidget* gif_bubble = nullptr;
+    for (auto* widget : history->findChildren<QWidget*>("templateMessageBubble")) {
+        if (widget->property("templateMessageId").toString() == gif_id) {
+            gif_bubble = widget;
+        }
+    }
+    require(gif_bubble, "the actual template GIF bubble is missing");
+    history->ensureWidgetVisible(gif_bubble);
+    require(wait_for([&] { return !history->media_frame(gif_id).isNull(); }),
+        "the private template GIF did not decode");
+    if (gif_bubble->property("templateGifState").toString() == "paused") {
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(20, 20),
+            QPointF(gif_bubble->mapToGlobal(QPoint(20, 20))), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(gif_bubble, &press);
+    }
+    const auto first_gif_frame = history->media_frame(gif_id).copy();
+    require(wait_for([&] {
+        const auto next = history->media_frame(gif_id);
+        return !next.isNull() && next != first_gif_frame;
+    }), "the native template GIF did not advance real frames");
+    require(page->grab().save(QDir(actions.output_directory).filePath("quick-reply-gif-caption.png")),
+        "the actual template GIF caption capture failed");
+    trigger(context_menu(gif_id), "Copy Image");
+    require(!QApplication::clipboard()->image().isNull()
+        && QApplication::clipboard()->image().size() == history->media_frame(gif_id).size(),
+        "the decoded GIF image did not enter the clipboard");
+    stored = actions.service->quick_reply(id.toStdString());
+    require(stored.ok && stored.messages.size() == 5 && stored.messages.back().gif == gif_asset
+        && stored.messages.back().text == "GIF template caption", "the canonical GIF caption is incomplete");
     const auto before_send = actions.service->conversation_history_page(saved_peer, {}, 50);
     std::set<std::string> unchanged;
     for (const auto& chat : before_send.conversations) {
@@ -562,13 +718,15 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     require(before_send.ok && unchanged == original_messages, "saving a template created hidden Saved messages");
     page->reject();
     open_existing();
-    require(editor && editor->history()->messages().size() == 4
+    require(editor && editor->history()->messages().size() == 5
         && editor->composer()->text() == "Preserved unsent template note", "reopening lost template media or draft");
     actions.close_dialogs();
     actions.send_saved("/template_sticker", id);
     const auto after_send = actions.service->conversation_history_page(saved_peer, {}, 50);
     require(after_send.ok, "the sent sticker template history is unavailable");
     QJsonArray message_ids, attachment_ids, source_ids;
+    QJsonObject gif_proof{{"source_id", QString::fromStdString(gif_source.attachment_id)},
+        {"asset_id", QString::fromStdString(gif_asset->attachment_id)}};
     std::vector<std::string> sticker_messages;
     std::size_t position = 0;
     for (const auto& chat : after_send.conversations) {
@@ -590,10 +748,21 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
                 attachment_ids.append(QString::fromStdString(message.attachment_id));
                 source_ids.append(QString::fromStdString(expected.sticker->id));
                 sticker_messages.push_back(message.message_id);
+            } else if (expected.gif) {
+                const auto original = actions.service->fetch_attachment(expected.gif->attachment_id);
+                const auto cloned = actions.service->fetch_attachment(message.attachment_id);
+                require(original.ok && cloned.ok && original.content == cloned.content
+                    && message.attachment_id != expected.gif->attachment_id
+                    && message.document_media == expected.gif->document && message.formatting.blocks.empty()
+                    && message.formatting.spans.size() == 1 && message.formatting.spans[0].offset == 0
+                    && message.formatting.spans[0].length == 3 && message.formatting.spans[0].tags == "**",
+                    "the native GIF copy lost bytes, rich caption or independent identity");
+                gif_proof["message_id"] = QString::fromStdString(message.message_id);
+                gif_proof["attachment_id"] = QString::fromStdString(message.attachment_id);
             }
         }
     }
-    require(position == 4, "the native shortcut did not send all mixed template messages");
+    require(position == 5, "the native shortcut did not send all mixed template messages");
     QPointer<BubbleListView> sent_view;
     for (const auto& message : sticker_messages) {
         require(wait_for([&] {
@@ -604,19 +773,26 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     }
     require(sent_view && sent_view->grab().save(QDir(actions.output_directory).filePath("quick-reply-sticker-timeline.png")),
         "the real sent-template timeline screenshot failed");
+    verify_timeline_gif(gif_proof["message_id"].toString().toStdString(),
+        QDir(actions.output_directory).filePath("quick-reply-gif-timeline.png"));
     list = actions.open_replies();
     open_existing();
     page->findChild<QToolButton*>("businessTemplateMore")->click();
     trigger(page->findChild<QMenu*>("businessTemplateMoreMenu"), nativeBusinessLabel("lng_context_delete_shortcut"));
     confirm("businessTemplateDeleteShortcut");
     require(!actions.service->quick_reply(id.toStdString()).ok, "the temporary sticker shortcut was not deleted");
+    require(!actions.service->fetch_attachment(gif_asset->attachment_id).ok,
+        "deleting the shortcut retained its private GIF asset");
+    require(actions.service->fetch_attachment(gif_proof["attachment_id"].toString().toStdString()).ok,
+        "deleting the shortcut removed its independent recipient copy");
     actions.close_dialogs();
     QFile proof(QDir(actions.output_directory).filePath("quick-reply-sticker-workflow.json"));
     require(proof.open(QIODevice::WriteOnly), "the measured template proof could not be written");
     proof.write(QJsonDocument(QJsonObject{{"shortcut_id", id}, {"saved_conversation", QString::fromStdString(saved_peer)},
         {"message_ids", message_ids}, {"attachment_ids", attachment_ids}, {"source_ids", source_ids},
-        {"frame_sha256", frame_hashes}}).toJson());
+        {"frame_sha256", frame_hashes}, {"gif", gif_proof}}).toJson());
     std::cout << "[ok ] desktop saved/reopened/played/copied/deleted real sticker templates and sent an ordered mixed batch\n";
+    std::cout << "[ok ] desktop selected, captioned, reopened, animated and sent a real GIF template\n";
 }
 
 void run_real_sticker_workflow(const RealStickerWorkflow& actions) {

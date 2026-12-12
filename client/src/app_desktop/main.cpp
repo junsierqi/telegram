@@ -32525,7 +32525,7 @@ protected:
         snapshot.max_text_length = 4096;
         for (const auto& message : reply.messages) {
             auto body = project_contact_note_editor({message.text, message.formatting.spans, message.formatting.blocks});
-            snapshot.messages.push_back({message.id, std::move(body), message.sticker});
+            snapshot.messages.push_back({message.id, std::move(body), message.sticker, message.gif});
         }
         return snapshot;
     }
@@ -32546,8 +32546,13 @@ protected:
         const auto active=[this,valid,owner=QPointer<QDialog>(page)]{return valid()&&modal_host_&&modal_host_->activeDialog()==owner;};
         configure_rich_input(field,false,valid);editor->history()->contextValid=valid;
         if (state->quick_reply_service) {
-            editor->history()->set_sticker_scope({state->provider, state->scope, state->actor,
+            editor->history()->set_media_scope({state->provider, state->scope, state->actor,
                 "quick-reply:" + str(id), state->generation});
+            editor->history()->gifAnimationAllowed = [this, valid](std::size_t bytes) {
+                return valid() && native_auto_download_preferences().allows(
+                    desktop_ui::NativeAutoDownloadSource::User, desktop_ui::NativeAutoDownloadType::Gif,
+                    bytes, {});
+            };
         }
         auto* emoji=new NativeComposerActionButton("smile",editor);emoji->setAutoDefault(false);emoji->setDefault(false);emoji->setObjectName("businessTemplateEmoji");emoji->setAccessibleName("Emoji and stickers");emoji->setToolTip("Emoji and stickers");emoji->setContextMenuPolicy(Qt::PreventContextMenu);editor->composerBar()->addWidget(emoji,0,Qt::AlignBottom);
         auto selectionUi=std::make_shared<std::function<void()>>();
@@ -32556,17 +32561,41 @@ protected:
             return active()&&input&&anchor&&input->isVisible()&&input->isEnabled()&&anchor->isVisible()&&anchor->isEnabled();
         };
         auto* send=new NativeComposerActionButton("send",editor);send->setAutoDefault(false);send->setDefault(false);send->setObjectName("businessTemplateSend");send->setAccessibleName("Send");editor->composerBar()->addWidget(send,0,Qt::AlignBottom);
-        const auto sync=[current,editor,field,send,preview,emoji,selector,selectionUi]{
-            const bool editing=!current->editId.isEmpty();const bool restricted=current->snapshot&&current->snapshot->messages.size()>=static_cast<std::size_t>(current->snapshot->message_limit);
-            editor->setWriteRestriction(restricted?desktop_ui::nativeBusinessCount("lng_business_limit_reached",current->snapshot->message_limit):QString());
-            emoji->setEnabled(!restricted);if(restricted&&*selector)(*selector)->hide();
-            preview->setVisible(editing&&!restricted);send->setNativeKey(editing?"business_save":"send");send->setAccessibleName(editing?desktop_ui::nativeBusinessLabel("lng_settings_save"):QString("Send"));send->setEnabled(!restricted&&!field->text().trimmed().isEmpty());
-            if(*selectionUi)(*selectionUi)();
+        const auto editing_gif = [current]() -> std::optional<client_media::GifItem> {
+            if (!current->snapshot || current->editId.isEmpty()) {
+                return {};
+            }
+            const auto wanted = str(current->editId);
+            const auto found = std::find_if(current->snapshot->messages.begin(), current->snapshot->messages.end(),
+                [&](const auto& message) { return message.id == wanted; });
+            return found == current->snapshot->messages.end() ? std::nullopt : found->gif;
+        };
+        const auto sync=[current,editor,field,send,preview,emoji,selector,selectionUi,editing_gif]{
+            const bool editing = !current->editId.isEmpty();
+            const bool restricted = current->snapshot && current->snapshot->messages.size()
+                >= static_cast<std::size_t>(current->snapshot->message_limit);
+            editor->setWriteRestriction(restricted
+                ? desktop_ui::nativeBusinessCount("lng_business_limit_reached", current->snapshot->message_limit)
+                : QString());
+            emoji->setEnabled(!restricted);
+            if (restricted && *selector) {
+                (*selector)->hide();
+            }
+            preview->setVisible(editing && !restricted);
+            send->setNativeKey(editing ? "business_save" : "send");
+            send->setAccessibleName(editing ? desktop_ui::nativeBusinessLabel("lng_settings_save") : QString("Send"));
+            send->setEnabled(!restricted && (!field->text().trimmed().isEmpty() || editing_gif().has_value()));
+            if (*selectionUi) {
+                (*selectionUi)();
+            }
         };
         const auto applySnapshot=[state,current,valid,id,editor,page=QPointer<QDialog>(page),sync](const desktop_ui::PreviewBusinessTemplateSnapshot& snapshot){
             if(!valid()||snapshot.actor!=state->actor||snapshot.account_scope!=state->scope||snapshot.id!=str(id)||!snapshot.revision||snapshot.message_limit<0||snapshot.max_text_length<0||!desktop_ui::nativeBusinessShortcutNameValid(snapshot.name))return false;
             if(current->snapshot&&snapshot.revision<current->snapshot->revision)return false;
-            QVector<desktop_ui::NativeTemplateMessage> messages;for(const auto& message:snapshot.messages)messages.push_back({qstr(message.id),message.body,message.sticker});
+            QVector<desktop_ui::NativeTemplateMessage> messages;
+            for (const auto& message : snapshot.messages) {
+                messages.push_back({qstr(message.id), message.body, message.sticker, message.gif});
+            }
             if(!editor->setMessages(std::move(messages)))return false;
             if(current->name!=snapshot.name){current->name=snapshot.name;editor->setTemplateName(snapshot.name);}
             current->snapshot=snapshot;page->setProperty("businessTemplateServiceAvailable",true);page->setProperty("businessTemplateRevision",QVariant::fromValue<qulonglong>(snapshot.revision));
@@ -32636,6 +32665,7 @@ protected:
                     update.text = str(request.body.text);
                     update.formatting = project_text_formatting(request.body);
                     update.sticker_id = std::move(request.sticker_id);
+                    update.gif_id = std::move(request.gif_id);
                     const auto reply = state->provider->quick_reply(str(id), update);
                     result.ack = static_cast<const backend::AckResult&>(reply);
                     if (reply.ok) {
@@ -32727,6 +32757,38 @@ protected:
                     }
                 };
                 (*selector)->setStickerProvider(std::move(provider));
+                desktop_ui::NativeGifProvider gifs;
+                gifs.backend = state->provider;
+                gifs.actor = state->actor;
+                gifs.valid = selection_valid;
+                gifs.selected = [state, id, input, selector, selection_valid, mutate](
+                        client_media::GifItem item, QByteArray, QImage, bool caption) {
+                    if (!selection_valid() || !input || !*selector || !(*selector)->selectionContextValid()
+                        || !client_media::valid_gif_item(item)) {
+                        return;
+                    }
+                    const auto draft = input->richState();
+                    Mutation request;
+                    request.operation = Operation::Append;
+                    request.gif_id = item.id;
+                    if (caption) {
+                        request.body = desktop_ui::native_apply_typed_markdown(draft);
+                    }
+                    if (!mutate(std::move(request))) {
+                        return;
+                    }
+                    if (caption && input && input->richState() == draft) {
+                        input->clear();
+                        state->drafts.remove(id);
+                    }
+                    if (*selector) {
+                        (*selector)->hideAnimated();
+                    }
+                    if (input) {
+                        input->setFocus();
+                    }
+                };
+                (*selector)->setGifProvider(std::move(gifs));
             }
             (*selector)->showAt(anchor);
         };
@@ -32734,10 +32796,19 @@ protected:
         auto* emojiEvents=new NativeTemplateEmojiAnchorEvents(emoji,page);
         emojiEvents->entered=[showEmoji,selector](QPoint point){showEmoji(false);if(*selector)(*selector)->hoverAnchorEntered(point);};
         emojiEvents->left=[selector](QPoint point){if(*selector)(*selector)->hoverAnchorLeft(point);};
-        const auto submit=[this,current,active,field,cancelEdit,mutate,state,id,sync]{
-            if(!active()||field->text().trimmed().isEmpty())return;
+        const auto submit=[this,current,active,field,cancelEdit,mutate,state,id,sync,editing_gif]{
+            const auto gif = editing_gif();
+            if (!active() || (field->text().trimmed().isEmpty() && !gif)) {
+                return;
+            }
             if(current->snapshot&&current->editId.isEmpty()&&!current->snapshot->premium){show_native_promo_feature_preview("quick_replies");return;}
-            Mutation request;request.operation=current->editId.isEmpty()?Operation::Append:Operation::Edit;request.message_id=str(current->editId);request.body=desktop_ui::native_apply_typed_markdown(field->richState());
+            Mutation request;
+            request.operation = current->editId.isEmpty() ? Operation::Append : Operation::Edit;
+            request.message_id = str(current->editId);
+            request.body = desktop_ui::native_apply_typed_markdown(field->richState());
+            if (gif) {
+                request.gif_id = gif->id;
+            }
             if(!mutate(std::move(request)))return;
             if(!current->editId.isEmpty())cancelEdit();else{field->clear();state->drafts.remove(id);sync();}
         };
@@ -32755,22 +32826,51 @@ protected:
             auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMessageMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
             const auto message=std::find_if(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});if(message==current->snapshot->messages.end()){delete menu;return;}
             const auto body=message->body;
-            if (message->sticker) {
-                add_peer_menu_action(menu, "Copy Image", "copy", [this, menuValid, messageId, editor, page] {
+            if (message->sticker || message->gif) {
+                const bool gif = bool(message->gif);
+                add_peer_menu_action(menu, "Copy Image", "copy", [this, menuValid, messageId, editor, page, gif] {
                     if (!menuValid()) {
                         return;
                     }
-                    const auto image = editor->history()->sticker_frame(messageId);
+                    const auto image = editor->history()->media_frame(messageId);
                     if (image.isNull()) {
-                        show_native_toast("The sticker image is not available yet.", page);
+                        show_native_toast(gif ? "The GIF image is not available yet."
+                            : "The sticker image is not available yet.", page);
                         return;
                     }
                     ++clipboard_image_request_;
                     QApplication::clipboard()->setImage(image);
                 });
-            } else {
-                add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_edit_msg"),"edit",[current,menuValid,body,messageId,field,preview,sync]{if(!menuValid())return;if(current->editId.isEmpty())current->composeBeforeEdit=field->richState();current->editId=messageId;preview->setPreview("Edit",desktop_ui::nativeBusinessLabel("lng_edit_message"),QString(body.text).replace('\n',' '));field->setRichState(body);sync();field->setFocus();});
-                add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_copy_text"),"copy",[this,menuValid,body,page]{if(!menuValid())return;++clipboard_image_request_;desktop_ui::NativeRichMessageBody buffer(page);buffer.setMessageState(body,true);buffer.selectAll();buffer.copy();});
+            }
+            if (!message->sticker) {
+                add_peer_menu_action(menu, desktop_ui::nativeBusinessLabel("lng_context_edit_msg"), "edit",
+                    [current, menuValid, body, messageId, field, preview, sync] {
+                        if (!menuValid()) {
+                            return;
+                        }
+                        if (current->editId.isEmpty()) {
+                            current->composeBeforeEdit = field->richState();
+                        }
+                        current->editId = messageId;
+                        preview->setPreview("Edit", desktop_ui::nativeBusinessLabel("lng_edit_message"),
+                            QString(body.text).replace('\n', ' '));
+                        field->setRichState(body);
+                        sync();
+                        field->setFocus();
+                    });
+                if (!body.text.isEmpty()) {
+                    add_peer_menu_action(menu, desktop_ui::nativeBusinessLabel("lng_context_copy_text"), "copy",
+                        [this, menuValid, body, page] {
+                            if (!menuValid()) {
+                                return;
+                            }
+                            ++clipboard_image_request_;
+                            desktop_ui::NativeRichMessageBody buffer(page);
+                            buffer.setMessageState(body, true);
+                            buffer.selectAll();
+                            buffer.copy();
+                        });
+                }
             }
             add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_delete_msg"),"delete",[menuValid,mutate,confirm,messageId]{if(!menuValid())return;confirm("businessTemplateDeleteMessage",desktop_ui::nativeBusinessLabel("lng_selected_delete_sure_this"),[menuValid,mutate,messageId]{if(!menuValid())return false;Mutation request;request.operation=Operation::DeleteMessage;request.message_id=str(messageId);return mutate(std::move(request));});},true);
             if(!editor->history()->selectedMessageIds().isEmpty()){

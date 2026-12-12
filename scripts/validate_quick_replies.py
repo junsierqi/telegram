@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import sys
 import tempfile
 import threading
@@ -14,7 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.validate_connection_resume import Peer, drop_first_reply, local_server
 from scripts.validate_direct_conversations import open_chat
+from scripts.validate_gif_library import GIF, action as gif_action, query as gif_query
+from scripts.validate_recurring_schedule import VIDEO_BASE64
 from scripts.validate_sticker_library import WEBP, upload_sticker
+from scripts.validation_media import upload_document
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
@@ -56,6 +60,258 @@ def reject_staged_feature_save(app: ServerApplication, peer: Peer, operation: Me
             release.set()
         assert failed.result(timeout=5)["payload"]["code"] == "unknown"
         saving.result(timeout=5)
+
+
+def verify_gif_templates(*, attachment_dir: str | None = None, **storage: str) -> None:
+    app = ServerApplication(attachment_dir=attachment_dir, **storage)
+    app.state.account_features["u_alice"] = {"premium": True}
+    identifier = "local:26800000-0000-4000-8000-000000000001"
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        source = upload_document(bob, conversation_id="conv_alice_bob", filename="template-source.gif",
+            mime_type="image/gif", contents=GIF,
+            document={"kind": "animation", "width": 1, "height": 1, "duration_ms": 0})
+        saved = alice.request(MessageType.GIF_LIBRARY_UPDATE_REQUEST,
+            gif_action(alice, gif_query(alice), source["attachment_id"], True))
+        assert saved["type"] == "gif_library_update_response", saved["payload"]
+        source_item, = gif_query(alice)["items"]
+        before = {key: len(chat.messages) for key, chat in app.state.conversations.items()}
+        create = {
+            "id": identifier, "operation": "create", "revision": 1,
+            "name": "gif_template", "text": "", "gif_id": source_item["id"],
+            "gif": {"filename": "Caller metadata is not canonical"},
+            "gif_content_b64": "Caller bytes are not authoritative",
+        }
+        denied = bob.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, create)
+        assert denied["payload"]["code"] == "conversation_permission_denied"
+        assert not app.state.account_features.get(bob.actor, {}).get("quick_reply_media")
+        app.state.account_features[bob.actor] = {"premium": True}
+        foreign = bob.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, create)
+        assert foreign["payload"]["code"] == "unknown_attachment"
+        assert not app.state.account_features[bob.actor].get("quick_replies")
+        assert not app.state.account_features[bob.actor].get("quick_reply_media")
+        before_files = set(Path(attachment_dir).glob("*.bin")) if attachment_dir else set()
+
+        def unchanged_after_failure() -> None:
+            assert not app.state.account_features[alice.actor].get("quick_replies")
+            assert not app.state.account_features[alice.actor].get("quick_reply_media")
+            assert {key: len(chat.messages) for key, chat in app.state.conversations.items()} == before
+            assert not attachment_dir or set(Path(attachment_dir).glob("*.bin")) == before_files
+
+        for invalid, code in (({"gif_id": None}, "invalid_input_payload"),
+                              ({"gif_id": "saved_gif_missing"}, "unknown_attachment"),
+                              ({"sticker_id": "sticker_asset_missing"}, "invalid_input_payload"),
+                              ({"text": "x" * 1025}, "invalid_input_payload"),
+                              ({"text": None}, "invalid_input_payload")):
+            rejected = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {**create, **invalid})
+            assert rejected["type"] == "error" and rejected["payload"]["code"] == code
+            unchanged_after_failure()
+        with patch("server.server.services.gif_library.MAX_GIF_BYTES", 1):
+            rejected = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, create)
+            assert rejected["type"] == "error" and rejected["payload"]["code"] == "invalid_attachment_payload"
+        unchanged_after_failure()
+        reject_staged_feature_save(app, alice, MessageType.QUICK_REPLY_UPDATE_REQUEST, create, "quick_reply_media")
+        unchanged_after_failure()
+        durable = ServerApplication(attachment_dir=attachment_dir, **storage)
+        assert not durable.state.account_features[alice.actor].get("quick_replies")
+        assert not durable.state.account_features[alice.actor].get("quick_reply_media")
+        original_put = app.quick_reply_media._blobs.put
+        written = []
+
+        def write_then_fail(attachment_id: str, contents: bytes) -> str:
+            original_put(attachment_id, contents)
+            written.append(attachment_id)
+            if attachment_dir:
+                assert (Path(attachment_dir) / (attachment_id + ".bin")).is_file()
+            raise OSError("Template media publication failed after the actual write")
+
+        with patch.object(app.quick_reply_media._blobs, "put", side_effect=write_then_fail):
+            rejected = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, create)
+            assert rejected["type"] == "error" and rejected["payload"]["code"] == "unknown"
+        assert len(written) == 1
+        unchanged_after_failure()
+        created = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, create)
+        assert created["type"] == "quick_reply_response", (
+            "A real canonical GIF must be saveable as a template", created["payload"],
+        )
+        reply = created["payload"]
+        first, = reply["messages"]
+        assert first["text"] == "" and first["gif"]["id"] == first["gif"]["attachment_id"]
+        asset_id = first["gif"]["attachment_id"]
+        assert asset_id not in (source_item["id"], source["attachment_id"])
+        assert first["gif"]["document_media"] == source_item["document_media"]
+        assert first["gif"]["filename"] == "template-source.gif"
+        assert not {"content_b64", "storage_key", "gif_content_b64"} & first.keys()
+        assert all(key not in json.dumps(reply) for key in ("content_b64", "storage_key"))
+        assert gif_query(alice)["items"] == [source_item], "Saving a template changed Saved GIF membership"
+        formatting = {"spans": [{"offset": 0, "length": 3, "tags": "**"}], "blocks": []}
+        appended = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {
+            "id": identifier, "operation": "append", "revision": reply["revision"],
+            "gif_id": asset_id, "text": "GIF caption", "formatting": formatting,
+        })
+        assert appended["type"] == "quick_reply_response", appended["payload"]
+        reply = appended["payload"]
+        assert len(reply["messages"]) == 2 and reply["messages"][1]["formatting"] == formatting
+        assert reply["messages"][1]["gif"] == first["gif"]
+        stale = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {
+            "id": identifier, "operation": "edit", "revision": reply["revision"] - 1,
+            "message_id": first["id"], "gif_id": asset_id, "text": "Stale caption",
+        })
+        assert stale["payload"]["code"] == "quick_reply_conflict"
+        assert alice.request(MessageType.QUICK_REPLY_GET_REQUEST, {"id": identifier})["payload"] == reply
+        assert {key: len(chat.messages) for key, chat in app.state.conversations.items()} == before
+        exported = alice.request(MessageType.ACCOUNT_EXPORT_REQUEST, {})["payload"]["quick_reply_media"]
+        exported_asset, = exported
+        assert exported_asset["id"] == asset_id and exported_asset["document_media"] == first["gif"]["document_media"]
+        assert exported_asset["sha256"] and not {"content_b64", "storage_key"} & exported_asset.keys()
+        assert "quick_reply_media" not in bob.request(MessageType.ACCOUNT_EXPORT_REQUEST, {})["payload"]
+        archive = alice.request(MessageType.ACCOUNT_ARCHIVE_INDEX_REQUEST, {
+            "after_chat_id": "", "include_chats": False, "sections": ["other"],
+        })
+        assert archive["type"] == "account_archive_index_response", archive["payload"]
+        assert json.loads(archive["payload"]["metadata_json"])["quick_reply_media"] == exported
+        removed = alice.request(MessageType.GIF_LIBRARY_UPDATE_REQUEST,
+            gif_action(alice, gif_query(alice), source_item["id"], False))
+        assert removed["type"] == "gif_library_update_response"
+        assert bob.request(MessageType.MESSAGE_DELETE, {
+            "conversation_id": "conv_alice_bob", "message_id": source["message_id"],
+        })["type"] == "message_deleted"
+        assert not gif_query(alice)["items"]
+        fetched = alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": asset_id})
+        assert fetched["type"] == "attachment_fetch_response", fetched["payload"]
+        assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == GIF
+        assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": asset_id})["payload"]["code"] == "unknown_attachment"
+
+    restored = ServerApplication(attachment_dir=attachment_dir, **storage)
+    with local_server(restored) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert alice.request(MessageType.QUICK_REPLY_GET_REQUEST, {"id": identifier})["payload"] == reply
+        before_send = len(restored.state.conversations["conv_alice_bob"].messages)
+        request = {"conversation_id": "conv_alice_bob", "id": identifier,
+                   "revision": reply["revision"], "send_key": "268" + "0" * 29}
+        sent = alice.request(MessageType.QUICK_REPLY_SEND_REQUEST, request)
+        assert sent["type"] == "quick_reply_send_response", sent["payload"]
+        rows = restored.state.conversations["conv_alice_bob"].messages[before_send:]
+        assert [row["text"] for row in rows] == ["", "GIF caption"]
+        assert rows[1]["formatting"] == formatting
+        assert len({row["attachment_id"] for row in rows}) == 2
+        for row in rows:
+            assert row["document_media"] == first["gif"]["document_media"] and row["attachment_id"] != asset_id
+            delivery = bob.expect_delivery(row["message_id"])
+            assert delivery["attachment_id"] == row["attachment_id"] and delivery["document_media"] == row["document_media"]
+        replayed = alice.request(MessageType.QUICK_REPLY_SEND_REQUEST, request)
+        assert replayed["type"] == "quick_reply_send_response" and replayed["payload"]["replayed"]
+        assert len(restored.state.conversations["conv_alice_bob"].messages) == before_send + 2
+        delete = {
+            "id": identifier, "operation": "delete", "revision": reply["revision"],
+        }
+        reject_staged_feature_save(restored, alice, MessageType.QUICK_REPLY_UPDATE_REQUEST, delete, "quick_reply_media")
+        assert alice.request(MessageType.QUICK_REPLY_GET_REQUEST, {"id": identifier})["payload"] == reply
+        assert alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": asset_id})["type"] == "attachment_fetch_response"
+        deleted = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, delete)
+        assert deleted["type"] == "quick_reply_response" and deleted["payload"]["deleted"]
+        assert alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": asset_id})["payload"]["code"] == "unknown_attachment"
+        assert not restored.state.account_features[alice.actor].get("quick_reply_media")
+        if attachment_dir:
+            assert not (Path(attachment_dir) / (asset_id + ".bin")).exists()
+        for row in rows:
+            fetched = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": row["attachment_id"]})
+            assert fetched["type"] == "attachment_fetch_response", fetched["payload"]
+            assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == GIF
+    print("[ok ] real GIF templates/captions, private source lifetime, reload, replay and recipient copies")
+
+
+def verify_gif_capacity_and_lifecycle(*, attachment_dir: str | None = None, **storage: str) -> None:
+    app = ServerApplication(attachment_dir=attachment_dir, **storage)
+    app.state.account_features["u_alice"] = {"premium": True}
+    identifier = "local:26800000-0000-4000-8000-000000000002"
+    update = MessageType.QUICK_REPLY_UPDATE_REQUEST
+    video = base64.b64decode(VIDEO_BASE64, validate=True)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        source = upload_document(alice, conversation_id="conv_alice_bob", filename="template-gifv.mp4",
+            mime_type="video/mp4", contents=video,
+            document={"kind": "animation", "width": 64, "height": 48, "duration_ms": 1000})
+        created = alice.request(update, {
+            "id": identifier, "operation": "create", "revision": 1,
+            "name": "gif_capacity", "gif_id": source["attachment_id"], "text": "GIFV caption",
+        })
+        assert created["type"] == "quick_reply_response", created["payload"]
+        reply = created["payload"]
+        asset = reply["messages"][0]["gif"]
+        message_id = reply["messages"][0]["id"]
+        for caption in ("", "Edited GIFV caption"):
+            edited = alice.request(update, {
+                "id": identifier, "operation": "edit", "revision": reply["revision"],
+                "message_id": message_id, "gif_id": asset["id"], "text": caption,
+            })
+            assert edited["type"] == "quick_reply_response", edited["payload"]
+            reply = edited["payload"]
+            assert reply["messages"][0]["gif"] == asset and reply["messages"][0]["text"] == caption
+        for count in range(1, 20):
+            request = {"id": identifier, "operation": "append", "revision": reply["revision"],
+                       "text": "" if count % 2 else f"Mixed text {count}"}
+            if count % 2:
+                request["gif_id"] = asset["id"]
+            appended = alice.request(update, request)
+            assert appended["type"] == "quick_reply_response", appended["payload"]
+            reply = appended["payload"]
+        before = deepcopy(app.state.account_features[alice.actor])
+        before_files = set(Path(attachment_dir).glob("*.bin")) if attachment_dir else set()
+        rejected = alice.request(update, {
+            "id": identifier, "operation": "append", "revision": reply["revision"],
+            "gif_id": source["attachment_id"], "text": "",
+        })
+        assert rejected["payload"]["code"] == "invalid_input_payload"
+        assert app.state.account_features[alice.actor] == before
+        assert not attachment_dir or set(Path(attachment_dir).glob("*.bin")) == before_files
+        assert alice.request(MessageType.MESSAGE_DELETE, {
+            "conversation_id": "conv_alice_bob", "message_id": source["message_id"],
+        })["type"] == "message_deleted"
+        assert not gif_query(alice)["items"]
+        before_count = len(app.state.conversations["conv_alice_bob"].messages)
+        sent = alice.request(MessageType.QUICK_REPLY_SEND_REQUEST, {
+            "conversation_id": "conv_alice_bob", "id": identifier,
+            "revision": reply["revision"], "send_key": "268" + "2" * 29,
+        })
+        assert sent["type"] == "quick_reply_send_response", sent["payload"]
+        rows = app.state.conversations["conv_alice_bob"].messages[before_count:]
+        assert len(rows) == 20 and [row["text"] for row in rows] == [item["text"] for item in reply["messages"]]
+        for item, row in zip(reply["messages"], rows, strict=True):
+            if "gif" not in item:
+                assert not row.get("attachment_id")
+                continue
+            fetched = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": row["attachment_id"]})
+            assert fetched["type"] == "attachment_fetch_response", fetched["payload"]
+            assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == video
+            assert row["document_media"] == asset["document_media"] and row["attachment_id"] != asset["id"]
+
+        # Account removal stages a separate state object. Fail its real save before publication.
+        private = deepcopy(app.state.account_features[alice.actor]["quick_reply_media"])
+        files_before_delete = set(Path(attachment_dir).glob("*.bin")) if attachment_dir else set()
+        delete = {"password": "alice_pw", "two_fa_code": ""}
+        with patch("server.server.state.InMemoryState.save_runtime_state", side_effect=OSError("account save")):
+            failed = alice.request(MessageType.ACCOUNT_DELETE_REQUEST, delete)
+            assert failed["type"] == "error" and failed["payload"]["code"] == "unknown"
+        assert app.state.account_features[alice.actor]["quick_reply_media"] == private
+        assert alice.request(MessageType.QUICK_REPLY_GET_REQUEST, {"id": identifier})["payload"] == reply
+        assert not attachment_dir or set(Path(attachment_dir).glob("*.bin")) == files_before_delete
+        assert alice.request(MessageType.ATTACHMENT_FETCH_REQUEST,
+                             {"attachment_id": asset["id"]})["type"] == "attachment_fetch_response"
+        deleted = alice.request(MessageType.ACCOUNT_DELETE_REQUEST, delete)
+        assert deleted["type"] == "account_delete_response", deleted["payload"]
+        assert alice.actor not in app.state.account_features
+        assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST,
+                           {"attachment_id": asset["id"]})["payload"]["code"] == "unknown_attachment"
+        if attachment_dir:
+            assert all(not (Path(attachment_dir) / record["storage_key"]).exists()
+                       for record in private.values())
+    restored = ServerApplication(attachment_dir=attachment_dir, **storage)
+    assert "u_alice" not in restored.state.account_features
+    print("[ok ] real GIFV captions, twenty-message mixed batch, source deletion and account rollback/cleanup")
 
 
 def verify_sticker_templates(*, attachment_dir: str | None = None, **storage: str) -> None:
@@ -496,6 +752,14 @@ def verify(**storage):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="telegram-quick-replies-") as directory:
+        verify_gif_templates(state_file=str(Path(directory) / "gifs.json"))
+        verify_gif_templates(db_file=str(Path(directory) / "gifs.sqlite"))
+        verify_gif_templates(attachment_dir=str(Path(directory) / "gif-blobs"),
+                             db_file=str(Path(directory) / "gif-blobs.sqlite"))
+        verify_gif_capacity_and_lifecycle(state_file=str(Path(directory) / "gif-capacity.json"))
+        verify_gif_capacity_and_lifecycle(db_file=str(Path(directory) / "gif-capacity.sqlite"))
+        verify_gif_capacity_and_lifecycle(attachment_dir=str(Path(directory) / "gif-capacity-blobs"),
+                                         db_file=str(Path(directory) / "gif-capacity-blobs.sqlite"))
         verify_sticker_templates(db_file=str(Path(directory) / "stickers.sqlite"))
         verify_sticker_templates(state_file=str(Path(directory) / "stickers.json"))
         verify_sticker_templates(

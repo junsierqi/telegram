@@ -1748,7 +1748,9 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         m.thumbnailWidth  = scaled.width();
         m.thumbnailHeight = scaled.height() + 6;  // 6px gap below image
     }
-    if (!sticker&&(!filename.isEmpty() || !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()) && !mimeType.startsWith(QStringLiteral("image/")) && !native_video(index)) {
+    if (!sticker && !gif
+        && (!filename.isEmpty() || !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty())
+        && !mimeType.startsWith(QStringLiteral("image/")) && !native_video(index)) {
         m.fileCardHeight = 44;
     }
     if (!poll_body.isEmpty()) {

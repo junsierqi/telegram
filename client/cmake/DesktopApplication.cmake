@@ -211,6 +211,7 @@ target_sources(app_desktop PRIVATE
     app_desktop/native_panel_animation.cpp app_desktop/native_panel_animation.h
     app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
     app_desktop/emoji/native_gif_panel.cpp app_desktop/emoji/native_gif_panel.h
+    app_desktop/media/native_gif_playback.cpp app_desktop/media/native_gif_playback.h
     app_desktop/emoji/native_sticker_panel.cpp app_desktop/emoji/native_sticker_panel.h
     app_desktop/settings/native_download_path_pane.cpp app_desktop/settings/native_download_path_pane.h
     app_desktop/tests/download_path_smoke.cpp app_desktop/tests/download_path_smoke.h

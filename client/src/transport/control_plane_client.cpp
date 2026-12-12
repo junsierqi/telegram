@@ -5568,6 +5568,7 @@ backend::QuickReplies ControlPlaneClient::list_quick_replies() {
 }
 
 static std::optional<media::StickerItem> read_sticker_item(const JsonObject& body);
+static std::optional<media::GifItem> read_gif_item(const JsonObject& body);
 
 backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const std::optional<backend::QuickReplyUpdate>& update) {
     std::string payload = "{\"id\":" + quote(id);
@@ -5587,7 +5588,8 @@ backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const
         payload += ",\"operation\":" + quote(operation) + ",\"revision\":" + std::to_string(update->revision)
             + ",\"name\":" + quote(update->name) + ",\"message_id\":" + quote(update->message_id)
             + ",\"message_ids\":" + quote_string_array(update->message_ids) + ",\"text\":" + quote(update->text)
-            + ",\"formatting\":" + formatting.str() + ",\"sticker_id\":" + quote(update->sticker_id);
+            + ",\"formatting\":" + formatting.str() + ",\"sticker_id\":" + quote(update->sticker_id)
+            + ",\"gif_id\":" + quote(update->gif_id);
     }
     backend::QuickReply result;
     const auto body = parse_domain_response(send_and_wait(update ? "quick_reply_update_request" : "quick_reply_get_request",
@@ -5612,10 +5614,20 @@ backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const
                 return result;
             }
         }
-        if (message_id.empty() || (message_text.empty() && !sticker)) {
+        std::optional<media::GifItem> gif;
+        if (const auto* gif_value = find_member(*item, "gif")) {
+            const auto* descriptor = gif_value->as_object();
+            const auto* text_value = find_member(*item, "text");
+            if (!descriptor || !(gif = read_gif_item(*descriptor)) || sticker
+                || !text_value || !std::holds_alternative<std::string>(text_value->storage)) {
+                return result;
+            }
+        }
+        if (message_id.empty() || (message_text.empty() && !sticker && !gif)) {
             return result;
         }
-        result.messages.push_back({std::move(message_id), std::move(message_text), read_text_formatting(*item), std::move(sticker)});
+        result.messages.push_back({std::move(message_id), std::move(message_text), read_text_formatting(*item),
+            std::move(sticker), std::move(gif)});
     }
     result.ok = true;
     return result;

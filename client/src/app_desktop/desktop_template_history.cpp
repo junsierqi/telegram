@@ -7,6 +7,7 @@
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_rich_message.h"
 #include "app_desktop/design_tokens.h"
+#include "app_desktop/media/native_gif_playback.h"
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -52,15 +53,62 @@ public:
         };
         body_->messageContextMenuRequested=[this](QPoint point){showContextMenu(point);};
         body_->heightChanged=[this](int){if(layoutChanged)layoutChanged();};
+        const QPointer<TemplateBubble> life(this);
+        NativeGifPlayback::Callbacks callbacks;
+        callbacks.state = [life](QString state) {
+            if (life) {
+                if (state == "loading") {
+                    life->error_.clear();
+                }
+                life->setProperty("templateGifState", std::move(state));
+            }
+        };
+        callbacks.frame = [life](QImage frame) {
+            if (life) {
+                const bool resized = life->frame_.size() != frame.size();
+                life->frame_ = std::move(frame);
+                life->update();
+                if (resized && life->layoutChanged) {
+                    life->layoutChanged();
+                }
+            }
+        };
+        callbacks.error = [life](QString error) {
+            if (life) {
+                life->error_ = std::move(error);
+                life->update();
+            }
+        };
+        callbacks.content_size = [life](std::size_t size) {
+            if (life) {
+                life->gif_size_bytes_ = size;
+                life->update_gif_animation();
+            }
+        };
+        gif_playback_ = std::make_unique<NativeGifPlayback>(std::move(callbacks), this);
     }
-    void setMessage(const NativeTemplateMessage& message){
-        if(message_==message)return;message_=message;setProperty("templateMessageId",message.id);
-        body_->setMessageState(message.body,true);setAccessibleName(message.body.text);
-        frame_ = {};
-        error_.clear();
-        body_->setVisible(!message.sticker);
+    void setMessage(const NativeTemplateMessage& message) {
+        if (message_ == message) {
+            return;
+        }
+        const bool media_changed = message_.id != message.id || message_.sticker != message.sticker
+            || message_.gif != message.gif;
+        message_ = message;
+        setProperty("templateMessageId", message.id);
+        body_->setMessageState(message.body, true);
+        setAccessibleName(message.body.text);
+        if (media_changed) {
+            gif_playback_->clear();
+            frame_ = {};
+            error_.clear();
+            gif_size_bytes_ = 0;
+            gif_manual_.reset();
+        }
+        body_->setVisible(!message.sticker && (!message.gif || !message.body.text.isEmpty()));
         if (message.sticker) {
             setAccessibleName(QString::fromStdString(message.sticker->document.sticker->alt));
+        } else if (message.gif) {
+            setAccessibleName(QString::fromStdString(message.gif->filename) + " " + message.body.text);
         }
     }
     void present_sticker(QImage image, QString error) {
@@ -69,6 +117,50 @@ public:
         update();
     }
     QImage sticker_frame() const { return frame_; }
+    void clear_gif() {
+        gif_playback_->clear();
+        gif_manual_.reset();
+        gif_size_bytes_ = 0;
+    }
+    void update_gif_animation() {
+        const QPointer<TemplateBubble> life(this);
+        const auto history = history_;
+        const auto policy = history ? history->gifAnimationAllowed : std::function<bool(std::size_t)>();
+        const bool allowed = !policy || policy(gif_size_bytes_);
+        if (life && history) {
+            gif_animation_allowed_ = allowed;
+            gif_playback_->set_animated(gif_manual_.value_or(allowed));
+        }
+    }
+    void sync_gif(const animation::StickerPlaybackScope& scope, bool visible,
+                  std::function<bool()> scope_current) {
+        if (!message_.gif || !visible) {
+            gif_playback_->clear(true);
+            return;
+        }
+        const auto item = *message_.gif;
+        const auto id = message_.id;
+        const QPointer<TemplateBubble> life(this);
+        const auto history = history_;
+        update_gif_animation();
+        if (!life || !history || message_.id != id || message_.gif != item) {
+            return;
+        }
+        gif_playback_->load(item, [provider = scope.backend, item] {
+            return provider ? provider->fetch_attachment(item.attachment_id) : backend::AttachmentFetchResult{};
+        }, [life, history, id, item, scope_current = std::move(scope_current)]() -> QString {
+            if (!life || !history || (scope_current && !scope_current())) {
+                return "context";
+            }
+            if (!life || !history || life->message_.id != id || life->message_.gif != item) {
+                return "message";
+            }
+            const auto* modal = QApplication::activeModalWidget();
+            return history->isVisible() && (!modal || modal == history->window())
+                && QRect(life->mapTo(history->viewport(), QPoint()), life->size())
+                .intersects(history->viewport()->rect()) ? QString() : QString("viewport");
+        }, gif_manual_.value_or(gif_animation_allowed_));
+    }
     void setGrouping(bool previous,bool next){previous_=previous;next_=next;update();}
     void setSelected(bool value){selected_=value;setProperty("templateMessageSelected",value);update();}
     QSize fittedSize(int available){
@@ -81,29 +173,53 @@ public:
             }
             return size + QSize(12, 22);
         }
-        // Source430 includes the11px horizontal padding on both sides.
-        const int maximum=std::max(1,std::min(430,available)-22);
-        body_->resize(maximum,body_->height());
-        (void)body_->document()->documentLayout()->documentSize();
-        int content=std::clamp(qCeil(body_->document()->idealWidth()),std::min(32,maximum),maximum);
-        const auto* document=body_->document();const auto last=document->lastBlock();
-        const bool plainLast=last.blockFormat().leftMargin()==0;
-        const int skip=28; // msgDateSpace12 + Shortcut state18 - delta.x2.
-        if(document->blockCount()==1&&message_.body.blocks.empty()){
-            if(content+skip<=maximum)content+=skip;
+        if (message_.gif) {
+            const int side = std::max(1, std::min(224, available - 12));
+            QSize size(message_.gif->document.width, message_.gif->document.height);
+            if (size.isEmpty()) {
+                size = frame_.isNull() ? QSize(4, 3) : frame_.size();
+            }
+            size.scale(side, side, Qt::KeepAspectRatio);
+            const bool caption = !message_.body.text.isEmpty();
+            gif_rect_ = QRect(caption ? 6 : 0, 0, side, size.height());
+            if (!caption) {
+                return QSize(side + 12, size.height() + 22);
+            }
+            const auto text = fitted_text(side + 12, size.height());
+            return QSize(side + 12, size.height() + text.height());
         }
-        body_->resize(content,body_->height());
+        return fitted_text(available, 0);
+    }
+    QSize fitted_text(int available, int offset_y) {
+        // Source430 includes the11px horizontal padding on both sides.
+        const int maximum = std::max(1, std::min(430, available) - 22);
+        body_->resize(maximum, body_->height());
+        (void)body_->document()->documentLayout()->documentSize();
+        int content = std::clamp(qCeil(body_->document()->idealWidth()), std::min(32, maximum), maximum);
+        const auto* document = body_->document();
+        const auto last = document->lastBlock();
+        const bool plain_last = last.blockFormat().leftMargin() == 0;
+        const int skip = 28; // msgDateSpace12 + Shortcut state18 - delta.x2.
+        if (document->blockCount() == 1 && message_.body.blocks.empty()) {
+            if (content + skip <= maximum) {
+                content += skip;
+            }
+        }
+        body_->resize(content, body_->height());
         (void)document->documentLayout()->documentSize();
-        const auto lastLayout=document->lastBlock().layout();
-        const auto line=lastLayout&&lastLayout->lineCount()?lastLayout->lineAt(lastLayout->lineCount()-1):QTextLine();
-        const bool fits=plainLast&&line.isValid()&&line.naturalTextWidth()+skip<=content;
-        QFont dateFont("Open Sans");dateFont.setPixelSize(13);
-        const int footer=fits?0:std::max(0,QFontMetrics(dateFont).height()-5);
-        const int textHeight=body_->heightForWidth(content);
-        body_->setGeometry(11,8,content,textHeight);
-        setProperty("templateFooterWidth",18);setProperty("templateFooterHeight",footer);
-        setProperty("templateBodyGeometry",body_->geometry());
-        return QSize(content+22,textHeight+16+footer);
+        const auto last_layout = document->lastBlock().layout();
+        const auto line = last_layout && last_layout->lineCount()
+            ? last_layout->lineAt(last_layout->lineCount() - 1) : QTextLine();
+        const bool fits = plain_last && line.isValid() && line.naturalTextWidth() + skip <= content;
+        QFont date_font("Open Sans");
+        date_font.setPixelSize(13);
+        const int footer = fits ? 0 : std::max(0, QFontMetrics(date_font).height() - 5);
+        const int text_height = body_->heightForWidth(content);
+        body_->setGeometry(11, 8 + offset_y, content, text_height);
+        setProperty("templateFooterWidth", 18);
+        setProperty("templateFooterHeight", footer);
+        setProperty("templateBodyGeometry", body_->geometry());
+        return QSize(content + 22, text_height + 16 + footer);
     }
     std::function<void()> layoutChanged;
 protected:
@@ -119,6 +235,27 @@ protected:
     }
     void paintEvent(QPaintEvent*)override{
         QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::TextAntialiasing);
+        if (message_.gif) {
+            const QRect bubble(0, 0, std::max(1, width() - 6), std::max(1, height() - 1));
+            if (!message_.body.text.isEmpty()) {
+                paint_bubble(painter, bubble);
+            } else if (selected_) {
+                painter.fillRect(rect(), native_theme_color("msgOutBgSelected", QColor("#b7dbdb")));
+            }
+            if (!frame_.isNull()) {
+                auto size = frame_.size();
+                size.scale(gif_rect_.size(), Qt::KeepAspectRatio);
+                const auto position = gif_rect_.center() - QPoint(size.width() / 2, size.height() / 2);
+                painter.drawImage(QRect(position, size), frame_);
+            } else {
+                painter.setPen(QColor(design::active_theme().text_secondary));
+                painter.drawText(gif_rect_, Qt::AlignCenter | Qt::TextWordWrap,
+                    error_.isEmpty() ? "Loading GIF..." : error_);
+            }
+            paintNativeShortcutSent(painter, QPoint(width() - 30, height() - 19),
+                design::native_message_color(design::NativeMessageColor::OutgoingCheck));
+            return;
+        }
         if (message_.sticker) {
             const QRect media(0, 0, std::max(1, width() - 18), std::max(1, height() - 23));
             if (selected_) {
@@ -138,17 +275,38 @@ protected:
             return;
         }
         const QRect bubble(0,0,std::max(1,width()-6),std::max(1,height()-1));
-        const auto& theme=design::active_theme();QLinearGradient gradient(bubble.topLeft(),bubble.bottomLeft());
-        gradient.setColorAt(0,selected_?native_theme_color("msgOutBgSelected",QColor("#b7dbdb")):QColor(theme.own_bubble_top));
-        gradient.setColorAt(1,selected_?native_theme_color("msgOutBgSelected",QColor("#b7dbdb")):QColor(theme.own_bubble_bottom));
-        paintNativeMessageBubble(painter,bubble,true,previous_,next_,!next_,gradient);
+        paint_bubble(painter, bubble);
         const int right=bubble.x()+bubble.width()-9,bottom=bubble.y()+bubble.height()-3;
         paintNativeShortcutSent(painter,QPoint(right-15,bottom-15),selected_?native_theme_color("msgOutSentIconSelected",design::native_message_color(design::NativeMessageColor::OutgoingCheck)):design::native_message_color(design::NativeMessageColor::OutgoingCheck));
     }
-    void mousePressEvent(QMouseEvent* event)override{if(!selectionMouseEvent(event))QWidget::mousePressEvent(event);}
+    void mousePressEvent(QMouseEvent* event) override {
+        if (selectionMouseEvent(event)) {
+            return;
+        }
+        if (message_.gif && event->button() == Qt::LeftButton && gif_rect_.contains(event->position().toPoint())) {
+            const QPointer<TemplateBubble> life(this);
+            if (!valid() || !life) {
+                return;
+            }
+            gif_manual_ = !gif_manual_.value_or(gif_animation_allowed_);
+            gif_playback_->set_animated(*gif_manual_);
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
     void mouseReleaseEvent(QMouseEvent* event)override{if(!selectionMouseEvent(event))QWidget::mouseReleaseEvent(event);}
     void contextMenuEvent(QContextMenuEvent* event)override{showContextMenu(event->globalPos());event->accept();}
 private:
+    void paint_bubble(QPainter& painter, const QRect& bubble) {
+        const auto& theme = design::active_theme();
+        QLinearGradient gradient(bubble.topLeft(), bubble.bottomLeft());
+        gradient.setColorAt(0, selected_ ? native_theme_color("msgOutBgSelected", QColor("#b7dbdb"))
+            : QColor(theme.own_bubble_top));
+        gradient.setColorAt(1, selected_ ? native_theme_color("msgOutBgSelected", QColor("#b7dbdb"))
+            : QColor(theme.own_bubble_bottom));
+        paintNativeMessageBubble(painter, bubble, true, previous_, next_, !next_, gradient);
+    }
     bool selectionMouseEvent(QEvent* event){
         if(event->type()!=QEvent::MouseButtonPress&&event->type()!=QEvent::MouseButtonRelease&&event->type()!=QEvent::MouseButtonDblClick)return false;
         auto* mouse=static_cast<QMouseEvent*>(event);if(mouse->button()!=Qt::LeftButton)return false;
@@ -173,6 +331,11 @@ private:
     NativeTemplateMessage message_;
     QImage frame_;
     QString error_;
+    std::unique_ptr<NativeGifPlayback> gif_playback_;
+    QRect gif_rect_;
+    std::optional<bool> gif_manual_;
+    std::size_t gif_size_bytes_ = 0;
+    bool gif_animation_allowed_ = true;
     bool previous_=false,next_=false,selected_=false,selectionGesture_=false;
 };
 
@@ -241,7 +404,35 @@ struct NativeTemplateHistory::Impl {
         if (!life) {
             return;
         }
+        const auto scope = sticker_scope;
+        const auto scope_current = [life, scope] {
+            if (!life || scope != life->impl_->sticker_scope) {
+                return false;
+            }
+            const auto context = life->contextValid;
+            const bool current = !context || context();
+            return life && current && scope.backend && scope.backend->user_id() == scope.actor;
+        };
         std::vector<animation::StickerPlaybackItem> visible;
+        const auto* modal = QApplication::activeModalWidget();
+        const bool uncovered = !modal || modal == owner->window();
+        const auto snapshot = messages;
+        for (const auto& message : snapshot) {
+            auto* bubble = bubbles.value(message.id, nullptr);
+            if (!bubble || !message.gif) {
+                continue;
+            }
+            if (!valid) {
+                bubble->clear_gif();
+            } else {
+                const bool shown = owner->isVisible() && uncovered && QRect(bubble->mapTo(owner->viewport(), QPoint()),
+                    bubble->size()).intersects(owner->viewport()->rect());
+                bubble->sync_gif(scope, shown, scope_current);
+            }
+            if (!life) {
+                return;
+            }
+        }
         if (valid && owner->isVisible()) {
             for (const auto& message : messages) {
                 const auto* bubble = bubbles.value(message.id, nullptr);
@@ -255,9 +446,8 @@ struct NativeTemplateHistory::Impl {
                 }
             }
         }
-        const auto* modal = QApplication::activeModalWidget();
         playback->synchronize(sticker_scope, std::move(visible), valid && owner->isVisible()
-            && (!modal || modal == owner->window()),
+            && uncovered,
             native_animation_allowed(NativeAnimationCategory::StickersChat), true);
     }
     void positionDown(qreal progress){
@@ -377,7 +567,8 @@ NativeTemplateHistory::~NativeTemplateHistory(){
 }
 bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages){
     for (const auto& message : messages) {
-        if (message.sticker && !media::valid_sticker_item(*message.sticker)) {
+        if ((message.sticker && (!media::valid_sticker_item(*message.sticker) || message.gif))
+            || (message.gif && !media::valid_gif_item(*message.gif))) {
             return false;
         }
     }
@@ -396,14 +587,23 @@ bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages)
 }
 const QVector<NativeTemplateMessage>& NativeTemplateHistory::messages()const{return impl_->messages;}
 void NativeTemplateHistory::set_sticker_scope(animation::StickerPlaybackScope scope) {
+    set_media_scope(std::move(scope));
+}
+void NativeTemplateHistory::set_media_scope(animation::StickerPlaybackScope scope) {
     if (scope == impl_->sticker_scope) {
         return;
     }
     impl_->playback->clear();
+    for (auto* bubble : impl_->bubbles) {
+        bubble->clear_gif();
+    }
     impl_->sticker_scope = std::move(scope);
     impl_->sync_stickers();
 }
 QImage NativeTemplateHistory::sticker_frame(const QString& id) const {
+    return media_frame(id);
+}
+QImage NativeTemplateHistory::media_frame(const QString& id) const {
     const auto* bubble = impl_->bubbles.value(id, nullptr);
     return bubble ? bubble->sticker_frame() : QImage();
 }

@@ -1,5 +1,6 @@
 """Exercise stored Business automation and real deliveries over TCP."""
 import base64
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
@@ -13,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.validate_channel_service import error
 from scripts.validate_connection_resume import Peer, drop_first_reply, local_server
 from scripts.validate_direct_conversations import open_chat
+from scripts.validate_gif_library import GIF, action as gif_action, query as gif_query
+from scripts.validate_recurring_schedule import VIDEO_BASE64
 from scripts.validate_sticker_library import DOCUMENT, WEBP
 from scripts.validate_quick_replies import reject_staged_feature_save
 from scripts.validation_media import upload_document
@@ -145,12 +148,25 @@ def verify_configuration_snapshot(**storage: str) -> None:
         assert alice.request(MessageType.BUSINESS_AUTOMATION_GET_REQUEST, {"kind": "greeting"})["payload"] == initial
 
 
+def assert_template_copy_bytes(app: ServerApplication, recipient: Peer, row: dict,
+                               source: dict, expected: bytes) -> None:
+    attachment = app.state.attachments[row["attachment_id"]]
+    fetched = recipient.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": attachment.attachment_id})
+    assert fetched["type"] == "attachment_fetch_response", fetched["payload"]
+    assert attachment.attachment_id != source["id"] and attachment.conversation_id == row["conversation_id"]
+    assert attachment.uploader_user_id == row["sender_user_id"] and row["document_media"] == source["document_media"]
+    assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == expected
+
+
 def assert_sticker_automatic_batch(app: ServerApplication, recipients: tuple[Peer, ...],
                                   incoming: dict, rows: list[dict], kind: str,
                                   sources: list[tuple[dict, bytes]],
-                                  *, text: str = "Hello automatic stickers") -> None:
+                                  *, text: str = "Hello automatic stickers",
+                                  gifs: Sequence[tuple[dict, bytes]] = ()) -> None:
     owner = recipients[0]
-    assert [row["text"] for row in rows] == [incoming["text"], text, "", "", ""]
+    assert len(sources) == 3
+    assert [row["text"] for row in rows] == [incoming["text"], text, "", "", "",
+                                           *(message["text"] for message, _ in gifs)]
     assert rows[0]["message_id"] == incoming["message_id"]
     assert all(row["business_reply"] == kind and row["sender_user_id"] == owner.actor for row in rows[1:])
     for recipient in recipients:
@@ -164,16 +180,15 @@ def assert_sticker_automatic_batch(app: ServerApplication, recipients: tuple[Pee
             if row.get("attachment_id"):
                 assert delivered["attachment_id"] == row["attachment_id"]
                 assert delivered["document_media"] == row["document_media"]
-    for row, (sticker, expected) in zip(rows[2:], sources, strict=True):
-        attachment = app.state.attachments[row["attachment_id"]]
-        fetched = recipients[-1].request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": attachment.attachment_id})
-        assert fetched["type"] == "attachment_fetch_response", fetched["payload"]
-        assert attachment.attachment_id != sticker["id"] and attachment.conversation_id == incoming["conversation_id"]
-        assert attachment.uploader_user_id == owner.actor and row["document_media"] == sticker["document_media"]
-        assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == expected
+    for row, (sticker, expected) in zip(rows[2:5], sources, strict=True):
+        assert_template_copy_bytes(app, recipients[-1], {**row, "conversation_id": incoming["conversation_id"]}, sticker, expected)
+    for row, (message, expected) in zip(rows[5:], gifs, strict=True):
+        assert row["formatting"] == message["formatting"]
+        assert_template_copy_bytes(app, recipients[-1], {**row, "conversation_id": incoming["conversation_id"]}, message["gif"], expected)
 
 
-def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: str) -> None:
+def verify_sticker_automation(*, attachment_dir: str | None = None,
+                              include_gifs: bool = False, **storage: str) -> None:
     app = ServerApplication(attachment_dir=attachment_dir, **storage)
     app.state.account_features["u_alice"] = {"premium": True}
     app.state.account_features["u_bob"] = {"premium": True}
@@ -233,7 +248,42 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
                 "operation": "append", "id": identifier, "revision": reply["revision"],
                 "sticker_id": sticker["id"],
             })["payload"]
-        assert len(reply["messages"]) == 4 and not app.state.conversations[target].messages
+        gif_sources = []
+        saved_gif_sources = []
+        original_gif_messages = []
+        if include_gifs:
+            own = open_chat(alice, alice.actor)["conversation_id"]
+            for index, (contents, mime_type, dimensions) in enumerate((
+                    (GIF, "image/gif", (1, 1)),
+                    (base64.b64decode(VIDEO_BASE64, validate=True), "video/mp4", (64, 32)))):
+                source = upload_document(alice, conversation_id=own,
+                    filename="automatic-template-" + str(index) + (".gif" if index == 0 else ".mp4"),
+                    mime_type=mime_type, contents=contents, document={"kind": "animation",
+                        "width": dimensions[0], "height": dimensions[1], "duration_ms": 1000})
+                original_gif_messages.append((own, source["message_id"]))
+                saved_source = alice.request(MessageType.GIF_LIBRARY_UPDATE_REQUEST,
+                    gif_action(alice, gif_query(alice), source["attachment_id"], True))
+                assert saved_source["type"] == "gif_library_update_response", saved_source["payload"]
+                saved_item = next(item for item in gif_query(alice)["items"]
+                                  if item["filename"] == "automatic-template-" + str(index) + (".gif" if index == 0 else ".mp4"))
+                saved_gif_sources.append(saved_item["id"])
+                caption = "GIF automatic reply " + str(index)
+                gif_formatting = {"spans": [{"offset": 0, "length": 3, "tags": "__"}], "blocks": []}
+                appended = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {
+                    "operation": "append", "id": identifier, "revision": reply["revision"],
+                    "gif_id": saved_item["id"], "text": caption, "formatting": gif_formatting,
+                })
+                assert appended["type"] == "quick_reply_response", appended["payload"]
+                reply = appended["payload"]
+                message = reply["messages"][-1]
+                assert message["gif"]["id"] != saved_item["id"]
+                assert message["text"] == caption and message["formatting"] == gif_formatting
+                gif_sources.append((message, contents))
+        all_bodies = [*bodies, *(contents for _, contents in gif_sources)]
+        automatic_count = 4 + len(gif_sources)
+        batch_count = automatic_count + 1
+        attachment_count = 3 + len(gif_sources)
+        assert len(reply["messages"]) == automatic_count and not app.state.conversations[target].messages
         initial = alice.request(MessageType.BUSINESS_AUTOMATION_GET_REQUEST, {"kind": "greeting"})["payload"]
         rule = {**initial["rule"], "enabled": True, "template_id": identifier}
         enabled = alice.request(MessageType.BUSINESS_AUTOMATION_UPDATE_REQUEST, {
@@ -272,8 +322,8 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
         staged = []
 
         def reject_auto_save() -> None:
-            assert len(app.state.conversations[target].messages) == 5
-            assert len(set(app.state.attachments) - before_attachments) == 3
+            assert len(app.state.conversations[target].messages) == batch_count
+            assert len(set(app.state.attachments) - before_attachments) == attachment_count
             staged.append(True)
             raise OSError("automatic batch save")
 
@@ -284,18 +334,19 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
 
         original_put = app.chat_service._attachment_store.put
         prepared = 0
+        fail_after = 4 if include_gifs else 2
 
         def write_then_fail(attachment_id: str, contents: bytes) -> str:
             nonlocal prepared
             key = original_put(attachment_id, contents)
             prepared += 1
-            if prepared == 2:
+            if prepared == fail_after:
                 raise OSError("automatic second blob written before failure")
             return key
 
         with patch.object(app.chat_service._attachment_store, "put", side_effect=write_then_fail):
             error(bob, MessageType.MESSAGE_SEND, customer_request, "unknown")
-        assert prepared == 2
+        assert prepared == fail_after
         unchanged_after_failure()
 
         asset = app.state.sticker_catalog.assets[stickers[0]["id"]]
@@ -314,6 +365,24 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
             else:
                 asset.content_b64 = original_inline
 
+        for message, _ in gif_sources:
+            identifier_gif = message["gif"]["id"]
+            asset = app.state.account_features[alice.actor]["quick_reply_media"][identifier_gif]
+            original_inline = asset["content_b64"]
+            original_contents = app.quick_reply_media._blobs.get(asset["storage_key"]) if asset["storage_key"] else b""
+            try:
+                if asset["storage_key"]:
+                    app.quick_reply_media._blobs.put(identifier_gif, b"corrupt template GIF")
+                else:
+                    asset["content_b64"] = base64.b64encode(b"corrupt template GIF").decode("ascii")
+                error(bob, MessageType.MESSAGE_SEND, customer_request, "unknown_attachment")
+                unchanged_after_failure()
+            finally:
+                if asset["storage_key"]:
+                    app.quick_reply_media._blobs.put(identifier_gif, original_contents)
+                else:
+                    asset["content_b64"] = original_inline
+
         # A catalogue writer owns sticker before waiting for the chat's account lock.
         # A reverse acquisition in the real automatic read would fail this bounded probe.
         catalogue_held = threading.Event()
@@ -325,14 +394,19 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
             return original_fetch(actor, attachment_id)
 
         def withdraw_during_read() -> dict:
-            with app.state.sticker_libraries_lock:
+            with app.state.gif_libraries_lock, app.state.sticker_libraries_lock:
                 catalogue_held.set()
                 assert content_requested.wait(5), "The automatic template never requested its source"
                 assert app.state.account_settings_lock.acquire(timeout=2), "Reverse chat/catalogue lock order"
                 try:
-                    return app.sticker_library.withdraw_set(
+                    withdrawn = app.sticker_library.withdraw_set(
                         bob.actor, published["payload"]["set_id"], published["payload"]["revision"],
                     )
+                    for gif_id in saved_gif_sources:
+                        library = app.gif_library.query(alice.actor)
+                        assert app.gif_library.set_saved(alice.actor, library.scope,
+                            library.revision, gif_id, False).changed
+                    return withdrawn
                 finally:
                     app.state.account_settings_lock.release()
 
@@ -348,11 +422,11 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
         assert incoming["type"] == "message_deliver", incoming["payload"]
         rows = app.state.conversations[target].messages
         sources = list(zip(stickers, bodies, strict=True))
-        assert_sticker_automatic_batch(app, (alice, companion, bob), incoming["payload"], rows, "greeting", sources)
-        assert len({row["attachment_id"] for row in rows[2:]}) == 3
+        assert_sticker_automatic_batch(app, (alice, companion, bob), incoming["payload"], rows, "greeting", sources, gifs=gif_sources)
+        assert len({row["attachment_id"] for row in rows[2:]}) == attachment_count
         assert set(app.state.attachments) - before_attachments == {row["attachment_id"] for row in rows[2:]}
         assert bob.request(MessageType.MESSAGE_SEND, customer_request)["payload"]["message_id"] == rows[0]["message_id"]
-        assert len(app.state.conversations[target].messages) == 5
+        assert len(app.state.conversations[target].messages) == batch_count
         for recipient in (alice, companion, bob):
             recipient.request(MessageType.SESSION_INFO_REQUEST, {})
             assert not any(frame["type"] == "message_deliver" and frame["payload"]["conversation_id"] == target
@@ -362,6 +436,18 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
             source = alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": sticker["id"]})
             assert source["type"] == "attachment_fetch_response"
             assert base64.b64decode(source["payload"]["content_b64"], validate=True) == expected
+        for message, expected in gif_sources:
+            asset_id = message["gif"]["id"]
+            source = alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": asset_id})
+            assert source["type"] == "attachment_fetch_response"
+            assert base64.b64decode(source["payload"]["content_b64"], validate=True) == expected
+            error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": asset_id}, "unknown_attachment")
+        if include_gifs:
+            assert not gif_query(alice)["items"], "The concurrent real unsave did not remove source membership"
+        for source_peer, message_id in original_gif_messages:
+            assert alice.request(MessageType.MESSAGE_DELETE, {
+                "conversation_id": source_peer, "message_id": message_id,
+            })["type"] == "message_deleted"
 
         away = alice.request(MessageType.BUSINESS_AUTOMATION_GET_REQUEST, {"kind": "away"})["payload"]
         away_rule = {**away["rule"], "enabled": True, "template_id": identifier}
@@ -389,12 +475,12 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
                 raise AssertionError("The committed automatic reply ACK was not actually lost")
             assert dropped == [retried["payload"]["message_id"]]
             away_rows = app.state.conversations[target].messages[before_away:]
-            assert_sticker_automatic_batch(app, (alice, companion, bob), retried["payload"], away_rows, "away", sources)
+            assert_sticker_automatic_batch(app, (alice, companion, bob), retried["payload"], away_rows, "away", sources, gifs=gif_sources)
             lost_deliveries = [frame["payload"]["message_id"] for frame in lost_customer.pending
                               if frame["type"] == "message_deliver" and frame["payload"]["sender_user_id"] == alice.actor]
             assert lost_deliveries == [row["message_id"] for row in away_rows[1:]]
-        assert len(app.state.conversations[target].messages) == before_away + 5
-        assert len(set(app.state.attachments) - before_attachments) == 6
+        assert len(app.state.conversations[target].messages) == before_away + batch_count
+        assert len(set(app.state.attachments) - before_attachments) == 2 * attachment_count
         for recipient in (alice, companion, bob):
             recipient.request(MessageType.SESSION_INFO_REQUEST, {})
             assert not any(frame["type"] == "message_deliver" and frame["payload"]["sender_user_id"] == alice.actor
@@ -410,7 +496,7 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
                 "size_bytes": len(customer_file), "content_b64": base64.b64encode(customer_file).decode("ascii"),
             })
         committed_rows = app.state.conversations[target].messages[before_publication_failure:]
-        assert len(committed_rows) == 5
+        assert len(committed_rows) == batch_count
         assert all(row["attachment_id"] in app.state.attachments for row in committed_rows if row.get("attachment_id")), (
             "A post-commit notification error discarded a durably referenced attachment"
         )
@@ -426,11 +512,10 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
             "conversation_ids": [target], "history_limits": {target: 60},
         })
         synced, = recovered["payload"]["conversations"]
-        assert [row["message_id"] for row in synced["messages"][-5:]] == [row["message_id"] for row in committed_rows]
-        for row, (sticker, expected) in zip(committed_rows[2:], sources, strict=True):
-            received = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": row["attachment_id"]})
-            assert row["document_media"] == sticker["document_media"]
-            assert base64.b64decode(received["payload"]["content_b64"], validate=True) == expected
+        assert [row["message_id"] for row in synced["messages"][-batch_count:]] == [row["message_id"] for row in committed_rows]
+        media_sources = [*sources, *((message["gif"], contents) for message, contents in gif_sources)]
+        for row, (descriptor, expected) in zip(committed_rows[2:], media_sources, strict=True):
+            assert_template_copy_bytes(app, bob, {**row, "conversation_id": target}, descriptor, expected)
 
         release_time = priority_time + 4 * DAY_MS
         before_scheduled = len(app.state.conversations[target].messages)
@@ -461,7 +546,7 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
             assert released["type"] == "message_deliver" and not released["payload"]["scheduled"]
             bob.expect_delivery(address["message_id"])
             scheduled_rows = app.state.conversations[target].messages[before_scheduled:]
-            assert_sticker_automatic_batch(app, (alice, companion, bob), released["payload"], scheduled_rows, "away", sources)
+            assert_sticker_automatic_batch(app, (alice, companion, bob), released["payload"], scheduled_rows, "away", sources, gifs=gif_sources)
             assert not bob.request(MessageType.SCHEDULED_MESSAGES_LIST_REQUEST, {"conversation_id": target})["payload"]["messages"]
         durable_auto_ids = [row["message_id"] for row in scheduled_rows[1:]]
         durable_copy_ids = [row["attachment_id"] for row in scheduled_rows[2:]]
@@ -481,7 +566,7 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
             assert follow_up["type"] == "message_deliver"
             assert len(restored.state.conversations[target].messages) == before_follow_up + 1
             alice.expect_delivery(follow_up["payload"]["message_id"])
-        assert [row["message_id"] for row in restored.state.conversations[target].messages[-5:-1]] == durable_auto_ids
+        assert [row["message_id"] for row in restored.state.conversations[target].messages[-automatic_count - 1:-1]] == durable_auto_ids
         current_template = alice.request(MessageType.QUICK_REPLY_GET_REQUEST, {"id": identifier})["payload"]
         changed_text = "Updated automatic sticker greeting"
         edited = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {
@@ -501,13 +586,17 @@ def verify_sticker_automation(*, attachment_dir: str | None = None, **storage: s
             })
             assert incoming["type"] == "message_deliver"
             assert_sticker_automatic_batch(restored, (alice, bob), incoming["payload"],
-                restored.state.conversations[target].messages[before_edit:], "away", sources, text=changed_text)
+                restored.state.conversations[target].messages[before_edit:], "away", sources, text=changed_text, gifs=gif_sources)
         deleted = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {
             "operation": "delete", "id": identifier, "revision": edited["payload"]["revision"],
         })
         assert deleted["type"] == "quick_reply_response" and deleted["payload"]["deleted"]
         assert not alice.request(MessageType.BUSINESS_AUTOMATION_GET_REQUEST, {"kind": "away"})["payload"]["template_available"]
-        for attachment_id, expected in zip(durable_copy_ids, bodies, strict=True):
+        assert not restored.state.account_features[alice.actor].get("quick_reply_media")
+        for message, _ in gif_sources:
+            error(alice, MessageType.ATTACHMENT_FETCH_REQUEST,
+                  {"attachment_id": message["gif"]["id"]}, "unknown_attachment")
+        for attachment_id, expected in zip(durable_copy_ids, all_bodies, strict=True):
             received = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": attachment_id})
             assert received["type"] == "attachment_fetch_response", received["payload"]
             assert base64.b64decode(received["payload"]["content_b64"], validate=True) == expected
@@ -529,4 +618,8 @@ if __name__ == "__main__":
         verify_sticker_automation(db_file=str(Path(tmp) / "sticker-automation.sqlite"))
         verify_sticker_automation(db_file=str(Path(tmp) / "sticker-automation-blobs.sqlite"),
                                   attachment_dir=str(Path(tmp) / "blobs"))
-    print("[ok] SQLite/JSON/blob Business text and sticker replies, atomic rollback, catalogue concurrency, lost ACK, notification failure, scheduled release and reload cooldown")
+        verify_sticker_automation(state_file=str(Path(tmp) / "gif-automation.json"), include_gifs=True)
+        verify_sticker_automation(db_file=str(Path(tmp) / "gif-automation.sqlite"), include_gifs=True)
+        verify_sticker_automation(db_file=str(Path(tmp) / "gif-automation-blobs.sqlite"),
+                                  attachment_dir=str(Path(tmp) / "gif-blobs"), include_gifs=True)
+    print("[ok] SQLite/JSON/blob Business text, sticker, GIF and GIFV replies, atomic rollback, catalogue concurrency, lost ACK, notification failure, scheduled release and reload cooldown")

@@ -1402,6 +1402,7 @@ class QuickReplyRequestPayload:
     text: str
     formatting: dict | None
     sticker_id: str = ""
+    gif_id: str = ""
 
 
 @dataclass(slots=True)
@@ -2675,6 +2676,7 @@ class AccountExportResponsePayload:
     notification_tones: list[dict[str, Any]] = field(default_factory=list)
     reaction_notification_settings: dict[str, Any] = field(default_factory=dict)
     private_message_pins: list[dict[str, str]] = field(default_factory=list)
+    quick_reply_media: list[dict[str, Any]] = field(default_factory=list)
 
 @dataclass(slots=True)
 class AccountArchiveIndexRequestPayload:
@@ -3299,7 +3301,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return QuickReplyRequestPayload(
             payload.get("id", ""), payload.get("operation", ""), payload.get("revision", 0),
             payload.get("name", ""), payload.get("message_id", ""), payload.get("message_ids", []), payload.get("text", ""),
-            payload.get("formatting"), payload.get("sticker_id", ""),
+            payload.get("formatting"), payload.get("sticker_id", ""), payload.get("gif_id", ""),
         )
     if message_type == MessageType.QUICK_REPLIES_LIST_REQUEST:
         return {}

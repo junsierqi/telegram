@@ -328,12 +328,11 @@ class StickerLibraryService:
 
     def _fetch_asset(self, asset: StickerAssetRecord) -> AttachmentFetchResponsePayload:
         try:
-            contents = (self._blobs.get(asset.storage_key) if asset.storage_key
-                        else base64.b64decode(asset.content_b64, validate=True))
+            contents = self._blobs.get_verified(
+                asset.storage_key, asset.content_b64, asset.size_bytes, asset.sha256,
+            )
         except (OSError, ValueError):
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT) from None
-        if len(contents) != asset.size_bytes or hashlib.sha256(contents).hexdigest() != asset.sha256:
-            raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
         return AttachmentFetchResponsePayload(
             attachment_id=asset.sticker_id, conversation_id="", uploader_user_id="",
             filename=asset.filename, mime_type=asset.mime_type, size_bytes=asset.size_bytes,
