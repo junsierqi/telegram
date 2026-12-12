@@ -2,6 +2,7 @@
 
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/history/pinned_messages_widgets.h"
 #include "transport/control_plane_client.h"
 
 #include <QApplication>
@@ -155,6 +156,53 @@ void verify_pinned_messages(const PinnedMessagesSmokeActions& actions) {
     require(view && view->isVisible(), "Native show-all action did not open pinned history");
     auto* title = view->findChild<QLabel*>("pinnedMessagesTitle");
     await([&] { return title && title->text() == "5 pinned messages"; }, "Pinned history count missing");
+    auto* pinned_view = dynamic_cast<PinnedMessagesView*>(view);
+    require(pinned_view, "Actual pinned view type missing");
+    backend::MessagePinsQuery first_query;
+    first_query.conversation_id = actions.conversation;
+    const auto first_result = actions.provider->message_pins(first_query);
+    require(first_result.ok && !first_result.conversation.messages.empty(),
+            "Actual first-render pinned snapshot missing");
+    PinnedMessagesContext first_context;
+    first_context.provider = actions.provider;
+    first_context.actor = actions.provider->user_id();
+    first_context.session = actions.provider->session_id();
+    first_context.scope = pinned_view->message_store().account_scope();
+    first_context.conversation = actions.conversation;
+    require(!first_context.actor.empty() && !first_context.scope.empty(),
+            "Actual pinned context missing authenticated identity");
+    // A loaded first render must work without a preceding loading render.
+    PinnedMessagesController first_controller(nullptr, [first_context] { return first_context; }, [] {});
+    first_controller.set_preview(first_result);
+    require(first_controller.error().empty(), "Actual pinned preview snapshot was rejected");
+    PinnedMessagesView first_view;
+    first_view.render(first_controller, first_context, {}, DesktopBubblePalette{});
+    const auto& first_store = first_view.message_store();
+    const auto* first_peer = first_store.selected_conversation();
+    QFile identity(QDir(actions.output).filePath("pinned-first-render-identity.json"));
+    require(identity.open(QIODevice::WriteOnly), "First-render identity evidence unavailable");
+    identity.write(QJsonDocument(QJsonObject{
+        {"expected_actor", QString::fromStdString(first_context.actor)},
+        {"first_actor", QString::fromStdString(first_store.current_user_id())},
+        {"native_actor", QString::fromStdString(pinned_view->message_store().current_user_id())},
+        {"scope_matches", first_store.account_scope() == first_context.scope},
+        {"source_rows", qint64(first_result.conversation.messages.size())},
+        {"view_rows", first_peer ? qint64(first_peer->messages.size()) : 0},
+    }).toJson());
+    identity.close();
+    require(first_store.current_user_id() == first_context.actor,
+            "First loaded pinned render lost its authenticated actor");
+    require(first_store.account_scope() == first_context.scope && first_peer
+                && first_peer->conversation_id == first_context.conversation,
+            "First loaded pinned render lost its account or conversation");
+    require(first_peer->messages.size() == first_result.conversation.messages.size()
+                && std::all_of(first_result.conversation.messages.begin(), first_result.conversation.messages.end(),
+                    [&](const auto& source) {
+                        return std::any_of(first_peer->messages.begin(), first_peer->messages.end(),
+                            [&](const auto& row) { return row.message_id == source.message_id; });
+                    }), "First loaded pinned render changed actual source rows");
+    require(pinned_view->message_store().current_user_id() == first_context.actor,
+            "Actual main-window pinned view lost its authenticated actor");
     capture(actions.host, "pinned-history");
     click(view->findChild<QToolButton*>("pinnedMessagesSearchButton"));
     auto* search = view->findChild<QLineEdit*>("pinnedMessagesSearch");

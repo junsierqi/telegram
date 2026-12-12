@@ -389,8 +389,8 @@ void PinnedMessagesView::render(const PinnedMessagesController& controller, cons
     messages_->setSenderNames(names);
     if (key != rendered_key_) {
         store_.clear();
-        store_.set_current_user(context.actor);
         store_.set_account_scope(context.scope);
+        store_.set_current_user(context.actor);
         if (metadata) {
             backend::SyncResult snapshot;
             snapshot.ok = snapshot.full_snapshot = true;
