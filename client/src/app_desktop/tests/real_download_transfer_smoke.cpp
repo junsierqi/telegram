@@ -311,6 +311,9 @@ void verify_real_download_transfers(const RealDownloadTransferSmokeActions& a) {
             "A retained hidden view failed to commit its original bytes/history");
     snapshot("real-download-primary-completed", false);
     a.reopen_archive();
+    // Normal archive reopening clears a peer already shown in the root. This
+    // fixture explicitly uses both presenters to check the same real transfer.
+    a.prepare_views();
     archive = a.open(true);
     require(a.same_owner() && archive && archive->rows().size() == 1 && archive->rows().front().file.available,
             "Reopening archive lost shared history or duplicated the runtime");

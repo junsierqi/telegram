@@ -567,6 +567,8 @@ class MessageType(StrEnum):
     QUICK_REPLY_SEND_RESPONSE = "quick_reply_send_response"
     QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST = "quick_reply_photo_upload_init_request"
     QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST = "quick_reply_photo_upload_complete_request"
+    QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST = "quick_reply_file_upload_init_request"
+    QUICK_REPLY_FILE_UPLOAD_COMPLETE_REQUEST = "quick_reply_file_upload_complete_request"
     BUSINESS_HOURS_GET_REQUEST = "business_hours_get_request"
     BUSINESS_HOURS_UPDATE_REQUEST = "business_hours_update_request"
     BUSINESS_HOURS_RESPONSE = "business_hours_response"
@@ -1406,10 +1408,11 @@ class QuickReplyRequestPayload:
     sticker_id: str = ""
     gif_id: str = ""
     photo_id: str = ""
+    file_id: str = ""
 
 
 @dataclass(slots=True)
-class QuickReplyPhotoUploadInitRequestPayload:
+class QuickReplyMediaUploadInitRequestPayload:
     mutation: QuickReplyRequestPayload
     filename: str
     mime_type: str
@@ -1418,9 +1421,29 @@ class QuickReplyPhotoUploadInitRequestPayload:
 
 
 @dataclass(slots=True)
-class QuickReplyPhotoUploadCompleteRequestPayload:
+class QuickReplyMediaUploadCompleteRequestPayload:
     upload_id: str
     request_id: str
+
+
+@dataclass(slots=True)
+class QuickReplyPhotoUploadInitRequestPayload(QuickReplyMediaUploadInitRequestPayload):
+    pass
+
+
+@dataclass(slots=True)
+class QuickReplyFileUploadInitRequestPayload(QuickReplyMediaUploadInitRequestPayload):
+    pass
+
+
+@dataclass(slots=True)
+class QuickReplyPhotoUploadCompleteRequestPayload(QuickReplyMediaUploadCompleteRequestPayload):
+    pass
+
+
+@dataclass(slots=True)
+class QuickReplyFileUploadCompleteRequestPayload(QuickReplyMediaUploadCompleteRequestPayload):
+    pass
 
 
 @dataclass(slots=True)
@@ -3316,21 +3339,30 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             payload.get("revision", 0), payload.get("send_key", ""),
         )
     if message_type in (MessageType.QUICK_REPLY_GET_REQUEST, MessageType.QUICK_REPLY_UPDATE_REQUEST,
-                        MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST):
+                        MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST,
+                        MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST):
         mutation = QuickReplyRequestPayload(
             payload.get("id", ""), payload.get("operation", ""), payload.get("revision", 0),
             payload.get("name", ""), payload.get("message_id", ""), payload.get("message_ids", []), payload.get("text", ""),
             payload.get("formatting"), payload.get("sticker_id", ""), payload.get("gif_id", ""),
-            payload.get("photo_id", ""),
+            payload.get("photo_id", ""), payload.get("file_id", ""),
         )
-        if message_type == MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST:
-            return QuickReplyPhotoUploadInitRequestPayload(
+        if message_type in (MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST,
+                            MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST):
+            request_type = (QuickReplyPhotoUploadInitRequestPayload
+                            if message_type == MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST
+                            else QuickReplyFileUploadInitRequestPayload)
+            return request_type(
                 mutation, payload.get("filename", ""), payload.get("mime_type", ""),
                 payload.get("total_size_bytes", 0), payload.get("request_id", ""),
             )
         return mutation
-    if message_type == MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST:
-        return QuickReplyPhotoUploadCompleteRequestPayload(
+    if message_type in (MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST,
+                        MessageType.QUICK_REPLY_FILE_UPLOAD_COMPLETE_REQUEST):
+        request_type = (QuickReplyPhotoUploadCompleteRequestPayload
+                        if message_type == MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST
+                        else QuickReplyFileUploadCompleteRequestPayload)
+        return request_type(
             payload.get("upload_id", ""), payload.get("request_id", ""),
         )
     if message_type == MessageType.QUICK_REPLIES_LIST_REQUEST:

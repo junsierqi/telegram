@@ -8422,12 +8422,16 @@ public:
     bool preparing() const { return preparing_; }
     bool intentLocked() const { return intent_locked_; }
     void setPhotoTemplateMode() {
-        photo_template_mode_ = true;
+        setTemplateMode(false);
+    }
+    void setTemplateMode(bool as_document) {
+        template_mode_ = true;
+        template_as_document_ = as_document;
         setAcceptDrops(false);
         add->hide();
         send->setText("Save");
         for (auto& file : files_) {
-            file.as_document = false;
+            file.as_document = as_document;
             file.group_files = false;
         }
         refreshFiles();
@@ -8478,7 +8482,7 @@ public:
     std::vector<int> archivableIndices(bool selectedOnly=false) const { std::vector<int> result; for(int i=0;i<int(files_.size());++i) if(!files_[i].archive && !files_[i].path.isEmpty() && (!selectedOnly || files_[i].selected)) result.push_back(i); return result; }
     bool canArchiveAll() const { return !preparing_ && !files_.empty() && archivableIndices().size()==files_.size(); }
     bool hasArchives() const { return !preparing_ && std::any_of(files_.begin(),files_.end(),[](const auto& file) { return bool(file.archive); }); }
-    void refreshTitleMenu() { if(titleMenu) titleMenu->setVisible(!photo_template_mode_ && (canArchiveAll() || hasArchives() || (titleMenuAvailable && titleMenuAvailable()))); }
+    void refreshTitleMenu() { if(titleMenu) titleMenu->setVisible(!template_mode_ && (canArchiveAll() || hasArchives() || (titleMenuAvailable && titleMenuAvailable()))); }
     void unpackArchive(int index) {
         if(!isVisible() || preparing_ || (contextValid && !contextValid()) || index<0 || index>=int(files_.size()) || !files_[index].archive) return;
         if(files_[index].archive->files.empty() || std::any_of(files_[index].archive->files.begin(),files_[index].archive->files.end(),[](const auto& file) { return file.content.size()==0; })) { if(archiveUnpackFailed) archiveUnpackFailed(); return; }
@@ -8586,18 +8590,26 @@ public:
             if(prepared_desktop_media_preview(files_[i]) && !files_[i].as_document) { auto* row=new NativeSendPhotoPreview(files_[i],content); rows->addWidget(row); more=row->controls->more; remove=row->controls->remove; if(prepared_desktop_photo(files_[i]) || files_[i].video) row->modifyRequested=[this,i] { if(!preparing_ && (!contextValid || contextValid()) && editRequested) editRequested(i); }; }
             else { auto* row=new NativeSendFilePreview(files_[i],content); rows->addWidget(row); more=row->more; remove=row->remove; row->renameRequested=[this,i] { if(!preparing_ && (!contextValid || contextValid()) && renameRequested) renameRequested(i); }; row->setSelectionMode(hasSelection()); row->selectRequested=[this,identity=files_[i].identity] { toggleSelection(indexForIdentity(identity)); }; }
             connect(remove,&QToolButton::clicked,this,[this,i] { removeFile(i); });
-            more->setVisible(!photo_template_mode_);
+            more->setVisible(!template_mode_);
             connect(more,&QToolButton::clicked,this,[this,i] { if((!contextValid || contextValid()) && fileOptions) fileOptions(i); });
         }
         if(auto* old=scroll_->takeWidget()) old->deleteLater(); scroll_->setWidget(content); content->adjustSize();
         const auto media=std::find_if(files_.begin(),files_.end(),prepared_desktop_compressible_media); const bool hasMedia=media!=files_.end(),hasGroup=prepared_desktop_has_group_option(files_);
         groupFiles_->setVisible(hasGroup); asDocuments_->setVisible(hasMedia); remember_->setVisible(groupFiles_->isChecked()!=initialGroup_ || (hasMedia && media->as_document!=initialDocuments_)); sendWay_->setVisible(hasMedia || hasGroup || remember_->isVisible());
-        if (photo_template_mode_) {
+        if (template_mode_) {
             sendWay_->hide();
         }
         { const QSignalBlocker blocker(asDocuments_); asDocuments_->setChecked(hasMedia && media->as_document); asDocuments_->setText(files_.size()==1 ? "Send as a document" : "Send as documents"); }
         const auto photos=std::count_if(files_.begin(),files_.end(),prepared_desktop_photo);
-        title_->setText(files_.size()==1 ? (photos==1?"Send an image":files_[0].video?"Send a video file":"Send as a file") : QString::number(files_.size())+(photos==int(files_.size())?" images selected":" files selected")); setPreparing(preparing_); refreshTitleMenu(); fit();
+        title_->setText(files_.size() == 1
+            ? (photos == 1 ? "Send an image" : files_[0].video ? "Send a video file" : "Send as a file")
+            : QString::number(files_.size()) + (photos == int(files_.size()) ? " images selected" : " files selected"));
+        if (template_mode_ && template_as_document_) {
+            title_->setText("Save a file");
+        }
+        setPreparing(preparing_);
+        refreshTitleMenu();
+        fit();
     }
 protected:
     void configureDropAreas(const NativeAttachmentDrag& state) {
@@ -8670,7 +8682,8 @@ private:
     std::deque<std::pair<std::unique_ptr<QMimeData>,std::optional<bool>>> pendingMime_;
     bool drainingMime_=false;
     bool preparing_=false;
-    bool photo_template_mode_ = false;
+    bool template_mode_ = false;
+    bool template_as_document_ = false;
     bool intent_locked_ = false;
     void fit() { if(fitting_ || !scroll_ || !scroll_->widget() || !caption_) return; const QScopedValueRollback guard(fitting_,true); scroll_->updateGeometry(); root_->invalidate(); root_->activate(); resize(364,std::min(1280+54,root_->sizeHint().height())); }
     QWidget* sendWay_=nullptr; NativeCheckBox *asDocuments_=nullptr,*groupFiles_=nullptr,*remember_=nullptr; bool fitting_=false,initialGroup_=true,initialDocuments_=false,changingCaptionAnchor_=false; NativeRichTextState cancelCaption_; std::vector<PreparedDesktopFile> files_; QVBoxLayout* root_; NativeSettingsTitle* title_; QScrollArea* scroll_; NativeContactNoteField* caption_;
@@ -32549,81 +32562,108 @@ protected:
         snapshot.max_text_length = 4096;
         for (const auto& message : reply.messages) {
             auto body = project_contact_note_editor({message.text, message.formatting.spans, message.formatting.blocks});
-            snapshot.messages.push_back({message.id, std::move(body), message.sticker, message.gif, message.photo});
+            snapshot.messages.push_back({message.id, std::move(body), message.sticker, message.gif, message.photo, message.file});
         }
         return snapshot;
     }
 
-    void show_business_template_photo(QDialog* parent, const QString& id, const QString& name,
+    void show_business_template_attachment(QDialog* parent, const QString& id, const QString& name,
             long long revision, const desktop_ui::NativeRichTextState& caption,
             std::function<bool()> context_valid, std::function<void(const backend::QuickReply&)> saved) {
-        const auto path = QFileDialog::getOpenFileName(parent, "Choose photo", {},
-            "Images (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff)");
+        const QString photos = "Photos (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff)";
+        const QString all_files = "All files (*)";
+        auto selected_filter = photos;
+        const auto path = QFileDialog::getOpenFileName(parent, "Choose attachment", {},
+            photos + ";;" + all_files, &selected_filter);
+        const bool as_file = selected_filter == all_files;
         if (path.isEmpty() || !context_valid()) {
             return;
         }
+        if (as_file && (QFileInfo(path).size() <= 0
+                || QFileInfo(path).size() > static_cast<qint64>(backend::attachment_upload_max_bytes))) {
+            show_native_toast("Choose a nonempty file up to 64 MB.", parent);
+            return;
+        }
         auto prepared = prepare_desktop_file(path);
-        if (!prepared || prepared->video || prepared->animated) {
-            show_native_toast("Choose one still photo.", parent);
+        if (!prepared) {
+            show_native_toast("This attachment could not be loaded.", parent);
             return;
         }
-        auto device = prepared->content.open();
-        if (!device) {
-            show_native_toast("This photo could not be loaded.", parent);
+        if (!as_file) {
+            if (prepared->video || prepared->animated) {
+                show_native_toast("Choose one still photo.", parent);
+                return;
+            }
+            auto device = prepared->content.open();
+            if (!device) {
+                show_native_toast("This photo could not be loaded.", parent);
+                return;
+            }
+            QImageReader reader(device.get());
+            reader.setAutoTransform(true);
+            const auto dimensions = reader.size();
+            if (dimensions.isEmpty() || qint64(dimensions.width()) > 20LL * dimensions.height()
+                || qint64(dimensions.height()) > 20LL * dimensions.width()) {
+                show_native_toast("This photo has unsupported dimensions.", parent);
+                return;
+            }
+            if (dimensions.width() > client_media::photo_max_side || dimensions.height() > client_media::photo_max_side) {
+                reader.setScaledSize(dimensions.scaled(client_media::photo_max_side,
+                    client_media::photo_max_side, Qt::KeepAspectRatio));
+            }
+            auto image = reader.read();
+            auto bytes = desktop_ui::encode_native_photo_png(image);
+            if (bytes.isEmpty() || bytes.size() > client_media::photo_max_bytes) {
+                show_native_toast("This photo could not be prepared within the 8 MB limit.", parent);
+                return;
+            }
+            prepared->content = client_files::PreparedFileContent::fromBytes(std::move(bytes));
+            prepared->mime = "image/png";
+            prepared->name = QFileInfo(prepared->name).completeBaseName() + ".png";
+            prepared->dimensions = image.size();
+            prepared->thumbnail = image.scaled(1024, 1024, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        } else if (prepared->content.size() <= 0
+                || prepared->content.size() > static_cast<qint64>(backend::attachment_upload_max_bytes)) {
+            show_native_toast("Choose a nonempty file up to 64 MB.", parent);
             return;
         }
-        QImageReader reader(device.get());
-        reader.setAutoTransform(true);
-        const auto dimensions = reader.size();
-        if (dimensions.isEmpty() || qint64(dimensions.width()) > 20LL * dimensions.height()
-            || qint64(dimensions.height()) > 20LL * dimensions.width()) {
-            show_native_toast("This photo has unsupported dimensions.", parent);
-            return;
-        }
-        if (dimensions.width() > client_media::photo_max_side || dimensions.height() > client_media::photo_max_side) {
-            reader.setScaledSize(dimensions.scaled(client_media::photo_max_side,
-                client_media::photo_max_side, Qt::KeepAspectRatio));
-        }
-        auto image = reader.read();
-        auto bytes = desktop_ui::encode_native_photo_png(image);
-        if (bytes.isEmpty() || bytes.size() > client_media::photo_max_bytes) {
-            show_native_toast("This photo could not be prepared within the 8 MB limit.", parent);
-            return;
-        }
-        prepared->content = client_files::PreparedFileContent::fromBytes(std::move(bytes));
-        prepared->mime = "image/png";
-        prepared->name = QFileInfo(prepared->name).completeBaseName() + ".png";
-        prepared->dimensions = image.size();
-        prepared->thumbnail = image.scaled(1024, 1024, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        prepared->as_document = false;
+        prepared->as_document = as_file;
         prepared->group_files = false;
         auto* dialog = new NativeSendFilesDialog({std::move(*prepared)}, caption.text, parent, caption);
-        dialog->setObjectName("businessTemplatePhotoModal");
-        dialog->setPhotoTemplateMode();
+        dialog->setObjectName(as_file ? "businessTemplateFileModal" : "businessTemplatePhotoModal");
+        dialog->setTemplateMode(as_file);
         const auto valid = [owner = QPointer<NativeSendFilesDialog>(dialog), context_valid] {
             return owner && owner->isVisible() && context_valid();
         };
         dialog->contextValid = context_valid;
         configure_rich_input(dialog->captionField()->editor(), false, valid);
-        configure_prepared_file_editing(dialog, valid);
+        if (as_file) {
+            configure_prepared_file_rename(dialog, valid);
+        } else {
+            configure_prepared_file_editing(dialog, valid);
+        }
         configure_prepared_caption_emoji(dialog, valid);
         struct Intent {
             backend::QuickReplyUpdate update;
             std::string filename;
+            std::string mime_type;
             std::string content;
             std::string key;
         };
         const auto intent = std::make_shared<std::optional<Intent>>();
         dialog->commit = [this, owner = QPointer<NativeSendFilesDialog>(dialog), valid, saved = std::move(saved),
-                          intent, id, name, revision](const auto& files, const QString&) {
+                          intent, id, name, revision, as_file](const auto& files, const QString&) {
             if (!valid() || owner->preparing() || files.size() != 1) {
                 return false;
             }
             if (!*intent) {
                 auto device = files.front().content.open();
-                auto bytes = device ? device->read(client_media::photo_max_bytes + 1) : QByteArray();
-                if (bytes.isEmpty() || bytes.size() > client_media::photo_max_bytes) {
-                    show_native_toast("This photo exceeds the 8 MB limit.", owner);
+                const auto maximum = as_file ? static_cast<qint64>(backend::attachment_upload_max_bytes)
+                                              : client_media::photo_max_bytes;
+                auto bytes = device ? device->read(maximum + 1) : QByteArray();
+                if (bytes.isEmpty() || bytes.size() > maximum) {
+                    show_native_toast(as_file ? "This file exceeds the 64 MB limit."
+                        : "This photo exceeds the 8 MB limit.", owner);
                     return false;
                 }
                 const auto body = desktop_ui::native_apply_typed_markdown(owner->captionField()->editor()->richState());
@@ -32635,6 +32675,7 @@ protected:
                 frozen.update.text = str(body.text);
                 frozen.update.formatting = project_text_formatting(body);
                 frozen.filename = str(files.front().name);
+                frozen.mime_type = str(files.front().mime);
                 frozen.content = bytes.toStdString();
                 frozen.key = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
                 *intent = std::move(frozen);
@@ -32642,9 +32683,13 @@ protected:
             owner->setIntentLocked(true);
             owner->setPreparing(true);
             owner->send->setEnabled(false);
-            run_project_invite_task(owner, [id = str(id), frozen = **intent](auto& provider) {
+            run_project_invite_task(owner, [id = str(id), frozen = **intent, as_file](auto& provider) -> backend::QuickReply {
+                if (as_file) {
+                    return provider.upload_quick_reply_file(id, frozen.update, frozen.filename,
+                        frozen.mime_type, frozen.content, frozen.key);
+                }
                 return provider.upload_quick_reply_photo(id, frozen.update, frozen.filename, frozen.content, frozen.key);
-            }, [this, owner, valid, saved, intent](const auto& result) {
+            }, [this, owner, valid, saved, intent, as_file](const auto& result) {
                 if (!valid()) {
                     return;
                 }
@@ -32664,7 +32709,8 @@ protected:
                 owner->setIntentLocked(uncertain);
                 owner->send->setEnabled(true);
                 owner->send->setText(uncertain ? "Retry" : "Save");
-                show_native_toast(uncertain ? "The save result is unknown. Retry to check this same photo."
+                show_native_toast(uncertain ? (as_file ? "The save result is unknown. Retry to check this same file."
+                    : "The save result is unknown. Retry to check this same photo.")
                     : qstr(result.error_message.empty() ? result.error_code : result.error_message), owner);
             });
             return false;
@@ -32719,7 +32765,7 @@ protected:
             const auto wanted = str(current->editId);
             const auto found = std::find_if(current->snapshot->messages.begin(), current->snapshot->messages.end(),
                 [&](const auto& message) { return message.id == wanted; });
-            return found == current->snapshot->messages.end() || (!found->gif && !found->photo)
+            return found == current->snapshot->messages.end() || (!found->gif && !found->photo && !found->file)
                 ? std::nullopt : std::optional(*found);
         };
         const auto sync=[current,editor,field,send,preview,emoji,attach,selector,selectionUi,editing_media]{
@@ -32747,7 +32793,7 @@ protected:
             if(current->snapshot&&snapshot.revision<current->snapshot->revision)return false;
             QVector<desktop_ui::NativeTemplateMessage> messages;
             for (const auto& message : snapshot.messages) {
-                messages.push_back({qstr(message.id), message.body, message.sticker, message.gif, message.photo});
+                messages.push_back({qstr(message.id), message.body, message.sticker, message.gif, message.photo, message.file});
             }
             if(!editor->setMessages(std::move(messages)))return false;
             if(current->name!=snapshot.name){current->name=snapshot.name;editor->setTemplateName(snapshot.name);}
@@ -32820,6 +32866,7 @@ protected:
                     update.sticker_id = std::move(request.sticker_id);
                     update.gif_id = std::move(request.gif_id);
                     update.photo_id = std::move(request.photo_id);
+                    update.file_id = std::move(request.file_id);
                     const auto reply = state->provider->quick_reply(str(id), update);
                     result.ack = static_cast<const backend::AckResult&>(reply);
                     if (reply.ok) {
@@ -32959,7 +33006,7 @@ protected:
                     show_native_promo_feature_preview("quick_replies");
                     return;
                 }
-                show_business_template_photo(page, id, current->name, current->snapshot->revision,
+                show_business_template_attachment(page, id, current->name, current->snapshot->revision,
                     field->richState(), valid, [this, valid, state, id, field, applySnapshot, sync](const auto& reply) {
                         if (valid() && applySnapshot(project_quick_reply_snapshot(*state, reply))) {
                             field->clear();
@@ -32981,6 +33028,7 @@ protected:
             if (media) {
                 request.gif_id = media->gif ? media->gif->id : std::string();
                 request.photo_id = media->photo ? media->photo->id : std::string();
+                request.file_id = media->file ? media->file->id : std::string();
             }
             if(!mutate(std::move(request)))return;
             if(!current->editId.isEmpty())cancelEdit();else{field->clear();state->drafts.remove(id);sync();}
@@ -32993,13 +33041,41 @@ protected:
             dialog->setObjectName(object);dialog->setAttribute(Qt::WA_DeleteOnClose);const QPointer<NativeMessageDialog> owner(dialog);
             dialog->setConfirmationHandler([this,valid,owner,action=std::move(action)]{if(!owner||!valid()||!modal_host_||modal_host_->activeDialog()!=owner)return;if(action()&&owner)owner->accept();});present_dialog(dialog);
         };
-        editor->history()->messageContextMenuRequested=[this,current,valid,active,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync,editor](QString messageId,QPoint point){
+        const auto saveFile = [this, current, valid, state](const QString& message_id) {
+            if (!valid() || !state->quick_reply_service || !current->snapshot) {
+                return;
+            }
+            const auto found = std::find_if(current->snapshot->messages.begin(), current->snapshot->messages.end(),
+                [&](const auto& message) { return qstr(message.id) == message_id; });
+            if (found == current->snapshot->messages.end() || !found->file) {
+                return;
+            }
+            const auto file = *found->file;
+            const auto revision = current->snapshot->revision;
+            const auto source_valid = [current, valid, message_id, file, revision] {
+                if (!valid() || !current->snapshot || current->snapshot->revision != revision) {
+                    return false;
+                }
+                return std::any_of(current->snapshot->messages.begin(), current->snapshot->messages.end(),
+                    [&](const auto& message) { return qstr(message.id) == message_id && message.file == file; });
+            };
+            save_attachment(qstr(file.attachment_id), {}, state->actor,
+                telegram_like::client::downloads::SaveIntent::SaveAs, {}, {}, qstr(file.filename), file, source_valid);
+        };
+        editor->history()->fileSaveRequested = saveFile;
+        editor->history()->messageContextMenuRequested=[this,current,valid,active,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync,editor,saveFile](QString messageId,QPoint point){
             if(!active()||!current->snapshot)return;const auto revision=current->snapshot->revision;
             const auto menuValid=[current,valid,revision,messageId]{return valid()&&current->snapshot&&current->snapshot->revision==revision&&std::any_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});};
             auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMessageMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
             const auto message=std::find_if(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});if(message==current->snapshot->messages.end()){delete menu;return;}
             const auto body=message->body;
-            if (message->photo) {
+            if (message->file) {
+                add_peer_menu_action(menu, "Save As...", "menu_download", [saveFile, messageId, menuValid] {
+                    if (menuValid()) {
+                        saveFile(messageId);
+                    }
+                });
+            } else if (message->photo) {
                 const auto photo = *message->photo;
                 add_peer_menu_action(menu, "Copy Image", "copy", [this, menuValid, photo] {
                     copy_owned_attachment_image(qstr(photo.attachment_id), menuValid, photo);
@@ -67607,6 +67683,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(menu->actions().isEmpty()) { menu->deleteLater(); return; } menu->ensurePolished(); menu->popup(global);
     }
 
+    void configure_prepared_file_rename(NativeSendFilesDialog* page, std::function<bool()> valid) {
+        page->renameRequested=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int index) {
+                if(!page || !page->isVisible() || page->preparing() || page->intentLocked() || !valid() || index<0 || index>=int(page->files().size())) return;
+                auto* box=new QDialog(this); box->setObjectName("renameSendFileModal"); box->setAttribute(Qt::WA_DeleteOnClose); box->setFixedWidth(320); auto* layout=new QVBoxLayout(box); layout->setContentsMargins(24,18,24,10); layout->setSpacing(8); auto* title=new NativeSettingsTitle("Rename file"); layout->addWidget(title); auto* fieldBox=new NativeRichDialogField({},true,box);fieldBox->setDeviceNameMode();fieldBox->setObjectName("renameSendFileField");auto* field=fieldBox->editor;field->setAccessibleName("File name"); const auto current=page->files()[index].name; const int dot=int(current.lastIndexOf('.')); const auto extension=dot>=0 ? current.mid(dot) : QString(); field->setHardLimit(std::max(0,64-int(extension.size())));  field->setObjectName("renameSendFileInput");  field->setPlainText(extension.isEmpty() ? current : current.left(dot)); layout->addWidget(fieldBox); auto* actions=new QHBoxLayout(); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); actions->addWidget(button); } layout->addLayout(actions); connect(cancel,&QPushButton::clicked,box,&QDialog::reject); connect(save,&QPushButton::clicked,box,[page,identity=page->files()[index].identity,valid,box,field,fieldBox,extension] { const int index=page?page->indexForIdentity(identity):-1; if(index<0 || !page || !page->isVisible() || page->intentLocked() || !valid()) { box->reject(); return; } auto name=field->toPlainText().trimmed(); if(!extension.isEmpty() && name.endsWith(extension,Qt::CaseInsensitive)) name.chop(extension.size()); if(name.isEmpty() || name.size()+extension.size()>64 || name.contains('/') || name.contains(QChar(92))) { fieldBox->showError(); return; } page->renameFile(index,name+extension); box->accept(); }); fieldBox->submit=[save] {save->click();};connect(page,&QDialog::finished,box,&QDialog::reject); present_dialog(box); field->setFocus(); field->selectAll();
+        };
+    }
+
     void configure_prepared_file_editing(NativeSendFilesDialog* page, std::function<bool()> valid) {
         page->editRequested=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int index) {
             if(!page || !valid() || page->intentLocked() || index<0 || index>=int(page->files().size()) || page->files()[index].as_document) return;
@@ -67761,10 +67844,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             apply_composer_snapshot(restored);
         });
         connect(page->add,&QPushButton::clicked,page,[this,page=QPointer<NativeSendFilesDialog>(page),valid] { if(!page || !valid()) { if(page) page->reject(); return; } const auto injected=page->property("previewAddPaths"); page->setProperty("previewAddPaths",QVariant()); const auto paths=args_.preview_smoke && injected.isValid() ? injected.toStringList() : QFileDialog::getOpenFileNames(this,"Choose files",{},desktop_attachment_filter(false)); if(!page || !valid()) return; append_prepared_paths(page,paths,false); });
-        page->renameRequested=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int index) {
-                if(!page || !valid() || index>=int(page->files().size())) return;
-                auto* box=new QDialog(this); box->setObjectName("renameSendFileModal"); box->setAttribute(Qt::WA_DeleteOnClose); box->setFixedWidth(320); auto* layout=new QVBoxLayout(box); layout->setContentsMargins(24,18,24,10); layout->setSpacing(8); auto* title=new NativeSettingsTitle("Rename file"); layout->addWidget(title); auto* fieldBox=new NativeRichDialogField({},true,box);fieldBox->setDeviceNameMode();fieldBox->setObjectName("renameSendFileField");auto* field=fieldBox->editor;field->setAccessibleName("File name"); const auto current=page->files()[index].name; const int dot=int(current.lastIndexOf('.')); const auto extension=dot>=0 ? current.mid(dot) : QString(); field->setHardLimit(std::max(0,64-int(extension.size())));  field->setObjectName("renameSendFileInput");  field->setPlainText(extension.isEmpty() ? current : current.left(dot)); layout->addWidget(fieldBox); auto* actions=new QHBoxLayout(); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); actions->addWidget(button); } layout->addLayout(actions); connect(cancel,&QPushButton::clicked,box,&QDialog::reject); connect(save,&QPushButton::clicked,box,[page,identity=page->files()[index].identity,valid,box,field,fieldBox,extension] { const int index=page?page->indexForIdentity(identity):-1; if(index<0 || !page || !page->isVisible() || !valid()) { box->reject(); return; } auto name=field->toPlainText().trimmed(); if(!extension.isEmpty() && name.endsWith(extension,Qt::CaseInsensitive)) name.chop(extension.size()); if(name.isEmpty() || name.size()+extension.size()>64 || name.contains('/') || name.contains(QChar(92))) { fieldBox->showError(); return; } page->renameFile(index,name+extension); box->accept(); }); fieldBox->submit=[save] {save->click();};connect(page,&QDialog::finished,box,&QDialog::reject); present_dialog(box); field->setFocus(); field->selectAll();
-        };
+        configure_prepared_file_rename(page, valid);
         configure_prepared_file_editing(page, valid);
         page->fileOptions=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int index) {
             if(!page || !page->isVisible() || page->preparing() || !valid() || index<0 || index>=int(page->files().size())) return;
@@ -68576,7 +68656,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(!client_||entry.key.account!=download_owner_key()||!policy::LocalDownloadIndex::valid(entry))return;
         const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto peer=str(entry.key.peer);
         const QPointer<DesktopWindow> window(this);const auto operation=download_open_operation_;
-        const auto current=[window,provider,generation,actor,scope,peer,entry,allowed]{return window&&!window->shutting_down_&&window->client_==provider&&window->session_generation_==generation&&window->store_.current_user_id()==actor&&window->store_.account_scope()==scope&&(entry.key.origin==policy::LocalDownloadOrigin::GeneratedFile||!window->preview_content_sharing_disabled(peer))&&policy::LocalDownloadIndex::valid(entry)&&(!allowed||allowed());};
+        const auto current=[window,provider,generation,actor,scope,peer,entry,allowed]{return window&&!window->shutting_down_&&window->client_==provider&&window->session_generation_==generation&&window->store_.current_user_id()==actor&&window->store_.account_scope()==scope&&(entry.key.origin!=policy::LocalDownloadOrigin::Attachment||!window->preview_content_sharing_disabled(peer))&&policy::LocalDownloadIndex::valid(entry)&&(!allowed||allowed());};
         request_file_open_confirmation(entry.path,false,[window,current,operation](policy::FileOpenAction action,QString path){
             if(!current())return true;QTimer::singleShot(0,window,[window,current,operation,action,path]{
                 if(!current())return;
@@ -68650,9 +68730,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const QString& explicitId = {}, const QString& forcedPath = {}, const std::string& sourcePeer = {},
         telegram_like::client::downloads::SaveIntent intent = telegram_like::client::downloads::SaveIntent::SaveAs,
         const QString& sourceMessage = {}, std::function<void(QString)> onSaved = {},
-        const QString& source_filename = {}) {
-        const auto conversation_id = sourcePeer.empty() ? store_.selected_conversation_id() : sourcePeer;
-        if (!client_ || preview_content_sharing_disabled(conversation_id)) {
+        const QString& source_filename = {}, std::optional<client_media::AttachmentItem> private_media = {},
+        std::function<bool()> source_valid = {}) {
+        const auto conversation_id = private_media ? store_.current_user_id()
+            : sourcePeer.empty() ? store_.selected_conversation_id() : sourcePeer;
+        const auto allowed = [this, private_media, source_valid, conversation_id] {
+            return (!source_valid || source_valid())
+                && (private_media || !preview_content_sharing_disabled(conversation_id));
+        };
+        if (!client_ || !allowed()) {
             return;
         }
         const auto owner = client_;
@@ -68679,8 +68765,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (ordinary && download_tasks().ordinary_task(taskOwner, qstr(conversation_id), qstr(attachment_id))) {
             return;
         }
-        const auto known_filename = source_filename.isEmpty() ? store_.attachment_filename(conversation_id, attachment_id)
-                                                              : str(source_filename);
+        const auto known_filename = private_media ? private_media->filename
+            : source_filename.isEmpty() ? store_.attachment_filename(conversation_id, attachment_id) : str(source_filename);
         const auto filename = policy::safe_filename(qstr(known_filename.empty() ? attachment_id + ".bin" : known_filename));
         QString directory, path = forcedPath;
         if (ordinary) {
@@ -68693,7 +68779,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             path = download_save_picker_ ? download_save_picker_(filename)
                                          : QFileDialog::getSaveFileName(this, "Save attachment", filename);
         }
-        if ((!ordinary && path.isEmpty()) || preview_content_sharing_disabled(conversation_id) || client_ != owner ||
+        if ((!ordinary && path.isEmpty()) || !allowed() || client_ != owner ||
             session_generation_ != generation || store_.current_user_id() != user || store_.account_scope() != scope) {
             return;
         }
@@ -68721,10 +68807,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         context_timer->setInterval(50);
         connect(
             context_timer, &QTimer::timeout, request,
-            [this, owner, generation, user, scope, conversation_id, taskId, taskOwner, request, context_timer, registry] {
+            [this, owner, generation, user, scope, conversation_id, taskId, taskOwner, request, context_timer, registry, allowed] {
                 if (shutting_down_ || client_ != owner || session_generation_ != generation ||
                     store_.current_user_id() != user || store_.account_scope() != scope ||
-                    preview_content_sharing_disabled(conversation_id)) {
+                    !allowed()) {
                     registry->tasks().cancel(taskId, taskOwner);
                     registry->notify();
                     request->setProperty("ordinaryDownloadKey", QVariant());
@@ -68736,7 +68822,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::thread([window_guard = QPointer<DesktopWindow>(this), this, client = owner, attachment_id, path, receiver,
                      generation, user, conversation_id, scope, ordinary, directory, filename, sourceMessage, started,
                      taskOwner, taskId, request = QPointer<QObject>(request), stop, registry,
-                     onSaved = std::move(onSaved)] {
+                     onSaved = std::move(onSaved), allowed, private_media] {
             QElapsedTimer progress_clock;
             progress_clock.start();
             bool first_progress = true;
@@ -68766,12 +68852,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                                   total > 0 ? int(100.0 * double(received) / double(total)) : 100);
                         },
                         Qt::QueuedConnection);
-                });
+                }, private_media);
             QMetaObject::invokeMethod(
                 qApp,
                 [this, prepared = std::move(prepared), window_guard, client, generation, user, conversation_id, scope,
                  attachment_id, sourceMessage, started, taskOwner, taskId, request, stop, registry,
-                 onSaved = std::move(onSaved)] {
+                 onSaved = std::move(onSaved), allowed, private_media] {
                     if (request) {
                         request->setProperty("ordinaryDownloadKey", QVariant());
                         request->deleteLater();
@@ -68797,8 +68883,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         }
                         return;
                     }
-                    if (preview_content_sharing_disabled(conversation_id)) {
-                        set_transfer_progress("Saving is disabled in this chat", 0);
+                    if (!allowed()) {
+                        set_transfer_progress(private_media ? "This attachment is no longer available"
+                            : "Saving is disabled in this chat", 0);
                         return;
                     }
                     const auto& fetched = prepared.transfer;
@@ -68824,7 +68911,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         return;
                     }
                     record_saved_download(written.path, qstr(conversation_id), qstr(attachment_id), sourceMessage,
-                                          qstr(fetched.filename), qstr(fetched.mime_type), started);
+                                          qstr(fetched.filename), qstr(fetched.mime_type), started,
+                                          private_media ? policy::LocalDownloadOrigin::PrivateTemplate
+                                                        : policy::LocalDownloadOrigin::Attachment);
                     set_transfer_progress("Saved " + fetched.filename, 100);
                     statusBar()->showMessage("Attachment saved");
                     if (onSaved) {

@@ -8,6 +8,7 @@
 #include "app_desktop/desktop_message_bubble.h"
 #include "app_desktop/desktop_history_navigation.h"
 #include "app_desktop/desktop_assets.h"
+#include "app_desktop/media/native_file_card.h"
 #include "app_desktop/desktop_widgets.h"
 #include "calls/conference_link.h"
 
@@ -202,11 +203,6 @@ bool photo_resize_may_expand(QSize outer,QSize original) {
     return big.width()<=outer.width() && qint64(big.height())*(3*smallest-4)<=qint64(outer.height())*4*smallest;
 }
 
-QString native_media_file_size(qint64 bytes) {
-    if(bytes>=1024*1024){const auto tenths=(bytes/(1024*1024))*10+(bytes%(1024*1024))*10/(1024*1024);return QString::number(tenths/10)+QLocale().decimalPoint()+QString::number(tenths%10)+" MB";}
-    if(bytes>=1024){const auto tenths=(bytes/1024)*10+(bytes%1024)*10/1024;return QString::number(tenths/10)+QLocale().decimalPoint()+QString::number(tenths%10)+" KB";}
-    return QString::number(std::max<qint64>(0,bytes))+" B";
-}
 
 QImage native_streamed_frame(const QImage& original,QSize outer) {
     if(original.isNull()||outer.isEmpty())return {};
@@ -374,11 +370,6 @@ QString native_document_name(const QModelIndex& index) {
     return name.isEmpty()?QStringLiteral("Unknown Track"):name;
 }
 
-QString native_document_elided_name(const QString& name,int width) {
-    const QFontMetrics metrics(base_font(13,true));
-    if(width<=0)return {};
-    return metrics.horizontalAdvance(name)<=width?name:metrics.elidedText(name,Qt::ElideMiddle,width);
-}
 
 QString native_document_progress_text(qint64 received, qint64 total) {
     if (total < 0) {
@@ -1404,7 +1395,7 @@ bool BubbleDelegate::helpEvent(QHelpEvent* event,QAbstractItemView* view,
     const auto card=attachmentCardRect(option,index);
     const QRect name(card.left()+44+11,card.top()+4,std::max(0,card.width()-44-11),QFontMetrics(base_font(13,true)).height());
     const auto filename=native_document_name(index);
-    if(!name.contains(event->pos())||native_document_elided_name(filename,name.width())==filename) {
+    if(!name.contains(event->pos())||native_document_elided_name(filename,name.width(),base_font(13,true))==filename) {
         clearDocumentTooltip();return true;
     }
     // QToolTip otherwise auto-detects HTML in a remote filename.
@@ -2272,28 +2263,19 @@ void BubbleDelegate::paint(QPainter* painter,
         const QColor accent=outgoing && !failed ? QColor(palette_.own_accent_text) : QColor(palette_.primary); painter->setPen(Qt::NoPen); painter->setBrush(accent); painter->drawEllipse(circle);
         const bool playing=index.data(BubbleMessageModel::VoicePlayingRole).toBool();
         if(audio) { painter->setBrush(Qt::white); if(playing) { painter->drawRoundedRect(QRectF(circle.left()+15,circle.top()+13,5,18),1,1); painter->drawRoundedRect(QRectF(circle.left()+24,circle.top()+13,5,18),1,1); } else { QPainterPath play; play.moveTo(circle.left()+17,circle.top()+12); play.lineTo(circle.left()+31,circle.top()+22); play.lineTo(circle.left()+17,circle.top()+32); play.closeSubpath(); painter->drawPath(play); } }
-        else if (native_document(index) && index.data(BubbleMessageModel::DocumentDownloadingRole).toBool()) {
-            desktop_assets::application_grayscale_icon(":/downloads/icons/file_cancel", Qt::white)
-                .paint(painter, circle.adjusted(6, 6, -6, -6));
-            const auto received = index.data(BubbleMessageModel::DocumentReceivedBytesRole).toLongLong();
-            const auto total = index.data(BubbleMessageModel::DocumentTotalBytesRole).toLongLong();
-            if (total >= 0) {
-                painter->setBrush(Qt::NoBrush);
-                painter->setPen(QPen(Qt::white, 1.6, Qt::SolidLine, Qt::RoundCap));
-                const auto fraction = total > 0 ? double(received) / double(total) : 1.0;
-                painter->drawArc(circle.adjusted(3, 3, -3, -3), 90 * 16,
-                                 -int(360 * 16 * std::clamp(fraction, 0.0, 1.0)));
-            }
+        else if (native_document(index)) {
+            paint_native_file_icon(*painter, circle, index.data(BubbleMessageModel::DocumentAvailableRole).toBool(),
+                index.data(BubbleMessageModel::DocumentDownloadingRole).toBool(),
+                index.data(BubbleMessageModel::DocumentReceivedBytesRole).toLongLong(),
+                index.data(BubbleMessageModel::DocumentTotalBytesRole).toLongLong());
         }
-        else if(native_document(index)&&index.data(BubbleMessageModel::DocumentAvailableRole).toBool())
-            desktop_assets::application_grayscale_icon(":/application/documents/history_file_document",Qt::white).paint(painter,circle.adjusted(6,6,-6,-6));
         else desktop_assets::native_icon("download",32,Qt::white).paint(painter,circle.adjusted(6,6,-6,-6));
         const bool document=native_document(index);const int left=circle.right()+(document?12:11); const qint64 duration=index.data(BubbleMessageModel::VoiceDurationRole).toLongLong(); const qint64 position=index.data(BubbleMessageModel::VoicePositionRole).toLongLong();
         painter->setFont(base_font(13,true)); painter->setPen(primaryText);
         if(voice) { const int width=std::max(0,card.right()-left-2); const int bars=width/3; const qreal progress=duration>0 ? qreal(position)/duration : 0; for(int bar=0;bar<bars;++bar) { QColor color=accent; if(bar>=bars*progress) color.setAlpha(90); painter->setPen(Qt::NoPen); painter->setBrush(color); painter->drawRoundedRect(QRectF(left+bar*3,card.top()+12,2,3),1,1); } }
         else if(document) {
             const int width=std::max(0,bubbleRect.right()+1-10-left);
-            painter->drawText(QRect(left,card.top()+4,width,20),Qt::AlignLeft|Qt::AlignTop|Qt::TextSingleLine,native_document_elided_name(native_document_name(index),width));
+            painter->drawText(QRect(left,card.top()+4,width,20),Qt::AlignLeft|Qt::AlignTop|Qt::TextSingleLine,native_document_elided_name(native_document_name(index),width,base_font(13,true)));
         }else painter->drawText(QRect(left,card.top()+4,card.right()-left,20),Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(filename.isEmpty() ? QStringLiteral("Attachment") : filename,Qt::ElideRight,card.right()-left));
         painter->setPen(metaText); painter->setFont(base_font(13)); QString status;
         if(audio) { const qint64 seconds=(playing ? position : duration)/1000; status=duration>0 ? QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QLatin1Char('0')) : QStringLiteral("--:--"); }

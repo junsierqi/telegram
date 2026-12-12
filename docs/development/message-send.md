@@ -792,7 +792,7 @@ templates, template photo viewer, inline/custom emoji, complete Business,
 full-page/physical/Linux/macOS acceptance and overall stages remain open.
 Mobile and Wallet remain for discussion after desktop completion.
 
-## Private template attachment ranges (TASK-270)
+## Private template attachment ranges (TASK-270 prerequisite)
 
 The existing `attachment_fetch_chunk_request` now also reads referenced private
 GIF/photo template assets. It returns the existing chunk DTO with an empty
@@ -808,8 +808,8 @@ The caller retains domain authorization and locks. Missing/short data is rejecte
 each range checks its byte count, without computing a whole-object SHA. The
 existing full private-media fetch still checks its stored SHA and rejects
 equal-size corruption. A future file-template consumer must verify final content
-before publication. This prerequisite does not implement file templates or their
-Save As UI.
+before publication. TASK-270 alone did not implement file templates or their
+Save As UI; TASK-271 below supplies that consumer.
 
 `validate_template_media_ranges.py` uses real TCP, existing photo/GIF uploads and
 JSON/SQLite/blob reloads. Declared fault fixtures cover missing/truncated storage,
@@ -828,3 +828,86 @@ The final unchanged optimized desktop driver passed 130/130 in each theme with
 native audio, Qt 6.11.3 and its original 300-second process limit. Existing photo
 upload, QuickReply and Business regressions also passed. No presentation changed;
 this adds no full-page, physical-device, Linux/macOS or whole-stage acceptance.
+
+## Local single-file templates (TASK-271)
+
+An owned shortcut can now append one nonempty local file within the existing
+64 MiB chunked-upload limit. The prepared bytes, original MIME and chosen filename
+remain immutable through upload and uncertain-ACK retry. Selecting `All files (*)`
+in the existing attachment picker explicitly preserves File document kind even
+for PNG, GIF or MP4; it does not normalize or transcode those inputs. The photo
+filter retains the existing photo editor and PNG normalization. Both paths use
+the existing prepared-file dialog, rename handling and 1024-UTF-16-unit rich
+caption contract. Album, video-template and cold upload-queue support remain open.
+
+Photo and file uploads share the existing upload registry, quota, expiry,
+completion ownership, Core chunk loop and feature transaction. The old photo
+public wrappers and exact receipt fingerprint remain compatible; the new file
+fingerprint additionally binds its kind. Private bytes and references commit
+with the receipt, without a hidden chat or Saved message. A same-key retry
+returns current template state, including later edits/removal, and never
+resurrects a deleted shortcut. Closing the dialog cannot undo a committed save.
+Manual and automatic delivery create independent ordinary attachment copies.
+
+The template and ordinary timeline reuse the file icon, filename elision and
+size formatter. File captions can be edited; templates can be reopened or
+removed. File click/Save As uses the existing staged bounded downloader with
+expected attachment ID, filename, MIME, length and SHA-256. It hashes the actual
+sink and rejects a mismatch before publishing over the selected destination.
+Download history records `private-template` origin, the actual account and peer,
+and no invented chat message ID. A missing private download must be reopened
+from its source rather than treated as a chat-history jump or generated file.
+Preview providers explicitly reject unsupported file uploads.
+
+Evidence is under `artifacts/file-templates-*`. Current and isolated candidate
+API runs each pass six fixture invocations: three storage modes, shared quota
+and expiry, held completion, and actual 64 MiB SQLite/blob upload and bounded
+read edges. Fault fixtures cover lost committed ACK, persistence failure and
+account cleanup rollback; ownership, export, old-photo fingerprint and cross-kind
+rejection remain checked. The 64 MiB result does not prove native UI transfer of
+that size. Current/candidate range checks cover JSON, SQLite and blob storage.
+Ordinary upload regression has 43 checks (20 API, 22 actual SDK and one legacy
+fingerprint fixture); draft regression has 50. Existing photo, QuickReply,
+Business and media-permission regressions also pass.
+
+Both Qt-free Core chains fully link and exercise actual Python PID replacement:
+current 36632 to 3652, SHA-256
+`bf3290e78a6331295f8fd97cd514eb163ea74367aabf7113eb8fc4eeb10c5e6f`;
+candidate 36320 to 32372, SHA-256
+`dad0039e922d8a76df53e1bda7a92d9df4ae4b3f30645c190072079341c0cd87`.
+The file checks retain caller-mutation, private-range, independent-recipient,
+current-state replay and deleted-retry assertions alongside prior media tests.
+Credentials remain in memory through graceful restart; initial Premium and
+media bytes are declared fixtures, not purchase or cold-start evidence.
+
+The actual Qt staged-download run passes three distinct process modes with all
+original range/cancel/byte assertions retained: prepare/resume each issue 31
+ranges after five integrity transfers are added; legacy uses 11 ranges and 11
+full fetches. Seven current download unit executables pass. Actual ordinary
+download integration passes in both themes with cancellation, shared progress,
+saved bytes and durable index checks. Its initial reopen failure also reproduced
+in the preserved TASK-269 binary: reopening intentionally clears a duplicate
+peer display. The test now restores its existing explicit two-view fixture with
+`prepare_views()` after reopen; production navigation and assertions are unchanged.
+
+The actual optimized Windows Qt 6.11.3 app is built in a separate output directory
+to preserve the prior verification program. Candidate desktop evidence comprises
+12 changed compilation units at `/Od /Ob0`, including the final download fixture;
+it is not a candidate full app link/runtime. Review is same-agent review.
+Complete Business, full-page and Linux/macOS acceptance and overall stages one
+and two remain open. Mobile and Wallet remain for discussion after desktop.
+
+Final actual app SHA-256 is
+`c76b928aae6f9931b3e1a5c5a2b71045addbade7c4c0c994818ca4cea6ba4df3`.
+`file-templates-final-native-light-v1.log` and `-dark-v1.log` each exit 0 with
+130/130, retaining native audio, Qt 6.11.3 and the original 300-second process
+limit. Actual picker/rename/cancel/source overwrite/frozen Retry/caption/reopen/
+Save As and delivery checks run inside the existing scenario; the old six-item
+manual prefix grows to seven, and automatic incoming-plus-six grows to eight.
+Both actual saved file bodies are checked as 192 KiB plus 19 bytes per theme.
+Twenty-eight final images were individually inspected: nine file and two photo
+preview images per theme, plus three ordinary document transfer states per theme.
+File icon/colors match ordinary outgoing files; photo previews retain their
+original title. These are bounded Windows captures with declared media fixtures,
+not complete-page or physical native file-dialog acceptance. Initial failed
+tests/builds and superseded diagnostic images remain separate from final evidence.

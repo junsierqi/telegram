@@ -4,6 +4,7 @@
 #include "transport/control_plane_client.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -59,14 +60,15 @@ void run(const std::string& host, unsigned short port, const QDir& root, const s
     QDir output(root.filePath(QString::fromStdString(phase)));
     require(QDir().mkpath(output.path()), "The output root could not be created");
     const auto prepare = [&](QString filename, QString selected, std::stop_token stop = {},
-                             transfers::AttachmentDownloadProgress progress = {}) {
+                             transfers::AttachmentDownloadProgress progress = {},
+                             std::optional<media::AttachmentItem> metadata = {}) {
         downloads::StagedAttachmentDownload result;
         std::exception_ptr error;
         auto* receiver = QCoreApplication::instance()->thread();
         std::thread worker([&] {
             try {
                 result = downloads::stage_attachment_download(provider, id, output.path(), filename, selected, receiver,
-                                                              stop, std::move(progress));
+                                                              stop, std::move(progress), std::move(metadata));
             } catch (...) {
                 error = std::current_exception();
             }
@@ -97,6 +99,31 @@ void run(const std::string& host, unsigned short port, const QDir& root, const s
     const auto selected = output.filePath("selected.bin");
     require(downloads::write_selected(selected, "selected sentinel").ok(), "Selected sentinel missing");
     const auto stable = files(output);
+    media::AttachmentItem descriptor{id, id, "stream.bin", "application/octet-stream",
+        static_cast<std::int64_t>(expected.size()),
+        QCryptographicHash::hash(expected_bytes, QCryptographicHash::Sha256).toHex().toStdString()};
+    {
+        auto verified = prepare("verified.bin", {}, {}, {}, descriptor);
+        require(verified.transfer.ok && verified.output, "Matching metadata and SHA rejected actual downloaded bytes");
+        verified.output.reset();
+    }
+    for (int field = 0; field != 4; ++field) {
+        auto invalid = descriptor;
+        if (field == 0) {
+            invalid.sha256[0] = invalid.sha256[0] == '0' ? '1' : '0';
+        } else if (field == 1) {
+            invalid.size_bytes += 1;
+        } else if (field == 2) {
+            invalid.mime_type = "text/plain";
+        } else {
+            invalid.filename = "wrong.bin";
+        }
+        auto rejected = prepare("invalid.bin", selected, {}, {}, invalid);
+        require(!rejected.transfer.ok && !rejected.output && rejected.transfer.error_code == "bad_attachment_payload"
+            && read(selected) == "selected sentinel" && files(output) == stable,
+            "Invalid downloaded metadata or SHA handed off output or changed the selected destination");
+    }
+    std::cout << "streamed integrity metadata/SHA and selected-file preservation passed\n";
     std::stop_source pre;
     pre.request_stop();
     auto cancelled = prepare("before.bin", {}, pre.get_token());

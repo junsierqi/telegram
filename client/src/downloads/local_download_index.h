@@ -6,7 +6,8 @@
 
 namespace telegram_like::client::downloads {
 
-enum class LocalDownloadOrigin { Attachment, GeneratedFile };
+enum class LocalDownloadOrigin { Attachment, GeneratedFile, PrivateTemplate };
+QString download_origin_name(LocalDownloadOrigin origin);
 struct LocalDownloadKey {
     QString account, peer, attachment;
     LocalDownloadOrigin origin = LocalDownloadOrigin::Attachment;

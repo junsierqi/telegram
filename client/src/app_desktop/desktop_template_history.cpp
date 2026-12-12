@@ -8,6 +8,7 @@
 #include "app_desktop/desktop_rich_message.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/media/native_gif_playback.h"
+#include "app_desktop/media/native_file_card.h"
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QBuffer>
@@ -95,7 +96,7 @@ public:
             return;
         }
         const bool media_changed = message_.id != message.id || message_.sticker != message.sticker
-            || message_.gif != message.gif || message_.photo != message.photo;
+            || message_.gif != message.gif || message_.photo != message.photo || message_.file != message.file;
         message_ = message;
         setProperty("templateMessageId", message.id);
         body_->setMessageState(message.body, true);
@@ -109,13 +110,15 @@ public:
             gif_size_bytes_ = 0;
             gif_manual_.reset();
         }
-        body_->setVisible(!message.sticker && ((!message.gif && !message.photo) || !message.body.text.isEmpty()));
+        body_->setVisible(!message.sticker && ((!message.gif && !message.photo && !message.file) || !message.body.text.isEmpty()));
         if (message.sticker) {
             setAccessibleName(QString::fromStdString(message.sticker->document.sticker->alt));
         } else if (message.gif) {
             setAccessibleName(QString::fromStdString(message.gif->filename) + " " + message.body.text);
         } else if (message.photo) {
             setAccessibleName(QString::fromStdString(message.photo->filename) + " " + message.body.text);
+        } else if (message.file) {
+            setAccessibleName(QString::fromStdString(message.file->filename) + " " + message.body.text);
         }
     }
     void present_sticker(QImage image, QString error) {
@@ -232,6 +235,15 @@ public:
     void setGrouping(bool previous,bool next){previous_=previous;next_=next;update();}
     void setSelected(bool value){selected_=value;setProperty("templateMessageSelected",value);update();}
     QSize fittedSize(int available){
+        if (message_.file) {
+            const int width = std::max(1, std::min(430, available));
+            file_rect_ = QRect(11, 8, std::max(1, width - 28), 44);
+            if (message_.body.text.isEmpty()) {
+                return QSize(width, 74);
+            }
+            const auto text = fitted_text(width, 52);
+            return QSize(width, 52 + text.height());
+        }
         if (message_.sticker) {
             const auto& document = message_.sticker->document;
             const int side = std::max(1, std::min(224, available - 12));
@@ -305,6 +317,31 @@ protected:
     }
     void paintEvent(QPaintEvent*)override{
         QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::TextAntialiasing);
+        if (message_.file) {
+            paint_bubble(painter, QRect(0, 0, std::max(1, width() - 6), std::max(1, height() - 1)));
+            const QRect circle(file_rect_.left(), file_rect_.top(), 44, 44);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(design::native_settings_colors().own_meta));
+            painter.drawEllipse(circle);
+            paint_native_file_icon(painter, circle, false);
+            const int left = circle.right() + 12;
+            const int available = std::max(0, file_rect_.right() - left);
+            QFont font("Open Sans");
+            font.setPixelSize(13);
+            font.setWeight(QFont::DemiBold);
+            painter.setFont(font);
+            painter.setPen(QColor(design::active_theme().own_bubble_text));
+            painter.drawText(QRect(left, file_rect_.top() + 4, available, 20), Qt::AlignLeft | Qt::AlignTop,
+                native_document_elided_name(QString::fromStdString(message_.file->filename), available, font));
+            font.setWeight(QFont::Normal);
+            painter.setFont(font);
+            painter.setPen(QColor(design::native_settings_colors().own_meta));
+            painter.drawText(QRect(left, file_rect_.top() + 26, available, 18), Qt::AlignLeft | Qt::AlignTop,
+                native_media_file_size(message_.file->size_bytes));
+            paintNativeShortcutSent(painter, QPoint(width() - 30, height() - 19),
+                design::native_message_color(design::NativeMessageColor::OutgoingCheck));
+            return;
+        }
         if (message_.gif || message_.photo) {
             const QRect bubble(0, 0, std::max(1, width() - 6), std::max(1, height() - 1));
             if (!message_.body.text.isEmpty()) {
@@ -353,6 +390,16 @@ protected:
         if (selectionMouseEvent(event)) {
             return;
         }
+        if (message_.file && event->button() == Qt::LeftButton && file_rect_.contains(event->position().toPoint())
+            && valid()) {
+            const auto callback = history_->fileSaveRequested;
+            const auto id = message_.id;
+            if (callback) {
+                event->accept();
+                callback(id);
+                return;
+            }
+        }
         if (message_.gif && event->button() == Qt::LeftButton && gif_rect_.contains(event->position().toPoint())) {
             const QPointer<TemplateBubble> life(this);
             if (!valid() || !life) {
@@ -399,6 +446,7 @@ private:
     QPointer<NativeTemplateHistory> history_;
     NativeRichMessageBody* body_;
     NativeTemplateMessage message_;
+    QRect file_rect_;
     QImage frame_;
     QString error_;
     std::unique_ptr<NativeGifPlayback> gif_playback_;
@@ -639,9 +687,12 @@ NativeTemplateHistory::~NativeTemplateHistory(){
 }
 bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages){
     for (const auto& message : messages) {
-        if ((message.sticker && (!media::valid_sticker_item(*message.sticker) || message.gif || message.photo))
-            || (message.gif && (!media::valid_gif_item(*message.gif) || message.photo))
-            || (message.photo && !media::valid_photo_item(*message.photo))) {
+        const int count = int(bool(message.sticker)) + int(bool(message.gif))
+            + int(bool(message.photo)) + int(bool(message.file));
+        if (count > 1 || (message.sticker && !media::valid_sticker_item(*message.sticker))
+            || (message.gif && !media::valid_gif_item(*message.gif))
+            || (message.photo && !media::valid_photo_item(*message.photo))
+            || (message.file && !media::valid_attachment_item(*message.file, backend::attachment_upload_max_bytes))) {
             return false;
         }
     }

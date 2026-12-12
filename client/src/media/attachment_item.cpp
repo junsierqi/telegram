@@ -1,0 +1,27 @@
+#include "media/attachment_item.h"
+
+#include <algorithm>
+#include <string_view>
+
+namespace telegram_like::client::media {
+
+bool valid_attachment_item(const AttachmentItem& item, std::int64_t max_bytes) {
+    const auto slash = item.mime_type.find('/');
+    const bool mime = slash != std::string::npos && slash > 0 && slash + 1 < item.mime_type.size()
+        && item.mime_type.find('/', slash + 1) == std::string::npos
+        && std::all_of(item.mime_type.begin(), item.mime_type.end(), [](unsigned char value) {
+            return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z')
+                || (value >= '0' && value <= '9')
+                || std::string_view("!#$%&'*+.^_`|~-/").find(value) != std::string_view::npos;
+        });
+    return !item.id.empty() && item.id.size() <= 512 && item.id.find('\0') == std::string::npos
+        && item.attachment_id == item.id && !item.filename.empty() && item.filename.size() <= 1024
+        && item.filename.find('\0') == std::string::npos && item.filename.find_first_of("/\\") == std::string::npos
+        && mime && item.mime_type.size() <= 255 && item.size_bytes > 0 && item.size_bytes <= max_bytes
+        && item.sha256.size() == 64
+        && std::all_of(item.sha256.begin(), item.sha256.end(), [](unsigned char value) {
+            return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+        });
+}
+
+} // namespace telegram_like::client::media

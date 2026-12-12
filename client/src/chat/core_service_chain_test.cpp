@@ -198,8 +198,9 @@ struct PhotoTemplateSnapshot {
     backend::MessageResult delivered;
 };
 
-void verify_photo_ranges(Client& alice, Client& bob, const std::string& private_id,
-                         const std::string& bytes) {
+void verify_template_ranges(Client& alice, Client& bob, const std::string& private_id,
+                            const std::string& bytes, const std::string& filename,
+                            const std::string& mime_type) {
     std::string downloaded;
     const auto ranged = telegram_like::client::transfers::download_attachment(*alice.api, private_id,
         [&](std::string_view chunk) {
@@ -207,8 +208,8 @@ void verify_photo_ranges(Client& alice, Client& bob, const std::string& private_
             return true;
         }, {}, {}, 17);
     const auto metadata = alice.api->fetch_attachment_chunk(private_id, 0, 17);
-    require(ranged.ok && downloaded == bytes && ranged.filename == "core-photo.png"
-        && ranged.mime_type == "image/png" && ranged.received_bytes == static_cast<long long>(bytes.size())
+    require(ranged.ok && downloaded == bytes && ranged.filename == filename
+        && ranged.mime_type == mime_type && ranged.received_bytes == static_cast<long long>(bytes.size())
         && metadata.ok && metadata.conversation_id.empty() && metadata.uploader_user_id == alice.api->user_id()
         && !bob.api->fetch_attachment_chunk(private_id, 0, 17).ok,
         "Existing bounded downloader lost private template bytes, metadata or owner isolation");
@@ -285,7 +286,7 @@ PhotoTemplateSnapshot prepare_photo_template(Client& alice, Client& bob, unsigne
     const auto received = bob.api->fetch_attachment(sent.messages.front().attachment_id);
     require(received.ok && received.content == bytes && received.mime_type == "image/png",
         "The recipient did not receive the actual Core photo bytes");
-    verify_photo_ranges(alice, bob, item.photo->attachment_id, bytes);
+    verify_template_ranges(alice, bob, item.photo->attachment_id, bytes, "core-photo.png", "image/png");
     return {uploaded, frozen_update, sent.messages.front()};
 }
 
@@ -305,7 +306,7 @@ void verify_photo_template_restart(Client& alice, Client& bob, const PhotoTempla
         && !bob.api->fetch_attachment(private_id).ok
         && bob.api->fetch_attachment(expected.delivered.attachment_id).content == bytes,
         "Actual process restart lost photo bytes or ownership");
-    verify_photo_ranges(alice, bob, private_id, bytes);
+    verify_template_ranges(alice, bob, private_id, bytes, "core-photo.png", "image/png");
     backend::QuickReplyUpdate replace;
     replace.operation = backend::QuickReplyOperation::Edit;
     replace.revision = restored.revision;
@@ -334,6 +335,98 @@ void verify_photo_template_restart(Client& alice, Client& bob, const PhotoTempla
         "A delayed upload recreated a deleted template or destroyed its recipient copy");
     std::cout << "photo template restart verified" << std::endl;
     std::cout << "private template range restart verified" << std::endl;
+}
+
+struct FileTemplateSnapshot {
+    backend::QuickReplyMediaUploadResult uploaded;
+    backend::QuickReplyUpdate update;
+    backend::MessageResult delivered;
+};
+
+FileTemplateSnapshot prepare_file_template(Client& alice, Client& bob) {
+    const auto original = avatar_fixture_image();
+    auto bytes = original;
+    std::string filename = "core-file.png", mime_type = "image/png";
+    backend::QuickReplyUpdate update;
+    update.operation = backend::QuickReplyOperation::Create;
+    update.revision = 1;
+    update.name = "core_file_reply";
+    update.text = "Core original file caption";
+    update.formatting.spans.push_back({0, 4, "**"});
+    const auto frozen = update;
+    bool mutated = false;
+    const auto uploaded = alice.api->upload_quick_reply_file(
+        "local:27100000-0000-4000-8000-000000000010", update, filename, mime_type, bytes,
+        "file.core.complete", [&](std::size_t received, std::size_t total) {
+            require(total == original.size() && received <= total, "File progress lost its original byte count");
+            if (!mutated) {
+                mutated = true;
+                filename = "changed.txt";
+                mime_type = "text/plain";
+                bytes = "Changed caller body";
+                update.text = "Changed caller caption";
+                update.revision = 999;
+            }
+        }, 32);
+    require(mutated && uploaded.ok && uploaded.messages.size() == 1 && uploaded.messages.front().file
+        && uploaded.messages.front().file->filename == "core-file.png"
+        && uploaded.messages.front().file->mime_type == "image/png"
+        && uploaded.messages.front().text == frozen.text
+        && uploaded.messages.front().formatting.spans.size() == 1
+        && uploaded.messages.front().formatting.spans.front().offset == 0
+        && uploaded.messages.front().formatting.spans.front().length == 4
+        && uploaded.messages.front().formatting.spans.front().tags == "**"
+        && uploaded.uploaded_media_id == uploaded.messages.front().file->id,
+        "Typed file upload did not freeze original body, filename, MIME and caption");
+    verify_template_ranges(alice, bob, uploaded.uploaded_media_id, original, "core-file.png", "image/png");
+    const auto sent = alice.api->send_quick_reply(peer, uploaded.id, uploaded.revision,
+        "27100000000000000000000000000010");
+    require(sent.ok && sent.messages.size() == 1 && media::is_sent_as_file(sent.messages.front().document_media)
+        && sent.messages.front().attachment_id != uploaded.uploaded_media_id
+        && bob.api->fetch_attachment(sent.messages.front().attachment_id).content == original,
+        "The private PNG file template was converted inline or shared its owner asset");
+    return {uploaded, frozen, sent.messages.front()};
+}
+
+void verify_file_template_restart(Client& alice, Client& bob, const FileTemplateSnapshot& expected) {
+    const auto& uploaded = expected.uploaded;
+    const auto bytes = avatar_fixture_image();
+    const auto restored = alice.api->quick_reply(uploaded.id);
+    require(restored.ok && restored.revision == uploaded.revision && restored.messages.size() == 1
+        && restored.messages.front().file == uploaded.messages.front().file,
+        "Actual process restart changed the private file descriptor");
+    verify_template_ranges(alice, bob, uploaded.uploaded_media_id, bytes, "core-file.png", "image/png");
+    require(bob.api->fetch_attachment(expected.delivered.attachment_id).content == bytes,
+        "The independent recipient file bytes did not survive restart");
+    const auto retry = alice.api->upload_quick_reply_file(uploaded.id, expected.update,
+        "core-file.png", "image/png", bytes, "file.core.complete");
+    require(retry.ok && retry.replayed && retry.revision == uploaded.revision,
+        "The actual service restart lost the file operation receipt");
+    backend::QuickReplyUpdate edit;
+    edit.operation = backend::QuickReplyOperation::Edit;
+    edit.revision = restored.revision;
+    edit.message_id = restored.messages.front().id;
+    edit.file_id = uploaded.uploaded_media_id;
+    edit.text = "File caption after restart";
+    const auto edited = alice.api->quick_reply(uploaded.id, edit);
+    require(edited.ok && edited.messages.front().file == uploaded.messages.front().file,
+        "Editing the file caption replaced its owned bytes");
+    const auto edited_retry = alice.api->upload_quick_reply_file(uploaded.id, expected.update,
+        "core-file.png", "image/png", bytes, "file.core.complete");
+    require(edited_retry.ok && edited_retry.replayed && edited_retry.revision == edited.revision
+        && edited_retry.messages.front().text == edit.text,
+        "A delayed file retry restored stale template contents");
+    backend::QuickReplyUpdate remove;
+    remove.operation = backend::QuickReplyOperation::Delete;
+    remove.revision = edited.revision;
+    require(alice.api->quick_reply(uploaded.id, remove).ok, "Core file shortcut deletion failed");
+    const auto deleted_retry = alice.api->upload_quick_reply_file(uploaded.id, expected.update,
+        "core-file.png", "image/png", bytes, "file.core.complete");
+    require(!deleted_retry.ok && deleted_retry.error_code == "quick_reply_not_found"
+        && !alice.api->fetch_attachment_chunk(uploaded.uploaded_media_id, bytes.size(), 17).ok
+        && bob.api->fetch_attachment(expected.delivered.attachment_id).content == bytes,
+        "The deleted file template was resurrected or its recipient copy was lost");
+    std::cout << "file template restart verified" << std::endl;
 }
 
 struct TemplateRestartSnapshot {
@@ -1499,6 +1592,7 @@ int main(int argc, char** argv) {
                 "The valid vote did not reveal the quiz feedback photo");
         b.apply_poll_update(feedback);
         const auto photo_restart = prepare_photo_template(alice, bob, port_number(argv[1]));
+        const auto file_restart = prepare_file_template(alice, bob);
         const auto template_restart = prepare_template_restart(alice, bob, saved_sticker.first, saved_gif_id);
         catch_up(alice, a); catch_up(bob, b);
         require(a.save_to_file((directory / "alice.json").string()) && b.save_to_file((directory / "bob.json").string()), "Cache save failed");
@@ -1526,6 +1620,7 @@ int main(int argc, char** argv) {
         recover(bob, restored_b, directory / "bob.json", port_number(new_port), original, offline);
         verify_template_restart(alice, bob, template_restart, saved_sticker.second);
         verify_photo_template_restart(alice, bob, photo_restart);
+        verify_file_template_restart(alice, bob, file_restart);
         catch_up(alice, restored_a);
         catch_up(bob, restored_b);
         const auto restored_channel = alice.api->personal_channel();

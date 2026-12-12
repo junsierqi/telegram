@@ -27,14 +27,14 @@ def chunk(peer: Peer, identifier: str, offset: int = 0, limit: int = 17) -> dict
 
 
 def expect_error(response: dict, code: str) -> None:
-    assert response["type"] == "error" and response["payload"]["code"] == code, response
+    assert response["type"] == "error" and response["payload"]["code"] == code, response.get("payload")
 
 
 def verify_bytes(peer: Peer, asset: dict, contents: bytes) -> None:
     for offset, limit in ((0, 1), (1, 2), (2, 7), (5, 17), (len(contents) - 1, 17),
                           (len(contents), 1), (0, MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES)):
         response = chunk(peer, asset["id"], offset, limit)
-        assert response["type"] == "attachment_fetch_chunk_response", response
+        assert response["type"] == "attachment_fetch_chunk_response", response.get("payload")
         payload = response["payload"]
         expected = contents[offset:offset + limit]
         assert payload == {
@@ -87,6 +87,8 @@ def verify_corruption(app: ServerApplication, alice: Peer, asset: dict, contents
 
 
 def verify(**storage: str) -> None:
+    from scripts.validate_template_file_uploads import CONTENTS, upload_file
+
     app = ServerApplication(**storage)
     app.state.account_features["u_alice"] = {"premium": True}
     mutation = {"id": "local:27000000-0000-4000-8000-000000000003",
@@ -105,6 +107,9 @@ def verify(**storage: str) -> None:
         assert created["type"] == "quick_reply_response", created
         gif_reply = created["payload"]
         gif = gif_reply["messages"][0]["gif"]
+        file_reply = upload_file(alice, {**mutation,
+            "id": "local:27000000-0000-4000-8000-000000000005", "name": "private_file_ranges"}, "range.file")
+        file = file_reply["messages"][0]["file"]
         before = deepcopy(app.state.account_features)
         rows = {identifier: len(peer.messages) for identifier, peer in app.state.conversations.items()}
         # Both legacy GIF assets (no kind) and photo assets use the same route.
@@ -112,7 +117,7 @@ def verify(**storage: str) -> None:
         with (patch.object(app.quick_reply_media._blobs, "get", side_effect=AssertionError("Full blob read")),
               patch.object(app.quick_reply_media._blobs, "get_verified",
                            side_effect=AssertionError("Full verified read"))):
-            for asset, contents in ((photo, PHOTO), (gif, GIF)):
+            for asset, contents in ((photo, PHOTO), (gif, GIF), (file, CONTENTS)):
                 verify_bytes(alice, asset, contents)
                 expect_error(chunk(bob, asset["id"]), "unknown_attachment")
                 expect_error(chunk(alice, asset["id"], len(contents) + 1), "invalid_attachment_payload")
@@ -123,6 +128,7 @@ def verify(**storage: str) -> None:
         assert {identifier: len(peer.messages) for identifier, peer in app.state.conversations.items()} == rows
         verify_corruption(app, alice, photo, PHOTO)
         verify_corruption(app, alice, gif, GIF)
+        verify_corruption(app, alice, file, CONTENTS)
         app.state.save_runtime_state()
 
     restored = ServerApplication(**storage)
@@ -133,6 +139,7 @@ def verify(**storage: str) -> None:
         removing.login("alice")
         verify_bytes(alice, photo, PHOTO)
         verify_bytes(alice, gif, GIF)
+        verify_bytes(alice, file, CONTENTS)
         expect_error(chunk(bob, photo["id"]), "unknown_attachment")
         # Sharing a reference keeps the private asset alive until the last one.
         shared = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {
@@ -183,9 +190,10 @@ def verify(**storage: str) -> None:
         expect_error(chunk(alice, photo["id"]), "unknown_attachment")
         expect_error(chunk(alice, photo["id"], len(PHOTO)), "unknown_attachment")
         verify_bytes(alice, gif, GIF)
+        verify_bytes(alice, file, CONTENTS)
         if storage.get("attachment_dir"):
             assert not (Path(storage["attachment_dir"]) / (photo["id"] + ".bin")).exists()
-        print("[ok] private photo/legacy GIF ranges, ACL, corruption, durable refs and guarded last-ref removal")
+        print("[ok] private photo/legacy GIF/file ranges, ACL, corruption, durable refs and guarded last-ref removal")
 
 
 if __name__ == "__main__":

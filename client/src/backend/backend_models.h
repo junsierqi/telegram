@@ -3,6 +3,7 @@
 #include "media/document_media.h"
 #include "media/gif_catalog.h"
 #include "media/photo_item.h"
+#include "media/attachment_item.h"
 #include "media/sticker_catalog.h"
 #include "calls/call_message.h"
 
@@ -1340,6 +1341,7 @@ struct QuickReplyMessage {
     std::optional<media::StickerItem> sticker;
     std::optional<media::GifItem> gif;
     std::optional<media::PhotoItem> photo;
+    std::optional<media::AttachmentItem> file;
 };
 
 struct QuickReply : AckResult {
@@ -1357,6 +1359,12 @@ struct QuickReplyPhotoUploadResult : QuickReply {
     bool replayed = false;
 };
 
+struct QuickReplyMediaUploadResult : QuickReply {
+    std::string upload_request_id;
+    std::string uploaded_media_id;
+    bool replayed = false;
+};
+
 enum class QuickReplyOperation { Create, Append, Edit, Remove, RemoveMany, Rename, Delete };
 
 struct QuickReplyUpdate {
@@ -1370,6 +1378,7 @@ struct QuickReplyUpdate {
     std::string sticker_id;
     std::string gif_id;
     std::string photo_id;
+    std::string file_id;
 };
 
 struct QuickReplySendResult : AckResult {

@@ -12,7 +12,7 @@ namespace telegram_like::client::downloads {
 QString history_row_id(const LocalDownload& value) {
     const bool message=value.key.origin==LocalDownloadOrigin::Attachment&&!value.details.message_id.isEmpty();
     return QString::fromUtf8(QJsonDocument(QJsonArray{value.key.account,value.key.peer,
-        value.key.origin==LocalDownloadOrigin::Attachment?"attachment":"generated-file",
+        download_origin_name(value.key.origin),
         message?"message":"object",message?value.details.message_id:value.key.attachment}).toJson(QJsonDocument::Compact));
 }
 QVector<DownloadHistoryRow> history_rows(const LocalDownloadIndex& index,const QString& account,const QString& query) {

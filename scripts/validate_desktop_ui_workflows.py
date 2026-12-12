@@ -308,6 +308,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     profile_frames: list[dict[str, object]] = []
     unscoped_contact_reads: list[str] = []
     photo_upload_receipts: list[tuple[str, str, bool]] = []
+    file_upload_receipts: list[tuple[str, str, bool]] = []
     dispatch = app.dispatch
 
     def observe_contact_frame(message: dict[str, object], **kwargs: object) -> dict[str, object]:
@@ -343,6 +344,15 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             if len(photo_upload_receipts) == 1:
                 # Actual service commit remains intact; corrupt only its outward acknowledgement.
                 response = {**response, "payload": {**payload, "upload_request_id": "wrong-photo-operation"}}
+        if (message.get("type") == "quick_reply_file_upload_complete_request"
+                and response.get("type") == "quick_reply_response"
+                and (payload.get("messages") or [{}])[-1].get("file", {}).get("filename")
+                == "quick-reply-file-renamed.bin"):
+            file_upload_receipts.append((
+                payload["upload_request_id"], payload["uploaded_file_id"], payload["replayed"],
+            ))
+            if len(file_upload_receipts) == 1:
+                response = {**response, "payload": {**payload, "upload_request_id": "wrong-file-operation"}}
         return response
 
     app.dispatch = observe_contact_frame
@@ -509,6 +519,28 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop selected, captioned, reopened, animated and sent a real GIF template" in result.stdout
             assert "desktop configured and delivered a real automatic photo template" in result.stdout
             assert "desktop saved, reopened, copied and sent a real photo template" in result.stdout
+            assert "desktop configured and delivered an original automatic file template" in result.stdout
+            assert "desktop saved, renamed, reopened, edited, downloaded and sent an original file template" in result.stdout
+            assert result.stdout.count("desktop picked, cancelled, renamed and saved immutable file bytes through actual private Save As") == 2
+            assert "desktop rejected a mismatched file ACK and retried its immutable original intent" in result.stdout
+            assert len(file_upload_receipts) == 2
+            file_key, file_id, file_replayed = file_upload_receipts[0]
+            assert file_replayed is False and file_upload_receipts[1] == (file_key, file_id, True)
+            assert app.state.account_features["u_alice"]["quick_reply_upload_receipts"][file_key]["file_id"] == file_id
+            for prefix in ("quick-reply-file", "automatic-file"):
+                for suffix in ("preview", "template", "saved", "timeline"):
+                    filename = f"{prefix}-{suffix}.png"
+                    assert (Path(tmp) / filename).is_file(), f"Missing actual file template capture: {filename}"
+                    if args.evidence_dir:
+                        shutil.copy2(Path(tmp) / filename, args.evidence_dir / filename)
+                saved = Path(tmp) / f"{prefix}-saved.bin"
+                assert saved.is_file() and saved.read_bytes() == bytes((i * 37 + 11) % 256 for i in range(192 * 1024 + 19))
+                if args.evidence_dir:
+                    shutil.copy2(saved, args.evidence_dir / saved.name)
+            retry = Path(tmp) / "quick-reply-file-retry.png"
+            assert retry.is_file()
+            if args.evidence_dir:
+                shutil.copy2(retry, args.evidence_dir / retry.name)
             assert result.stdout.count("desktop picked, cancelled, edited and saved immutable private photo template bytes") == 2
             assert result.stdout.count("actual photo timeline kept independent image bytes without generic file controls") == 2
             assert "desktop rejected a mismatched photo ACK and retried its frozen intent" in result.stdout
@@ -938,7 +970,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                   if record.participant_user_ids == ["u_alice"] and record.peer_kind == "user"]
         assert direct.messages[-1]["text"] == "Desktop message to a new contact"
         template_message_ids = set(template_sticker_proof["message_ids"])
-        assert len(template_message_ids) == 6
+        assert len(template_message_ids) == 7
         original_saved_messages = [message for message in saved.messages
                                    if message["message_id"] not in template_message_ids]
         assert [message["text"] for message in original_saved_messages] == ["Desktop saved note after reopening"]
@@ -1066,7 +1098,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         template_rows = [message for message in saved.messages if message.get("quick_reply_id") == template_id]
         assert [message["message_id"] for message in template_rows] == template_sticker_proof["message_ids"]
         assert [message["text"] for message in template_rows] == [
-            "", "Template sticker text", "", "", "GIF template caption", "Photo template caption",
+            "", "Template sticker text", "", "", "GIF template caption", "Photo template caption", "File template caption edited",
         ]
         assert len(template_sticker_proof["frame_sha256"]) == 3
         assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in template_sticker_proof["frame_sha256"])
@@ -1094,7 +1126,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert saved["revision"] == (4 if kind == "away" else 2) and not saved["rule"]["enabled"]
             template = replies[saved["rule"]["template_id"]]
             template_message = template["messages"][0]
-            assert len(template["messages"]) == (6 if kind == "away" else 1)
+            assert len(template["messages"]) == (7 if kind == "away" else 1)
             assert template_message["text"] == expected
             delivery, = [message for message in restored.conversations["conv_slow"].messages
                          if message.get("business_reply") == kind]
@@ -1105,13 +1137,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         automatic_chat = restored.conversations["conv_alice_bob"]
         automatic_rows = [message for message in automatic_chat.messages if message.get("business_reply")]
         assert [message["message_id"] for message in automatic_rows] == automatic_sticker_proof["message_ids"]
-        assert [message["text"] for message in automatic_rows] == ["Desktop away reply", "", "", "", "", ""]
+        assert [message["text"] for message in automatic_rows] == ["Desktop away reply", "", "", "", "", "", ""]
         assert all(message["sender_user_id"] == "u_alice" and message["business_reply"] == "away" for message in automatic_rows)
         incoming_index = next(index for index, message in enumerate(automatic_chat.messages)
                               if message["message_id"] == automatic_sticker_proof["incoming_id"])
         assert automatic_chat.messages[incoming_index]["sender_user_id"] == "u_bob"
         assert automatic_chat.messages[incoming_index]["text"] == "Desktop customer requests automatic stickers"
-        assert automatic_chat.messages[incoming_index + 1:incoming_index + 7] == automatic_rows
+        assert automatic_chat.messages[incoming_index + 1:incoming_index + 8] == automatic_rows
         assert [message["attachment_id"] for message in automatic_rows[1:4]] == automatic_sticker_proof["attachment_ids"]
         assert len(set(automatic_sticker_proof["attachment_ids"])) == 3
         for message, source_id in zip(automatic_rows[1:4], automatic_sticker_proof["source_ids"], strict=True):
@@ -1120,9 +1152,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert attachment.attachment_id != source_id and attachment.conversation_id == automatic_chat.conversation_id
             assert attachment.uploader_user_id == "u_alice" and message["document_media"] == source.document_media
             assert b64decode(attachment.content_b64, validate=True) == b64decode(source.content_b64, validate=True)
-        owned_gifs = restored.account_features["u_alice"]["quick_reply_media"]
-        assert set(owned_gifs) == {
+        owned_media = restored.account_features["u_alice"]["quick_reply_media"]
+        assert set(owned_media) == {
             automatic_sticker_proof["gif"]["asset_id"], automatic_sticker_proof["photo"]["asset_id"],
+            automatic_sticker_proof["file"]["asset_id"],
         }
         for row, proof in ((template_rows[4], template_sticker_proof["gif"]),
                            (automatic_rows[4], automatic_sticker_proof["gif"])):
@@ -1157,13 +1190,36 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             "spans": [{"offset": 0, "length": 5, "tags": "**"}], "blocks": [],
         }
         manual_photo_id = template_sticker_proof["photo"]["asset_id"]
-        assert manual_photo_id not in owned_gifs and manual_photo_id not in restored.attachments
+        assert manual_photo_id not in owned_media and manual_photo_id not in restored.attachments
         automatic_photo = automatic_template["messages"][5]["photo"]
         assert automatic_photo["id"] == automatic_sticker_proof["photo"]["asset_id"]
-        asset = owned_gifs[automatic_photo["id"]]
+        asset = owned_media[automatic_photo["id"]]
         assert asset["kind"] == "photo" and asset["sha256"] == automatic_photo["sha256"]
         assert b64decode(asset["content_b64"], validate=True) == b64decode(
             restored.attachments[automatic_sticker_proof["photo"]["attachment_id"]].content_b64, validate=True,
+        )
+        for row, proof in ((template_rows[6], template_sticker_proof["file"]),
+                           (automatic_rows[6], automatic_sticker_proof["file"])):
+            assert row["message_id"] == proof["message_id"] and row["attachment_id"] == proof["attachment_id"]
+            assert proof["asset_id"] != proof["attachment_id"]
+            assert row["document_media"] == {"kind": "file", "width": 0, "height": 0, "duration_ms": 0}
+            attachment = restored.attachments[proof["attachment_id"]]
+            contents = b64decode(attachment.content_b64, validate=True)
+            assert attachment.filename == proof["filename"] and attachment.mime_type == proof["mime_type"]
+            assert len(contents) == proof["size_bytes"] and hashlib.sha256(contents).hexdigest() == proof["sha256"]
+            assert contents == bytes((i * 37 + 11) % 256 for i in range(192 * 1024 + 19))
+        assert template_rows[6]["formatting"] == {
+            "spans": [{"offset": 0, "length": 4, "tags": "**"}], "blocks": [],
+        }
+        assert template_sticker_proof["file"]["asset_id"] not in owned_media
+        assert template_sticker_proof["file"]["asset_id"] not in restored.attachments
+        automatic_file = automatic_template["messages"][6]["file"]
+        assert automatic_file["id"] == automatic_sticker_proof["file"]["asset_id"]
+        private_file = owned_media[automatic_file["id"]]
+        assert private_file["kind"] == "file" and private_file["document_media"]["kind"] == "file"
+        assert private_file["sha256"] == automatic_file["sha256"]
+        assert b64decode(private_file["content_b64"], validate=True) == b64decode(
+            restored.attachments[automatic_sticker_proof["file"]["attachment_id"]].content_b64, validate=True,
         )
         assert restored.account_features["u_bob"]["business_hours"] == {
             "enabled": False, "timezone": "UTC", "revision": 2, "week": [{"start": 0, "end": 10080}],

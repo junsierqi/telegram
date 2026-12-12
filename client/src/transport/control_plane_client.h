@@ -439,6 +439,10 @@ public:
         std::size_t chunk_size = 256 * 1024) override;
     [[nodiscard]] backend::QuickReplySendResult send_quick_reply(const std::string& conversation, const std::string& id,
                                                                 long long revision, const std::string& send_key) override;
+    [[nodiscard]] backend::QuickReplyMediaUploadResult upload_quick_reply_file(
+        const std::string& id, const backend::QuickReplyUpdate& update, const std::string& filename,
+        const std::string& mime_type, const std::string& content, const std::string& request_id,
+        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) override;
     [[nodiscard]] backend::EmojiStatus emoji_status(const std::optional<backend::EmojiStatusUpdate>& update = {}) override;
     [[nodiscard]] backend::VoicePrivacy voice_privacy(const std::optional<backend::VoicePrivacyUpdate>& update = {}) override;
     [[nodiscard]] backend::PresencePrivacy presence_privacy(const std::optional<backend::PeoplePrivacyRule>& update = {}) override;
@@ -605,6 +609,10 @@ public:
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
 private:
+    [[nodiscard]] backend::QuickReplyMediaUploadResult upload_quick_reply_media(
+        const std::string& kind, const std::string& id, const backend::QuickReplyUpdate& update,
+        const std::string& filename, const std::string& mime_type, const std::string& content,
+        const std::string& request_id, ChunkedUploadProgressCallback progress, std::size_t chunk_size);
     struct ChunkedUploadRequest {
         std::string init_type;
         std::string init_payload;

@@ -5587,20 +5587,35 @@ backend::QuickReplies ControlPlaneClient::list_quick_replies() {
 static std::optional<media::StickerItem> read_sticker_item(const JsonObject& body);
 static std::optional<media::GifItem> read_gif_item(const JsonObject& body);
 
-static std::optional<media::PhotoItem> read_photo_item(const JsonObject& body) {
+static std::optional<media::AttachmentItem> read_attachment_item(const JsonObject& body) {
     const auto size = read_nonnegative_integer(body, "size_bytes");
-    const auto width = read_nonnegative_integer(body, "width");
-    const auto height = read_nonnegative_integer(body, "height");
-    if (!size || !width || !height || *width > media::photo_max_side || *height > media::photo_max_side) {
+    if (!size) {
         return {};
     }
-    media::PhotoItem item;
+    media::AttachmentItem item;
     item.id = extract_string(body, "id");
     item.attachment_id = extract_string(body, "attachment_id");
     item.filename = extract_string(body, "filename");
     item.mime_type = extract_string(body, "mime_type");
     item.sha256 = extract_string(body, "sha256");
     item.size_bytes = *size;
+    return media::valid_attachment_item(item, backend::attachment_upload_max_bytes) ? std::optional(item) : std::nullopt;
+}
+
+static std::optional<media::PhotoItem> read_photo_item(const JsonObject& body) {
+    const auto metadata = read_attachment_item(body);
+    const auto width = read_nonnegative_integer(body, "width");
+    const auto height = read_nonnegative_integer(body, "height");
+    if (!metadata || !width || !height || *width > media::photo_max_side || *height > media::photo_max_side) {
+        return {};
+    }
+    media::PhotoItem item;
+    item.id = metadata->id;
+    item.attachment_id = metadata->attachment_id;
+    item.filename = metadata->filename;
+    item.mime_type = metadata->mime_type;
+    item.sha256 = metadata->sha256;
+    item.size_bytes = metadata->size_bytes;
     item.width = static_cast<int>(*width);
     item.height = static_cast<int>(*height);
     return media::valid_photo_item(item) ? std::optional(item) : std::nullopt;
@@ -5625,7 +5640,8 @@ static std::string quick_reply_fields(const std::string& id, const backend::Quic
             + ",\"name\":" + quote(update->name) + ",\"message_id\":" + quote(update->message_id)
             + ",\"message_ids\":" + quote_string_array(update->message_ids) + ",\"text\":" + quote(update->text)
             + ",\"formatting\":" + formatting.str() + ",\"sticker_id\":" + quote(update->sticker_id)
-            + ",\"gif_id\":" + quote(update->gif_id) + ",\"photo_id\":" + quote(update->photo_id);
+            + ",\"gif_id\":" + quote(update->gif_id) + ",\"photo_id\":" + quote(update->photo_id)
+            + ",\"file_id\":" + quote(update->file_id);
     }
     return payload;
 }
@@ -5673,11 +5689,21 @@ static backend::QuickReply read_quick_reply(const JsonObject& body, const std::s
                 return result;
             }
         }
-        if (message_id.empty() || (message_text.empty() && !sticker && !gif && !photo)) {
+        std::optional<media::AttachmentItem> file;
+        if (const auto* file_value = find_member(*item, "file")) {
+            const auto* descriptor = file_value->as_object();
+            const auto document = descriptor ? read_document_media(*descriptor) : std::nullopt;
+            if (!descriptor || !(file = read_attachment_item(*descriptor)) || sticker || gif || photo
+                || !document || document->kind != media::DocumentMediaKind::File
+                || !media::valid_document_media_for_mime(*document, file->mime_type)) {
+                return result;
+            }
+        }
+        if (message_id.empty() || (message_text.empty() && !sticker && !gif && !photo && !file)) {
             return result;
         }
         result.messages.push_back({std::move(message_id), std::move(message_text), read_text_formatting(*item),
-            std::move(sticker), std::move(gif), std::move(photo)});
+            std::move(sticker), std::move(gif), std::move(photo), std::move(file)});
     }
     result.ok = true;
     result.error_code.clear();
@@ -5698,15 +5724,40 @@ backend::QuickReplyPhotoUploadResult ControlPlaneClient::upload_quick_reply_phot
     const std::string& id, const backend::QuickReplyUpdate& update, const std::string& filename,
     const std::string& content, const std::string& request_id,
     ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    auto uploaded = upload_quick_reply_media("photo", id, update, filename, "image/png", content,
+                                             request_id, std::move(progress), chunk_size);
     backend::QuickReplyPhotoUploadResult result;
-    if (request_id.empty() || !backend::valid_send_request_id(request_id)
+    static_cast<backend::QuickReply&>(result) = std::move(static_cast<backend::QuickReply&>(uploaded));
+    result.upload_request_id = std::move(uploaded.upload_request_id);
+    result.uploaded_photo_id = std::move(uploaded.uploaded_media_id);
+    result.replayed = uploaded.replayed;
+    return result;
+}
+
+backend::QuickReplyMediaUploadResult ControlPlaneClient::upload_quick_reply_file(
+    const std::string& id, const backend::QuickReplyUpdate& update, const std::string& filename,
+    const std::string& mime_type, const std::string& content, const std::string& request_id,
+    ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    return upload_quick_reply_media("file", id, update, filename, mime_type, content,
+                                    request_id, std::move(progress), chunk_size);
+}
+
+backend::QuickReplyMediaUploadResult ControlPlaneClient::upload_quick_reply_media(
+    const std::string& kind, const std::string& id, const backend::QuickReplyUpdate& update,
+    const std::string& filename, const std::string& mime_type, const std::string& content,
+    const std::string& request_id, ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    backend::QuickReplyMediaUploadResult result;
+    const auto maximum_size = kind == "photo" ? static_cast<std::size_t>(media::photo_max_bytes)
+                                               : backend::attachment_upload_max_bytes;
+    if ((kind != "photo" && kind != "file") || request_id.empty() || !backend::valid_send_request_id(request_id)
         || update.revision < 1 || update.revision > 9007199254740991LL
-        || content.empty() || content.size() > media::photo_max_bytes
+        || content.empty() || content.size() > maximum_size
         || filename.empty() || filename.find('\0') != std::string::npos
         || filename.find_first_of("/\\") != std::string::npos
         || (update.operation != backend::QuickReplyOperation::Create
             && update.operation != backend::QuickReplyOperation::Append)
-        || !update.sticker_id.empty() || !update.gif_id.empty() || !update.photo_id.empty()) {
+        || mime_type.empty() || mime_type.size() > 255 || mime_type.find('\0') != std::string::npos
+        || !update.sticker_id.empty() || !update.gif_id.empty() || !update.photo_id.empty() || !update.file_id.empty()) {
         result.error_code = "invalid_input_payload";
         return result;
     }
@@ -5714,15 +5765,16 @@ backend::QuickReplyPhotoUploadResult ControlPlaneClient::upload_quick_reply_phot
     const auto frozen_content = content;
     const auto frozen_id = id;
     const auto frozen_filename = filename;
+    const auto frozen_mime = mime_type;
     const auto frozen_revision = update.revision;
     const auto frozen_caption = update.text;
     ChunkedUploadRequest request;
-    request.init_type = "quick_reply_photo_upload_init_request";
+    request.init_type = "quick_reply_" + kind + "_upload_init_request";
     request.init_payload = "{" + quick_reply_fields(frozen_id, &update)
-        + ",\"filename\":" + quote(frozen_filename) + ",\"mime_type\":\"image/png\""
+        + ",\"filename\":" + quote(frozen_filename) + ",\"mime_type\":" + quote(frozen_mime)
         + ",\"total_size_bytes\":" + std::to_string(frozen_content.size())
         + ",\"request_id\":" + quote(request_id) + '}';
-    request.complete_type = "quick_reply_photo_upload_complete_request";
+    request.complete_type = "quick_reply_" + kind + "_upload_complete_request";
     request.request_id = request_id;
     request.expected_actor = user_id_;
     request.expected_session = session_id_;
@@ -5740,23 +5792,33 @@ backend::QuickReplyPhotoUploadResult ControlPlaneClient::upload_quick_reply_phot
         return result;
     }
     result.upload_request_id = extract_string(*body, "upload_request_id");
-    result.uploaded_photo_id = extract_string(*body, "uploaded_photo_id");
+    result.uploaded_media_id = extract_string(*body, "uploaded_" + kind + "_id");
     const auto* replayed = find_member(*body, "replayed");
     const auto uploaded = std::find_if(result.messages.begin(), result.messages.end(), [&](const auto& message) {
-        return message.photo && message.photo->id == result.uploaded_photo_id;
+        return kind == "photo" ? message.photo && message.photo->id == result.uploaded_media_id
+                               : message.file && message.file->id == result.uploaded_media_id;
     });
-    const bool invalid_receipt = result.upload_request_id != request.request_id || result.uploaded_photo_id.empty()
+    const bool invalid_receipt = result.upload_request_id != request.request_id || result.uploaded_media_id.empty()
         || !replayed || !std::holds_alternative<bool>(replayed->storage);
     result.replayed = replayed && extract_bool(*body, "replayed");
+    media::AttachmentItem metadata;
+    if (uploaded != result.messages.end()) {
+        if (uploaded->file) {
+            metadata = *uploaded->file;
+        } else if (uploaded->photo) {
+            const auto& photo = *uploaded->photo;
+            metadata = {photo.id, photo.attachment_id, photo.filename, photo.mime_type, photo.size_bytes, photo.sha256};
+        }
+    }
     const bool invalid_commit = !result.replayed
         && (result.revision <= frozen_revision || result.revision - frozen_revision != 1
-            || uploaded == result.messages.end() || uploaded->photo->filename != frozen_filename
+            || uploaded == result.messages.end() || metadata.filename != frozen_filename || metadata.mime_type != frozen_mime
             || uploaded != std::prev(result.messages.end()) || uploaded->text != frozen_caption
-            || uploaded->photo->size_bytes != static_cast<long long>(frozen_content.size()) || result.deleted);
+            || metadata.size_bytes != static_cast<long long>(frozen_content.size()) || result.deleted);
     if (invalid_receipt || invalid_commit) {
         result.ok = false;
         result.error_code = "bad_response";
-        result.error_message = "The photo acknowledgement does not match the original upload.";
+        result.error_message = "The media acknowledgement does not match the original upload.";
     }
     return result;
 }

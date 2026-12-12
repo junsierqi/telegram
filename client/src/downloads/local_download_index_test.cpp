@@ -72,6 +72,15 @@ int main(int argc, char** argv) {
     write(second,"generated data");check(index.record(generated,second,{{},"photo.png","image/png",2000}));
     check(index.find(generated)&&index.find(key)&&!index.record(generated,second,{"fake message","name","image/png",2000}));
     check(!index.record({key.account,key.peer,key.attachment,static_cast<LocalDownloadOrigin>(99)},second));
+    const LocalDownloadKey private_file{key.account, "u_alice", "quick_reply_media_file", LocalDownloadOrigin::PrivateTemplate};
+    check(index.record(private_file, second, {{}, "original.bin", "application/octet-stream", 3000}));
+    check(!index.record(private_file, second, {"fake chat message", "original.bin", "application/octet-stream", 3000}));
+    {
+        LocalDownloadIndex reopened(metadata);
+        check(reopened.find(private_file) && reopened.find(private_file)->key.peer == "u_alice"
+            && reopened.find(private_file)->details.message_id.isEmpty());
+        check(download_origin_name(private_file.origin) == "private-template");
+    }
 
     std::cout << "[ok] shared QtCore local index multiple paths/newest valid/fingerprint/owner-peer-attachment/reopen/corrupt atomic reload/failed commit/metadata-only retirement; artifact files only\n";
 }

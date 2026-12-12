@@ -1119,9 +1119,10 @@ class ChatService:
                 }
                 message.update(message_id=self._allocate_message_id(conversation),
                                sender_user_id=actor, created_at_ms=now_ms)
-                if media := item.get("sticker") or item.get("gif") or item.get("photo"):
-                    content_key = ("sticker_content_b64" if item.get("sticker") else
-                                   "gif_content_b64" if item.get("gif") else "photo_content_b64")
+                media_kind = next((kind for kind in ("sticker", "gif", "photo", "file") if item.get(kind)), None)
+                if media_kind:
+                    media = item[media_kind]
+                    content_key = media_kind + "_content_b64"
                     content_b64 = item[content_key]
                     attachment_id = "att_" + secrets.token_hex(16)
                     contents = base64.b64decode(content_b64, validate=True)

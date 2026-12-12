@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+import re
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 from uuid import uuid4
@@ -13,6 +14,7 @@ from ..protocol import (
 )
 from ..state import InMemoryState
 from .attachment_store import AttachmentBlobStore
+from .attachment_uploads import MAX_CHUNKED_UPLOAD_BYTES
 from .image_metadata import png_dimensions
 
 
@@ -27,7 +29,7 @@ def quick_reply_media_ids(features: dict) -> set[str]:
         message[media_key]["attachment_id"]
         for reply in features.get("quick_replies", {}).values()
         for message in reply.get("messages", ())
-        for media_key in ("gif", "photo")
+        for media_key in ("gif", "photo", "file")
         if isinstance(message.get(media_key), dict)
         and isinstance(message[media_key].get("attachment_id"), str)
     }
@@ -84,47 +86,75 @@ class QuickReplyMediaService:
 
     @staticmethod
     def validate_photo_metadata(filename: str, mime_type: str, size_bytes: int) -> None:
+        QuickReplyMediaService._validate_upload_metadata("photo", filename, mime_type, size_bytes)
+
+    @staticmethod
+    def validate_file_metadata(filename: str, mime_type: str, size_bytes: int) -> None:
+        QuickReplyMediaService._validate_upload_metadata("file", filename, mime_type, size_bytes)
+
+    @staticmethod
+    def _validate_upload_metadata(kind: str, filename: str, mime_type: str, size_bytes: int) -> None:
         if (not isinstance(filename, str) or not filename.strip() or len(filename) > 255
                 or any(character in filename for character in ("\0", "/", "\\"))
-                or mime_type != "image/png" or type(size_bytes) is not int or size_bytes <= 0):
+                or not isinstance(mime_type, str) or len(mime_type) > 255
+                or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+/[A-Za-z0-9!#$%&'*+.^_`|~-]+", mime_type)
+                or (kind == "photo" and mime_type != "image/png")
+                or type(size_bytes) is not int or size_bytes <= 0):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         try:
             filename.encode("utf-8")
         except UnicodeError:
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from None
-        if size_bytes > MAX_PHOTO_BYTES:
+        if size_bytes > (MAX_PHOTO_BYTES if kind == "photo" else MAX_CHUNKED_UPLOAD_BYTES):
             raise ServiceError(ErrorCode.UPLOAD_TOO_LARGE)
 
     @staticmethod
-    def _photo_descriptor(identifier: str, asset: dict) -> dict:
+    def _attachment_descriptor(identifier: str, asset: dict) -> dict:
         return {"id": identifier, "attachment_id": identifier, **{
-            key: asset[key] for key in ("filename", "mime_type", "size_bytes", "sha256", "width", "height")
+            key: deepcopy(asset[key]) for key in (
+                "filename", "mime_type", "size_bytes", "sha256", "width", "height", "document_media",
+            ) if key in asset
         }}
 
     def prepare_photo(self, actor: str, identifier: str) -> tuple[dict, None]:
+        return self._prepare_attachment(actor, identifier, "photo")
+
+    def prepare_file(self, actor: str, identifier: str) -> tuple[dict, None]:
+        return self._prepare_attachment(actor, identifier, "file")
+
+    def _prepare_attachment(self, actor: str, identifier: str, kind: str) -> tuple[dict, None]:
         if (not isinstance(identifier, str) or not identifier.startswith(MEDIA_PREFIX)
                 or len(identifier) > 512):
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
         asset = self._owned_asset(actor, identifier)
-        if asset.get("kind") != "photo":
+        if asset.get("kind") != kind:
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
         self._read(asset)
-        return self._photo_descriptor(identifier, asset), None
+        return self._attachment_descriptor(identifier, asset), None
 
     def prepare_uploaded_photo(self, filename: str, contents: bytes) -> tuple[dict, dict]:
-        self.validate_photo_metadata(filename, "image/png", len(contents))
-        dimensions = png_dimensions(contents)
-        if (dimensions is None or not all(0 < value <= MAX_PHOTO_SIDE for value in dimensions)
-                or max(dimensions) > 20 * min(dimensions)):
-            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a valid photo.")
+        return self.prepare_uploaded_attachment("photo", filename, "image/png", contents)
+
+    def prepare_uploaded_attachment(self, kind: str, filename: str, mime_type: str,
+                                    contents: bytes) -> tuple[dict, dict]:
+        if kind not in ("photo", "file"):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        self._validate_upload_metadata(kind, filename, mime_type, len(contents))
         identifier = MEDIA_PREFIX + uuid4().hex
         asset = {
-            "id": identifier, "kind": "photo", "filename": filename, "mime_type": "image/png",
+            "id": identifier, "kind": kind, "filename": filename, "mime_type": mime_type,
             "size_bytes": len(contents), "sha256": hashlib.sha256(contents).hexdigest(),
-            "width": dimensions[0], "height": dimensions[1],
             "content_b64": base64.b64encode(contents).decode("ascii"), "storage_key": "",
         }
-        return self._photo_descriptor(identifier, asset), asset
+        if kind == "photo":
+            dimensions = png_dimensions(contents)
+            if (dimensions is None or not all(0 < value <= MAX_PHOTO_SIDE for value in dimensions)
+                    or max(dimensions) > 20 * min(dimensions)):
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a valid photo.")
+            asset.update(width=dimensions[0], height=dimensions[1])
+        else:
+            asset["document_media"] = {"kind": "file", "width": 0, "height": 0, "duration_ms": 0}
+        return self._attachment_descriptor(identifier, asset), asset
 
     def publish(self, asset: dict) -> dict:
         # Preparation has no filesystem side effect; publish is inside the final
@@ -134,7 +164,7 @@ class QuickReplyMediaService:
             key = self._blobs.put(asset["id"], contents)
         except (OSError, ValueError):
             self.discard([{"storage_key": asset["id"] + ".bin"}])
-            kind = "photo" if asset.get("kind") == "photo" else "GIF"
+            kind = asset.get("kind", "GIF")
             raise ServiceError(ErrorCode.UNKNOWN, f"The template {kind} could not be stored.") from None
         return {**asset, "storage_key": key, "content_b64": "" if key else asset["content_b64"]}
 

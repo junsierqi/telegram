@@ -1,9 +1,11 @@
 #pragma once
 
 #include "downloads/download_storage.h"
+#include "media/attachment_item.h"
 #include "transfers/attachment_download.h"
 
 #include <memory>
+#include <optional>
 
 namespace telegram_like::client::downloads {
 struct StagedAttachmentDownload {
@@ -16,5 +18,6 @@ struct StagedAttachmentDownload {
 StagedAttachmentDownload stage_attachment_download(backend::ChatBackend&, const std::string& attachment_id,
                                                    QString directory, QString filename, QString selected_path,
                                                    QThread* receiver, std::stop_token = {},
-                                                   transfers::AttachmentDownloadProgress = {});
+                                                   transfers::AttachmentDownloadProgress = {},
+                                                   std::optional<media::AttachmentItem> expected = {});
 } // namespace telegram_like::client::downloads

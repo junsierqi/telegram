@@ -21,11 +21,13 @@ UPLOAD_RECEIPTS_FEATURE = "quick_reply_upload_receipts"
 
 
 @dataclass(frozen=True, slots=True)
-class PhotoUploadCommit:
+class MediaUploadCommit:
     filename: str
     contents: bytes
     request_id: str
     fingerprint: str
+    kind: str
+    mime_type: str
 
 
 class QuickReplyService:
@@ -82,11 +84,12 @@ class QuickReplyService:
             if message.get("sticker"):
                 fetched = self._stickers.fetch_template(actor, message["sticker"]["id"])
                 result.append({**message, "sticker_content_b64": fetched.content_b64})
-            elif media := message.get("gif") or message.get("photo"):
+            elif media := message.get("gif") or message.get("photo") or message.get("file"):
                 fetched = self._media.fetch(actor, media["attachment_id"])
                 if fetched is None:
                     raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
-                key = "gif_content_b64" if message.get("gif") else "photo_content_b64"
+                kind = next(kind for kind in ("gif", "photo", "file") if message.get(kind))
+                key = kind + "_content_b64"
                 result.append({**message, key: fetched.content_b64})
             else:
                 result.append(message)
@@ -135,12 +138,12 @@ class QuickReplyService:
         return previous, replies, name, current
 
     def _update_locked(self, actor: str, request: QuickReplyRequestPayload,
-                       photo_upload: PhotoUploadCommit | None = None) -> dict:
+                       media_upload: MediaUploadCommit | None = None) -> dict:
         operation, identifier = request.operation, request.id
         previous, replies, name, current = self._update_context(actor, request)
         prepared_media = None
         if operation == "create":
-            message, prepared_media = self._message(actor, request, uuid4().hex, photo_upload)
+            message, prepared_media = self._message(actor, request, uuid4().hex, media_upload)
             ordinal = max((item["ordinal"] for item in replies.values()), default=0) + 1
             reply = {"name": name, "revision": 2, "messages": [message], "ordinal": ordinal}
             replies[identifier] = reply
@@ -153,7 +156,7 @@ class QuickReplyService:
                 reply = {**current, "name": name, "revision": request.revision + 1}
                 replies[identifier] = reply
             else:
-                messages, prepared_media = self._edit_messages(actor, current["messages"], request, photo_upload)
+                messages, prepared_media = self._edit_messages(actor, current["messages"], request, media_upload)
                 reply = {**current, "messages": messages, "revision": request.revision + 1}
                 if messages:
                     replies[identifier] = reply
@@ -162,11 +165,11 @@ class QuickReplyService:
                     reply["deleted"] = True
 
         features = {**previous, "quick_replies": replies}
-        if photo_upload is not None:
+        if media_upload is not None:
             receipts = dict(previous.get(UPLOAD_RECEIPTS_FEATURE, {}))
-            receipts[photo_upload.request_id] = {
-                "id": identifier, "fingerprint": photo_upload.fingerprint,
-                "photo_id": reply["messages"][-1]["photo"]["id"],
+            receipts[media_upload.request_id] = {
+                "id": identifier, "fingerprint": media_upload.fingerprint,
+                media_upload.kind + "_id": reply["messages"][-1][media_upload.kind]["id"],
             }
             features[UPLOAD_RECEIPTS_FEATURE] = receipts
         assets = dict(previous.get(MEDIA_FEATURE, {}))
@@ -191,19 +194,25 @@ class QuickReplyService:
         self._media.discard(retired)
         return self._descriptor(identifier, reply, True)
 
-    def _photo_upload_request(self, request: QuickReplyRequestPayload,
+    def _media_upload_request(self, request: QuickReplyRequestPayload,
                               request_id: str) -> QuickReplyRequestPayload:
         self._validate_request(request)
         if (not validate_send_request_id(request_id) or request.operation not in ("create", "append")
                 or request.message_id != "" or request.message_ids != []
-                or any(value != "" for value in (request.sticker_id, request.gif_id, request.photo_id))):
-            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid photo template upload.")
+                or any(value != "" for value in (
+                    request.sticker_id, request.gif_id, request.photo_id, request.file_id,
+                ))):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid media template upload.")
         return replace(request, name=self._name(request.name) if request.operation == "create" else "",
                        formatting=self._caption(request), message_ids=[])
 
     def prepare_photo_upload(self, actor: str, request: QuickReplyRequestPayload,
                              request_id: str) -> QuickReplyRequestPayload:
-        normalized = self._photo_upload_request(request, request_id)
+        return self.prepare_media_upload(actor, request, request_id)
+
+    def prepare_media_upload(self, actor: str, request: QuickReplyRequestPayload,
+                             request_id: str) -> QuickReplyRequestPayload:
+        normalized = self._media_upload_request(request, request_id)
         with self._state.account_settings_lock, self._state.persistence_guard():
             receipt = self._state.account_features.get(actor, {}).get(
                 UPLOAD_RECEIPTS_FEATURE, {},
@@ -219,13 +228,28 @@ class QuickReplyService:
 
     def complete_photo_upload(self, actor: str, request: QuickReplyRequestPayload,
                               request_id: str, filename: str, contents: bytes) -> dict:
-        normalized = self._photo_upload_request(request, request_id)
-        fingerprint = hashlib.sha256(json.dumps({
+        return self.complete_media_upload(actor, request, request_id, filename, contents,
+                                          kind="photo", mime_type="image/png")
+
+    def complete_media_upload(self, actor: str, request: QuickReplyRequestPayload,
+                              request_id: str, filename: str, contents: bytes, *,
+                              kind: str, mime_type: str) -> dict:
+        if kind not in ("photo", "file"):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        normalized = self._media_upload_request(request, request_id)
+        identity = {
             "id": normalized.id, "operation": normalized.operation, "revision": normalized.revision,
             "name": normalized.name, "text": normalized.text, "formatting": normalized.formatting,
-            "filename": filename, "mime_type": "image/png", "size_bytes": len(contents),
+            "filename": filename, "mime_type": mime_type, "size_bytes": len(contents),
             "sha256": hashlib.sha256(contents).hexdigest(),
-        }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        }
+        # Retain the exact historical photo receipt fingerprint. Files add their
+        # destination so a photo key can never authorize an opaque file upload.
+        if kind == "file":
+            identity["kind"] = kind
+        fingerprint = hashlib.sha256(json.dumps(
+            identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
         with (self._state.gif_libraries_lock, self._state.sticker_libraries_lock,
               self._mutation_guard()):
             receipts = self._state.account_features.get(actor, {}).get(UPLOAD_RECEIPTS_FEATURE, {})
@@ -239,9 +263,9 @@ class QuickReplyService:
                 reply = self.get(actor, normalized.id)
             else:
                 reply = self._update_locked(actor, normalized,
-                    PhotoUploadCommit(filename, contents, request_id, fingerprint))
+                    MediaUploadCommit(filename, contents, request_id, fingerprint, kind, mime_type))
                 receipt = self._state.account_features[actor][UPLOAD_RECEIPTS_FEATURE][request_id]
-            return {**reply, "upload_request_id": request_id, "uploaded_photo_id": receipt["photo_id"],
+            return {**reply, "upload_request_id": request_id, "uploaded_" + kind + "_id": receipt[kind + "_id"],
                     "replayed": replayed}
 
     @staticmethod
@@ -268,7 +292,7 @@ class QuickReplyService:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "A shortcut can contain up to 20 messages.")
 
     def _edit_messages(self, actor: str, current: list[dict], request: QuickReplyRequestPayload,
-                       photo_upload: PhotoUploadCommit | None = None) -> tuple[list[dict], dict | None]:
+                       media_upload: MediaUploadCommit | None = None) -> tuple[list[dict], dict | None]:
         operation = request.operation
         if operation not in ("append", "edit", "remove", "remove_many"):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid shortcut operation.")
@@ -292,7 +316,7 @@ class QuickReplyService:
             index = next((i for i, item in enumerate(messages) if item["id"] == identifier), None)
             if index is None:
                 raise ServiceError(ErrorCode.QUICK_REPLY_NOT_FOUND, "Shortcut message not found.")
-        message, prepared_media = self._message(actor, request, identifier, photo_upload)
+        message, prepared_media = self._message(actor, request, identifier, media_upload)
         if operation == "append":
             messages.append(message)
         else:
@@ -306,15 +330,15 @@ class QuickReplyService:
         return normalize_rich_text(
             request.text, {} if request.formatting is None else request.formatting,
             max_units=1024, max_entries=256, code=ErrorCode.INVALID_INPUT_PAYLOAD,
-            error="Invalid GIF caption formatting." if request.gif_id else "Invalid photo caption formatting.",
+            error="Invalid media caption formatting.",
         )
 
     def _message(self, actor: str, request: QuickReplyRequestPayload, identifier: str,
-                 photo_upload: PhotoUploadCommit | None = None) -> tuple[dict, dict | None]:
+                 media_upload: MediaUploadCommit | None = None) -> tuple[dict, dict | None]:
         text = request.text
-        media_ids = (request.sticker_id, request.gif_id, request.photo_id)
+        media_ids = (request.sticker_id, request.gif_id, request.photo_id, request.file_id)
         if (any(not isinstance(value, str) for value in media_ids)
-                or sum(bool(value) for value in media_ids) + (photo_upload is not None) > 1):
+                or sum(bool(value) for value in media_ids) + (media_upload is not None) > 1):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose one valid media item.")
         if request.sticker_id:
             if text != "" or request.formatting not in (None, {}, {"spans": [], "blocks": []}):
@@ -324,11 +348,17 @@ class QuickReplyService:
                 raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a regular sticker.")
             return ({"id": identifier, "text": "", "formatting": {"spans": [], "blocks": []},
                      "sticker": sticker}, None)
-        if request.gif_id or request.photo_id or photo_upload is not None:
+        if request.gif_id or request.photo_id or request.file_id or media_upload is not None:
             formatting = self._caption(request)
-            kind = "photo" if request.photo_id or photo_upload is not None else "gif"
-            if photo_upload is not None:
-                item, prepared_media = self._media.prepare_uploaded_photo(photo_upload.filename, photo_upload.contents)
+            kind = media_upload.kind if media_upload else next(
+                kind for kind in ("gif", "photo", "file") if getattr(request, kind + "_id")
+            )
+            if media_upload is not None:
+                item, prepared_media = self._media.prepare_uploaded_attachment(
+                    kind, media_upload.filename, media_upload.mime_type, media_upload.contents,
+                )
+            elif request.file_id:
+                item, prepared_media = self._media.prepare_file(actor, request.file_id)
             elif request.photo_id:
                 item, prepared_media = self._media.prepare_photo(actor, request.photo_id)
             else:

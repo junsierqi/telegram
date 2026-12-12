@@ -30,6 +30,7 @@ def main() -> int:
             )
         (root / f"{phase}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
         assert result.returncode == 0, result.stdout + result.stderr
+        assert "streamed integrity metadata/SHA and selected-file preservation passed" in result.stdout
         events = json.loads((service / f"events-{phase}.json").read_text())
         identifier = (root / "attachment.id").read_text().strip()
         ranges = [event for event in events if event["type"] == "attachment_fetch_chunk_request"
@@ -42,14 +43,19 @@ def main() -> int:
                         and event["attachment_id"] != identifier]
             assert len(negative) == 3 and [event["offset"] for event in negative] == [0, 0, 65536]
             assert negative[-1]["error_code"] == "fixture_chunk_failure"
-            # Two successful ordinary outputs, one mid-stop, one last-stop,
-            # one GUI-boundary discard and one selected replacement.
-            assert [event["offset"] for event in ranges] == [
+            # Keep the original two outputs/cancel/discard/replacement sequence.
+            # The new integrity match and four rejections each read three chunks
+            # after those first two outputs, without publishing another file.
+            original_ranges = [
                 0, 65536, 131072, 0, 65536, 131072, 0,
                 0, 65536, 131072, 0, 65536, 131072, 0, 65536, 131072,
-            ], ranges
+            ]
+            integrity_ranges = [0, 65536, 131072] * 5
+            assert [event["offset"] for event in ranges] == (
+                original_ranges[:6] + integrity_ranges + original_ranges[6:]
+            ), ranges
         else:
-            assert len(full) == 6 and len(ranges) == 6
+            assert len(full) == 6 + 5 and len(ranges) == 6 + 5
             assert all(event["error_code"] == "unsupported_message_type" for event in ranges)
         checks.append({"phase": phase, "return_code": result.returncode,
                        "range_requests": len(ranges), "full_fetches": len(full)})

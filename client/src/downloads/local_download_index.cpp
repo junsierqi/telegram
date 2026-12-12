@@ -12,6 +12,14 @@
 #include <algorithm>
 
 namespace telegram_like::client::downloads {
+QString download_origin_name(LocalDownloadOrigin origin) {
+    switch (origin) {
+    case LocalDownloadOrigin::Attachment: return "attachment";
+    case LocalDownloadOrigin::GeneratedFile: return "generated-file";
+    case LocalDownloadOrigin::PrivateTemplate: return "private-template";
+    }
+    return {};
+}
 namespace {
 constexpr qint64 max_file_size = 4000LL * 1024 * 1024;
 constexpr qint64 max_metadata_size = 16 * 1024 * 1024;
@@ -19,7 +27,7 @@ constexpr qsizetype max_records = 50000;
 bool text(const QString& s) { return !s.isEmpty() && !s.contains(QChar(u'\0')); }
 bool path(const QString& s) { return text(s) && !s.startsWith(':') && QDir::isAbsolutePath(s); }
 bool key(const LocalDownloadKey& k) { return text(k.account) && text(k.peer) && text(k.attachment)
-    && (k.origin == LocalDownloadOrigin::Attachment || k.origin == LocalDownloadOrigin::GeneratedFile); }
+    && !download_origin_name(k.origin).isEmpty(); }
 bool details_valid(const LocalDownloadDetails& d) {
     return !d.message_id.contains(QChar(u'\0')) && !d.display_name.contains(QChar(u'\0'))
         && !d.mime_type.contains(QChar(u'\0')) && d.started_ms >= 0;
@@ -73,13 +81,14 @@ bool LocalDownloadIndex::reload() {
         LocalDownload entry{{o.value("account").toString(), o.value("peer").toString(), o.value("attachment").toString()}, o.value("path").toString()};
         if (!legacy) {
             if (o.value("origin") == QJsonValue("generated-file")) entry.key.origin = LocalDownloadOrigin::GeneratedFile;
+            else if (o.value("origin") == QJsonValue("private-template")) entry.key.origin = LocalDownloadOrigin::PrivateTemplate;
             else if (o.value("origin") != QJsonValue("attachment")) return false;
             if (!o.value("message_id").isString() || !o.value("display_name").isString() || !o.value("mime_type").isString()
                 || !integer(o.value("started_ms"),entry.details.started_ms)) return false;
             entry.details.message_id=o.value("message_id").toString();
             entry.details.display_name=o.value("display_name").toString();
             entry.details.mime_type=o.value("mime_type").toString();
-            if (!details_valid(entry.details) || (entry.key.origin==LocalDownloadOrigin::GeneratedFile && !entry.details.message_id.isEmpty())) return false;
+            if (!details_valid(entry.details) || (entry.key.origin != LocalDownloadOrigin::Attachment && !entry.details.message_id.isEmpty())) return false;
         }
         if (!key(entry.key) || !path(entry.path) || !integer(o.value("size"), entry.size)
             || entry.size < 0 || entry.size > max_file_size || !integer(o.value("modified_ms"), entry.modified_ms)) return false;
@@ -94,7 +103,7 @@ bool LocalDownloadIndex::reload() {
 
 bool LocalDownloadIndex::valid(const LocalDownload& entry) {
     if (!key(entry.key) || !path(entry.path) || !details_valid(entry.details)
-        || (entry.key.origin==LocalDownloadOrigin::GeneratedFile&&!entry.details.message_id.isEmpty())) return false;
+        || (entry.key.origin != LocalDownloadOrigin::Attachment && !entry.details.message_id.isEmpty())) return false;
     const QFileInfo info(entry.path);
     return info.isFile() && info.isReadable() && info.size() >= 0 && info.size() <= max_file_size
         && info.size() == entry.size && info.lastModified().toMSecsSinceEpoch() == entry.modified_ms;
@@ -109,7 +118,7 @@ std::optional<LocalDownload> LocalDownloadIndex::find(const LocalDownloadKey& wa
 
 bool LocalDownloadIndex::record(const LocalDownloadKey& wanted, const QString& filename, LocalDownloadDetails details) {
     if (!writable() || !key(wanted) || !path(filename) || !details_valid(details)
-        || (wanted.origin==LocalDownloadOrigin::GeneratedFile && !details.message_id.isEmpty())) return false;
+        || (wanted.origin != LocalDownloadOrigin::Attachment && !details.message_id.isEmpty())) return false;
     const QFileInfo info(filename);
     LocalDownload entry{wanted, QDir::cleanPath(info.absoluteFilePath()), info.size(), info.lastModified().toMSecsSinceEpoch()};
     entry.details=std::move(details);
@@ -166,7 +175,7 @@ bool LocalDownloadIndex::commit(QVector<LocalDownload> next) {
     for (const auto& entry : next) files.push_back(QJsonObject{
         {"account", entry.key.account}, {"peer", entry.key.peer}, {"attachment", entry.key.attachment},
         {"path", entry.path}, {"size", QString::number(entry.size)}, {"modified_ms", QString::number(entry.modified_ms)},
-        {"origin",entry.key.origin==LocalDownloadOrigin::Attachment?"attachment":"generated-file"},
+        {"origin",download_origin_name(entry.key.origin)},
         {"message_id",entry.details.message_id},{"display_name",entry.details.display_name},
         {"mime_type",entry.details.mime_type},{"started_ms",QString::number(entry.details.started_ms)}});
     const auto bytes = QJsonDocument(QJsonObject{{"version", 2}, {"files", files}}).toJson(QJsonDocument::Compact);

@@ -567,6 +567,15 @@ public:
         return result;
     }
     virtual QuickReplySendResult send_quick_reply(const std::string&, const std::string&, long long, const std::string&) { return {}; }
+    virtual QuickReplyMediaUploadResult upload_quick_reply_file(
+        const std::string&, const QuickReplyUpdate&, const std::string&, const std::string&,
+        const std::string&, const std::string&, ChunkedUploadProgressCallback = {},
+        std::size_t = 256 * 1024) {
+        QuickReplyMediaUploadResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "File templates are unavailable for this account service.";
+        return result;
+    }
     virtual EmojiStatus emoji_status(const std::optional<EmojiStatusUpdate>& = {}) {
         EmojiStatus status;
         status.error_code = "unsupported_message_type";

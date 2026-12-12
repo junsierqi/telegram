@@ -140,8 +140,8 @@ from .protocol import (
     PushTokenRegisterRequestPayload,
     PushTokenUnregisterRequestPayload,
     AttachmentUploadInitRequestPayload,
-    QuickReplyPhotoUploadInitRequestPayload,
-    QuickReplyPhotoUploadCompleteRequestPayload,
+    QuickReplyMediaUploadInitRequestPayload,
+    QuickReplyMediaUploadCompleteRequestPayload,
     AttachmentUploadInitOnceRequestPayload,
     AttachmentUploadChunkOnceRequestPayload,
     AttachmentUploadCompleteOnceRequestPayload,
@@ -2016,17 +2016,26 @@ class ServerApplication:
                                             actor_user_id=session.user_id, message=exc)
 
         if message_type in (MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST,
-                            MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST):
+                            MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST,
+                            MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST,
+                            MessageType.QUICK_REPLY_FILE_UPLOAD_COMPLETE_REQUEST):
             try:
-                if message_type == MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST:
-                    assert isinstance(payload, QuickReplyPhotoUploadInitRequestPayload)
-                    upload_id, chunk_size = self.quick_reply_uploads.init(session.user_id, payload)
+                if message_type in (MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST,
+                                    MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST):
+                    assert isinstance(payload, QuickReplyMediaUploadInitRequestPayload)
+                    initialize = (self.quick_reply_uploads.init
+                                  if message_type == MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST
+                                  else self.quick_reply_uploads.init_file)
+                    upload_id, chunk_size = initialize(session.user_id, payload)
                     response_type = MessageType.ATTACHMENT_UPLOAD_INIT_RESPONSE
                     response_payload = {"upload_id": upload_id, "chunk_size": chunk_size,
                                         "request_id": payload.request_id}
                 else:
-                    assert isinstance(payload, QuickReplyPhotoUploadCompleteRequestPayload)
-                    response_payload = self.quick_reply_uploads.complete(
+                    assert isinstance(payload, QuickReplyMediaUploadCompleteRequestPayload)
+                    complete = (self.quick_reply_uploads.complete
+                                if message_type == MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST
+                                else self.quick_reply_uploads.complete_file)
+                    response_payload = complete(
                         session.user_id, payload.upload_id, payload.request_id,
                     )
                     response_type = MessageType.QUICK_REPLY_RESPONSE

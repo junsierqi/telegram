@@ -2,20 +2,24 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from ..protocol import ErrorCode, QuickReplyPhotoUploadInitRequestPayload, QuickReplyRequestPayload, ServiceError
+from ..protocol import (
+    ErrorCode, QuickReplyFileUploadInitRequestPayload, QuickReplyMediaUploadInitRequestPayload,
+    QuickReplyPhotoUploadInitRequestPayload, QuickReplyRequestPayload, ServiceError,
+)
 from .attachment_uploads import AttachmentUploads, BufferedUpload
 from .quick_replies import QuickReplyService
 from .quick_reply_media import QuickReplyMediaService
 
 
-class _PhotoUpload(BufferedUpload):
-    __slots__ = ("request", "filename")
+class _MediaUpload(BufferedUpload):
+    __slots__ = ("request", "filename", "mime_type")
 
     def __init__(self, actor: str, request_id: str, request: QuickReplyRequestPayload,
-                 filename: str, size_bytes: int) -> None:
-        super().__init__(actor, request_id, "quick_reply_photo", size_bytes)
+                 filename: str, mime_type: str, size_bytes: int, kind: str) -> None:
+        super().__init__(actor, request_id, "quick_reply_" + kind, size_bytes)
         self.request = deepcopy(request)
         self.filename = filename
+        self.mime_type = mime_type
 
 
 class QuickReplyUploads:
@@ -24,19 +28,41 @@ class QuickReplyUploads:
         self._replies = replies
 
     def init(self, actor: str, request: QuickReplyPhotoUploadInitRequestPayload) -> tuple[str, int]:
-        QuickReplyMediaService.validate_photo_metadata(
+        return self._init(actor, request, "photo")
+
+    def init_file(self, actor: str, request: QuickReplyFileUploadInitRequestPayload) -> tuple[str, int]:
+        return self._init(actor, request, "file")
+
+    def _init(self, actor: str, request: QuickReplyMediaUploadInitRequestPayload,
+              kind: str) -> tuple[str, int]:
+        validate = (QuickReplyMediaService.validate_photo_metadata if kind == "photo"
+                    else QuickReplyMediaService.validate_file_metadata)
+        validate(
             request.filename, request.mime_type, request.total_size_bytes,
         )
-        mutation = self._replies.prepare_photo_upload(actor, request.mutation, request.request_id)
-        return self._uploads.create(_PhotoUpload(
-            actor, request.request_id, mutation, request.filename, request.total_size_bytes,
+        prepare = (self._replies.prepare_photo_upload if kind == "photo"
+                   else self._replies.prepare_media_upload)
+        mutation = prepare(actor, request.mutation, request.request_id)
+        return self._uploads.create(_MediaUpload(
+            actor, request.request_id, mutation, request.filename, request.mime_type,
+            request.total_size_bytes, kind,
         ))
 
     def complete(self, actor: str, upload_id: str, request_id: str) -> dict:
-        with self._uploads.completing(upload_id, actor, request_id, purpose="quick_reply_photo") as session:
-            assert isinstance(session, _PhotoUpload)
+        return self._complete(actor, upload_id, request_id, "photo")
+
+    def complete_file(self, actor: str, upload_id: str, request_id: str) -> dict:
+        return self._complete(actor, upload_id, request_id, "file")
+
+    def _complete(self, actor: str, upload_id: str, request_id: str, kind: str) -> dict:
+        with self._uploads.completing(upload_id, actor, request_id, purpose="quick_reply_" + kind) as session:
+            assert isinstance(session, _MediaUpload)
             if len(session.buffer) != session.total_size_bytes:
                 raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
-            return self._replies.complete_photo_upload(
+            complete = (self._replies.complete_photo_upload if kind == "photo"
+                        else self._replies.complete_media_upload)
+            options = {} if kind == "photo" else {"kind": kind, "mime_type": session.mime_type}
+            return complete(
                 actor, session.request, request_id, session.filename, bytes(session.buffer),
+                **options,
             )
