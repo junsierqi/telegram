@@ -11,7 +11,8 @@ from uuid import uuid4
 from ..protocol import AttachmentFetchResponsePayload, ErrorCode, ServiceError
 from ..state import InMemoryState
 from ..sticker_library import (
-    StickerAssetRecord, StickerCatalogRecord, StickerLibraryRecord, StickerSetRecord, prune_sticker_assets,
+    StickerAssetRecord, StickerCatalogRecord, StickerLibraryRecord, StickerSetRecord,
+    prune_sticker_assets, quick_reply_sticker_ids,
 )
 from .attachment_store import AttachmentBlobStore
 from .chat import ChatService
@@ -77,12 +78,19 @@ class StickerLibraryService:
         return (identifier in library.favorite_ids or identifier in library.recent_ids
                 or any(identifier in pack.sticker_ids for pack in self._state.sticker_catalog.sets.values()))
 
-    def _asset(self, identifier: str, library: StickerLibraryRecord) -> StickerAssetRecord:
+    def _asset(self, identifier: str, library: StickerLibraryRecord, actor: str) -> StickerAssetRecord:
         self._token(identifier)
         asset = self._state.sticker_catalog.assets.get(identifier)
-        if asset is None or not self._can_read(identifier, library):
+        with self._state.account_settings_lock:
+            owned = identifier in quick_reply_sticker_ids(self._state.account_features.get(actor, {}))
+        if asset is None or not (self._can_read(identifier, library) or owned):
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
         return asset
+
+    def resolve_item(self, actor: str, identifier: str) -> dict:
+        with self._state.sticker_libraries_lock:
+            library = self._library(actor)
+            return self._item(self._asset(identifier, library, actor), library)
 
     def _discard(self, keys: list[str]) -> None:
         for key in keys:
@@ -93,18 +101,19 @@ class StickerLibraryService:
 
     def _commit(self, catalog: StickerCatalogRecord, libraries: dict[str, StickerLibraryRecord],
                 added: list[str] | None = None) -> None:
-        old_catalog = self._state.sticker_catalog
-        old_libraries = self._state.sticker_libraries
-        detached = prune_sticker_assets(catalog, libraries)
-        self._state.sticker_catalog = catalog
-        self._state.sticker_libraries = libraries
-        try:
-            self._state.save_runtime_state()
-        except Exception:
-            self._state.sticker_catalog = old_catalog
-            self._state.sticker_libraries = old_libraries
-            self._discard(added or [])
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not save your stickers. Try again.") from None
+        with self._state.account_settings_lock, self._state.persistence_guard():
+            old_catalog = self._state.sticker_catalog
+            old_libraries = self._state.sticker_libraries
+            detached = prune_sticker_assets(catalog, libraries, self._state.account_features.values())
+            self._state.sticker_catalog = catalog
+            self._state.sticker_libraries = libraries
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.sticker_catalog = old_catalog
+                self._state.sticker_libraries = old_libraries
+                self._discard(added or [])
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save your stickers. Try again.") from None
         self._discard(detached)
 
     def publish_set(self, actor: str, title: str, short_name: str, attachment_ids: list[str]) -> dict:
@@ -192,7 +201,7 @@ class StickerLibraryService:
     def item(self, actor: str, scope: str, revision: int, identifier: str) -> dict:
         with self._state.sticker_libraries_lock:
             library = self._check_revision(actor, scope, revision)
-            return self._item(self._asset(identifier, library), library)
+            return self._item(self._asset(identifier, library, actor), library)
 
     def update(self, actor: str, scope: str, revision: int, identifier: str,
                operation: str, enabled: bool) -> dict:
@@ -208,7 +217,7 @@ class StickerLibraryService:
                 selected = library.installed_set_ids
                 limit = MAX_INSTALLED
             else:
-                self._asset(identifier, current)
+                self._asset(identifier, current, actor)
                 selected = library.favorite_ids if operation == "favorite" else library.recent_ids
                 limit = MAX_FAVORITES if operation == "favorite" else MAX_RECENT
             if operation == "record_recent":
@@ -297,7 +306,7 @@ class StickerLibraryService:
         if not attachment_id.startswith(ASSET_PREFIX):
             return None
         with self._state.sticker_libraries_lock:
-            asset = self._asset(attachment_id, self._library(actor))
+            asset = self._asset(attachment_id, self._library(actor), actor)
             try:
                 contents = (self._blobs.get(asset.storage_key) if asset.storage_key
                             else base64.b64decode(asset.content_b64, validate=True))

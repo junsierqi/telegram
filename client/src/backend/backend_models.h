@@ -1,6 +1,7 @@
 #pragma once
 
 #include "media/document_media.h"
+#include "media/sticker_catalog.h"
 #include "calls/call_message.h"
 
 #include <cstdint>
@@ -1334,6 +1335,7 @@ struct QuickReplyMessage {
     std::string id;
     std::string text;
     TextFormatting formatting;
+    std::optional<media::StickerItem> sticker;
 };
 
 struct QuickReply : AckResult {
@@ -1355,6 +1357,7 @@ struct QuickReplyUpdate {
     std::vector<std::string> message_ids;
     std::string text;
     TextFormatting formatting;
+    std::string sticker_id;
 };
 
 struct QuickReplySendResult : AckResult {

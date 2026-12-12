@@ -116,6 +116,11 @@ class BusinessAutomationService:
         result = {"enabled": enabled, "template_id": template_id, "all_except": all_except}
         if enabled and not replies.get(template_id, {}).get("messages"):
             raise ServiceError(ErrorCode.QUICK_REPLY_NOT_FOUND, "Save at least one message in the reply template first.")
+        if enabled and any(message.get("sticker") for message in replies[template_id]["messages"]):
+            raise ServiceError(
+                ErrorCode.INVALID_INPUT_PAYLOAD,
+                "Automatic replies currently support text templates. Choose a text-only template.",
+            )
         for scope in ("include", "exclude"):
             types, users = values.get(f"{scope}_types", []), values.get(f"{scope}_users", [])
             if (not isinstance(types, list) or len(types) > len(RECIPIENT_CATEGORIES)

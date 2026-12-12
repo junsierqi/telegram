@@ -423,6 +423,7 @@ struct PreviewBusinessChatLinkResult {
 struct PreviewBusinessTemplateMessage {
     std::string id;
     NativeRichTextState body;
+    std::optional<media::StickerItem> sticker;
     bool operator==(const PreviewBusinessTemplateMessage&)const=default;
 };
 struct PreviewBusinessTemplateSnapshot {
@@ -440,6 +441,7 @@ struct PreviewBusinessTemplateMutation {
     NativeRichTextState body;
     QString name;
     std::vector<std::string> message_ids;
+    std::string sticker_id;
 };
 struct PreviewBusinessTemplateResult {
     backend::AckResult ack;

@@ -1093,24 +1093,50 @@ class ChatService:
                         raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "This send was already used for another shortcut.")
                     return [], True
             now = self._now_ms()
-            messages = [
-                {
-                    "message_id": self._allocate_message_id(conversation), "sender_user_id": actor,
-                    "text": item["text"], "created_at_ms": now, "formatting": item["formatting"],
-                    "quick_reply_send_key": send_key,
-                    "quick_reply_id": reply["id"], "quick_reply_revision": reply["revision"],
-                }
-                for item in reply["messages"]
-            ]
+            messages = []
+            attachments = []
+            pending_blob = ""
+            try:
+                for item in reply["messages"]:
+                    message = {
+                        "message_id": self._allocate_message_id(conversation), "sender_user_id": actor,
+                        "text": item["text"], "created_at_ms": now, "formatting": item["formatting"],
+                        "quick_reply_send_key": send_key,
+                        "quick_reply_id": reply["id"], "quick_reply_revision": reply["revision"],
+                    }
+                    if sticker := item.get("sticker"):
+                        attachment_id = "att_" + secrets.token_hex(16)
+                        contents = base64.b64decode(item["sticker_content_b64"], validate=True)
+                        pending_blob = f"{attachment_id}.bin"
+                        storage_key = self._attachment_store.put(attachment_id, contents)
+                        attachments.append(AttachmentRecord(
+                            attachment_id=attachment_id, conversation_id=conversation_id,
+                            uploader_user_id=actor, filename=sticker["filename"],
+                            mime_type=sticker["mime_type"], size_bytes=len(contents),
+                            content_b64="" if storage_key else item["sticker_content_b64"],
+                            storage_key=storage_key,
+                        ))
+                        pending_blob = ""
+                        message["attachment_id"] = attachment_id
+                        message["document_media"] = deepcopy(sticker["document_media"])
+                    messages.append(message)
+            except (OSError, ValueError):
+                self._discard_attachment_blob(pending_blob)
+                for attachment in attachments:
+                    self._discard_attachment_blob(attachment.storage_key)
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not prepare the shortcut attachments.") from None
             receipt = MessageSendReceipt(
                 actor, send_key, conversation_id, messages[0]["message_id"], fingerprint,
             )
-            self._commit_new_messages(conversation, messages, now, send_receipt=receipt)
-            return [
-                MessageDeliverPayload(conversation_id, item["message_id"], actor, item["text"],
-                                      created_at_ms=now, formatting=item["formatting"])
-                for item in messages
-            ], False
+            if attachments:
+                self._commit_attachment_message(
+                    conversation, messages[0], attachments[0], now_ms=now,
+                    additional=tuple(attachments[1:]), additional_messages=tuple(messages[1:]),
+                    send_receipt=receipt,
+                )
+            else:
+                self._commit_new_messages(conversation, messages, now, send_receipt=receipt)
+            return [self._message_delivery(conversation_id, item) for item in messages], False
 
     def send_story_reply(self, actor: str, recipient: str, story_id: str,
                          text: str, send_key: str, formatting: dict | None
@@ -2256,15 +2282,20 @@ class ChatService:
     def _commit_attachment_message(self, conversation: ConversationRecord, message: dict,
                                    attachment: AttachmentRecord, *, now_ms: int | None = None,
                                    additional: tuple[AttachmentRecord, ...] = (),
+                                   additional_messages: tuple[dict, ...] = (),
                                    send_receipt: MessageSendReceipt | None = None) -> None:
         attachments = (attachment, *additional)
         with self.message_mutation():
             self._state.attachments.update((record.attachment_id, record) for record in attachments)
             try:
-                self._commit_new_message(
-                    conversation, message, self._now_ms() if now_ms is None else now_ms,
-                    send_receipt=send_receipt,
-                )
+                timestamp = self._now_ms() if now_ms is None else now_ms
+                if additional_messages:
+                    self._commit_new_messages(
+                        conversation, [message, *additional_messages], timestamp,
+                        send_receipt=send_receipt,
+                    )
+                else:
+                    self._commit_new_message(conversation, message, timestamp, send_receipt=send_receipt)
             except ServiceError:
                 for record in attachments:
                     self._state.attachments.pop(record.attachment_id, None)

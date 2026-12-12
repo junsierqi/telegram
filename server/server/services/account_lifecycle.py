@@ -30,7 +30,7 @@ from ..pin_actions import pin_action_payload
 from ..message_pins import erase_private_pin_owner, is_private_pin_peer, pinned_for_viewer
 from ..protocol import AccountInactivityResponsePayload, CallStatePayload, ErrorCode, ServiceError
 from ..state import InMemoryState, TOMBSTONE_USER_ID
-from ..sticker_library import prune_sticker_assets
+from ..sticker_library import prune_sticker_assets, quick_reply_sticker_ids
 from .attachment_store import message_attachment_ids
 from .conference_invitation import ConferenceInvitationService
 from .call_messages import CallMessageIndex, call_history_message_visible
@@ -281,7 +281,7 @@ class AccountLifecycleService:
                  "caption": item.caption, "saved_at_ms": item.saved_at_ms, "sha256": item.sha256}
                 for item in library.items
             ] if library else []
-        with self._state.sticker_libraries_lock:
+        with self._state.sticker_libraries_lock, self._state.account_settings_lock:
             library = self._state.sticker_libraries.get(user_id)
             catalog = self._state.sticker_catalog
             installed_ids = list(library.installed_set_ids) if library else []
@@ -293,6 +293,7 @@ class AccountLifecycleService:
             asset_ids = list(dict.fromkeys([
                 *favorite_ids, *recent_ids,
                 *(identifier for pack in packs for identifier in pack.sticker_ids),
+                *sorted(quick_reply_sticker_ids(self._state.account_features.get(user_id, {}))),
             ]))
             sticker_library = {
                 "revision": library.revision if library else 1,
@@ -533,7 +534,10 @@ class AccountLifecycleService:
         for pack in state.sticker_catalog.sets.values():
             if pack.owner_user_id == user_id:
                 pack.owner_user_id = TOMBSTONE_USER_ID
-        orphaned_media.extend(prune_sticker_assets(state.sticker_catalog, state.sticker_libraries))
+        orphaned_media.extend(prune_sticker_assets(
+            state.sticker_catalog, state.sticker_libraries,
+            (features for owner, features in state.account_features.items() if owner != user_id),
+        ))
         visible_attachments = {
             key for conversation in state.conversations.values() for row in conversation.messages
             if not row.get("deleted") for key in message_attachment_ids(row)

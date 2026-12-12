@@ -8,6 +8,7 @@
 #include "app_desktop/desktop_rich_message.h"
 #include "app_desktop/design_tokens.h"
 #include <QAbstractTextDocumentLayout>
+#include <QApplication>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QHash>
@@ -55,10 +56,31 @@ public:
     void setMessage(const NativeTemplateMessage& message){
         if(message_==message)return;message_=message;setProperty("templateMessageId",message.id);
         body_->setMessageState(message.body,true);setAccessibleName(message.body.text);
+        frame_ = {};
+        error_.clear();
+        body_->setVisible(!message.sticker);
+        if (message.sticker) {
+            setAccessibleName(QString::fromStdString(message.sticker->document.sticker->alt));
+        }
     }
+    void present_sticker(QImage image, QString error) {
+        frame_ = std::move(image);
+        error_ = std::move(error);
+        update();
+    }
+    QImage sticker_frame() const { return frame_; }
     void setGrouping(bool previous,bool next){previous_=previous;next_=next;update();}
     void setSelected(bool value){selected_=value;setProperty("templateMessageSelected",value);update();}
     QSize fittedSize(int available){
+        if (message_.sticker) {
+            const auto& document = message_.sticker->document;
+            const int side = std::max(1, std::min(224, available - 12));
+            QSize size(document.width, document.height);
+            if (size.width() > side || size.height() > side) {
+                size.scale(side, side, Qt::KeepAspectRatio);
+            }
+            return size + QSize(12, 22);
+        }
         // Source430 includes the11px horizontal padding on both sides.
         const int maximum=std::max(1,std::min(430,available)-22);
         body_->resize(maximum,body_->height());
@@ -97,6 +119,24 @@ protected:
     }
     void paintEvent(QPaintEvent*)override{
         QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::TextAntialiasing);
+        if (message_.sticker) {
+            const QRect media(0, 0, std::max(1, width() - 18), std::max(1, height() - 23));
+            if (selected_) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(native_theme_color("msgOutBgSelected", QColor("#b7dbdb")));
+                painter.drawRoundedRect(rect(), 10, 10);
+            }
+            if (!frame_.isNull()) {
+                painter.drawImage(media, frame_);
+            } else {
+                painter.setPen(QColor(design::active_theme().text_secondary));
+                painter.drawText(media, Qt::AlignCenter | Qt::TextWordWrap,
+                    error_.isEmpty() ? "Loading sticker..." : error_);
+            }
+            paintNativeShortcutSent(painter, QPoint(width() - 30, height() - 19),
+                design::native_message_color(design::NativeMessageColor::OutgoingCheck));
+            return;
+        }
         const QRect bubble(0,0,std::max(1,width()-6),std::max(1,height()-1));
         const auto& theme=design::active_theme();QLinearGradient gradient(bubble.topLeft(),bubble.bottomLeft());
         gradient.setColorAt(0,selected_?native_theme_color("msgOutBgSelected",QColor("#b7dbdb")):QColor(theme.own_bubble_top));
@@ -131,6 +171,8 @@ private:
     QPointer<NativeTemplateHistory> history_;
     NativeRichMessageBody* body_;
     NativeTemplateMessage message_;
+    QImage frame_;
+    QString error_;
     bool previous_=false,next_=false,selected_=false,selectionGesture_=false;
 };
 
@@ -163,7 +205,61 @@ protected:
 } // namespace
 
 struct NativeTemplateHistory::Impl {
-    explicit Impl(NativeTemplateHistory* owner):owner(owner),canvas(new TemplateCanvas(owner)){}
+    explicit Impl(NativeTemplateHistory* owner):owner(owner),canvas(new TemplateCanvas(owner)) {
+        playback = new animation::StickerPlayback({
+            [this](const auto& expected, const auto& item) {
+                const QPointer<NativeTemplateHistory> life(this->owner);
+                const auto check = this->owner->contextValid;
+                if (check && !check()) {
+                    return false;
+                }
+                if (!life || closing || expected != sticker_scope) {
+                    return false;
+                }
+                return std::any_of(messages.begin(), messages.end(), [&](const auto& message) {
+                    return message.sticker && message.id.toStdString() == item.message
+                        && message.sticker->attachment_id == item.attachment
+                        && message.sticker->document == item.document;
+                });
+            },
+            [this](const auto& item, QImage image, QString error) {
+                if (auto* bubble = bubbles.value(QString::fromStdString(item.message), nullptr)) {
+                    bubble->present_sticker(std::move(image), std::move(error));
+                }
+            }}, owner, 20); // A tall viewport can show the entire shortcut at once.
+        playback_watch.setInterval(100);
+        QObject::connect(&playback_watch, &QTimer::timeout, owner, [this] { sync_stickers(); });
+        playback_watch.start();
+    }
+    void sync_stickers() {
+        if (closing) {
+            return;
+        }
+        const QPointer<NativeTemplateHistory> life(owner);
+        const auto check = owner->contextValid;
+        const bool valid = !check || check();
+        if (!life) {
+            return;
+        }
+        std::vector<animation::StickerPlaybackItem> visible;
+        if (valid && owner->isVisible()) {
+            for (const auto& message : messages) {
+                const auto* bubble = bubbles.value(message.id, nullptr);
+                if (message.sticker && bubble && QRect(bubble->mapTo(owner->viewport(), QPoint()),
+                        bubble->size()).intersects(owner->viewport()->rect())) {
+                    const auto& sticker = *message.sticker;
+                    const auto size = QSize(bubble->width() - 18, bubble->height() - 23)
+                        * owner->devicePixelRatioF();
+                    visible.push_back({message.id.toStdString(), sticker.attachment_id,
+                        sticker.mime_type, sticker.document, size});
+                }
+            }
+        }
+        const auto* modal = QApplication::activeModalWidget();
+        playback->synchronize(sticker_scope, std::move(visible), valid && owner->isVisible()
+            && (!modal || modal == owner->window()),
+            native_animation_allowed(NativeAnimationCategory::StickersChat), true);
+    }
     void positionDown(qreal progress){
         if(closing||!down)return;
         const auto bounds=owner->viewport()->rect();
@@ -234,6 +330,9 @@ struct NativeTemplateHistory::Impl {
     QHash<QString,TemplateBubble*> bubbles;
     QSet<QString> selected;
     bool pending=false,layingOut=false,closing=false,followBottom=true;
+    animation::StickerPlayback* playback = nullptr;
+    animation::StickerPlaybackScope sticker_scope;
+    QTimer playback_watch;
 };
 
 NativeTemplateHistory::NativeTemplateHistory(QWidget* parent):QScrollArea(parent),impl_(std::make_unique<Impl>(this)){
@@ -269,10 +368,19 @@ NativeTemplateHistory::NativeTemplateHistory(QWidget* parent):QScrollArea(parent
 }
 NativeTemplateHistory::~NativeTemplateHistory(){
     impl_->closing=true;disconnect(verticalScrollBar(),nullptr,this,nullptr);
+    impl_->playback_watch.stop();
+    impl_->playback->clear();
+    delete impl_->playback;
+    impl_->playback = nullptr;
     impl_->bar->stop();impl_->bar->scrollTo={};impl_->bar->animationAllowed={};delete impl_->bar;impl_->bar=nullptr;
     delete impl_->down;impl_->down=nullptr;delete takeWidget();
 }
 bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages){
+    for (const auto& message : messages) {
+        if (message.sticker && !media::valid_sticker_item(*message.sticker)) {
+            return false;
+        }
+    }
     QSet<QString> ids;for(const auto& message:messages){if(message.id.isEmpty()||ids.contains(message.id))return false;ids.insert(message.id);}
     for(auto it=impl_->bubbles.begin();it!=impl_->bubbles.end();){
         if(!ids.contains(it.key())){delete it.value();it=impl_->bubbles.erase(it);}else ++it;
@@ -287,6 +395,18 @@ bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages)
     return true;
 }
 const QVector<NativeTemplateMessage>& NativeTemplateHistory::messages()const{return impl_->messages;}
+void NativeTemplateHistory::set_sticker_scope(animation::StickerPlaybackScope scope) {
+    if (scope == impl_->sticker_scope) {
+        return;
+    }
+    impl_->playback->clear();
+    impl_->sticker_scope = std::move(scope);
+    impl_->sync_stickers();
+}
+QImage NativeTemplateHistory::sticker_frame(const QString& id) const {
+    const auto* bubble = impl_->bubbles.value(id, nullptr);
+    return bubble ? bubble->sticker_frame() : QImage();
+}
 QStringList NativeTemplateHistory::selectedMessageIds()const{
     QStringList result;for(const auto& message:impl_->messages)if(impl_->selected.contains(message.id))result.push_back(message.id);return result;
 }

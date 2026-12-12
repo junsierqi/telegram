@@ -1,6 +1,8 @@
 #include "app_desktop/tests/real_sticker_workflow.h"
 
 #include "app_desktop/desktop_chat_export.h"
+#include "app_desktop/desktop_business.h"
+#include "app_desktop/desktop_template_history.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/emoji/native_sticker_panel.h"
@@ -8,6 +10,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QCryptographicHash>
+#include <QClipboard>
+#include <QContextMenuEvent>
 #include <QDialog>
 #include <QDir>
 #include <QDateTime>
@@ -19,12 +23,16 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMessageAuthenticationCode>
 #include <QPointer>
 #include <QPushButton>
 #include <QTabBar>
 #include <QThread>
 #include <QTimer>
+#include <QToolButton>
+#include <QUuid>
+#include <QVBoxLayout>
 #include <algorithm>
 #include <iostream>
 #include <set>
@@ -108,6 +116,378 @@ void refresh_fixture_factor() {
         timer->start();
     }
 }
+}
+
+void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actions) {
+    const auto find_dialog = [](const QString& name) -> QDialog* {
+        for (auto* widget : QApplication::allWidgets()) {
+            if (widget->objectName() == name && widget->isVisible()) {
+                return qobject_cast<QDialog*>(widget);
+            }
+        }
+        return nullptr;
+    };
+    const auto confirm = [&](const QString& name) {
+        QPointer<QDialog> dialog;
+        require(wait_for([&] {
+            dialog = find_dialog(name);
+            return bool(dialog);
+        }),
+            "the sticker template confirmation is missing");
+        for (auto* button : dialog->findChildren<QPushButton*>()) {
+            if (button->property("nativeStandardButton").toInt() == int(QMessageBox::Yes)) {
+                button->click();
+                return;
+            }
+        }
+        throw std::runtime_error("the sticker template confirmation button is missing");
+    };
+    const auto trigger = [](QMenu* menu, const QString& label) {
+        require(menu, "the sticker template action menu is missing");
+        const QPointer<QMenu> life(menu);
+        for (auto* action : menu->actions()) {
+            if (action->text() == label) {
+                action->trigger();
+                if (life) {
+                    life->close();
+                }
+                return;
+            }
+        }
+        throw std::runtime_error("the sticker template action is missing");
+    };
+    const auto own = actions.service->open_direct_conversation(actions.actor);
+    require(own.ok, "the sticker template Saved target could not be opened");
+    const auto saved_peer = own.conversation.conversation_id;
+    const auto history_before = actions.service->conversation_history_page(saved_peer, {}, 50);
+    require(history_before.ok, "the sticker template history baseline is unavailable");
+    std::set<std::string> original_messages;
+    for (const auto& chat : history_before.conversations) {
+        for (const auto& message : chat.messages) {
+            original_messages.insert(message.message_id);
+        }
+    }
+
+    std::vector<media::StickerItem> sources;
+    for (const auto& query : {"Desktop sticker library", "Desktop animated stickers"}) {
+        const auto page = actions.service->sticker_catalog_query({actions.actor, query, {}, {}, 1});
+        require(page.state == media::StickerCatalogState::Ready, "the template sticker catalogue is unavailable");
+        for (const auto& group : page.groups) {
+            sources.insert(sources.end(), group.items.begin(), group.items.end());
+        }
+    }
+    require(sources.size() == 3, "the template fixture needs WebP, TGS and WebM sources");
+    std::sort(sources.begin(), sources.end(), [](const auto& left, const auto& right) {
+        return int(left.document.sticker->format) < int(right.document.sticker->format);
+    });
+    require(sources[0].document.sticker->format == media::StickerFormat::Webp
+        && sources[1].document.sticker->format == media::StickerFormat::Tgs
+        && sources[2].document.sticker->format == media::StickerFormat::Webm,
+        "the template fixture formats are incomplete");
+    {
+        const auto limit_id = "local:" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+        backend::QuickReplyUpdate update;
+        update.operation = backend::QuickReplyOperation::Create;
+        update.revision = 1;
+        update.name = "template_sticker_capacity";
+        update.sticker_id = sources[0].id;
+        auto stored = actions.service->quick_reply(limit_id, update);
+        require(stored.ok, "the component capacity template could not be created");
+        for (int count = 1; count < 20; ++count) {
+            update.operation = backend::QuickReplyOperation::Append;
+            update.revision = stored.revision;
+            stored = actions.service->quick_reply(limit_id, update);
+            require(stored.ok, "the component capacity template could not append its real sticker");
+        }
+        QDialog component;
+        component.setFixedSize(430, 1900);
+        auto* layout = new QVBoxLayout(&component);
+        auto* history = new NativeTemplateHistory(&component);
+        layout->addWidget(history);
+        history->contextValid = [&] { return actions.service->user_id() == actions.actor; };
+        history->set_sticker_scope({actions.service, "template-capacity-component", actions.actor, limit_id, 1});
+        QVector<NativeTemplateMessage> messages;
+        for (const auto& message : stored.messages) {
+            messages.push_back({QString::fromStdString(message.id), {}, message.sticker});
+        }
+        require(history->setMessages(std::move(messages)), "the actual capacity snapshot did not enter its component");
+        component.show();
+        const auto loaded = [&] {
+            return int(std::count_if(stored.messages.begin(), stored.messages.end(), [&](const auto& message) {
+                return !history->sticker_frame(QString::fromStdString(message.id)).isNull();
+            }));
+        };
+        const bool complete = wait_for([&] { return loaded() == 20; });
+        QFile proof(QDir(actions.output_directory).filePath("quick-reply-sticker-capacity.json"));
+        require(proof.open(QIODevice::WriteOnly), "the component capacity proof could not be saved");
+        proof.write(QJsonDocument(QJsonObject{{"service_rows", int(stored.messages.size())},
+            {"loaded_rows", loaded()}, {"viewport_height", history->viewport()->height()}}).toJson());
+        require(complete, "the twenty-message template component did not load all real sticker frames");
+        component.hide();
+        update = {};
+        update.operation = backend::QuickReplyOperation::Delete;
+        update.revision = stored.revision;
+        require(actions.service->quick_reply(limit_id, update).deleted,
+            "the component capacity template could not be removed");
+    }
+    QPointer<QDialog> list = actions.open_replies();
+    list->findChild<QPushButton*>("businessQuickRepliesAdd")->click();
+    const QString shortcut_name = "template_sticker_workflow";
+    actions.name_shortcut(shortcut_name);
+    QPointer<QDialog> page;
+    require(wait_for([&] {
+        page = find_dialog("businessTemplateModal");
+        return bool(page);
+    }),
+        "the live sticker template editor did not open");
+    const auto id = page->property("businessTemplateId").toString();
+    auto* editor = dynamic_cast<NativeBusinessTemplateEditor*>(page->findChild<QWidget*>("businessTemplateEditor"));
+    require(editor, "the live sticker template history is missing");
+    editor->composer()->setText("Template sticker text");
+    const auto open_existing = [&](bool empty_draft = false) {
+        if (empty_draft) {
+            require(wait_for([&] { return list && list->isVisible(); }), "the shortcut list did not return");
+            list->findChild<QPushButton*>("businessQuickRepliesAdd")->click();
+            actions.name_shortcut(shortcut_name);
+        } else {
+            QPointer<QPushButton> row;
+            require(wait_for([&] {
+                if (!list) {
+                    return false;
+                }
+                row = list->findChild<QPushButton*>("businessShortcutRow_" + id);
+                return row && row->isVisible();
+            }), "the saved sticker shortcut row is missing");
+            row->click();
+        }
+        require(wait_for([&] {
+            page = find_dialog("businessTemplateModal");
+            return bool(page);
+        }),
+            "the saved sticker template could not reopen");
+        editor = dynamic_cast<NativeBusinessTemplateEditor*>(page->findChild<QWidget*>("businessTemplateEditor"));
+        require(editor, "the reopened sticker template editor is missing");
+    };
+    const auto choose = [&](const media::StickerItem& item, bool retire_page = false) {
+        const auto draft = editor->composer()->richState();
+        const auto count = editor->history()->messages().size();
+        page->findChild<QPushButton*>("businessTemplateEmoji")->click();
+        auto* selector = page->findChild<NativeEmojiPanel*>("businessTemplateEmojiPanel");
+        require(selector, "the template sticker selector did not open");
+        selector->setHoverEnabled(false);
+        selector->findChild<QTabBar*>("emojiPanelTabs")->setCurrentIndex(1);
+        auto* search = selector->findChild<NativeTaggedTextEdit*>("stickerPanelSearch");
+        require(search, "the template sticker selector has no catalogue search");
+        search->setPlainText(item.document.sticker->format == media::StickerFormat::Webp
+            ? "Desktop sticker library" : "Desktop animated stickers");
+        QPointer<QPushButton> cell;
+        require(wait_for([&] {
+            for (auto* candidate : selector->findChildren<QPushButton*>("stickerCatalogItem")) {
+                if (candidate->property("stickerId").toString().toStdString() == item.id
+                    && candidate->property("stickerLoaded").toBool()) {
+                    cell = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }), "the real template sticker did not load its canonical bytes");
+        if (count == 0 && !retire_page) {
+            require(selector->grab().save(QDir(actions.output_directory).filePath("quick-reply-sticker-selector.png")),
+                "the real template selector screenshot failed");
+        }
+        cell->click();
+        if (retire_page) {
+            const QPointer<NativeEmojiPanel> retired_selector(selector);
+            page->reject();
+            require(wait_for([&] {
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                return !retired_selector;
+            }), "the closed template retained its selector");
+            require(!actions.service->quick_reply(id.toStdString()).ok,
+                "a late selection saved a closed empty template");
+            open_existing(true);
+            require(page->property("businessTemplateId").toString() == id,
+                "reopening the named empty draft allocated another shortcut identity");
+            require(editor && editor->history()->messages().empty() && editor->composer()->richState() == draft,
+                "reopening the cancelled template lost its independent text draft");
+            return;
+        }
+        require(wait_for([&] { return editor->history()->messages().size() == count + 1; }),
+            "the selected sticker was not saved to its real template");
+        require(editor->composer()->richState() == draft, "saving a sticker consumed the independent text draft");
+        const QPointer<NativeEmojiPanel> selected_panel(selector);
+        require(wait_for([&] { return !selected_panel || !selected_panel->isVisible(); }),
+            "the accepted template selector did not finish hiding");
+    };
+    choose(sources[0], true);
+    choose(sources[0]);
+    page->findChild<QPushButton*>("businessTemplateSend")->click();
+    require(editor->history()->messages().size() == 2 && editor->composer()->text().isEmpty(),
+        "the mixed template did not save its text through the original path");
+    editor->composer()->setText("Preserved unsent template note");
+    choose(sources[1]);
+    choose(sources[2]);
+    choose(sources[0]);
+    const auto extra = editor->history()->messages().back().id;
+    auto* history = editor->history();
+    const auto context_menu = [&](const QString& message) {
+        QWidget* bubble = nullptr;
+        for (auto* widget : history->findChildren<QWidget*>("templateMessageBubble")) {
+            if (widget->property("templateMessageId").toString() == message) {
+                bubble = widget;
+            }
+        }
+        require(bubble, "the actual sticker template bubble is missing");
+        history->ensureWidgetVisible(bubble);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, bubble->rect().center(),
+            bubble->mapToGlobal(bubble->rect().center()));
+        QApplication::sendEvent(bubble, &event);
+        QPointer<QMenu> menu;
+        require(wait_for([&] {
+            for (auto* candidate : page->findChildren<QMenu*>("businessTemplateMessageMenu")) {
+                if (candidate->isVisible()) {
+                    menu = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }), "the current template context menu did not open");
+        return menu.data();
+    };
+    trigger(context_menu(extra), nativeBusinessLabel("lng_context_delete_msg"));
+    confirm("businessTemplateDeleteMessage");
+    require(history->messages().size() == 4, "the native sticker deletion did not remove exactly one message");
+    const auto first_id = history->messages().front().id;
+    const auto* back = page->findChild<QToolButton*>("nativeSettingsBack");
+    const auto* more = page->findChild<QToolButton*>("businessTemplateMore");
+    require(back && more, "the normal template header controls are missing");
+    const auto back_geometry = back->geometry();
+    const auto more_geometry = more->geometry();
+    trigger(context_menu(first_id), nativeBusinessLabel("lng_context_select_msg"));
+    require(history->selectedMessageIds() == QStringList{first_id}, "the sticker bubble could not be selected");
+    page->findChild<QToolButton*>("businessTemplateSelectionClear")->click();
+    require(history->selectedMessageIds().empty(), "the native template selection did not clear");
+    require(wait_for([&] {
+        return back->isVisible() && more->isVisible() && back->geometry() == back_geometry
+            && more->geometry() == more_geometry
+            && !page->findChild<QToolButton*>("businessTemplateSelectionClear")->isVisible()
+            && !page->findChild<QToolButton*>("businessTemplateSelectionDelete")->isVisible();
+    }), "the template selection header did not finish its actual layout");
+    require(wait_for([&] { return !history->sticker_frame(first_id).isNull(); }),
+        "the saved WebP template did not decode");
+    trigger(context_menu(first_id), "Copy Image");
+    require(QApplication::clipboard()->image().convertToFormat(QImage::Format_ARGB32)
+        == history->sticker_frame(first_id).convertToFormat(QImage::Format_ARGB32),
+        "the sticker image did not copy from the shared player");
+
+    const auto stored = actions.service->quick_reply(id.toStdString());
+    require(stored.ok && stored.messages.size() == 4 && stored.messages[0].sticker
+        && stored.messages[1].text == "Template sticker text" && stored.messages[2].sticker
+        && stored.messages[3].sticker, "the canonical mixed template is incomplete");
+    QJsonArray frame_hashes;
+    for (const int index : {0, 2, 3}) {
+        const auto message_id = QString::fromStdString(stored.messages[index].id);
+        QWidget* bubble = nullptr;
+        for (auto* widget : history->findChildren<QWidget*>("templateMessageBubble")) {
+            if (widget->property("templateMessageId").toString() == message_id) {
+                bubble = widget;
+            }
+        }
+        require(bubble, "the saved media template bubble is missing");
+        history->ensureWidgetVisible(bubble);
+        require(wait_for([&] { return !history->sticker_frame(message_id).isNull(); }),
+            "the saved template sticker did not decode through the shared player");
+        const auto first = history->sticker_frame(message_id).copy();
+        if (index != 0) {
+            require(wait_for([&] {
+                const auto next = history->sticker_frame(message_id);
+                return !next.isNull() && next != first;
+            }), "the saved TGS/WebM template did not advance actual frames");
+        }
+        frame_hashes.append(QString::fromLatin1(QCryptographicHash::hash(
+            QByteArrayView(reinterpret_cast<const char*>(first.constBits()), first.sizeInBytes()),
+            QCryptographicHash::Sha256).toHex()));
+        require(page->grab().save(QDir(actions.output_directory).filePath(
+            "quick-reply-sticker-" + QString::number(index) + ".png")), "template screenshot failed");
+    }
+    const auto before_send = actions.service->conversation_history_page(saved_peer, {}, 50);
+    std::set<std::string> unchanged;
+    for (const auto& chat : before_send.conversations) {
+        for (const auto& message : chat.messages) {
+            unchanged.insert(message.message_id);
+        }
+    }
+    require(before_send.ok && unchanged == original_messages, "saving a template created hidden Saved messages");
+    page->reject();
+    open_existing();
+    require(editor && editor->history()->messages().size() == 4
+        && editor->composer()->text() == "Preserved unsent template note", "reopening lost template media or draft");
+    actions.close_dialogs();
+    actions.send_saved("/template_sticker", id);
+    const auto after_send = actions.service->conversation_history_page(saved_peer, {}, 50);
+    require(after_send.ok, "the sent sticker template history is unavailable");
+    QJsonArray message_ids, attachment_ids, source_ids;
+    std::vector<std::string> sticker_messages;
+    std::size_t position = 0;
+    for (const auto& chat : after_send.conversations) {
+        for (const auto& message : chat.messages) {
+            if (original_messages.contains(message.message_id)) {
+                continue;
+            }
+            require(position < stored.messages.size(), "the native template sent unexpected extra messages");
+            const auto& expected = stored.messages[position++];
+            require(message.text == expected.text, "the native mixed template changed message order");
+            message_ids.append(QString::fromStdString(message.message_id));
+            if (expected.sticker) {
+                const auto original = actions.service->fetch_attachment(expected.sticker->attachment_id);
+                const auto cloned = actions.service->fetch_attachment(message.attachment_id);
+                require(original.ok && cloned.ok && original.content == cloned.content
+                    && message.attachment_id != expected.sticker->attachment_id
+                    && message.document_media == expected.sticker->document,
+                    "the native template lost canonical bytes or shared the source asset identity");
+                attachment_ids.append(QString::fromStdString(message.attachment_id));
+                source_ids.append(QString::fromStdString(expected.sticker->id));
+                sticker_messages.push_back(message.message_id);
+            }
+        }
+    }
+    require(position == 4, "the native shortcut did not send all mixed template messages");
+    QPointer<BubbleListView> sent_view;
+    for (const auto& message : sticker_messages) {
+        require(wait_for([&] {
+            for (auto* widget : QApplication::allWidgets()) {
+                auto* view = qobject_cast<BubbleListView*>(widget);
+                if (!view || !view->isVisible()) {
+                    continue;
+                }
+                const auto matches = view->model()->match(view->model()->index(0, 0),
+                    BubbleMessageModel::MessageIdRole, QString::fromStdString(message), 1, Qt::MatchExactly);
+                if (matches.empty()) {
+                    continue;
+                }
+                sent_view = view;
+                view->scrollTo(matches.front());
+                return matches.front().data(BubbleMessageModel::StickerDocumentRole).toBool()
+                    && matches.front().data(BubbleMessageModel::StickerLoadedRole).toBool();
+            }
+            return false;
+        }), "the template batch sticker did not render in the real Saved timeline");
+    }
+    require(sent_view && sent_view->grab().save(QDir(actions.output_directory).filePath("quick-reply-sticker-timeline.png")),
+        "the real sent-template timeline screenshot failed");
+    list = actions.open_replies();
+    open_existing();
+    page->findChild<QToolButton*>("businessTemplateMore")->click();
+    trigger(page->findChild<QMenu*>("businessTemplateMoreMenu"), nativeBusinessLabel("lng_context_delete_shortcut"));
+    confirm("businessTemplateDeleteShortcut");
+    require(!actions.service->quick_reply(id.toStdString()).ok, "the temporary sticker shortcut was not deleted");
+    actions.close_dialogs();
+    QFile proof(QDir(actions.output_directory).filePath("quick-reply-sticker-workflow.json"));
+    require(proof.open(QIODevice::WriteOnly), "the measured template proof could not be written");
+    proof.write(QJsonDocument(QJsonObject{{"shortcut_id", id}, {"saved_conversation", QString::fromStdString(saved_peer)},
+        {"message_ids", message_ids}, {"attachment_ids", attachment_ids}, {"source_ids", source_ids},
+        {"frame_sha256", frame_hashes}}).toJson());
+    std::cout << "[ok ] desktop saved/reopened/played/copied/deleted real sticker templates and sent an ordered mixed batch\n";
 }
 
 void run_real_sticker_workflow(const RealStickerWorkflow& actions) {

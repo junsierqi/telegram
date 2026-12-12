@@ -1,6 +1,8 @@
 #pragma once
 
 #include "app_desktop/desktop_rich_text.h"
+#include "animation/sticker_playback.h"
+#include "media/sticker_catalog.h"
 #include <QScrollArea>
 #include <functional>
 #include <memory>
@@ -12,6 +14,7 @@ namespace telegram_like::client::app_desktop {
 struct NativeTemplateMessage {
     QString id;
     NativeRichTextState body;
+    std::optional<media::StickerItem> sticker;
     bool operator==(const NativeTemplateMessage&)const=default;
 };
 
@@ -24,6 +27,8 @@ public:
     QStringList selectedMessageIds()const;
     bool setMessageSelected(const QString& id,bool selected);
     void clearSelection();
+    void set_sticker_scope(animation::StickerPlaybackScope scope);
+    QImage sticker_frame(const QString& id) const;
     std::function<bool()> contextValid;
     std::function<void()> selectionChanged;
     std::function<void(QString,QString)> linkActivated;

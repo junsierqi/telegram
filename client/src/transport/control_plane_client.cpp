@@ -5567,6 +5567,8 @@ backend::QuickReplies ControlPlaneClient::list_quick_replies() {
     return result;
 }
 
+static std::optional<media::StickerItem> read_sticker_item(const JsonObject& body);
+
 backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const std::optional<backend::QuickReplyUpdate>& update) {
     std::string payload = "{\"id\":" + quote(id);
     if (update) {
@@ -5585,7 +5587,7 @@ backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const
         payload += ",\"operation\":" + quote(operation) + ",\"revision\":" + std::to_string(update->revision)
             + ",\"name\":" + quote(update->name) + ",\"message_id\":" + quote(update->message_id)
             + ",\"message_ids\":" + quote_string_array(update->message_ids) + ",\"text\":" + quote(update->text)
-            + ",\"formatting\":" + formatting.str();
+            + ",\"formatting\":" + formatting.str() + ",\"sticker_id\":" + quote(update->sticker_id);
     }
     backend::QuickReply result;
     const auto body = parse_domain_response(send_and_wait(update ? "quick_reply_update_request" : "quick_reply_get_request",
@@ -5603,8 +5605,17 @@ backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const
         if (!item) return result;
         auto message_id = extract_string(*item, "id");
         auto message_text = extract_string(*item, "text");
-        if (message_id.empty() || message_text.empty()) return result;
-        result.messages.push_back({std::move(message_id), std::move(message_text), read_text_formatting(*item)});
+        std::optional<media::StickerItem> sticker;
+        if (const auto* sticker_value = find_member(*item, "sticker")) {
+            const auto* descriptor = sticker_value->as_object();
+            if (!descriptor || !(sticker = read_sticker_item(*descriptor)) || !message_text.empty()) {
+                return result;
+            }
+        }
+        if (message_id.empty() || (message_text.empty() && !sticker)) {
+            return result;
+        }
+        result.messages.push_back({std::move(message_id), std::move(message_text), read_text_formatting(*item), std::move(sticker)});
     }
     result.ok = true;
     return result;

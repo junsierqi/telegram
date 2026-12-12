@@ -8,11 +8,13 @@ from uuid import uuid4
 from ..protocol import ErrorCode, QuickReplyRequestPayload, ServiceError
 from ..state import InMemoryState
 from .rich_text import normalize_rich_text
+from .sticker_library import StickerLibraryService
 
 
 class QuickReplyService:
-    def __init__(self, state: InMemoryState):
+    def __init__(self, state: InMemoryState, stickers: StickerLibraryService):
         self._state = state
+        self._stickers = stickers
 
     def list(self, actor: str) -> dict:
         with self._state.account_settings_lock:
@@ -40,12 +42,20 @@ class QuickReplyService:
         if (type(revision) is not int or revision < 2 or not isinstance(send_key, str)
                 or not re.fullmatch(r"[0-9a-f]{32}", send_key)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid shortcut send request.")
-        reply = self.get(actor, identifier)
-        if not reply["premium"]:
-            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Sending quick replies requires Premium.")
-        if reply["revision"] != revision:
-            raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "The shortcut was changed on another device.")
-        return reply
+        with self._state.sticker_libraries_lock, self._state.account_settings_lock:
+            reply = self.get(actor, identifier)
+            if not reply["premium"]:
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Sending quick replies requires Premium.")
+            if reply["revision"] != revision:
+                raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "The shortcut was changed on another device.")
+            messages = []
+            for message in reply["messages"]:
+                if message.get("sticker"):
+                    fetched = self._stickers.fetch(actor, message["sticker"]["id"])
+                    messages.append({**message, "sticker_content_b64": fetched.content_b64})
+                else:
+                    messages.append(message)
+            return {**reply, "messages": messages}
 
     def update(self, actor: str, request: QuickReplyRequestPayload) -> dict:
         operation, identifier = request.operation, request.id
@@ -53,7 +63,8 @@ class QuickReplyService:
                 or type(request.revision) is not int or not isinstance(request.message_id, str)
                 or len(request.message_id) > 64):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid shortcut operation.")
-        with self._state.account_settings_lock:
+        with (self._state.sticker_libraries_lock, self._state.account_settings_lock,
+              self._state.persistence_guard()):
             previous = self._state.account_features.get(actor, {})
             if not previous.get("premium"):
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Quick replies require Premium.")
@@ -70,7 +81,7 @@ class QuickReplyService:
                     raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "Open the shortcut again before editing.")
                 if len(replies) >= 100:
                     raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "You can save up to 100 shortcuts.")
-                message = self._message(request, uuid4().hex)
+                message = self._message(actor, request, uuid4().hex)
                 ordinal = max((item["ordinal"] for item in replies.values()), default=0) + 1
                 reply = {"name": name, "revision": 2, "messages": [message], "ordinal": ordinal}
                 replies[identifier] = reply
@@ -87,7 +98,7 @@ class QuickReplyService:
                     reply = {**current, "name": name, "revision": request.revision + 1}
                     replies[identifier] = reply
                 else:
-                    messages = self._edit_messages(current["messages"], request)
+                    messages = self._edit_messages(actor, current["messages"], request)
                     reply = {**current, "messages": messages, "revision": request.revision + 1}
                     if messages:
                         replies[identifier] = reply
@@ -95,6 +106,13 @@ class QuickReplyService:
                         del replies[identifier]
                         reply["deleted"] = True
 
+            if (any(message.get("sticker") for message in reply["messages"])
+                    and any(config["rule"]["enabled"] and config["rule"]["template_id"] == identifier
+                            for config in previous.get("business_automation", {}).values())):
+                raise ServiceError(
+                    ErrorCode.INVALID_INPUT_PAYLOAD,
+                    "Disable automatic replies using this template before adding stickers.",
+                )
             self._state.account_features[actor] = {**previous, "quick_replies": replies}
             try:
                 self._state.save_runtime_state()
@@ -121,8 +139,7 @@ class QuickReplyService:
                 return name
         raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Enter a valid shortcut name of up to 32 characters.")
 
-    @staticmethod
-    def _edit_messages(current: list[dict], request: QuickReplyRequestPayload) -> list[dict]:
+    def _edit_messages(self, actor: str, current: list[dict], request: QuickReplyRequestPayload) -> list[dict]:
         operation = request.operation
         if operation not in ("append", "edit", "remove", "remove_many"):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid shortcut operation.")
@@ -147,7 +164,7 @@ class QuickReplyService:
             index = next((i for i, item in enumerate(messages) if item["id"] == identifier), None)
             if index is None:
                 raise ServiceError(ErrorCode.QUICK_REPLY_NOT_FOUND, "Shortcut message not found.")
-        message = QuickReplyService._message(request, identifier)
+        message = self._message(actor, request, identifier)
         if operation == "append":
             messages.append(message)
         else:
@@ -156,9 +173,18 @@ class QuickReplyService:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "The shortcut is too large.")
         return messages
 
-    @staticmethod
-    def _message(request: QuickReplyRequestPayload, identifier: str) -> dict:
+    def _message(self, actor: str, request: QuickReplyRequestPayload, identifier: str) -> dict:
         text = request.text
+        if not isinstance(request.sticker_id, str):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a valid sticker.")
+        if request.sticker_id:
+            if text != "" or request.formatting not in (None, {}, {"spans": [], "blocks": []}):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Stickers cannot have a caption.")
+            sticker = self._stickers.resolve_item(actor, request.sticker_id)
+            if sticker["document_media"]["sticker"]["set_kind"] != "regular":
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a regular sticker.")
+            return {"id": identifier, "text": "", "formatting": {"spans": [], "blocks": []},
+                    "sticker": sticker}
         if not isinstance(text, str) or not text.strip():
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Enter a message.")
         formatting = normalize_rich_text(

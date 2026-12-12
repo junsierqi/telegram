@@ -1401,6 +1401,7 @@ class QuickReplyRequestPayload:
     message_ids: list[str]
     text: str
     formatting: dict | None
+    sticker_id: str = ""
 
 
 @dataclass(slots=True)
@@ -3298,7 +3299,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return QuickReplyRequestPayload(
             payload.get("id", ""), payload.get("operation", ""), payload.get("revision", 0),
             payload.get("name", ""), payload.get("message_id", ""), payload.get("message_ids", []), payload.get("text", ""),
-            payload.get("formatting"),
+            payload.get("formatting"), payload.get("sticker_id", ""),
         )
     if message_type == MessageType.QUICK_REPLIES_LIST_REQUEST:
         return {}

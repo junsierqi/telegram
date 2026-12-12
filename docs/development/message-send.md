@@ -430,3 +430,76 @@ original 130/130 desktop workflows against this service, with required native
 audio, compiled/loaded Qt 6.11.3 and the original 300-second process limit;
 `artifacts/quick-reply-receipt-final-overall-v1.log` retains that result. No new
 desktop build or visual acceptance is claimed for this service-only behavior.
+
+## Sticker templates in Quick Replies (TASK-265, bounded Windows acceptance)
+
+The existing template mutation accepts an optional `sticker_id`. Python resolves
+it from the current readable regular sticker catalogue and stores its canonical
+descriptor in the account-owned template message; caller-supplied descriptors
+do not become authoritative. Text messages and existing request defaults retain
+their original behavior. Saving a sticker template creates no chat message.
+
+Template references participate in sticker asset retention and account-owned
+fetch permission. Withdrawing a pack does not erase a sticker still referenced
+by a template. Removing the last template reference revokes the template-derived
+grant; public catalogue, Favorite and Recent grants remain independent. The
+existing catalogue pruning transaction collects unreferenced assets on its next
+mutation. Account removal excludes the removed owner's references when pruning.
+Account archive metadata includes template-owned sticker descriptors.
+
+The existing shortcut send resolves authorized source bytes before taking chat
+locks. It creates independent ordinary conversation attachments through the
+existing blob store, then commits all messages, attachments and the shared batch
+receipt together. Failed preparation removes staged blobs; failed persistence
+rolls back attachments, messages and receipt. Replay keeps the established empty
+batch response. Recipient copies remain independent of pack/template removal.
+Lock order is sticker catalogue before account settings; chat mutations never
+fetch a catalogue asset while holding chat locks.
+
+The native editor binds its existing sticker selector to the existing template
+mutation dispatcher and uses `StickerPlayback` for saved WebP/TGS/WebM frames.
+Sticker insertion preserves the independent text draft, records Recent after
+accepted save and supports the existing selection/delete actions and Copy Image.
+The same typed sticker reader parses catalogue and template descriptors; shared
+Core models remain independent of Qt. Preview text paths remain separate from
+actual service acceptance.
+
+This slice does not implement arbitrary photo/file/GIF templates or automatic
+media replies. Enabling a media-containing Greeting/Away template is explicitly
+refused, as is adding a sticker to a template used by an enabled automatic rule.
+Existing text automation remains supported. The original service rejected the
+new real TCP create case with `invalid_input_payload` before this implementation.
+The extended API checks pass for inline SQLite, inline JSON and SQLite with a
+blob directory, including canonical bytes, reference ACL/withdrawal/reload,
+mixed order, rollback, concurrent replay, count limits and account cleanup.
+
+The optimized Windows Qt 6.11.3 executable passed the original 130/130 workflow
+groups in light and dark themes, retaining required native audio and the original
+300-second process limit. Actual template controls saved/reopened/deleted media,
+preserved the independent text draft, copied decoded pixels, advanced TGS/WebM
+frames and sent WebP/text/TGS/WebM through the native slash action. SQLite checks
+require the original Saved note plus exactly four measured new IDs, canonical
+independent attachment bytes and one batch receipt; old rich-text assertions remain.
+Both Python exits and the driver exit were zero. Evidence:
+`artifacts/template-stickers-native-final-light-v2.log` and
+`artifacts/template-stickers-native-final-dark-v2.log`; executable SHA-256:
+`1a355ab2acf73a565291a856ed3d29985364ef1f5aff80de3d1d059d7fbe333b`.
+
+Manual inspection covered five actual captures per theme: selector, three template
+frames and the sent Saved timeline. These are Windows offscreen native renders,
+not physical-desktop, full-page parity or Linux/macOS acceptance. A separate
+component fixture with real service data measured 20/20 decoded template rows in
+a tall viewport; the original 16/20 failure led to configuring the existing player
+for the established 20-message limit. This is distinct from main-window evidence.
+
+API evidence is `artifacts/template-stickers-api-final-v3.log`; the isolated
+candidate also passed the extended API checks. Existing sticker catalogue,
+text automation, media (21), forwarding, text-send and lifecycle (10) suites pass.
+Current Qt-free Core and isolated Core builds pass. The complete indexed candidate
+and working tree separately match the index. Candidate changed objects compile
+with `/Od /Ob0`; this does not claim a fully linked or executed candidate desktop.
+The working-tree desktop used its ordinary optimized build. Same-agent review
+covered the shared helpers, callers, locks, rollback and ownership boundaries.
+Reload evidence here reconstructs service objects from durable storage; an actual
+service-process restart of this new template flow remains a separate check.
+Arbitrary media, automatic media and complete stages one/two remain open.

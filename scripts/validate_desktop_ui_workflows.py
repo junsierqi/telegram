@@ -472,6 +472,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 for name in ("profile-avatar-cache-invalidated.png", "profile-avatar-cache-revalidated.png",
                              "real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png",
+                             "quick-reply-sticker-selector.png", "quick-reply-sticker-0.png", "quick-reply-sticker-2.png", "quick-reply-sticker-3.png", "quick-reply-sticker-timeline.png", "quick-reply-sticker-workflow.json", "quick-reply-sticker-capacity.json",
                          "owned-groups-runtime.png", "owned-channels-runtime.png",
                          "configured-animation-failed.png", "peer-personal-channel-failed.png"):
                     source = Path(tmp) / name
@@ -484,6 +485,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                     or "authenticator settings updated the service" not in result.stdout):
                 print(f"[FAIL] UI workflow process exited {result.returncode}")
                 return 1
+            template_sticker_proof = json.loads((Path(tmp) / "quick-reply-sticker-workflow.json").read_text(encoding="utf-8"))
+            template_sticker_capacity = json.loads((Path(tmp) / "quick-reply-sticker-capacity.json").read_text(encoding="utf-8"))
+            assert template_sticker_capacity["service_rows"] == template_sticker_capacity["loaded_rows"] == 20
+            for filename in ("quick-reply-sticker-selector.png", "quick-reply-sticker-0.png",
+                             "quick-reply-sticker-2.png", "quick-reply-sticker-3.png", "quick-reply-sticker-timeline.png"):
+                assert (Path(tmp) / filename).is_file(), f"Missing real template capture: {filename}"
+            assert "desktop saved/reopened/played/copied/deleted real sticker templates and sent an ordered mixed batch" in result.stdout
             assert (
                 "actual drawer creator menus and service-owned group/channel lists, "
                 "navigation, Close, empty and stale permission guards"
@@ -876,7 +884,14 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         saved, = [record for record in restored.conversations.values()
                   if record.participant_user_ids == ["u_alice"] and record.peer_kind == "user"]
         assert direct.messages[-1]["text"] == "Desktop message to a new contact"
-        assert [message["text"] for message in saved.messages] == ["Desktop saved note after reopening"]
+        template_message_ids = set(template_sticker_proof["message_ids"])
+        assert len(template_message_ids) == 4
+        original_saved_messages = [message for message in saved.messages
+                                   if message["message_id"] not in template_message_ids]
+        assert [message["text"] for message in original_saved_messages] == ["Desktop saved note after reopening"]
+        assert [message["message_id"] for message in saved.messages] == (
+            [message["message_id"] for message in original_saved_messages]
+            + template_sticker_proof["message_ids"])
         from_search, = [record for record in restored.conversations.values()
                         if set(record.participant_user_ids) == {"u_alice", searched["user_id"]} and record.peer_kind == "user"]
         assert from_search.messages[-1]["text"] == "Desktop message from public search"
@@ -991,6 +1006,30 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                              if message.get("quick_reply_id")]
         assert [message["text"] for message in delivered_replies] == ["Quick response", "Quick follow-up"]
         assert delivered_replies[0]["formatting"] == quick_reply["messages"][0]["formatting"]
+        template_id = template_sticker_proof["shortcut_id"]
+        assert template_id not in replies
+        saved = restored.conversations[template_sticker_proof["saved_conversation"]]
+        assert saved.participant_user_ids == ["u_alice"]
+        template_rows = [message for message in saved.messages if message.get("quick_reply_id") == template_id]
+        assert [message["message_id"] for message in template_rows] == template_sticker_proof["message_ids"]
+        assert [message["text"] for message in template_rows] == ["", "Template sticker text", "", ""]
+        assert len(template_sticker_proof["frame_sha256"]) == 3
+        assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in template_sticker_proof["frame_sha256"])
+        media_rows = [message for message in template_rows if message.get("attachment_id")]
+        assert [message["attachment_id"] for message in media_rows] == template_sticker_proof["attachment_ids"]
+        assert len(set(template_sticker_proof["attachment_ids"])) == 3
+        assert [message["document_media"]["sticker"]["format"] for message in media_rows] == ["webp", "tgs", "webm"]
+        for message, source_id in zip(media_rows, template_sticker_proof["source_ids"], strict=True):
+            source = restored.sticker_catalog.assets[source_id]
+            attachment = restored.attachments[message["attachment_id"]]
+            assert attachment.attachment_id != source_id and attachment.conversation_id == saved.conversation_id
+            assert attachment.uploader_user_id == "u_alice" and message["document_media"] == source.document_media
+            assert b64decode(attachment.content_b64, validate=True) == b64decode(source.content_b64, validate=True)
+        receipt, = [item for item in restored.message_send_receipts.values()
+                    if item.user_id == "u_alice" and item.message_id == template_rows[0]["message_id"]]
+        assert receipt.conversation_id == saved.conversation_id
+        assert not any(message.get("quick_reply_id") == template_id for chat in restored.conversations.values()
+                       if chat is not saved for message in chat.messages)
         assert restored.account_features["u_alice"]["business_hours"] == {
             "enabled": True, "timezone": "America/New_York", "revision": 1, "week": [{"start": 0, "end": 1440}],
         }

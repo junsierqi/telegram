@@ -5,6 +5,8 @@
 #include <memory>
 #include <string>
 
+class QDialog;
+
 namespace telegram_like::client::backend {
 class ChatBackend;
 }
@@ -23,4 +25,16 @@ struct RealStickerWorkflow {
 };
 
 void run_real_sticker_workflow(const RealStickerWorkflow& actions);
+
+struct RealTemplateStickerWorkflow {
+    std::shared_ptr<backend::ChatBackend> service;
+    std::string actor;
+    QString output_directory;
+    std::function<QDialog*()> open_replies;
+    std::function<void(const QString&)> name_shortcut;
+    std::function<void(const QString&, const QString&)> send_saved;
+    std::function<void()> close_dialogs;
+};
+
+void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actions);
 }

@@ -32525,7 +32525,7 @@ protected:
         snapshot.max_text_length = 4096;
         for (const auto& message : reply.messages) {
             auto body = project_contact_note_editor({message.text, message.formatting.spans, message.formatting.blocks});
-            snapshot.messages.push_back({message.id, std::move(body)});
+            snapshot.messages.push_back({message.id, std::move(body), message.sticker});
         }
         return snapshot;
     }
@@ -32545,33 +32545,16 @@ protected:
         const auto valid=[this,state,owner=QPointer<QDialog>(page)]{return owner&&!owner->property("businessTemplateClosed").toBool()&&business_replies_context_valid(state);};
         const auto active=[this,valid,owner=QPointer<QDialog>(page)]{return valid()&&modal_host_&&modal_host_->activeDialog()==owner;};
         configure_rich_input(field,false,valid);editor->history()->contextValid=valid;
+        if (state->quick_reply_service) {
+            editor->history()->set_sticker_scope({state->provider, state->scope, state->actor,
+                "quick-reply:" + str(id), state->generation});
+        }
         auto* emoji=new NativeComposerActionButton("smile",editor);emoji->setAutoDefault(false);emoji->setDefault(false);emoji->setObjectName("businessTemplateEmoji");emoji->setAccessibleName("Emoji and stickers");emoji->setToolTip("Emoji and stickers");emoji->setContextMenuPolicy(Qt::PreventContextMenu);editor->composerBar()->addWidget(emoji,0,Qt::AlignBottom);
         auto selectionUi=std::make_shared<std::function<void()>>();
         auto selector=std::make_shared<QPointer<NativeEmojiPanel>>();
         const auto emojiEligible=[active,input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)]{
             return active()&&input&&anchor&&input->isVisible()&&input->isEnabled()&&anchor->isVisible()&&anchor->isEnabled();
         };
-        const auto showEmoji=[this,selector,emojiEligible,owner=QPointer<QDialog>(page),content=QPointer<desktop_ui::NativeBusinessTemplateEditor>(editor),input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)](bool toggle){
-            if(!emojiEligible()||!content)return;
-            if(*selector&&(*selector)->isVisible()&&!(*selector)->isHiding()){if(toggle)(*selector)->hideAnimated();return;}
-            if(!*selector){
-                auto* panel=new NativeEmojiPanel(content,NativeEmojiPanel::Mode::Full);panel->setKeywordSearchProvider(native_emoji_keyword_provider());*selector=panel;panel->setObjectName("businessTemplateEmojiPanel");panel->setEmbedded(true);(void)panel->setDesiredHeightValues(.75,220,640);panel->setHoverEnabled(true); // repliesComposeControls and its content parent.
-                panel->setPresentationGuard(emojiEligible);panel->setSelectionGuard(emojiEligible);
-                panel->setRecentTokensProvider([this,emojiEligible]{return emojiEligible()?recent_composer_tokens_:QStringList();});
-                connect(owner,&QDialog::finished,panel,[panel=QPointer<NativeEmojiPanel>(panel)]{if(panel){panel->hide();panel->deleteLater();}});
-                connect(owner,&QObject::destroyed,panel,&QObject::deleteLater);
-                connect(panel,&NativeEmojiPanel::tokenSelected,owner,[this,emojiEligible,input,panel=QPointer<NativeEmojiPanel>(panel)](const QString& token){
-                    if(!emojiEligible()||!input||!panel||!panel->selectionContextValid())return;
-                    remember_recent_composer_token(token);input->insert(token);
-                    QTimer::singleShot(0,panel,[this,emojiEligible,panel]{if(panel&&emojiEligible()&&panel->selectionContextValid())panel->setRecentTokens(recent_composer_tokens_);});
-                });
-            }
-            (*selector)->showAt(anchor);
-        };
-        connect(emoji,&QPushButton::clicked,page,[showEmoji]{showEmoji(true);});
-        auto* emojiEvents=new NativeTemplateEmojiAnchorEvents(emoji,page);
-        emojiEvents->entered=[showEmoji,selector](QPoint point){showEmoji(false);if(*selector)(*selector)->hoverAnchorEntered(point);};
-        emojiEvents->left=[selector](QPoint point){if(*selector)(*selector)->hoverAnchorLeft(point);};
         auto* send=new NativeComposerActionButton("send",editor);send->setAutoDefault(false);send->setDefault(false);send->setObjectName("businessTemplateSend");send->setAccessibleName("Send");editor->composerBar()->addWidget(send,0,Qt::AlignBottom);
         const auto sync=[current,editor,field,send,preview,emoji,selector,selectionUi]{
             const bool editing=!current->editId.isEmpty();const bool restricted=current->snapshot&&current->snapshot->messages.size()>=static_cast<std::size_t>(current->snapshot->message_limit);
@@ -32583,7 +32566,7 @@ protected:
         const auto applySnapshot=[state,current,valid,id,editor,page=QPointer<QDialog>(page),sync](const desktop_ui::PreviewBusinessTemplateSnapshot& snapshot){
             if(!valid()||snapshot.actor!=state->actor||snapshot.account_scope!=state->scope||snapshot.id!=str(id)||!snapshot.revision||snapshot.message_limit<0||snapshot.max_text_length<0||!desktop_ui::nativeBusinessShortcutNameValid(snapshot.name))return false;
             if(current->snapshot&&snapshot.revision<current->snapshot->revision)return false;
-            QVector<desktop_ui::NativeTemplateMessage> messages;for(const auto& message:snapshot.messages)messages.push_back({qstr(message.id),message.body});
+            QVector<desktop_ui::NativeTemplateMessage> messages;for(const auto& message:snapshot.messages)messages.push_back({qstr(message.id),message.body,message.sticker});
             if(!editor->setMessages(std::move(messages)))return false;
             if(current->name!=snapshot.name){current->name=snapshot.name;editor->setTemplateName(snapshot.name);}
             current->snapshot=snapshot;page->setProperty("businessTemplateServiceAvailable",true);page->setProperty("businessTemplateRevision",QVariant::fromValue<qulonglong>(snapshot.revision));
@@ -32652,6 +32635,7 @@ protected:
                     update.message_ids = std::move(request.message_ids);
                     update.text = str(request.body.text);
                     update.formatting = project_text_formatting(request.body);
+                    update.sticker_id = std::move(request.sticker_id);
                     const auto reply = state->provider->quick_reply(str(id), update);
                     result.ack = static_cast<const backend::AckResult&>(reply);
                     if (reply.ok) {
@@ -32677,6 +32661,79 @@ protected:
             if(!current->editId.isEmpty()&&std::none_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==current->editId;}))cancelEdit();
             page->setProperty("businessTemplateLastError",QString());return true;
         };
+        const auto showEmoji=[this,state,current,id,mutate,valid,selector,emojiEligible,owner=QPointer<QDialog>(page),content=QPointer<desktop_ui::NativeBusinessTemplateEditor>(editor),input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)](bool toggle){
+            if(!emojiEligible()||!content)return;
+            if(*selector&&(*selector)->isVisible()&&!(*selector)->isHiding()){if(toggle)(*selector)->hideAnimated();return;}
+            if(!*selector){
+                auto* panel=new NativeEmojiPanel(content,NativeEmojiPanel::Mode::Full);panel->setKeywordSearchProvider(native_emoji_keyword_provider());*selector=panel;panel->setObjectName("businessTemplateEmojiPanel");panel->setEmbedded(true);(void)panel->setDesiredHeightValues(.75,220,640);panel->setHoverEnabled(true); // repliesComposeControls and its content parent.
+                panel->setPresentationGuard(emojiEligible);panel->setSelectionGuard(emojiEligible);
+                panel->setRecentTokensProvider([this,emojiEligible]{return emojiEligible()?recent_composer_tokens_:QStringList();});
+                connect(owner,&QDialog::finished,panel,[panel=QPointer<NativeEmojiPanel>(panel)]{if(panel){panel->hide();panel->deleteLater();}});
+                connect(owner,&QObject::destroyed,panel,&QObject::deleteLater);
+                connect(panel,&NativeEmojiPanel::tokenSelected,owner,[this,emojiEligible,input,panel=QPointer<NativeEmojiPanel>(panel)](const QString& token){
+                    if(!emojiEligible()||!input||!panel||!panel->selectionContextValid())return;
+                    remember_recent_composer_token(token);input->insert(token);
+                    QTimer::singleShot(0,panel,[this,emojiEligible,panel]{if(panel&&emojiEligible()&&panel->selectionContextValid())panel->setRecentTokens(recent_composer_tokens_);});
+                });
+            }
+            if (state->quick_reply_service && current->snapshot) {
+                const auto revision = current->snapshot->revision;
+                const auto selection_valid = [emojiEligible, current, revision] {
+                    return emojiEligible() && current->snapshot
+                        && current->snapshot->revision == revision && current->snapshot->premium
+                        && current->editId.isEmpty()
+                        && current->snapshot->messages.size() < static_cast<std::size_t>(current->snapshot->message_limit);
+                };
+                desktop_ui::NativeStickerProvider provider;
+                provider.backend = state->provider;
+                provider.actor = state->actor;
+                provider.valid = selection_valid;
+                provider.owner_valid = valid;
+                provider.silent_allowed = false;
+                provider.schedule_allowed = false;
+                provider.prepare_send = [selection_valid](desktop_ui::NativeStickerSendMode mode)
+                    -> std::optional<desktop_ui::NativeStickerSendIntent> {
+                    if (!selection_valid() || mode != desktop_ui::NativeStickerSendMode::Normal) {
+                        return {};
+                    }
+                    return desktop_ui::NativeStickerSendIntent{};
+                };
+                provider.selected = [selection_valid, mutate, selector, input](
+                    client_media::StickerItem item, QByteArray, QImage, desktop_ui::NativeStickerSendIntent intent) {
+                    if (!selection_valid()) {
+                        return;
+                    }
+                    Mutation request;
+                    request.operation = Operation::Append;
+                    request.sticker_id = item.id;
+                    if (!mutate(std::move(request))) {
+                        return;
+                    }
+                    if (intent.queued) {
+                        intent.queued();
+                    }
+                    if (*selector) {
+                        (*selector)->hideAnimated();
+                    }
+                    if (input) {
+                        input->setFocus();
+                    }
+                };
+                provider.present_dialog = [this, owner, emojiEligible](QDialog* dialog) {
+                    if (owner && emojiEligible()) {
+                        present_dialog(dialog);
+                    } else {
+                        dialog->deleteLater();
+                    }
+                };
+                (*selector)->setStickerProvider(std::move(provider));
+            }
+            (*selector)->showAt(anchor);
+        };
+        connect(emoji,&QPushButton::clicked,page,[showEmoji]{showEmoji(true);});
+        auto* emojiEvents=new NativeTemplateEmojiAnchorEvents(emoji,page);
+        emojiEvents->entered=[showEmoji,selector](QPoint point){showEmoji(false);if(*selector)(*selector)->hoverAnchorEntered(point);};
+        emojiEvents->left=[selector](QPoint point){if(*selector)(*selector)->hoverAnchorLeft(point);};
         const auto submit=[this,current,active,field,cancelEdit,mutate,state,id,sync]{
             if(!active()||field->text().trimmed().isEmpty())return;
             if(current->snapshot&&current->editId.isEmpty()&&!current->snapshot->premium){show_native_promo_feature_preview("quick_replies");return;}
@@ -32698,8 +32755,23 @@ protected:
             auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMessageMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
             const auto message=std::find_if(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});if(message==current->snapshot->messages.end()){delete menu;return;}
             const auto body=message->body;
-            add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_edit_msg"),"edit",[current,menuValid,body,messageId,field,preview,sync]{if(!menuValid())return;if(current->editId.isEmpty())current->composeBeforeEdit=field->richState();current->editId=messageId;preview->setPreview("Edit",desktop_ui::nativeBusinessLabel("lng_edit_message"),QString(body.text).replace('\n',' '));field->setRichState(body);sync();field->setFocus();});
-            add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_copy_text"),"copy",[this,menuValid,body,page]{if(!menuValid())return;++clipboard_image_request_;desktop_ui::NativeRichMessageBody buffer(page);buffer.setMessageState(body,true);buffer.selectAll();buffer.copy();});
+            if (message->sticker) {
+                add_peer_menu_action(menu, "Copy Image", "copy", [this, menuValid, messageId, editor, page] {
+                    if (!menuValid()) {
+                        return;
+                    }
+                    const auto image = editor->history()->sticker_frame(messageId);
+                    if (image.isNull()) {
+                        show_native_toast("The sticker image is not available yet.", page);
+                        return;
+                    }
+                    ++clipboard_image_request_;
+                    QApplication::clipboard()->setImage(image);
+                });
+            } else {
+                add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_edit_msg"),"edit",[current,menuValid,body,messageId,field,preview,sync]{if(!menuValid())return;if(current->editId.isEmpty())current->composeBeforeEdit=field->richState();current->editId=messageId;preview->setPreview("Edit",desktop_ui::nativeBusinessLabel("lng_edit_message"),QString(body.text).replace('\n',' '));field->setRichState(body);sync();field->setFocus();});
+                add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_copy_text"),"copy",[this,menuValid,body,page]{if(!menuValid())return;++clipboard_image_request_;desktop_ui::NativeRichMessageBody buffer(page);buffer.setMessageState(body,true);buffer.selectAll();buffer.copy();});
+            }
             add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_delete_msg"),"delete",[menuValid,mutate,confirm,messageId]{if(!menuValid())return;confirm("businessTemplateDeleteMessage",desktop_ui::nativeBusinessLabel("lng_selected_delete_sure_this"),[menuValid,mutate,messageId]{if(!menuValid())return false;Mutation request;request.operation=Operation::DeleteMessage;request.message_id=str(messageId);return mutate(std::move(request));});},true);
             if(!editor->history()->selectedMessageIds().isEmpty()){
                 menu->clear();add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_delete_selected"),"delete",[menuValid,page]{if(menuValid())if(auto* button=page->findChild<QToolButton*>("businessTemplateSelectionDelete"))button->click();},true);add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_clear_selection"),"close",[menuValid,editor]{if(menuValid())editor->history()->clearSelection();});
@@ -55449,19 +55521,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 std::cout << "[ok ] desktop set timed and permanent emoji status and cleared the saved state\n";
             }
             {
-                show_settings_hub();
-                auto* settings = first_top_level("settingsHubModal");
-                require(settings, "Quick Replies Settings entry was missing");
-                auto* business_row = settings->findChild<QPushButton*>("settingsHubBusinessRow");
-                require(business_row, "Settings omitted the Business row");
-                business_row->click();
-                auto* hub = first_top_level("businessModal");
-                require(hub, "Settings could not open the Business page");
-                auto* business = hub->findChild<QWidget*>("businessPage");
-                auto* entry = hub->findChild<QAbstractButton*>("premiumFeature_quick_replies");
-                require(business && entry && wait_for([&] { return business->property("premiumSubscribed").toBool(); }),
-                        "the Business page did not load the real Premium entitlement");
                 const auto open_replies = [&] {
+                    modal_host_->dismissAll();
+                    show_settings_hub();
+                    auto* settings = first_top_level("settingsHubModal");
+                    require(settings, "Quick Replies Settings entry was missing");
+                    auto* business_row = settings->findChild<QPushButton*>("settingsHubBusinessRow");
+                    require(business_row, "Settings omitted the Business row");
+                    business_row->click();
+                    auto* hub = first_top_level("businessModal");
+                    require(hub, "Settings could not open the Business page");
+                    auto* business = hub->findChild<QWidget*>("businessPage");
+                    auto* entry = hub->findChild<QAbstractButton*>("premiumFeature_quick_replies");
+                    require(business && entry && wait_for([&] { return business->property("premiumSubscribed").toBool(); }),
+                            "the Business page did not load the real Premium entitlement");
                     entry->click();
                     auto* page = qobject_cast<QDialog*>(first_top_level("businessQuickRepliesModal"));
                     require(page && !page->property("businessRepliesLocalOnly").toBool(),
@@ -55474,6 +55547,43 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     prompt->findChild<NativeTaggedTextEdit*>("businessShortcutName")->setPlainText(name);
                     prompt->findChild<QPushButton*>("businessShortcutNameSave")->click();
                 };
+                const auto select_shortcut = [&](const QString& trigger, const QString& id, bool saved) {
+                    if (saved) {
+                        if (!selected_own_saved_messages()) {
+                            open_saved_messages_peer();
+                        }
+                        require(wait_for([this] { return selected_own_saved_messages(); }),
+                            "Saved Messages navigation did not finish before entering its shortcut");
+                    } else {
+                        store_.set_selected_conversation("conv_alice_bob");
+                        conversation_->setText("conv_alice_bob");
+                        render_store();
+                    }
+                    composer_->setText(trigger);
+                    require(wait_for([&] { return quick_reply_suggestions_ && quick_reply_suggestions_->isVisible(); }),
+                        "a private chat did not offer saved quick replies for a partial slash command");
+                    require(quick_reply_suggestions_->count() == 2
+                        && quick_reply_suggestions_->item(1)->data(Qt::UserRole).toString() == id,
+                        "quick reply suggestions did not contain the account's matching shortcut");
+                    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+                    QApplication::sendEvent(composer_, &down);
+                    QApplication::sendEvent(composer_, &down);
+                    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                    QApplication::sendEvent(composer_, &enter);
+                    require(wait_for([&] { return composer_->text().isEmpty(); }),
+                        "the selected quick reply did not settle in its composer");
+                };
+                desktop_ui::RealTemplateStickerWorkflow sticker_templates;
+                sticker_templates.service = client_;
+                sticker_templates.actor = store_.current_user_id();
+                sticker_templates.output_directory = qstr(args_.smoke_save_dir);
+                sticker_templates.open_replies = open_replies;
+                sticker_templates.name_shortcut = name_shortcut;
+                sticker_templates.close_dialogs = [this] { modal_host_->dismissAll(); };
+                sticker_templates.send_saved = [&](const QString& trigger, const QString& id) {
+                    select_shortcut(trigger, id, true);
+                };
+                desktop_ui::run_real_template_sticker_workflow(sticker_templates);
                 auto* page = open_replies();
                 page->findChild<QPushButton*>("businessQuickRepliesAdd")->click();
                 name_shortcut("workflow_reply");
@@ -55524,20 +55634,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "renaming from the Quick Replies editor did not persist");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop created, reopened and renamed a durable rich quick reply\n";
-                store_.set_selected_conversation("conv_alice_bob");
-                conversation_->setText("conv_alice_bob");
-                render_store();
-                composer_->setText("/renamed");
-                require(wait_for([&] { return quick_reply_suggestions_ && quick_reply_suggestions_->isVisible(); }),
-                        "a private chat did not offer saved quick replies for a partial slash command");
-                require(quick_reply_suggestions_->count() == 2
-                        && quick_reply_suggestions_->item(1)->data(Qt::UserRole).toString() == id,
-                        "quick reply suggestions did not contain the account's matching shortcut");
-                QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
-                QApplication::sendEvent(composer_, &down);
-                QApplication::sendEvent(composer_, &down);
-                QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-                QApplication::sendEvent(composer_, &enter);
+                select_shortcut("/renamed", id, false);
                 require(wait_for([&] {
                     const auto* chat = store_.selected_conversation();
                     if (!chat || !composer_->text().isEmpty()) return false;

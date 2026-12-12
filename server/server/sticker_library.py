@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 
@@ -40,14 +41,25 @@ class StickerLibraryRecord:
     installed_set_ids: list[str] = field(default_factory=list)
 
 
+def quick_reply_sticker_ids(features: dict) -> set[str]:
+    return {
+        message["sticker"]["id"]
+        for reply in features.get("quick_replies", {}).values()
+        for message in reply["messages"] if message.get("sticker")
+    }
+
+
 def prune_sticker_assets(
-    catalog: StickerCatalogRecord, libraries: dict[str, StickerLibraryRecord]
+    catalog: StickerCatalogRecord, libraries: dict[str, StickerLibraryRecord],
+    template_features: Iterable[dict] = (),
 ) -> list[str]:
     """Detach unreferenced assets; callers discard returned blob keys after commit."""
     referenced = {identifier for pack in catalog.sets.values() for identifier in pack.sticker_ids}
     for library in libraries.values():
         referenced.update(library.favorite_ids)
         referenced.update(library.recent_ids)
+    for features in template_features:
+        referenced.update(quick_reply_sticker_ids(features))
     discarded = []
     for identifier in list(catalog.assets):
         if identifier not in referenced:

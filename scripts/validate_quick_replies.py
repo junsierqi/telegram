@@ -1,6 +1,7 @@
 """Validate account-owned rich shortcut templates over the real TCP service."""
 from __future__ import annotations
 
+import base64
 import sys
 import tempfile
 import threading
@@ -10,10 +11,244 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_connection_resume import Peer, drop_first_reply, local_server
 from scripts.validate_direct_conversations import open_chat
+from scripts.validate_sticker_library import WEBP, upload_sticker
 from server.server.app import ServerApplication
+from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
+
+
+def verify_sticker_templates(*, attachment_dir: str | None = None, **storage: str) -> None:
+    app = ServerApplication(attachment_dir=attachment_dir, **storage)
+    app.state.account_features["u_alice"] = {"premium": True}
+    drop_armed = threading.Event()
+    dropped = []
+
+    def configure(server: ThreadedControlPlaneServer) -> None:
+        nonlocal dropped
+        dropped = drop_first_reply(server, lambda frame: (
+            drop_armed.is_set() and frame.get("type") == "quick_reply_send_response"
+            and not frame.get("correlation_id", "").startswith("push_")
+            and not frame["payload"]["replayed"]
+        ), "messages")
+
+    with local_server(app, configure) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        source = upload_sticker(bob)
+        published = app.sticker_library.publish_set(
+            bob.actor, "Template sticker", "template_sticker", [source["attachment_id"]],
+        )
+        pack, = app.sticker_library.query(alice.actor, set_id=published["set_id"])["groups"]
+        sticker, = pack["items"]
+        before = {key: len(chat.messages) for key, chat in app.state.conversations.items()}
+        update = MessageType.QUICK_REPLY_UPDATE_REQUEST
+        identifier = "local:00000000-0000-4000-a000-000000000004"
+        create = {
+            "id": identifier, "operation": "create",
+            "revision": 1, "name": "sticker_template", "sticker_id": sticker["id"],
+            "sticker": {"filename": "Untrusted caller metadata"},
+        }
+        for invalid, code in ((None, "invalid_input_payload"), ([], "invalid_input_payload"),
+                              ("missing_sticker", "unknown_attachment")):
+            assert alice.request(update, {**create, "sticker_id": invalid})["payload"]["code"] == code
+        assert alice.request(update, {**create, "text": "Invalid caption"})[
+            "payload"]["code"] == "invalid_input_payload"
+        staged = threading.Event()
+        release = threading.Event()
+        original_save = app.state.save_runtime_state
+
+        def reject_template_save() -> None:
+            staged.set()
+            assert release.wait(5), "The owned template save barrier timed out"
+            raise OSError("template save")
+
+        with (patch.object(app.state, "save_runtime_state", side_effect=reject_template_save),
+              ThreadPoolExecutor(max_workers=2) as executor):
+            failed = executor.submit(alice.request, update, create)
+            try:
+                assert staged.wait(5)
+                saving = executor.submit(original_save)
+                try:
+                    saving.result(timeout=0.15)
+                except TimeoutError:
+                    pass
+                else:
+                    raise AssertionError("A concurrent whole-state save published an uncommitted template")
+            finally:
+                release.set()
+            assert failed.result(timeout=5)["payload"]["code"] == "unknown"
+            saving.result(timeout=5)
+        assert not ServerApplication(attachment_dir=attachment_dir, **storage).state.account_features[
+            "u_alice"].get("quick_replies")
+        assert alice.request(MessageType.QUICK_REPLIES_LIST_REQUEST, {})["payload"]["shortcuts"] == []
+        created = alice.request(update, create)
+        assert created["type"] == "quick_reply_response", created["payload"]
+        assert created["payload"]["messages"][0]["sticker"] == sticker
+        assert {key: len(chat.messages) for key, chat in app.state.conversations.items()} == before
+        formatted = {"spans": [{"offset": 0, "length": 7, "tags": "**"}], "blocks": []}
+        reply = alice.request(update, {
+            "id": identifier, "operation": "append", "revision": 2,
+            "text": "Between stickers", "formatting": formatted,
+        })["payload"]
+        reply = alice.request(update, {
+            "id": identifier, "operation": "append", "revision": 3, "sticker_id": sticker["id"],
+        })["payload"]
+        assert len(reply["messages"]) == 3
+        initial = alice.request(MessageType.BUSINESS_AUTOMATION_GET_REQUEST, {"kind": "greeting"})["payload"]
+        enabled_rule = {**initial["rule"], "enabled": True, "template_id": identifier}
+        assert alice.request(MessageType.BUSINESS_AUTOMATION_UPDATE_REQUEST, {
+            "kind": "greeting", "revision": 0, "rule": enabled_rule,
+        })["payload"]["code"] == "invalid_input_payload"
+        text_id = "local:00000000-0000-4000-a000-000000000005"
+        assert alice.request(update, {
+            "id": text_id, "operation": "create", "revision": 1, "name": "active_text", "text": "Hello",
+        })["type"] == "quick_reply_response"
+        enabled_rule["template_id"] = text_id
+        assert alice.request(MessageType.BUSINESS_AUTOMATION_UPDATE_REQUEST, {
+            "kind": "greeting", "revision": 0, "rule": enabled_rule,
+        })["type"] == MessageType.BUSINESS_AUTOMATION_RESPONSE.value
+        assert alice.request(update, {
+            "id": text_id, "operation": "append", "revision": 2, "sticker_id": sticker["id"],
+        })["payload"]["code"] == "invalid_input_payload"
+        assert alice.request(MessageType.BUSINESS_AUTOMATION_UPDATE_REQUEST, {
+            "kind": "greeting", "revision": 1, "rule": {**enabled_rule, "enabled": False},
+        })["type"] == MessageType.BUSINESS_AUTOMATION_RESPONSE.value
+        request = {"conversation_id": "conv_alice_bob", "id": identifier, "revision": 4, "send_key": "1" * 32}
+        attachment_ids = set(app.state.attachments)
+        disk_files = set(Path(attachment_dir).glob("*.bin")) if attachment_dir else set()
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("batch save")):
+            assert alice.request(MessageType.QUICK_REPLY_SEND_REQUEST, request)["payload"]["code"] == "unknown"
+        assert set(app.state.attachments) == attachment_ids
+        assert (alice.actor, request["send_key"]) not in app.state.message_send_receipts
+        assert {key: len(chat.messages) for key, chat in app.state.conversations.items()} == before
+        assert not attachment_dir or set(Path(attachment_dir).glob("*.bin")) == disk_files
+        real_put = app.chat_service._attachment_store.put
+        prepared = 0
+
+        def fail_second_copy(attachment_id: str, contents: bytes) -> str:
+            nonlocal prepared
+            prepared += 1
+            key = real_put(attachment_id, contents)
+            if prepared == 2:
+                raise OSError("second template attachment after write")
+            return key
+
+        with patch.object(app.chat_service._attachment_store, "put", side_effect=fail_second_copy):
+            assert alice.request(MessageType.QUICK_REPLY_SEND_REQUEST, request)["payload"]["code"] == "unknown"
+        assert set(app.state.attachments) == attachment_ids
+        assert (alice.actor, request["send_key"]) not in app.state.message_send_receipts
+        assert not attachment_dir or set(Path(attachment_dir).glob("*.bin")) == disk_files
+        sent = alice.request(MessageType.QUICK_REPLY_SEND_REQUEST, request)["payload"]
+        assert not sent["replayed"] and [item["text"] for item in sent["messages"]] == ["", "Between stickers", ""]
+        assert sent["messages"][1]["formatting"] == formatted
+        copies = [item for item in sent["messages"] if item["attachment_id"]]
+        assert len(copies) == 2 and len({item["attachment_id"] for item in copies}) == 2
+        for copied in copies:
+            assert copied["attachment_id"] != sticker["id"]
+            assert copied["document_media"] == sticker["document_media"]
+            body = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": copied["attachment_id"]})["payload"]
+            assert base64.b64decode(body["content_b64"], validate=True) == WEBP
+        # Fill a second template to the existing shared twenty-message limit.
+        limit_id = "local:00000000-0000-4000-a000-000000000006"
+        limited = alice.request(update, {**create, "id": limit_id, "name": "sticker_limit"})["payload"]
+        for _ in range(19):
+            limited = alice.request(update, {
+                "id": limit_id, "operation": "append", "revision": limited["revision"], "sticker_id": sticker["id"],
+            })["payload"]
+        assert len(limited["messages"]) == 20
+        assert alice.request(update, {
+            "id": limit_id, "operation": "append", "revision": limited["revision"], "sticker_id": sticker["id"],
+        })["payload"]["code"] == "invalid_input_payload"
+        assert alice.request(update, {"id": limit_id, "operation": "delete", "revision": limited["revision"]})[
+            "payload"]["deleted"]
+        assert alice.request(MessageType.QUICK_REPLY_SEND_REQUEST, request)["payload"] == {"messages": [], "replayed": True}
+        own = open_chat(alice, alice.actor)["conversation_id"]
+        concurrent_request = {**request, "conversation_id": own, "send_key": "2" * 32}
+        barrier = threading.Barrier(2)
+
+        def send_media_batch(peer: Peer) -> dict:
+            barrier.wait(timeout=5)
+            return peer.request(MessageType.QUICK_REPLY_SEND_REQUEST, concurrent_request)
+
+        attachments_before_race = set(app.state.attachments)
+        with Peer(endpoint) as companion:
+            companion.login("alice")
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                responses = list(executor.map(send_media_batch, (alice, companion)))
+        assert all(response["type"] == "quick_reply_send_response" for response in responses)
+        assert sorted(response["payload"]["replayed"] for response in responses) == [False, True]
+        assert len(app.state.conversations[own].messages) == 3
+        assert len(set(app.state.attachments) - attachments_before_race) == 2
+        uncertain_request = {**concurrent_request, "send_key": "3" * 32}
+        attachments_before_loss = set(app.state.attachments)
+        with Peer(endpoint) as uncertain:
+            uncertain.login("alice")
+            drop_armed.set()
+            try:
+                uncertain.request(MessageType.QUICK_REPLY_SEND_REQUEST, uncertain_request)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError("The committed batch acknowledgement was not dropped")
+        assert len(dropped) == 1 and len(dropped[0]) == 3
+        lost_ids = [message["message_id"] for message in dropped[0]]
+        assert [message["message_id"] for message in app.state.conversations[own].messages[-3:]] == lost_ids
+        assert alice.request(MessageType.QUICK_REPLY_SEND_REQUEST, uncertain_request)["payload"] == {
+            "messages": [], "replayed": True,
+        }
+        assert len(app.state.conversations[own].messages) == 6
+        assert len(set(app.state.attachments) - attachments_before_loss) == 2
+        alice.request(MessageType.QUICK_REPLIES_LIST_REQUEST, {})
+        assert [frame["payload"]["message_id"] for frame in alice.pending
+                if frame["type"] == "message_deliver" and frame["payload"]["message_id"] in lost_ids] == lost_ids
+        withdrawn = bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
+            "actor": bob.actor, "set_id": published["set_id"], "revision": 1,
+        })
+        assert withdrawn["type"] == "sticker_set_withdraw_response", withdrawn["payload"]
+        assert sticker["id"] in app.state.sticker_catalog.assets
+        assert alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": sticker["id"]})[
+            "type"] == "attachment_fetch_response"
+        assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": sticker["id"]})[
+            "payload"]["code"] == "unknown_attachment"
+        assert sticker["id"] in {item["id"] for item in app.account_lifecycle_service.archive_metadata(alice.actor)[
+            "sticker_library"]["assets"]}
+
+    restored = ServerApplication(attachment_dir=attachment_dir, **storage)
+    with local_server(restored) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        reopened = alice.request(MessageType.QUICK_REPLY_GET_REQUEST, {"id": identifier})["payload"]
+        assert reopened == reply
+        assert alice.request(MessageType.QUICK_REPLY_SEND_REQUEST, request)["payload"] == {"messages": [], "replayed": True}
+        assert alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {
+            "id": identifier, "operation": "delete", "revision": 4,
+        })["payload"]["deleted"]
+        assert alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": sticker["id"]})[
+            "payload"]["code"] == "unknown_attachment"
+        # Catalogue mutation prunes the now-unreferenced template asset.
+        restored.sticker_library.publish_set(bob.actor, "Cleanup pack", "cleanup_pack", [source["attachment_id"]])
+        assert sticker["id"] not in restored.state.sticker_catalog.assets
+        assert not attachment_dir or not (Path(attachment_dir) / f"{sticker['id']}.bin").exists()
+        for copied in copies:
+            body = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": copied["attachment_id"]})["payload"]
+            assert base64.b64decode(body["content_b64"], validate=True) == WEBP
+        # Account deletion must not retain an asset solely for the removed template owner.
+        pack, = restored.sticker_library.query(alice.actor, set_id="cleanup_pack")["groups"]
+        retained, = pack["items"]
+        assert alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {
+            **create, "id": "local:00000000-0000-4000-a000-000000000007", "sticker_id": retained["id"],
+        })["type"] == "quick_reply_response"
+        assert bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
+            "actor": bob.actor, "set_id": pack["id"], "revision": 1,
+        })["type"] == "sticker_set_withdraw_response"
+        assert retained["id"] in restored.state.sticker_catalog.assets
+        deleted = alice.request(MessageType.ACCOUNT_DELETE_REQUEST, {"password": "alice_pw"})
+        assert deleted["type"] == "account_delete_response", deleted["payload"]
+        assert retained["id"] not in restored.state.sticker_catalog.assets
+        assert not attachment_dir or not (Path(attachment_dir) / f"{retained['id']}.bin").exists()
+    print("[ok ] canonical sticker templates, no hidden sends, batch bytes/rollback/replay, asset ACL/retention/reload and text-only automation boundary")
 
 
 def verify_durable_batches(**storage: str) -> None:
@@ -234,6 +469,12 @@ def verify(**storage):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="telegram-quick-replies-") as directory:
+        verify_sticker_templates(db_file=str(Path(directory) / "stickers.sqlite"))
+        verify_sticker_templates(state_file=str(Path(directory) / "stickers.json"))
+        verify_sticker_templates(
+            attachment_dir=str(Path(directory) / "sticker-blobs"),
+            db_file=str(Path(directory) / "sticker-blobs.sqlite"),
+        )
         verify_durable_batches(db_file=str(Path(directory) / "durable.sqlite"))
         verify_durable_batches(state_file=str(Path(directory) / "durable.json"))
         verify(db_file=str(Path(directory) / "replies.sqlite"))

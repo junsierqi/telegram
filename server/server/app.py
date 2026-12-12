@@ -322,7 +322,6 @@ class ServerApplication:
         self.emoji_status = EmojiStatusService(self.state)
         self.voice_privacy = VoicePrivacyService(self.state)
         self.business_hours = BusinessHoursService(self.state)
-        self.quick_replies = QuickReplyService(self.state)
         self.business_automation = BusinessAutomationService(self.state, self.business_hours)
         self.business_links = BusinessLinkService(self.state)
         self.business_intro = BusinessIntroService(self.state)
@@ -347,6 +346,7 @@ class ServerApplication:
         )
         self.gif_library = GifLibraryService(self.state, attachments, self.chat_service, clock=self.clock)
         self.sticker_library = StickerLibraryService(self.state, attachments, self.chat_service)
+        self.quick_replies = QuickReplyService(self.state, self.sticker_library)
         # M116: optional Redis hot-state cache. Default None preserves the
         # pre-M116 direct-state read path; callers (server/main.py) bind a
         # bridge when --redis-url / --redis-fake is passed.
