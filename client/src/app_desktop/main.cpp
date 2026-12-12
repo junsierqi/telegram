@@ -64926,12 +64926,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return current && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && !message.call_action && !message.pin_action && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
         };
         if(!valid()) return; const auto id=ids.front();
-        auto* dialog=new QDialog(this); dialog->setObjectName("forwardRecipientModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
+        auto* dialog=new NativeGuardedSettingsDialog(this); dialog->setObjectName("forwardRecipientModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle(QStringLiteral("Forward to\u2026")); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
-        auto* searchWrap=new NativeMemberSearch([this](const QString& peer,const QString& name) { return avatar_pixmap_for(str(peer),name,32); },dialog); searchWrap->setProperty("nativePeerSearchNavigation",true); auto* search=searchWrap->searchField(); search->setObjectName("forwardRecipientSearch"); root->addWidget(searchWrap);
+        auto peers = store_.conversations();
+        std::stable_partition(peers.begin(), peers.end(), [this](const auto& peer) { return is_saved_messages_peer(peer); });
+        auto* searchWrap = new NativeMemberSearch([this](const QString& id, const QString& name) {
+            const auto& current_peers = store_.conversation_view();
+            const auto found = std::find_if(current_peers.begin(), current_peers.end(), [&](const auto& peer) {
+                return qstr(peer.conversation_id) == id;
+            });
+            if (found == current_peers.end()) {
+                return QPixmap();
+            }
+            return is_saved_messages_peer(*found) ? native_saved_messages_avatar(32, devicePixelRatioF())
+                : avatar_pixmap_for(peer_avatar_seed(*found), name, 32);
+        }, dialog);
+        searchWrap->setProperty("nativePeerSearchNavigation", true);
+        auto* search = searchWrap->searchField();
+        search->setObjectName("forwardRecipientSearch");
+        root->addWidget(searchWrap);
         auto* list=new NativeConversationList(); list->setObjectName("forwardRecipients"); list->setProperty("nativePeerKeyboardHoverEnabled",true); list->setPeerListStyle(true); list->setItemDelegate(new ContactsDelegate(list)); list->setSelectionMode(QAbstractItemView::NoSelection); list->setMouseTracking(true); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(list,1); searchWrap->bind(list);
-        auto peers=store_.conversations(); std::stable_partition(peers.begin(),peers.end(),[this](const auto& peer) { return is_saved_messages_peer(peer); });
         for(const auto& peer:peers) {
             if(peer.peer_kind=="service") continue;
             const auto name=peer_display_title(peer);
@@ -64939,11 +64954,276 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             item->setData(Qt::UserRole,qstr(peer.conversation_id)); item->setData(Qt::UserRole+1,peer_user_id_for(peer));
         }
         list->setStatus(list->count() ? QString() : QString("No chats found"));
-        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setProperty("nativeCallFooter",true); cancel->setAutoDefault(false); cancel->setFixedHeight(34); actions->addWidget(cancel); root->addLayout(actions);
-        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        struct RecipientBatch {
+            bool selecting = false;
+            bool submitted = false;
+            bool running = false;
+            bool stop_requested = false;
+            int next = 0;
+            int options = 0;
+            QStringList recipients;
+            QStringList round;
+            QHash<QString, ComposerSnapshot> pending;
+        };
+        const auto batch = std::make_shared<RecipientBatch>();
+        batch->options = options;
+        const QPointer<NativeGuardedSettingsDialog> page(dialog);
+        dialog->beforeLeave = [batch, valid] { return !batch->running || !valid(); };
+        auto* comment = new NativeContactNoteEditor(dialog);
+        comment->setObjectName("forwardRecipientsComment");
+        configure_rich_input(comment, false, [page, batch, valid] {
+            return page && page->isVisible() && !batch->submitted && valid();
+        });
+        comment->setSharePlaceholder("Add a comment...");
+        comment->setHardLimit(4096);
+        comment->setFixedHeight(60);
+        comment->setFrameShape(QFrame::NoFrame);
+        comment->setProperty("nativeFixedEnterSubmit", false);
+        comment->setStyleSheet("QTextEdit {background:transparent;border:0;padding:8px;font-size:13px;}");
+        comment->hide();
+        root->addWidget(comment);
+        auto* error = new QLabel(dialog);
+        error->setObjectName("forwardRecipientsError");
+        error->setWordWrap(true);
+        error->setContentsMargins(22, 0, 22, 0);
+        error->hide();
+        root->addWidget(error);
+        auto* actions = new QHBoxLayout();
+        actions->setContentsMargins(6, 10, 10, 10);
+        auto* batch_options = new NativeBoxButton("Options");
+        batch_options->setObjectName("forwardRecipientsOptions");
+        actions->addWidget(batch_options);
+        actions->addStretch();
+        auto* cancel = new NativeBoxButton("Cancel");
+        cancel->setObjectName("forwardRecipientsCancel");
+        auto* submit = new NativeBoxButton("Send");
+        submit->setObjectName("forwardRecipientsSend");
+        for (auto* button : {batch_options, cancel, submit}) {
+            button->setProperty("nativeCallFooter", true);
+            button->setAutoDefault(false);
+            button->setFixedHeight(34);
+        }
+        batch_options->hide();
+        submit->hide();
+        actions->addWidget(cancel);
+        actions->addWidget(submit);
+        root->addLayout(actions);
+        const auto refresh_selection = [page, batch, list, comment, submit, batch_options, searchWrap] {
+            if (!page) {
+                return;
+            }
+            const auto selected = list->selectedItems();
+            if (!batch->submitted) {
+                QStringList selected_ids;
+                for (auto* row : selected) {
+                    selected_ids.push_back(row->data(Qt::UserRole).toString());
+                }
+                for (auto it = batch->recipients.begin(); it != batch->recipients.end();) {
+                    it = selected_ids.contains(*it) ? std::next(it) : batch->recipients.erase(it);
+                }
+                for (auto* row : selected) {
+                    const auto id = row->data(Qt::UserRole).toString();
+                    if (!batch->recipients.contains(id)) {
+                        if (batch->recipients.size() >= 100) {
+                            row->setSelected(false);
+                        } else {
+                            batch->recipients.push_back(id);
+                        }
+                    }
+                }
+                if (selected_ids.isEmpty()) {
+                    batch->selecting = false;
+                    list->setSelectionMode(QAbstractItemView::NoSelection);
+                    list->setProperty("nativePeerSelectionOnEnter", false);
+                    searchWrap->setProperty("nativePeerSearchSelectionKeys", false);
+                }
+            }
+            const bool any = !list->selectedItems().isEmpty();
+            page->setProperty("forwardSelectedCount", list->selectedItems().size());
+            comment->setVisible(any);
+            batch_options->setVisible(any);
+            submit->setVisible(any);
+            submit->setEnabled(any && !batch->running);
+        };
+        connect(list, &QListWidget::itemSelectionChanged, dialog, refresh_selection);
+        list->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(list, &QWidget::customContextMenuRequested, dialog,
+            [this, page, batch, valid, list, searchWrap](QPoint point) {
+                auto* row = list->itemAt(point);
+                if (!page || !valid() || batch->submitted || !row || row->isSelected()) {
+                    return;
+                }
+                auto* menu = new QMenu(list);
+                menu->setObjectName("forwardRecipientsMenu");
+                menu->setAttribute(Qt::WA_DeleteOnClose);
+                configure_telegram_menu(menu);
+                add_peer_menu_action(menu, "Select", "header_checklist",
+                    [page, batch, valid, list, searchWrap, id = row->data(Qt::UserRole).toString()] {
+                        if (!page || !valid() || batch->submitted) {
+                            return;
+                        }
+                        batch->selecting = true;
+                        list->setSelectionMode(QAbstractItemView::MultiSelection);
+                        list->setProperty("nativePeerSelectionOnEnter", true);
+                        searchWrap->setProperty("nativePeerSearchSelectionKeys", true);
+                        for (int i = 0; i < list->count(); ++i) {
+                            auto* item = list->item(i);
+                            item->setData(Qt::UserRole + 3, true);
+                            if (item->data(Qt::UserRole).toString() == id) {
+                                item->setSelected(true);
+                            }
+                        }
+                    });
+                menu->popup(list->viewport()->mapToGlobal(point));
+            });
+        connect(batch_options, &QPushButton::clicked, dialog,
+            [this, page, batch, valid, source, ids, captured] {
+                if (!page || !valid() || batch->submitted) {
+                    return;
+                }
+                ComposerSnapshot draft;
+                draft.mode = "Forward";
+                draft.target = ids.front();
+                draft.forward_source = qstr(source);
+                draft.forward_targets = ids;
+                draft.forward_rows = captured;
+                draft.forward_options = batch->options;
+                show_forward_options(draft, [page, batch, valid] {
+                    return page && page->isVisible() && !batch->submitted && valid();
+                }, [page, batch](int value) {
+                    if (page && !batch->submitted) {
+                        batch->options = value;
+                    }
+                });
+            });
+        auto* advance = new QTimer(dialog);
+        advance->setSingleShot(true);
+        connect(advance, &QTimer::timeout, dialog,
+            [this, page, batch, valid, ids, source, movingToken, captured,
+             list, comment, submit, cancel, batch_options, error, advance] {
+                if (!page || !page->isVisible() || !valid()) {
+                    if (page) {
+                        page->reject();
+                    }
+                    return;
+                }
+                if (batch->stop_requested && !batch->pending.isEmpty()) {
+                    batch->running = false;
+                    batch->stop_requested = false;
+                    cancel->setText("Cancel");
+                    style_native_box_button(cancel);
+                    cancel->setEnabled(true);
+                    error->setText("Stopped after the current recipient. Retry sends only the remaining items.");
+                    error->show();
+                    submit->setText("Retry");
+                    style_native_box_button(submit);
+                    submit->setEnabled(true);
+                    return;
+                }
+                if (batch->next >= batch->round.size()) {
+                    batch->running = false;
+                    cancel->setText("Cancel");
+                    style_native_box_button(cancel);
+                    cancel->setEnabled(true);
+                    if (batch->pending.isEmpty()) {
+                        if (movingToken && composer_forward_token_ == movingToken) {
+                            hide_composer_reply_bar();
+                        }
+                        if (captured && captured->view && captured->view->selectedMessageIds() == ids) {
+                            captured->view->clearMessageSelection();
+                        }
+                        if (messages_->selectedMessageIds() == ids) {
+                            messages_->clearMessageSelection();
+                        }
+                        page->accept();
+                    } else {
+                        error->setText("Some messages could not be confirmed. Retry here keeps their original request identity; closing discards the remaining selection.");
+                        error->show();
+                        submit->setText("Retry");
+                        style_native_box_button(submit);
+                        submit->setEnabled(true);
+                    }
+                    return;
+                }
+                const auto destination = batch->round[batch->next];
+                const auto draft = batch->pending.value(destination);
+                const bool admitted = submit_forward_draft(str(destination), draft, {},
+                    [page, batch, destination, list, advance](const ComposerSnapshot& remaining) {
+                        if (!page) {
+                            return;
+                        }
+                        if (remaining.mode == "Forward") {
+                            batch->pending[destination] = remaining;
+                        } else {
+                            batch->pending.remove(destination);
+                            for (int i = 0; i < list->count(); ++i) {
+                                if (list->item(i)->data(Qt::UserRole).toString() == destination) {
+                                    list->item(i)->setSelected(false);
+                                }
+                            }
+                        }
+                        ++batch->next;
+                        advance->start();
+                    }, true);
+                if (!admitted) {
+                    ++batch->next;
+                    advance->start();
+                }
+            });
+        connect(submit, &QPushButton::clicked, dialog,
+            [this, page, batch, valid, source, ids, captured, comment, list, searchWrap,
+             submit, cancel, batch_options, error, advance] {
+                if (!page || !valid() || batch->running || list->selectedItems().isEmpty()) {
+                    return;
+                }
+                if (!batch->submitted) {
+                    for (const auto& destination : batch->recipients) {
+                        ComposerSnapshot draft;
+                        draft.mode = "Forward";
+                        draft.target = ids.front();
+                        draft.forward_source = qstr(source);
+                        draft.forward_targets = ids;
+                        draft.forward_rows = captured;
+                        draft.forward_options = batch->options;
+                        draft.forward_token = ++forward_token_sequence_;
+                        draft.rich = comment->richState();
+                        draft.text = draft.rich.text;
+                        draft.forward_comment = forward_comment_for_recipient({}, str(destination), qstr(source), ids);
+                        batch->pending.insert(destination, std::move(draft));
+                    }
+                    batch->submitted = true;
+                }
+                batch->round.clear();
+                for (const auto& destination : batch->recipients) {
+                    if (batch->pending.contains(destination)) {
+                        batch->round.push_back(destination);
+                    }
+                }
+                batch->next = 0;
+                batch->running = true;
+                batch->stop_requested = false;
+                error->hide();
+                list->setEnabled(false);
+                searchWrap->setEnabled(false);
+                comment->setReadOnly(true);
+                batch_options->setEnabled(false);
+                cancel->setText("Stop");
+                style_native_box_button(cancel);
+                cancel->setEnabled(true);
+                submit->setEnabled(false);
+                advance->start();
+            });
+        connect(cancel, &QPushButton::clicked, dialog, [page, batch, cancel] {
+            if (batch->running) {
+                batch->stop_requested = true;
+                cancel->setEnabled(false);
+            } else if (page) {
+                page->reject();
+            }
+        });
         connect(search,&QLineEdit::textChanged,list,[list](const QString& text) { int count=0; for(int i=0;i<list->count();++i) { auto* row=list->item(i); const bool match=row->text().contains(text.trimmed(),Qt::CaseInsensitive); row->setHidden(!match); count+=match; } list->setStatus(count ? QString() : QString("No chats found")); });
-        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id,ids,valid,options,movingToken,origin,captured,retained_comment](QListWidgetItem* row) {
-            if(!page || !page->isVisible() || !row || !valid()) return;
+        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id,ids,valid,options,movingToken,origin,captured,retained_comment,batch](QListWidgetItem* row) {
+            if(!page || !page->isVisible() || !row || !valid() || batch->selecting || batch->submitted) return;
             const auto destination=str(row->data(Qt::UserRole).toString());
             const auto peers=store_.conversations(); if(std::none_of(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; })) return;
             const auto target=std::find_if(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; });
@@ -64977,16 +65257,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         present_dialog(dialog); refresh_calls_dialog_palette(dialog); search->setFocus();
     }
 
-    void show_forward_options() {
-        if(!client_ || composer_reply_mode_!="Forward" || scheduled_history_active() || forward_inflight_) return;
+    void show_forward_options(std::optional<ComposerSnapshot> external_draft = {},
+            std::function<bool()> external_valid = {}, std::function<void(int)> external_apply = {}) {
+        if(!client_ || (!external_draft && composer_reply_mode_!="Forward") || scheduled_history_active() || forward_inflight_) return;
         if(auto* existing=first_account_widget("forwardOptionsModal")) { existing->raise(); return; }
-        const auto submitted=composer_snapshot(); const auto owner=client_; const auto generation=session_generation_;
+        const auto submitted=external_draft.value_or(composer_snapshot()); const auto owner=client_; const auto generation=session_generation_;
         const auto user=store_.current_user_id(),destination=store_.selected_conversation_id();
-        const auto valid=[this,owner,generation,user,destination,submitted] {
+        const auto valid=[this,owner,generation,user,destination,submitted,external_draft,external_valid] {
             if(shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user
                 || store_.selected_conversation_id()!=destination || scheduled_history_active() || forward_inflight_
-                || composer_reply_mode_!="Forward" || composer_forward_token_!=submitted.forward_token
-                || composer_forward_source_!=submitted.forward_source || composer_forward_targets_!=submitted.forward_targets) return false;
+                || (external_draft ? (!external_valid || !external_valid())
+                    : (composer_reply_mode_!="Forward" || composer_forward_token_!=submitted.forward_token
+                        || composer_forward_source_!=submitted.forward_source || composer_forward_targets_!=submitted.forward_targets))) return false;
             const auto source = forward_source_rows(submitted.forward_source, submitted.forward_rows);
             return source && std::all_of(submitted.forward_targets.begin(),submitted.forward_targets.end(),[&](const auto& id) { return std::any_of(source->messages.begin(),source->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
         };
@@ -65013,6 +65295,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto* recipient=native_settings_row(optionsLayout,"Change Recipient",{},"poll_media_replace"); recipient->setObjectName("forwardOptionsRecipient");
         auto* remove=native_settings_row(optionsLayout,"Do Not Forward",{},"delete"); remove->setObjectName("forwardOptionsRemove"); remove->setProperty("nativeSettingsAttention",true); remove->setIcon(desktop_assets::native_icon("delete",24,native_attention_ink()));
         for(auto* row:{names,caption,recipient,remove}) { row->setTrailingChevron(false); row->setFixedHeight(40); }
+        recipient->setVisible(!external_draft.has_value());
+        remove->setVisible(!external_draft.has_value());
         root->addWidget(new NativeSettingsHelpDivider(items.size()==1
             ? "You can remove the sender's name so that this message will look like it was sent by you."
             : QString::fromUtf8("You can remove the senders’ names so that these messages will look like they were sent by you.")));
@@ -65050,7 +65334,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QObject::connect(names,&QPushButton::clicked,dialog,[valid,draft,refresh,page=QPointer<QDialog>(dialog)] { if(!valid()) { if(page) page->reject(); return; } *draft=*draft>0 ? 0 : 1; refresh(); });
         QObject::connect(caption,&QPushButton::clicked,dialog,[valid,draft,refresh,page=QPointer<QDialog>(dialog)] { if(!valid()) { if(page) page->reject(); return; } *draft=*draft==2 ? 1 : 2; refresh(); });
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(save,&QPushButton::clicked,dialog,[this,valid,draft,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } composer_forward_options_=*draft; refresh_composer_reply_preview(); page->accept(); });
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,valid,draft,external_draft,external_apply,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } if(external_draft) { if(external_apply) external_apply(*draft); } else { composer_forward_options_=*draft; refresh_composer_reply_preview(); } page->accept(); });
         QObject::connect(remove,&QPushButton::clicked,dialog,[this,valid,page=QPointer<QDialog>(dialog)] { if(!page) return; if(valid()) hide_composer_reply_bar(); page->accept(); });
         QObject::connect(recipient,&QPushButton::clicked,dialog,[this,valid,draft,submitted,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } const auto options=*draft; page->accept(); forward_messages(submitted.forward_targets,submitted.forward_source,options,submitted.forward_token,submitted.forward_rows); });
         refresh(); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
@@ -65062,11 +65346,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         submit_forward_draft(store_.selected_conversation_id(),composer_snapshot());
     }
 
-    void submit_forward_draft(const std::string& destination, const ComposerSnapshot& submitted,
+    bool submit_forward_draft(const std::string& destination, const ComposerSnapshot& submitted,
             const std::string& previousDraftPeer = {},
-            const std::function<void(const ComposerSnapshot&)>& stashedCompletion = {}) {
+            const std::function<void(const ComposerSnapshot&)>& stashedCompletion = {},
+            bool preserve_destination_draft = false) {
         if (!client_ || destination.empty() || forward_inflight_) {
-            return;
+            return false;
         }
         const bool reliable = uses_project_text_outbox();
         const auto targets = submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
@@ -65074,31 +65359,35 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             submitted.forward_comment, destination, submitted.forward_source, targets);
         if (reliable && comment_state->intent && (comment_state->scope != store_.account_scope()
                 || comment_state->intent->sender_user_id != store_.current_user_id())) {
-            return;
+            return false;
         }
         const auto raw = reliable && comment_state->intent ? comment_state->submitted_state : composer_snapshot_state(submitted);
         const bool rich = native_requires_rich_submission(raw);
         if (rich && desktop_ui::is_preview_backend(*client_)) {
             show_native_toast("Sending a formatted forward comment isn't available here. Your draft has been kept.");
-            return;
+            return false;
         }
         const auto formatted = rich ? desktop_ui::native_apply_typed_markdown(raw) : NativeRichTextState{};
         if (rich && formatted.text.trimmed().isEmpty()) {
-            return;
+            return false;
         }
         const auto text = str(rich ? formatted.text : raw.text);
         const auto formatting = project_text_formatting(formatted);
         const bool has_comment = (reliable && comment_state->intent) || !(rich ? formatted.text : raw.text).trimmed().isEmpty();
+        if (preserve_destination_draft && has_comment && (!reliable || !accepted_text_draft_policy())) {
+            show_native_toast("This account cannot preserve recipient drafts for forwarded comments yet.");
+            return false;
+        }
         if (preview_content_sharing_disabled(str(submitted.forward_source))) {
             show_native_toast("Forwarding is disabled in this chat. Your draft has been kept.");
-            return;
+            return false;
         }
         if (submitted.forward_options != 0 && !client_->capabilities().message_forward_options) {
             show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept.");
-            return;
+            return false;
         }
         if (targets.isEmpty() || targets.size() > 100 || submitted.forward_source.isEmpty() || targets.contains(QString())) {
-            return;
+            return false;
         }
         const auto draft_peer = previousDraftPeer.empty() ? destination : previousDraftPeer;
         const auto owner = client_;
@@ -65116,23 +65405,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             || !same_forward_comment_formatting(current->formatting, comment_intent->formatting)
                             || current->options != comment_intent->options) {
                         show_native_toast("That comment is no longer in your outbox. Start forwarding again.");
-                        return;
+                        return false;
                     }
                     if (!store_.retry_pending_text_send(destination, comment_intent->local_message_id)) {
                         show_native_toast("Your comment is still sending.");
-                        return;
+                        return false;
                     }
                     if (!active_cache_file_.empty() && !save_cache()) {
                         store_.fail_pending_message(destination, comment_intent->local_message_id, "cache_save_failed");
                         render_store();
                         show_native_toast("Could not save this message. Your draft has been kept.");
-                        return;
+                        return false;
                     }
                 }
             } else {
-                comment_intent = start_project_text_send(destination, text, {}, formatting);
+                backend::MessageSendOptions comment_options;
+                comment_options.clear_draft = !preserve_destination_draft;
+                comment_intent = start_project_text_send(destination, text, comment_options, formatting);
                 if (!comment_intent) {
-                    return;
+                    return false;
                 }
                 comment_state->intent = comment_intent;
                 comment_state->scope = scope;
@@ -65174,6 +65465,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     results.emplace_back(id, options.is_default()
                         ? owner->forward_message(str(submitted.forward_source), str(id), destination)
                         : owner->forward_message_with_options(str(submitted.forward_source), str(id), destination, options));
+                    if (!results.back().second.ok && results.back().second.error_code == "transport_error") {
+                        break;
+                    }
                 }
             }
             QMetaObject::invokeMethod(qApp, [this, guard, retained_owner, owner, generation, user, destination,
@@ -65285,6 +65579,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
             }, Qt::QueuedConnection);
         }).detach();
+        return true;
     }
 
     void react_to_message() {

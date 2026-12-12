@@ -260,8 +260,8 @@ void SavedGroupHistoryWidget::render(const SavedGroupsController& controller, co
         + (result.group.can_open_source ? ":open" : ":closed") : std::string{};
     if (key != rendered_key_) {
         store_.clear();
-        store_.set_current_user(actor);
         store_.set_account_scope(scope);
+        store_.set_current_user(actor);
         if (result.ok) {
             backend::SyncResult snapshot;
             snapshot.ok = true;

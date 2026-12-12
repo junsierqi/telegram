@@ -332,3 +332,61 @@ playback and remains separately recorded; it is not counted as a passing run.
 The prior committed desktop binary reproduces that failure with the same current
 service and Windows conditions. Native Stories window acceptance remains open.
 Remaining desktop/service/full-page and other-platform acceptance stays open.
+
+## Ordinary multi-recipient forwarding (TASK-262)
+
+The Saved source view initializes account scope before user identity. Changing
+scope deliberately clears the shared store's previous user and data; setting
+the user afterwards lets its authenticated history pass the existing strict
+mention checks. The opposite order produced an empty first history view and
+was reproduced with the pre-change desktop binary before this repair.
+
+The existing Forward chooser keeps its single-click recipient route. A row's
+context-menu Select action enters multiple selection using the existing peer
+list, animated checks and selected chips. Search preserves hidden selections;
+keyboard toggling and chip removal use the same shared controls. The chooser
+reuses the composer Forward options renderer with an explicitly owned external
+draft, rather than another flags/preview implementation.
+
+Explicit Send freezes each recipient's source IDs, options and rich comment.
+A page-owned timer advances the existing asynchronous forward worker one
+recipient at a time. Existing settlement removes acknowledged items; complete
+recipients disappear from the remaining selection. Partial failures retain the
+original per-recipient comment state and SDK request identity for explicit Retry
+within that open batch. Successful recipients and acknowledged comments are not
+submitted again. Stop pauses before the next recipient after the current one
+settles; Retry resumes the retained remainder. A transport failure also stops
+that recipient's current item loop rather than repeatedly attempting every item
+against the unavailable transport. Each request still goes through the existing Python authority,
+fingerprint, receipt and persistence transaction; there is no new batch RPC or
+transaction covering all recipients.
+
+Comments use the existing text outbox and explicit `clear_draft=false`. Accepted
+support is required before comment transport; unsupported accounts keep their
+selection without an unkeyed or draft-clearing fallback. Source and recipient
+composer drafts remain independent. Existing single-recipient comment semantics
+are retained. Only the already accepted operation can settle after account or
+page retirement; a retired page cannot advance to another recipient. Closing
+does not cancel an operation already accepted by the service.
+
+This scope covers ordinary immediate sends. Silent/scheduled/topic forwarding
+and persistent recovery of the entire recipient batch after client restart are
+not established here. Local comment-outbox recovery and server receipt durability
+do not imply that the chooser's whole batch is durable. Native and service
+acceptance results for this change must be recorded independently of earlier
+single-recipient, media or overall regressions.
+
+The final optimized Windows build passed the extended Saved native workflow
+with light/SQLite and dark/JSON against the actual TCP service. Each of three
+recipients durably received one rich comment and two forwarded messages; owned
+committed-ACK loss and save failure exercised stable-key retries without extra
+comments/copies, preserving independent drafts. A declared capability-withdrawal
+case observed no comment or forwarding transport. Existing single-recipient
+options/comments, native media-outbox restart/Retry and retained-account
+newer-draft checks also passed. The unchanged overall workflow passed 130/130
+with required native audio, Qt 6.11.3 and its original 300-second limit.
+Evidence is under `artifacts/forward-recipients-final-*`; independent complete
+index source verification and changed-object compilation support interface
+compatibility, while the actual full optimized app supplies runtime evidence.
+This is same-agent validation/review and does not establish other-platform or
+whole-page visual acceptance.

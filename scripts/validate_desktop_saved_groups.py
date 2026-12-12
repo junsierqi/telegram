@@ -25,10 +25,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from scripts import validate_saved_message_groups as scenario
-from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_connection_resume import Peer, drop_first_reply, local_server
 from scripts.validate_sticker_library import DOCUMENT
-from scripts.validation_media import upload_document
 from scripts.validate_user_avatar import privacy as update_photo_privacy
+from scripts.validation_media import upload_document
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
@@ -339,6 +339,13 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             }, "message_deliver")
             notes["message_ids"].append(video["message_id"])
             manifest["media"]["video_id"] = video["message_id"]
+        if args.forward_recipients:
+            media = scenario.expect(carol, MessageType.MESSAGE_SEND_ATTACHMENT, {
+                "conversation_id": manifest["conversation_id"], "caption": "Multi recipient media caption",
+                "filename": "recipient.txt", "mime_type": "text/plain", "size_bytes": 1,
+                "content_b64": "YQ==",
+            }, "message_deliver")
+            notes["message_ids"].append(media["message_id"])
         for index in range(55):
             time.sleep(0.21)  # Respect the real 5/s message_send token bucket.
             message = scenario.send(carol, manifest["conversation_id"], f"Saved notes page {index}")
@@ -352,7 +359,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     originals = [(peer.conversation_id, message["message_id"], message.get("deleted", False), message.get("text", ""))
                  for peer in app.state.conversations.values() if peer.conversation_id != own
                  for message in peer.messages]
-    if (args.actions or args.forward or args.media or args.checklists or args.polls or args.contacts
+    if (args.actions or args.forward or args.forward_recipients or args.media or args.checklists or args.polls or args.contacts
             or args.audio or args.animation or args.media_read):
         # Exercise the service's real bounded-history contract for the ordinary
         # timeline. Grouped history still independently pages its full subset.
@@ -713,6 +720,102 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 self.wfile = CommentStream(self.wfile)
 
         server.RequestHandlerClass = CommentHandler
+    recipient_attempts = []
+    recipient_comments = []
+    recipient_transport = []
+    recipient_save_failure = threading.Event()
+    recipient_policy_withdrawn = threading.Event()
+    recipient_dropped = []
+    if args.forward_recipients:
+        source_group = next(group for group in manifest["groups"]
+                            if group["kind"] == "chat" and group["can_open_source"])
+        with Peer(endpoint) as writer:
+            writer.login("carol")
+            extra = scenario.open_chat(writer, "u_alice")["conversation_id"]
+            recipients = [own, source_group["source_conversation_id"], extra]
+            assert len(set(recipients)) == 3
+            for destination in recipients:
+                scenario.expect(writer, MessageType.DRAFT_SAVE_REQUEST, {
+                    "conversation_id": destination, "text": "Independent recipient draft " + destination,
+                }, "draft_save_response")
+        manifest["forward_recipients"] = {
+            "group_id": notes["group_id"], "targets": targets, "recipients": recipients,
+            "unsupported": args.forward_recipients_unsupported,
+        }
+        recipient_dispatch = app.dispatch
+
+        def observe_recipient_transport(message, **options):
+            payload = message.get("payload", {})
+            if (message.get("actor_user_id") == carol.actor
+                    and ((message.get("type") == MessageType.MESSAGE_FORWARD
+                          and payload.get("source_conversation_id") == own)
+                         or (message.get("type") in (MessageType.MESSAGE_SEND, MessageType.MESSAGE_SEND_FORMATTED)
+                             and payload.get("text") == "Native multi-recipient comment"))):
+                recipient_transport.append({"type": str(message["type"]),
+                    "destination": payload.get("target_conversation_id", payload.get("conversation_id")),
+                    "request_id": payload.get("request_id")})
+            response = recipient_dispatch(message, **options)
+            if message.get("type") == scenario.HISTORY:
+                with (evidence / "forward-recipient-history.jsonl").open("a", encoding="utf-8") as output:
+                    output.write(json.dumps({"type": response.get("type"),
+                        "payload": response.get("payload")}, ensure_ascii=False) + "\n")
+            return response
+
+        app.dispatch = observe_recipient_transport
+        if args.forward_recipients_unsupported:
+            feature_dispatch = app.dispatch
+
+            def withdrawn_draft_policy(message, **options):
+                response = feature_dispatch(message, **options)
+                if (message.get("type") == MessageType.ACCOUNT_FEATURES_GET_REQUEST
+                        and message.get("actor_user_id") == carol.actor
+                        and response.get("type") == "account_features_response"):
+                    # Declared capability-withdrawal fixture; domain writes remain real.
+                    response["payload"]["text_send_clear_draft_supported"] = False
+                    recipient_policy_withdrawn.set()
+                return response
+
+            app.dispatch = withdrawn_draft_policy
+        original_ids = {destination: {row["message_id"] for row in app.state.conversations[destination].messages}
+                        for destination in recipients}
+        recipient_drafts = {destination: deepcopy(app.state.drafts[(carol.actor, destination)])
+                            for destination in recipients if destination != own}
+        forward_once = app.chat_service.forward_message_once
+
+        def observe_recipient_forward(**options):
+            if options["source_conversation_id"] != own or options["actor_user_id"] != carol.actor:
+                return forward_once(**options)
+            recipient_attempts.append(dict(options))
+            if (options["target_conversation_id"] == recipients[2]
+                    and options["source_message_id"] == targets[-1]
+                    and not recipient_save_failure.is_set()):
+                recipient_save_failure.set()
+                with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned recipient save failure")):
+                    return forward_once(**options)
+            return forward_once(**options)
+
+        app.chat_service.forward_message_once = observe_recipient_forward
+        text_once = app.chat_service.send_message_once
+
+        def observe_recipient_comment(**options):
+            if options["sender_user_id"] == carol.actor and options["text"] == "Native multi-recipient comment":
+                recipient_comments.append(dict(options))
+            return text_once(**options)
+
+        app.chat_service.send_message_once = observe_recipient_comment
+        recipient_media = next(
+            row for row in app.state.conversations[own].messages if row["message_id"] == targets[-1])
+        def drop_recipient_reply(frame):
+            matches = (frame.get("type") == "message_deliver"
+                       and frame.get("correlation_id", "").startswith("rpc_")
+                       and frame.get("payload", {}).get("conversation_id") == recipients[1]
+                       and frame.get("payload", {}).get("attachment_id") == recipient_media["attachment_id"])
+            if matches:
+                (evidence / "forward-recipient-ack-reached.txt").touch()
+            return matches
+
+        recipient_dropped = drop_first_reply(server, drop_recipient_reply, "message_id")
+
     (evidence / "saved-groups-input.json").write_text(
         json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
     )
@@ -939,6 +1042,12 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "attempts": media_read_attempts, "failed_save": media_read_failed_save.is_set(),
             "rollback_verified": media_read_rollback.is_set(), "committed_reply_held": media_read_held.is_set(),
         }, indent=2), encoding="utf-8")
+    if args.forward_recipients:
+        (evidence / "forward-recipients-attempts.json").write_text(json.dumps({
+            "forwards": recipient_attempts, "comments": recipient_comments,
+            "transport": recipient_transport,
+            "dropped": recipient_dropped, "failed_save": recipient_save_failure.is_set(),
+        }, indent=2), encoding="utf-8")
     if args.actions:
         (evidence / "saved-actions-attempts.json").write_text(json.dumps({
             "attempts": attempts, "failed_save": failed_save.is_set(), "dropped_committed_reply": dropped.is_set(),
@@ -983,6 +1092,60 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "attempts": attempts, "failed_save": True, "dropped_committed_reply": True,
             "source_originals_unchanged": True, "durable_reload": True,
         }, indent=2) + "\n", encoding="utf-8")
+    if args.forward_recipients_unsupported:
+        assert not recipient_attempts and not recipient_comments and not recipient_dropped and not recipient_transport
+        assert recipient_policy_withdrawn.is_set(), "Declared capability withdrawal was not observed"
+        assert not recipient_save_failure.is_set()
+        for destination in recipients:
+            unexpected = [row for row in app.state.conversations[destination].messages
+                          if row["message_id"] not in original_ids[destination]
+                          and row["text"] != "Live note while browsing older Saved history"]
+            assert not unexpected, "Unsupported preservation produced a real message"
+        assert all(json.loads((evidence / "forward-recipients-unsupported.json").read_text()).values())
+        (evidence / "forward-recipients-service.json").write_text(json.dumps({
+            "declared_capability_withdrawal": True, "no_forward_or_comment_transport": True,
+        }), encoding="utf-8")
+    if args.forward_recipients and not args.forward_recipients_unsupported:
+        assert recipient_save_failure.is_set() and len(recipient_dropped) == 1
+        assert len(recipient_attempts) == 8, recipient_attempts
+        assert len(recipient_comments) == 3, recipient_comments
+        assert all(row["clear_draft"] is False for row in recipient_comments)
+        assert len({row["request_id"] for row in recipient_comments}) == 3
+        for destination in recipients:
+            for identifier in targets:
+                attempts_for_item = [row for row in recipient_attempts
+                                     if row["target_conversation_id"] == destination
+                                     and row["source_message_id"] == identifier]
+                count = 2 if destination in recipients[1:] and identifier == targets[-1] else 1
+                assert len(attempts_for_item) == count
+                assert len({row["request_id"] for row in attempts_for_item}) == 1
+                assert all(row["drop_author"] is True for row in attempts_for_item)
+                assert all(row["drop_media_captions"] is True for row in attempts_for_item)
+        storage = {"state_file" if args.storage == "json" else "db_file":
+                   str(evidence / ("state.json" if args.storage == "json" else "state.sqlite3"))}
+        restored = ServerApplication(**storage)
+        for destination in recipients:
+            delivered = [row for row in restored.state.conversations[destination].messages
+                         if row["message_id"] not in original_ids[destination]]
+            # The existing live-note fixture legitimately adds one separate source message.
+            delivered = [row for row in delivered if row["text"] != "Live note while browsing older Saved history"]
+            assert len(delivered) == 3, (destination, delivered)
+            assert delivered[0]["text"] == "Native multi-recipient comment"
+            assert delivered[0]["formatting"]["spans"] == [{"offset": 0, "length": 6, "tags": "**"}]
+            assert delivered[2]["attachment_id"] == recipient_media["attachment_id"]
+            assert delivered[2]["text"] == "" and not delivered[2].get("formatting")
+            assert not any(row.get(name) for row in delivered[1:] for name in ("forwarded_from_conversation_id", "forwarded_from_message_id", "forwarded_from_sender_user_id", "forwarded_from_name"))
+            assert all(restored.state.message_send_receipts[(carol.actor, row["send_request_id"])].message_id
+                       == row["message_id"] for row in delivered)
+            if destination != own:
+                assert restored.state.drafts[(carol.actor, destination)] == recipient_drafts[destination]
+        assert restored.state.drafts[(carol.actor, own)].text == "Keep the multi-recipient source draft"
+        assert all(json.loads((evidence / "forward-recipients-native.json").read_text()).values())
+        (evidence / "forward-recipients-service.json").write_text(json.dumps({
+            "actual_recipients": 3, "actual_messages_each": 3, "same_retry_keys": True,
+            "no_duplicate_comments_or_messages": True, "independent_drafts_preserved": True,
+            "durable_reload": True, "declared_ack_loss": True, "declared_save_failure": True,
+        }, indent=2), encoding="utf-8")
     if args.forward:
         assert len(forward_attempts) == (5 if args.forward_comments else 7 if args.forward_options else 3), forward_attempts
         if args.forward_comments:
@@ -1415,6 +1578,8 @@ def main() -> None:
     parser.add_argument("--media", action="store_true")
     parser.add_argument("--actions", action="store_true")
     parser.add_argument("--forward", action="store_true")
+    parser.add_argument("--forward-recipients", action="store_true")
+    parser.add_argument("--forward-recipients-unsupported", action="store_true")
     parser.add_argument("--forward-options", action="store_true")
     parser.add_argument("--forward-comments", action="store_true")
     parser.add_argument("--qt-bin", type=Path, required=True)
@@ -1439,6 +1604,9 @@ def main() -> None:
     assert not (args.media and (args.actions or args.forward or args.forward_options or args.forward_comments))
     assert not (args.polls and (args.checklists or args.media or args.actions or args.forward or args.forward_options or args.forward_comments))
     assert not (args.checklists and (args.media or args.actions or args.forward or args.forward_options or args.forward_comments))
+    args.forward_recipients = args.forward_recipients or args.forward_recipients_unsupported
+    assert not (args.forward_recipients and any((args.forward, args.forward_options, args.forward_comments,
+        args.actions, args.animation, args.audio, args.contacts, args.media_read, args.media, args.polls, args.checklists))), "Run independent multi-recipient faults separately"
     args.forward = args.forward or args.forward_options or args.forward_comments
     assert not (args.forward_comments and args.forward_options), "Run independent forwarding fault scenarios separately"
     assert not (args.actions and args.forward), "Run independent Saved action scenarios separately"

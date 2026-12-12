@@ -25,6 +25,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QJsonArray>
 #include <QImage>
+#include <QItemSelectionModel>
 #include <QStyleOptionViewItem>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -37,6 +38,7 @@
 #include <QScrollBar>
 #include <QScrollArea>
 #include <QLabel>
+#include <QLineEdit>
 #include <QTimer>
 #include <QWheelEvent>
 
@@ -236,6 +238,224 @@ void verify_forward_comment_outbox(const SavedGroupsSmokeActions& actions, const
     require(proof.open(QIODevice::WriteOnly), "Native forward outbox proof failed");
     proof.write(QJsonDocument(QJsonObject{{"native_retry_observed", true}, {"newer_input_preserved", true},
         {"removed_intent_not_recreated", true}, {"direct_harness_cache_disabled", true}}).toJson());
+}
+
+void verify_forward_recipients(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                               SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    QStringList targets;
+    QStringList recipients;
+    for (const auto& value : config["targets"].toArray()) {
+        targets.push_back(value.toString());
+    }
+    for (const auto& value : config["recipients"].toArray()) {
+        recipients.push_back(value.toString());
+    }
+    require(targets.size() == 2 && recipients.size() == 3, "Actual multi-recipient fixture incomplete");
+    auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+    require(composer, "Actual source composer missing");
+    actions.restore_saved();
+    composer->setText("Keep the multi-recipient source draft");
+    const auto original = composer->richState();
+    const auto open = [&] {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return actions.controller->groups().ok && !actions.controller->groups_loading(); });
+        click(panel->rows, config["group_id"].toString());
+        wait([&] { return history->isVisible() && !actions.controller->history_loading(); });
+        while (!actions.controller->history().conversation.next_before_message_id.empty()) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+        history->messages()->clearMessageSelection();
+        for (const auto& id : targets) {
+            require(history->messages()->selectMessage(id, true), "Actual older forwarding source missing");
+        }
+        auto* bar = history->findChild<QWidget*>("savedGroupSelectionHeader");
+        auto* forward = bar ? bar->findChild<QAbstractButton*>("selectionSendNow") : nullptr;
+        require(forward, "Actual Saved Forward control missing");
+        wait([&] { return forward->isEnabled() && forward->isVisible(); });
+        forward->click();
+        auto* page = saved_forward_dialog(actions.host, "forwardRecipientModal");
+        require(page, "Actual multi-recipient chooser missing");
+        return page;
+    };
+    const auto select_first = [&](QDialog* page, const QString& destination) {
+        auto* list = page->findChild<QListWidget*>("forwardRecipients");
+        require(list, "Actual forward peer list missing");
+        QListWidgetItem* row = nullptr;
+        for (int i = 0; i < list->count(); ++i) {
+            if (list->item(i)->data(Qt::UserRole).toString() == destination) {
+                row = list->item(i);
+            }
+        }
+        require(row, "Actual multi-recipient peer missing");
+        list->scrollToItem(row);
+        QApplication::processEvents();
+        const auto point = list->visualItemRect(row).center();
+        QContextMenuEvent context(QContextMenuEvent::Mouse, point, list->viewport()->mapToGlobal(point));
+        QApplication::sendEvent(list->viewport(), &context);
+        QMenu* menu = nullptr;
+        wait([&] {
+            menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            return menu && menu->objectName() == "forwardRecipientsMenu";
+        }, "Actual right-click Forward Select menu missing");
+        QAction* select = nullptr;
+        for (auto* action : menu->actions()) {
+            if (action->text() == "Select") {
+                select = action;
+            }
+        }
+        require(select, "Source Select action missing");
+        select->trigger();
+        menu->close();
+        wait([&] { return page->property("forwardSelectedCount").toInt() == 1; });
+    };
+    auto* page = open();
+    select_first(page, recipients.front());
+    auto* list = page->findChild<QListWidget*>("forwardRecipients");
+    auto* search = page->findChild<QLineEdit*>("forwardRecipientSearch");
+    require(search, "Actual forward search missing");
+    click(list, recipients[1]);
+    wait([&] { return page->property("forwardSelectedCount").toInt() == 2; });
+    search->setText("no-matching-recipient-90384");
+    require(list->selectedItems().size() == 2, "Filtering discarded hidden selected recipients");
+    search->clear();
+    QAbstractButton* chip = nullptr;
+    for (auto* candidate : page->findChildren<QAbstractButton*>()) {
+        if (candidate->property("peerUserId").toString() == recipients[1]) {
+            chip = candidate;
+        }
+    }
+    require(chip, "Shared selected-recipient chip missing");
+    chip->click();
+    wait([&] { return list->selectedItems().size() == 1; });
+    click(list, recipients[1]);
+    click(list, recipients[2]);
+    wait([&] { return list->selectedItems().size() == 3; });
+    QListWidgetItem* keyboard_row = nullptr;
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->data(Qt::UserRole).toString() == recipients[2]) {
+            keyboard_row = list->item(i);
+        }
+    }
+    list->setCurrentItem(keyboard_row, QItemSelectionModel::NoUpdate);
+    QKeyEvent space(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+    QApplication::sendEvent(list, &space);
+    require(list->selectedItems().size() == 2, "Actual keyboard did not toggle selected recipient");
+    QApplication::sendEvent(list, &space);
+    require(list->selectedItems().size() == 3, "Actual keyboard did not restore recipient");
+    auto* cancel = page->findChild<QPushButton*>("forwardRecipientsCancel");
+    require(cancel, "Actual multi-recipient Cancel missing");
+    cancel->click();
+    require(composer->richState() == original && history->messages()->selectedMessageIds() == targets,
+            "Cancel changed source draft or selection");
+
+    page = open();
+    select_first(page, recipients.front());
+    list = page->findChild<QListWidget*>("forwardRecipients");
+    click(list, recipients[1]);
+    click(list, recipients[2]);
+    auto* options = page->findChild<QPushButton*>("forwardRecipientsOptions");
+    auto* comment = page->findChild<NativeTaggedTextEdit*>("forwardRecipientsComment");
+    auto* send = page->findChild<QPushButton*>("forwardRecipientsSend");
+    require(options && comment && send && send->isVisible(), "Multi-recipient comment/options/Send missing");
+    options->click();
+    auto* option_page = saved_forward_dialog(actions.host, "forwardOptionsModal");
+    require(option_page && option_page->findChild<QPushButton*>("forwardOptionsRecipient")->isHidden()
+                && option_page->findChild<QPushButton*>("forwardOptionsRemove")->isHidden(),
+            "External options did not reuse/hide composer-only actions");
+    option_page->findChild<QPushButton*>("forwardOptionsNames")->click();
+    option_page->findChild<QPushButton*>("forwardOptionsCancel")->click();
+    options->click();
+    option_page = saved_forward_dialog(actions.host, "forwardOptionsModal");
+    require(option_page->findChild<QPushButton*>("forwardOptionsNames")->text().startsWith("Hide Sender"),
+            "Options Cancel applied an uncommitted flag");
+    option_page->findChild<QPushButton*>("forwardOptionsNames")->click();
+    auto* captions = option_page->findChild<QPushButton*>("forwardOptionsCaptions");
+    require(captions && captions->isVisible(), "Actual media caption option missing");
+    captions->click();
+    option_page->findChild<QPushButton*>("forwardOptionsSave")->click();
+    NativeRichTextState rich;
+    rich.text = "Native multi-recipient comment";
+    rich.spans.push_back({0, 6, "**"});
+    comment->setRichState(rich);
+    const auto submitted_comment = comment->richState();
+    require(submitted_comment.text == rich.text && submitted_comment.spans == rich.spans,
+            "Actual multi-recipient field lost rich comment formatting");
+    QElapsedTimer selection_animation;
+    selection_animation.start();
+    wait([&] { return selection_animation.elapsed() >= 250; });
+    require(capture(page, QDir(actions.evidence).filePath("forward-recipients-selected.png")),
+            "Actual selected-recipient frame missing");
+    send->click();
+    require(!send->isEnabled() && comment->isReadOnly(),
+            "Submitted recipient input was not frozen");
+    page->reject();
+    require(page->isVisible(), "In-flight recipient page closed before settlement");
+    if (config["unsupported"].toBool()) {
+        wait([&] { return send->isEnabled() && send->text() == "Retry"; },
+            "Unsupported comment preservation did not retain the batch");
+        require(list->selectedItems().size() == 3 && composer->richState() == original,
+                "Unsupported account lost recipients or source draft");
+        require(capture(page, QDir(actions.evidence).filePath("forward-recipients-unsupported.png")),
+                "Unsupported multi-recipient frame missing");
+        const QPointer<QDialog> canceled(page);
+        page->findChild<QPushButton*>("forwardRecipientsCancel")->click();
+        require(!canceled || !canceled->isVisible(), "Unsupported recipient batch could not be canceled");
+        QFile proof(QDir(actions.evidence).filePath("forward-recipients-unsupported.json"));
+        require(proof.open(QIODevice::WriteOnly), "Unsupported native evidence unavailable");
+        proof.write(QJsonDocument(QJsonObject{{"original_selection_preserved", true},
+            {"source_draft_preserved", true}, {"explicit_cancel", true}}).toJson());
+        return;
+    }
+    wait([&] { return QFile::exists(QDir(actions.evidence).filePath("forward-recipient-ack-reached.txt")); },
+        "Actual committed recipient ACK did not reach the declared drop");
+    auto* stop = page->findChild<QPushButton*>("forwardRecipientsCancel");
+    require(stop && stop->text() == "Stop" && stop->isEnabled(), "In-flight batch has no bounded Stop action");
+    stop->click();
+    wait([&] { return page->isVisible() && send->isEnabled() && send->text() == "Retry"; },
+        "Owned partial forwarding failures did not leave actual Retry");
+    require(list->selectedItems().size() == 2 && comment->richState() == submitted_comment,
+            "Partial send lost failed recipients or original comment");
+    require(composer->richState() == original && history->isVisible(),
+            "Background recipient send navigated or overwrote source draft");
+    require(capture(page, QDir(actions.evidence).filePath("forward-recipients-partial.png")),
+            "Actual partial-recipient frame missing");
+    const QPointer<QDialog> completed(page);
+    send->click();
+    wait([&] { return !completed || !completed->isVisible() || send->isEnabled(); },
+        "Stopped recipient batch did not resume");
+    require(completed && completed->isVisible() && list->selectedItems().size() == 1,
+            "Actual durable failure did not retain exactly one remaining recipient");
+    require(capture(page, QDir(actions.evidence).filePath("forward-recipients-durable-failure.png")),
+            "Durable-failure recipient frame missing");
+    send->click();
+    wait([&] { return !completed || !completed->isVisible(); }, "Actual recipient Retry did not complete");
+    require(composer->richState() == original && history->messages()->selectedMessageIds().isEmpty(),
+            "Completed multi-recipient send lost source draft or kept stale selection");
+    wait([&] {
+        auto* toast = actions.host->findChild<QWidget*>("nativeToast");
+        return !toast || !toast->isVisible();
+    }, "Previous failure toast did not retire after recipient recovery");
+    selection_animation.restart();
+    wait([&] { return selection_animation.elapsed() >= 250; });
+    require(capture(actions.host, QDir(actions.evidence).filePath("forward-recipients-completed.png")),
+            "Actual completed source frame missing");
+
+    page = open();
+    select_first(page, recipients.front());
+    const QPointer<QDialog> retired(page);
+    actions.invalidate_context();
+    if (retired && retired->isVisible()) {
+        retired->findChild<QPushButton*>("forwardRecipientsSend")->click();
+        retired->reject();
+    }
+    QFile proof(QDir(actions.evidence).filePath("forward-recipients-native.json"));
+    require(proof.open(QIODevice::WriteOnly), "Native recipient evidence cannot be saved");
+    proof.write(QJsonDocument(QJsonObject{{"actual_context_selection", true},
+        {"hidden_selection_chip_keyboard", true}, {"cancel_no_send", true},
+        {"shared_options_cancel_save", true}, {"partial_retry", true},
+        {"source_draft_preserved", true}, {"stale_owner_rejected", true}}).toJson());
 }
 
 void verify_saved_forward(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
@@ -2466,6 +2686,27 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
                 }
             }
         }
+        if (displayed != wanted) {
+            std::cerr << "Saved model mismatch group=" << id.toStdString() << " wanted:";
+            for (const auto& message : wanted) {
+                std::cerr << " " << message.toStdString();
+            }
+            std::cerr << " displayed:";
+            for (const auto& message : displayed) {
+                std::cerr << " " << message.toStdString();
+            }
+            const auto& result = actions.controller->history();
+            const auto& view_store = history->message_store();
+            std::cerr << " controller_rows=" << result.conversation.messages.size()
+                << " view_actor=" << view_store.current_user_id()
+                << " view_peers=" << view_store.conversation_view().size()
+                << " view_selected=" << view_store.selected_conversation_id();
+            if (result.conversation.mention_state) {
+                std::cerr << " mention_actor=" << result.conversation.mention_state->user_id;
+            }
+            std::cerr << std::endl;
+            capture(actions.host, QDir(actions.evidence).filePath("saved-group-model-mismatch.png"));
+        }
         require(displayed == wanted, "Actual bubble model lost or mixed Saved group messages");
         if (group["kind"].toString() == "notes") {
             const auto oldest = actions.controller->history().conversation.messages.front().message_id;
@@ -2570,6 +2811,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     require(!history->isVisible() && !actions.controller->is_open(), "Source action did not leave grouped route");
     if (expected["forward"].isObject()) {
         verify_saved_forward(actions, expected["forward"].toObject(), panel, history);
+    }
+    if (expected["forward_recipients"].isObject()) {
+        verify_forward_recipients(actions, expected["forward_recipients"].toObject(), panel, history);
     }
     if (expected["forward_options"].isObject()) {
         verify_saved_forward_options(actions, expected["forward_options"].toObject(), panel, history);
