@@ -58,7 +58,8 @@ def validate(binary):
         output = []
         lines = queue.Queue()
         try:
-            with process_server(directory) as (address, before_pid):
+            # Seed only the first process; the replacement must load entitlement.
+            with process_server(directory, premium_users=("u_alice",)) as (address, before_pid):
                 with Peer(address) as publisher:
                     publisher.login("bob")
                     source = upload_sticker(publisher)
@@ -116,6 +117,9 @@ def validate(binary):
                 assert before_pid != after_pid, 'Actual Python service process was not replaced'
                 child.stdin.write(f"{address[1]} {original} {offline['message_id']}\n")
                 child.stdin.flush()
+                assert wait_line(lines) == 'template restart verified', (
+                    'Current C++ binary did not verify the template/bytes/cleared-receipt restart path'
+                )
                 assert wait_line(lines) == 'complete', 'C++ cache/delta/post-restart push chain failed'
                 assert child.wait(timeout=8) == 0, 'C++ core process failed after checkpoint'
             reader.join(5)
@@ -153,7 +157,10 @@ def main():
     print('[ok] current C++ ChatBackend/ChatStore + Python process restart + SQLite/cache/incremental/new-push chain')
     print('binary sha256: ' + hashlib.sha256(binary.read_bytes()).hexdigest())
     print('fixture observations: ' + json.dumps(report, sort_keys=True))
-    print('scope: server process restart and Store reload; backend credentials retained in memory')
+    print('[ok] typed mixed sticker template and recipient bytes survived service PID replacement; '
+          'cleared Saved batch replay stayed empty')
+    print('scope: graceful service process restart and Store reload; backend credentials retained '
+          'in memory; Premium is declared first-process fixture data, not a purchase flow')
 
 
 if __name__ == '__main__':

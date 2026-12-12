@@ -793,16 +793,25 @@ class ChatService:
             cursor = cursors.get(conversation.conversation_id, "")
             version = int(versions.get(conversation.conversation_id, 0))
             view = self._state.history_views.get((user_id, conversation.conversation_id))
-            if not cursor or (view is not None and version < view.version):
+            view_stale = view is not None and version < view.version
+            preference_changed = (
+                preference_versions.get(conversation.conversation_id, 0)
+                != preference_version(self._state, user_id, conversation.conversation_id)
+            )
+            # An acknowledged empty history has no last message ID to send.
+            # Never infer emptiness from the missing message cursor alone.
+            if (not cursor and conversation.conversation_id in versions
+                    and version == conversation.change_seq and not view_stale
+                    and not preference_changed and not self._visible_history(conversation, user_id)):
+                continue
+            if not cursor or view_stale:
                 conversations.append(self._descriptor(conversation, viewer_user_id=user_id))
                 continue
             messages = self._messages_after(conversation, cursor, user_id)
             changes = self._changes_after(conversation, version)
             if messages is None or changes is None:
                 conversations.append(self._descriptor(conversation, viewer_user_id=user_id))
-            elif (messages or changes
-                  or preference_versions.get(conversation.conversation_id, 0)
-                  != preference_version(self._state, user_id, conversation.conversation_id)):
+            elif messages or changes or preference_changed:
                 conversations.append(
                     self._descriptor(conversation, viewer_user_id=user_id, messages=messages, changes=changes)
                 )

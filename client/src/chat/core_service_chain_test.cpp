@@ -9,6 +9,7 @@
 #include <deque>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -187,6 +188,124 @@ std::pair<std::string, std::string> verify_sticker_library(Client& alice, Client
     return {item.id, contents.content};
 }
 
+constexpr auto template_private_key = "26600000000000000000000000000001";
+constexpr auto template_cleared_key = "26600000000000000000000000000002";
+
+struct TemplateRestartSnapshot {
+    backend::QuickReply reply;
+    std::string saved_peer;
+    std::vector<backend::MessageResult> delivered;
+    std::string cleared_attachment;
+};
+
+TemplateRestartSnapshot prepare_template_restart(Client& alice, const std::string& source_id) {
+    const auto own = alice.api->open_direct_conversation("u_alice");
+    require(own.ok, "The Core template Saved target could not be opened");
+    const auto saved_peer = own.conversation.conversation_id;
+    const auto before = alice.api->conversation_history_page(saved_peer);
+    require(before.ok && before.conversations.size() == 1
+        && before.conversations.front().messages.empty(), "The template restart fixture needs empty Saved history");
+    constexpr auto id = "local:26600000-0000-4000-8000-000000000001";
+    backend::QuickReplyUpdate update;
+    update.operation = backend::QuickReplyOperation::Create;
+    update.revision = 1;
+    update.name = "core_process_reply";
+    update.text = "Core persisted reply";
+    update.formatting.spans.push_back({0, 4, "**"});
+    auto reply = alice.api->quick_reply(id, update);
+    require(reply.ok && reply.premium && reply.messages.size() == 1,
+        "The Core could not create its rich template through the real service");
+    update = {};
+    update.operation = backend::QuickReplyOperation::Append;
+    update.revision = reply.revision;
+    update.sticker_id = source_id;
+    reply = alice.api->quick_reply(id, update);
+    require(reply.ok && reply.messages.size() == 2 && reply.messages[1].sticker
+        && reply.messages[1].sticker->id == source_id,
+        "The Core did not save the canonical sticker template");
+    const auto unsent = alice.api->conversation_history_page(saved_peer);
+    require(unsent.ok && unsent.conversations.size() == 1
+        && unsent.conversations.front().messages.empty(), "Template save created a hidden Saved message");
+    const auto delivered = alice.api->send_quick_reply(peer, id, reply.revision, template_private_key);
+    const auto cleared = alice.api->send_quick_reply(saved_peer, id, reply.revision, template_cleared_key);
+    require(delivered.ok && !delivered.replayed && delivered.messages.size() == 2
+        && cleared.ok && !cleared.replayed && cleared.messages.size() == 2,
+        "The Core template did not send its two independent batches");
+    require(delivered.messages[0].text == reply.messages[0].text && delivered.messages[1].text.empty()
+        && !delivered.messages[1].attachment_id.empty()
+        && delivered.messages[1].attachment_id != source_id
+        && cleared.messages[1].attachment_id != source_id
+        && cleared.messages[1].attachment_id != delivered.messages[1].attachment_id,
+        "The mixed template changed order or shared an attachment identity");
+    require(alice.api->clear_saved_messages(saved_peer, false).ok,
+        "The pre-restart Saved template batch could not be cleared");
+    const auto empty = alice.api->conversation_history_page(saved_peer);
+    require(empty.ok && empty.conversations.size() == 1 && empty.conversations.front().messages.empty(),
+        "The pre-restart clear left rows that could mask a missing durable receipt");
+    return {std::move(reply), saved_peer, delivered.messages, cleared.messages[1].attachment_id};
+}
+
+void verify_template_restart(Client& alice, Client& bob, const TemplateRestartSnapshot& expected,
+                             const std::string& source_bytes) {
+    const auto restored = alice.api->quick_reply(expected.reply.id);
+    require(restored.ok && restored.premium && restored.id == expected.reply.id
+        && restored.name == expected.reply.name && restored.revision == expected.reply.revision
+        && restored.messages.size() == 2,
+        "Actual service process restart lost template identity, entitlement or revision");
+    const auto& text = restored.messages[0];
+    require(text.id == expected.reply.messages[0].id && text.text == expected.reply.messages[0].text
+        && !text.sticker && text.formatting.blocks.empty() && text.formatting.spans.size() == 1
+        && text.formatting.spans[0].offset == 0 && text.formatting.spans[0].length == 4
+        && text.formatting.spans[0].tags == "**", "Actual process restart changed template rich text");
+    const auto& sticker = restored.messages[1];
+    require(sticker.id == expected.reply.messages[1].id && sticker.text.empty()
+        && sticker.formatting.empty() && sticker.sticker == expected.reply.messages[1].sticker,
+        "Actual process restart changed the canonical template sticker");
+    const auto original = alice.api->fetch_attachment(sticker.sticker->attachment_id);
+    require(original.ok && original.content == source_bytes,
+        "Actual process restart changed template source bytes");
+    require(bob.api->quick_reply(restored.id).error_code == "quick_reply_not_found",
+        "A different account could read the restarted template");
+    const auto received = bob.api->conversation_history_page(peer);
+    require(received.ok && received.conversations.size() == 1,
+        "The recipient could not read the restarted mixed batch");
+    const auto& rows = received.conversations.front().messages;
+    const auto first = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+        return row.message_id == expected.delivered[0].message_id;
+    });
+    require(first != rows.end() && std::next(first) != rows.end()
+        && first->text == text.text && first->formatting.spans.size() == 1
+        && first->formatting.spans[0].tags == "**"
+        && std::next(first)->message_id == expected.delivered[1].message_id
+        && std::next(first)->document_media == sticker.sticker->document
+        && std::next(first)->attachment_id == expected.delivered[1].attachment_id,
+        "Actual process restart changed ordered recipient IDs, formatting or media");
+    const auto cloned = bob.api->fetch_attachment(expected.delivered[1].attachment_id);
+    require(cloned.ok && cloned.content == source_bytes && cloned.mime_type == sticker.sticker->mime_type,
+        "Actual process restart lost independently owned recipient bytes");
+    const auto retained_replay = alice.api->send_quick_reply(peer, restored.id, restored.revision, template_private_key);
+    const auto cleared_replay = alice.api->send_quick_reply(
+        expected.saved_peer, restored.id, restored.revision, template_cleared_key);
+    require(retained_replay.ok && retained_replay.replayed && retained_replay.messages.empty()
+        && cleared_replay.ok && cleared_replay.replayed && cleared_replay.messages.empty(),
+        "Actual process restart resent an already committed template batch");
+    require(alice.api->send_quick_reply(peer, restored.id, restored.revision, template_cleared_key).error_code
+        == "quick_reply_conflict", "The restarted receipt accepted a different destination");
+    const auto saved = alice.api->conversation_history_page(expected.saved_peer);
+    require(saved.ok && saved.conversations.size() == 1 && saved.conversations.front().messages.empty()
+        && !alice.api->fetch_attachment(expected.cleared_attachment).ok,
+        "Actual process restart recreated cleared template rows or attachment bytes");
+    const auto replayed_history = bob.api->conversation_history_page(peer);
+    require(replayed_history.ok && replayed_history.conversations.size() == 1
+        && replayed_history.conversations.front().messages.size() == rows.size(),
+        "A template retry changed recipient message count");
+    for (std::size_t index = 0; index < rows.size(); ++index) {
+        require(replayed_history.conversations.front().messages[index].message_id == rows[index].message_id,
+            "A template retry changed recipient message order");
+    }
+    std::cout << "template restart verified" << std::endl;
+}
+
 std::string verify_gif_library(Client& alice, Client& bob, unsigned short port) {
     namespace media = telegram_like::client::media;
     Client observer;
@@ -301,6 +420,16 @@ void recover(Client& client, chat::ChatStore& store, const std::filesystem::path
         return m.user_id == "u_bob" && m.last_read_message_id == offline;
     }), "Persisted read marker was not recovered");
     const auto quiet = client.api->conversation_sync_since(store.sync_cursors());
+    if (!quiet.ok || quiet.full_snapshot || !quiet.conversations.empty()) {
+        std::cerr << "nonquiet recovery actor=" << client.api->user_id() << '\n';
+        for (const auto& entry : quiet.conversations) {
+            std::cerr << "returned " << entry.conversation_id << " version=" << entry.version
+                << " rows=" << entry.messages.size() << " full=" << entry.full_snapshot << '\n';
+        }
+        for (const auto& cursor : store.sync_cursors()) {
+            std::cerr << "cursor " << cursor.conversation_id << " version=" << cursor.version << '\n';
+        }
+    }
     require(quiet.ok && !quiet.full_snapshot && quiet.conversations.empty(), "Caught-up cursor was not quiet");
 }
 
@@ -1105,6 +1234,7 @@ int main(int argc, char** argv) {
         require(feedback.ok && feedback.poll && feedback.poll->explanation_photo_id == explanation_photo,
                 "The valid vote did not reveal the quiz feedback photo");
         b.apply_poll_update(feedback);
+        const auto template_restart = prepare_template_restart(alice, saved_sticker.first);
         catch_up(alice, a); catch_up(bob, b);
         require(a.save_to_file((directory / "alice.json").string()) && b.save_to_file((directory / "bob.json").string()), "Cache save failed");
         const auto shared_photos = alice.api->shared_media_page(peer, "media", 0, 100);
@@ -1129,6 +1259,7 @@ int main(int argc, char** argv) {
         chat::ChatStore restored_a, restored_b;
         recover(alice, restored_a, directory / "alice.json", port_number(new_port), original, offline);
         recover(bob, restored_b, directory / "bob.json", port_number(new_port), original, offline);
+        verify_template_restart(alice, bob, template_restart, saved_sticker.second);
         const auto restored_channel = alice.api->personal_channel();
         require(restored_channel.ok && restored_channel.channel
                     && restored_channel.channel->conversation_id == personal_channel_id,

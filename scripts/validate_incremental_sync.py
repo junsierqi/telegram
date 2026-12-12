@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
 from server.server.services.chat import MAX_CONVERSATION_CHANGES  # noqa: E402
+from scripts.validate_connection_resume import Peer, local_server  # noqa: E402
+from scripts.validate_direct_conversations import open_chat  # noqa: E402
 
 
 def login(app: ServerApplication, username: str, password: str, device_id: str, seq: int) -> dict:
@@ -380,6 +382,96 @@ def test_compacted_change_log_falls_back_to_full_conversation() -> None:
     assert messages_for(delta, "conv_alice_bob")[0]["message_id"] == "msg_1", changed
 
 
+def test_acknowledged_empty_history_is_quiet() -> None:
+    for mode in ("json", "sqlite"):
+        with tempfile.TemporaryDirectory(prefix="empty-history-sync-") as directory:
+            path = str(Path(directory) / "runtime")
+            storage = {"state_file": path} if mode == "json" else {"db_file": path}
+            app = ServerApplication(**storage)
+            with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+                alice.login("alice")
+                bob.login("bob")
+                saved = open_chat(alice, alice.actor)["conversation_id"]
+
+                def read(peer: Peer, **fields) -> list[dict]:
+                    result = peer.request(MessageType.CONVERSATION_SYNC, {
+                        "conversation_ids": [saved], **fields,
+                    })
+                    assert result["type"] == "conversation_sync", result["payload"]
+                    return result["payload"]["conversations"]
+
+                initial, = read(alice)
+                assert initial["full_snapshot"] and not initial["messages"]
+                acknowledged = {
+                    "versions": {saved: initial["version"]},
+                    "preference_versions": {saved: initial["preferences_state"]["version"]},
+                }
+                assert read(alice, **acknowledged) == [], "Acknowledged empty history was bootstrapped again"
+                assert len(read(alice)) == 1, "Unknown empty history lost its bootstrap"
+                assert len(read(alice, cursors={saved: "unknown-message"}, **acknowledged)) == 1
+                assert len(read(alice, versions={saved: initial["version"] + 1})) == 1
+                page, = read(alice, history_limits={saved: 1}, **acknowledged)
+                assert not page["messages"] and not page["has_more"], "Explicit empty page was suppressed"
+                denied = bob.request(MessageType.CONVERSATION_SYNC, {"conversation_ids": [saved]})
+                assert denied["type"] == "error" and denied["payload"]["code"] == "conversation_access_denied"
+
+                pinned = alice.request(MessageType.CONVERSATION_PIN_TOGGLE_REQUEST, {
+                    "conversation_id": saved, "pinned": True,
+                })
+                assert pinned["type"] != "error", pinned["payload"]
+                preference_change, = read(alice, **acknowledged)
+                assert preference_change["preferences_state"]["pinned"]
+                acknowledged["preference_versions"][saved] = preference_change["preferences_state"]["version"]
+                assert read(alice, **acknowledged) == [], "Acknowledged empty preferences were repeated"
+
+                sent = alice.request(MessageType.MESSAGE_SEND, {
+                    "conversation_id": saved, "text": "A formerly empty conversation",
+                })
+                assert sent["type"] == "message_deliver"
+                populated, = read(alice, **acknowledged)
+                assert [row["message_id"] for row in populated["messages"]] == [sent["payload"]["message_id"]]
+                cleared = alice.request(MessageType.SAVED_MESSAGES_HISTORY_UPDATE_REQUEST, {"conversation_id": saved})
+                assert cleared["type"] == "saved_messages_history_updated", cleared["payload"]
+                empty, = read(alice)
+                acknowledged["versions"][saved] = empty["version"]
+                assert empty["version"] > 0 and not empty["messages"]
+                assert read(alice, **acknowledged) == []
+                assert len(read(alice, versions={saved: empty["version"] - 1},
+                                preference_versions=acknowledged["preference_versions"])) == 1
+                assert len(read(alice, versions={saved: empty["version"] + 1},
+                                preference_versions=acknowledged["preference_versions"])) == 1
+
+                scheduled = alice.request(MessageType.MESSAGE_SEND, {
+                    "conversation_id": saved, "text": "Released after empty acknowledgement",
+                    "scheduled_at_ms": 9_000_000_000_000,
+                })
+                assert scheduled["type"] == "message_deliver" and scheduled["payload"]["scheduled"]
+                scheduled_snapshot, = read(alice)
+                acknowledged["versions"][saved] = scheduled_snapshot["version"]
+                assert not scheduled_snapshot["messages"] and read(alice, **acknowledged) == []
+                # Deterministic clock input to the real release transaction, not a mocked send.
+                app.chat_service.release_due_scheduled(now_ms=scheduled["payload"]["scheduled_at_ms"])
+                released, = read(alice, **acknowledged)
+                assert [row["message_id"] for row in released["messages"]] == [scheduled["payload"]["message_id"]]
+                assert alice.request(MessageType.SAVED_MESSAGES_HISTORY_UPDATE_REQUEST, {
+                    "conversation_id": saved,
+                })["type"] == "saved_messages_history_updated"
+                empty, = read(alice)
+                acknowledged["versions"][saved] = empty["version"]
+
+            restored = ServerApplication(**storage)
+            with local_server(restored) as endpoint, Peer(endpoint) as alice:
+                alice.login("alice")
+                assert read(alice, **acknowledged) == [], "Reload lost the acknowledged empty history"
+                reloaded, = read(alice)
+                assert reloaded["preferences_state"]["pinned"] and not reloaded["messages"]
+                assert alice.request(MessageType.MESSAGE_SEND, {
+                    "conversation_id": saved, "text": "New after storage reload",
+                })["type"] == "message_deliver"
+                new, = read(alice, **acknowledged)
+                assert [row["text"] for row in new["messages"]] == ["New after storage reload"]
+
+
 SCENARIOS = [
     ("cursor_returns_only_new_messages", test_cursor_returns_only_new_messages),
     ("no_changes_returns_no_conversations", test_no_changes_returns_no_conversations),
@@ -389,6 +481,7 @@ SCENARIOS = [
     ("delta_log_persists_json_and_sqlite", test_delta_log_persists_json_and_sqlite),
     ("membership_changes_return_as_metadata_deltas", test_membership_changes_return_as_metadata_deltas),
     ("compacted_change_log_falls_back_to_full_conversation", test_compacted_change_log_falls_back_to_full_conversation),
+    ("acknowledged_empty_history_is_quiet", test_acknowledged_empty_history_is_quiet),
 ]
 
 

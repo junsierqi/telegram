@@ -500,6 +500,59 @@ and working tree separately match the index. Candidate changed objects compile
 with `/Od /Ob0`; this does not claim a fully linked or executed candidate desktop.
 The working-tree desktop used its ordinary optimized build. Same-agent review
 covered the shared helpers, callers, locks, rollback and ownership boundaries.
-Reload evidence here reconstructs service objects from durable storage; an actual
-service-process restart of this new template flow remains a separate check.
+Reload evidence in TASK-265 reconstructs service objects from durable storage;
+TASK-266 below extends this to an actual service-process replacement.
 Arbitrary media, automatic media and complete stages one/two remain open.
+
+## Acknowledged empty history and process recovery (TASK-266, bounded acceptance)
+
+The actual Core restart check exposed an existing synchronization defect: after
+Saved history was cleared, its acknowledged version was sent without a last
+message ID. The SDK correctly retains version/preference watermarks for empty
+conversations; Python treated the absent message cursor as an unknown history and
+returned the same full empty snapshot indefinitely. Both the current executable
+and isolated candidate failed the original caught-up quiet assertion. The added
+real TCP regression failed on the unchanged service with 8/9 passing, before the
+product correction (`artifacts/empty-history-api-before-v1.log`).
+
+Python now omits this redundant snapshot only when the request explicitly
+acknowledges the authoritative conversation version, its history view is current,
+its preference version matches, and its visible history is actually empty.
+The existing visibility and preference helpers remain authoritative. Unknown,
+stale or future versions, unknown nonempty cursors, nonempty/new history and
+changed preferences retain their bootstrap/update behavior. Explicit history
+pages are processed first. No new field, SDK method or storage format is needed.
+
+The existing Qt-free Core/process harness now creates a rich-text/sticker template,
+sends independent batches to a private recipient and own Saved, and clears Saved
+before replacing the Python process. The resumed Core verifies the canonical
+template/revision/formatting, recipient IDs/order/bytes, both send-key replays,
+target collision rejection and another account's inability to read the template.
+The cleared batch has no live rows to mask a missing receipt. Original cache,
+delta, push, account deletion and quiet assertions remain; the new checkpoint
+prevents an old executable from being reported as covering this feature.
+
+Current and fully linked isolated Core executables passed with different actual
+Python PIDs: 25136→12532 and 29040→35996 respectively. Evidence is
+`artifacts/template-restart-current-runtime-v3.log` and
+`artifacts/template-restart-candidate-runtime-v2.log`. This is SQLite with physical
+attachment storage, graceful owned process replacement and Core credentials kept
+in memory. Premium is explicitly seeded and saved only before the first process;
+the replacement loads it. This does not prove purchases, fresh client credentials,
+physical UI restart or crash/power-loss recovery. Candidate Core execution is
+distinct from TASK-265's candidate desktop object-only compilation.
+
+The extended incremental validator passes 9/9 on both current and candidate sources,
+including real TCP JSON/SQLite empty bootstrap, new message, clear, version and
+preference boundaries, explicit paging and durable object reload. Its scheduled
+boundary supplies a deterministic clock to the real release transaction; it does
+not claim wall-clock scheduler acceptance. Default connection checks pass 6/6;
+preferences, Saved history/groups, paging and typed history-scope checks also pass.
+The final original desktop regression against the corrected service passed
+130/130 with Python/driver exit zero, required native audio, compiled/loaded
+Qt 6.11.3 and the original 300-second process limit:
+`artifacts/empty-history-final-native-v1.log`. The unchanged optimized desktop
+SHA-256 remains `1a355ab2acf73a565291a856ed3d29985364ef1f5aff80de3d1d059d7fbe333b`.
+No presentation changed; this does not add full-page or physical-platform visual
+acceptance. Same-agent review and complete candidate/current source checks cover
+the eight scoped files. Remaining desktop/service stages stay open.

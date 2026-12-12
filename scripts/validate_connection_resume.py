@@ -221,9 +221,17 @@ def test_registration_and_account_switch():
         assert peer.read()['type'] == 'fixture_delivery', 'Switched account has no route'
 
 
-def _server_process(pipe, database, blobs):
+def _server_process(pipe, database, blobs, premium_users=()):
     try:
         app = ServerApplication(db_file=database, attachment_dir=blobs)
+        # Explicit entitlement fixture, applied before serving any real requests.
+        for user in premium_users:
+            assert user in app.state.users, "Unknown Premium fixture account"
+            app.state.account_features[user] = {
+                **app.state.account_features.get(user, {}), "premium": True,
+            }
+        if premium_users:
+            app.state.save_runtime_state()
         with local_server(app) as address:
             pipe.send(('ready', address[1], os.getpid()))
             assert pipe.poll(40), 'Parent fixture did not stop its server'
@@ -233,11 +241,12 @@ def _server_process(pipe, database, blobs):
 
 
 @contextmanager
-def process_server(directory):
+def process_server(directory, *, premium_users: tuple[str, ...] = ()):
     context = multiprocessing.get_context('spawn')
     parent, child = context.Pipe()
     process = context.Process(target=_server_process,
-                              args=(child, str(directory / 'fixture.sqlite'), str(directory / 'blobs')))
+                              args=(child, str(directory / 'fixture.sqlite'),
+                                    str(directory / 'blobs'), premium_users))
     process.start()
     child.close()
     try:
