@@ -113,7 +113,8 @@ def validate(binary):
                     marked = bob.request(MessageType.MESSAGE_READ, {
                         'conversation_id': 'conv_alice_bob', 'message_id': offline['message_id']})
                     assert marked['type'] == 'message_read_update', 'Offline read marker failed'
-            with process_server(directory) as (address, after_pid):
+            modes = ("before", "foreign", "stale", "after")
+            with process_server(directory, personal_fault_modes=modes) as (address, after_pid):
                 assert before_pid != after_pid, 'Actual Python service process was not replaced'
                 child.stdin.write(f"{address[1]} {original} {offline['message_id']}\n")
                 child.stdin.flush()
@@ -135,12 +136,34 @@ def validate(binary):
                 assert wait_line(lines) == 'file template restart verified', (
                     'Current C++ binary did not verify original file upload/receipt/caption/recipient bytes after PID replacement'
                 )
+                for mode in modes:
+                    assert wait_line(lines) == f'personal channel {mode} verified', (
+                        f'C++ personal channel {mode} acknowledgement boundary failed'
+                    )
+                assert wait_line(lines) == 'personal channel persistence ready', (
+                    'C++ core did not pause before its existing account deletion checks'
+                )
+            faults = json.loads((directory / "personal-channel-faults.json").read_text(encoding="utf-8"))
+            assert [event["mode"] for event in faults] == list(modes)
+            for event in faults:
+                assert event["actor"] == "u_alice"
+                assert event["clear_requests"] == 4, "SDK resubmitted an uncertain clear"
+                increment = 0 if event["mode"] == "before" else 1
+                assert event["after_revision"] == event["before_revision"] + increment
+            with process_server(directory) as (address, cleared_pid):
+                assert cleared_pid not in (before_pid, after_pid)
+                child.stdin.write(f"{address[1]}\n")
+                child.stdin.flush()
+                assert wait_line(lines) == 'personal channel persistence verified', (
+                    'Current C++ binary did not verify the durable cleared channel'
+                )
                 assert wait_line(lines) == 'complete', 'C++ cache/delta/post-restart push chain failed'
                 assert child.wait(timeout=8) == 0, 'C++ core process failed after checkpoint'
             reader.join(5)
             assert not reader.is_alive(), 'Owned output reader did not finish'
             return {'service_pid_before': before_pid, 'service_pid_after': after_pid,
-                    'cached_mutation_versions': cache_versions}
+                    'cached_mutation_versions': cache_versions, 'personal_channel_faults': faults,
+                    'personal_channel_restart_pid': cleared_pid}
         except Exception:
             # Fixtures must never expose bearer credentials, even on failure.
             for line in output:
@@ -172,6 +195,9 @@ def main():
     print('[ok] current C++ ChatBackend/ChatStore + Python process restart + SQLite/cache/incremental/new-push chain')
     print('binary sha256: ' + hashlib.sha256(binary.read_bytes()).hexdigest())
     print('fixture observations: ' + json.dumps(report, sort_keys=True))
+    print('[ok] personal channel clear kept request-loss/foreign/stale states as failures; '
+          'committed lost acknowledgement recovered without replaying the mutation; '
+          'cleared state survived another actual service process restart')
     print('[ok] typed mixed sticker template and recipient bytes survived service PID replacement; '
           'cleared Saved batch replay stayed empty')
     print('[ok] mixed automatic rule, recipient copy and cooldown survived actual service PID replacement')

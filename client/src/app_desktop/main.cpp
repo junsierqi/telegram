@@ -52059,6 +52059,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }), "personal channel removal did not persist and reset the account row");
                 require(!other->peer_profile_details("conv_alice_bob").personal_channel,
                         "removed personal channel remained published to another account");
+                if (!args_.smoke_save_dir.empty()) {
+                    auto* scroll = personal_editor->findChild<QScrollArea*>("nativeSettingsScrollArea");
+                    require(scroll, "personal channel removal capture omitted its settings scroller");
+                    scroll->ensureWidgetVisible(personal_row, 0, 6);
+                    require(wait_for([&] {
+                        return personal_row->visibleRegion().boundingRect().height() == personal_row->height();
+                    }), "personal channel removal row remained clipped after scrolling");
+                    require(personal_editor->grab().save(QDir(qstr(args_.smoke_save_dir))
+                                .filePath("personal-channel-remove-recovered.png")),
+                            "recovered personal channel removal render was not saved");
+                }
+                std::cout << "[ok ] personal channel clear recovered after missing acknowledgement\n";
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop selected, published, opened and removed the real personal channel with account guards\n";
                 const auto bob_personal = other->personal_channel();

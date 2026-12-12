@@ -6259,9 +6259,21 @@ backend::PersonalChannelResult ControlPlaneClient::personal_channel() {
 
 backend::PersonalChannelResult ControlPlaneClient::update_personal_channel(const std::string& conversation_id,
     long long revision) {
+    const auto actor = user_id_;
+    const auto session = session_id_;
     const auto payload = "{\"conversation_id\":" + quote(conversation_id)
         + ",\"revision\":" + std::to_string(revision) + "}";
-    return parse_personal_channel(send_and_wait("personal_channel_update_request", payload));
+    const auto response = send_and_wait("personal_channel_update_request", payload);
+    if (!response && conversation_id.empty() && revision >= 0 && !actor.empty() && !session.empty()
+        && user_id_ == actor && session_id_ == session) {
+        // Confirm current desired state; never replay an uncertain mutation.
+        const auto current = personal_channel();
+        if (current.ok && current.user_id == actor && !current.channel && current.revision > revision
+            && user_id_ == actor && session_id_ == session) {
+            return current;
+        }
+    }
+    return parse_personal_channel(response);
 }
 
 static backend::ProfilePhotosResult parse_profile_photos(const std::optional<std::string>& response) {

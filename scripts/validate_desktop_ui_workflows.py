@@ -27,6 +27,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from scripts.validate_connection_resume import Peer
+from scripts.personal_channel_faults import personal_channel_faults
 from scripts.validate_sticker_library import DOCUMENT, upload_sticker
 from scripts.validation_media import upload_document
 from scripts.call_transport_fixture import (
@@ -356,6 +357,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         return response
 
     app.dispatch = observe_contact_frame
+    personal_clear_faults = personal_channel_faults(app, ("after",))
 
     def delayed_contacts(owner_user_id):
         contact_calls.append(owner_user_id)
@@ -492,6 +494,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 (args.evidence_dir / "peer-profile-responses.json").write_text(
                     json.dumps(profile_frames, indent=2) + "\n", encoding="utf-8"
                 )
+                (args.evidence_dir / "personal-channel-faults.json").write_text(
+                    json.dumps(personal_clear_faults, indent=2) + "\n", encoding="utf-8"
+                )
+                recovered = Path(tmp) / "personal-channel-remove-recovered.png"
+                if recovered.is_file():
+                    shutil.copy2(recovered, args.evidence_dir / recovered.name)
                 for name in ("profile-avatar-cache-invalidated.png", "profile-avatar-cache-revalidated.png",
                              "real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png",
@@ -510,6 +518,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                     or "authenticator settings updated the service" not in result.stdout):
                 print(f"[FAIL] UI workflow process exited {result.returncode}")
                 return 1
+            assert len(personal_clear_faults) == 1
+            clear_fault = personal_clear_faults[0]
+            assert clear_fault["mode"] == "after" and clear_fault["actor"] == "u_alice"
+            assert clear_fault["clear_requests"] == 1, "Desktop resubmitted the uncertain clear"
+            assert clear_fault["after_revision"] == clear_fault["before_revision"] + 1
+            assert "personal channel clear recovered after missing acknowledgement" in result.stdout
+            assert (Path(tmp) / "personal-channel-remove-recovered.png").is_file()
             template_sticker_proof = json.loads((Path(tmp) / "quick-reply-sticker-workflow.json").read_text(encoding="utf-8"))
             template_sticker_capacity = json.loads((Path(tmp) / "quick-reply-sticker-capacity.json").read_text(encoding="utf-8"))
             automatic_sticker_proof = json.loads((Path(tmp) / "automatic-sticker-workflow.json").read_text(encoding="utf-8"))

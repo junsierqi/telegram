@@ -1629,8 +1629,31 @@ int main(int argc, char** argv) {
                 "Service process restart lost the selected personal channel");
         require(alice.api->fetch_attachment(restored_channel.channel->avatar_attachment_id).content == avatar_fixture_image(),
                 "Service process restart lost the personal channel avatar bytes");
-        const auto cleared_channel = alice.api->update_personal_channel({}, restored_channel.revision);
-        require(cleared_channel.ok && !cleared_channel.channel, "C++ personal channel could not be removed");
+        auto channel_state = restored_channel;
+        for (const auto& mode : {"before", "foreign", "stale", "after"}) {
+            const auto cleared_channel = alice.api->update_personal_channel({}, channel_state.revision);
+            const bool recovered = std::string(mode) == "after";
+            require(recovered ? cleared_channel.ok && !cleared_channel.channel
+                              : !cleared_channel.ok && cleared_channel.error_code == "transport_error",
+                    "C++ personal channel clear accepted an unsafe acknowledgement state");
+            const auto actual = alice.api->personal_channel();
+            const bool committed = std::string(mode) != "before";
+            require(actual.ok && actual.user_id == "u_alice"
+                        && actual.revision == channel_state.revision + (committed ? 1 : 0)
+                        && actual.channel.has_value() == !committed,
+                    "C++ personal channel fault changed actual persistence or replayed a write");
+            if (committed && !recovered) {
+                channel_state = alice.api->update_personal_channel(personal_channel_id, actual.revision);
+                require(channel_state.ok && channel_state.channel
+                            && channel_state.revision == actual.revision + 1,
+                        "C++ personal channel test could not restore its actual selected channel");
+            } else {
+                channel_state = actual;
+            }
+            std::cout << "personal channel " << mode << " verified" << std::endl;
+        }
+        require(!channel_state.channel && channel_state.revision == restored_channel.revision + 5,
+                "C++ personal channel recovery changed the exact durable mutation count");
         const auto restored_stickers = alice.api->sticker_catalog_query({"u_alice", {}, {}, {}, 5});
         require(restored_stickers.state == telegram_like::client::media::StickerCatalogState::Ready
                     && !restored_stickers.groups.empty() && !restored_stickers.groups.front().items.empty()
@@ -1741,6 +1764,20 @@ int main(int argc, char** argv) {
                 && !wire::parse_session_end_event(ended, other_device.api->session_id(), "u_alice"),
                 "The shared parser accepted a session end event for another session or user");
         require(other_device.api->conversation_sync().error_code == "invalid_session", "The revoked backend could still sync");
+        alice.api->disconnect();
+        bob.api->disconnect();
+        std::cout << "personal channel persistence ready" << std::endl;
+        std::string cleared_port;
+        require(static_cast<bool>(std::cin >> cleared_port), "Missing personal channel persistence port");
+        require(alice.api->connect("127.0.0.1", port_number(cleared_port))
+                    && bob.api->connect("127.0.0.1", port_number(cleared_port)),
+                "Personal channel persistence reconnect failed");
+        const auto durable_channel = alice.api->personal_channel();
+        require(durable_channel.ok && durable_channel.user_id == "u_alice" && !durable_channel.channel
+                    && durable_channel.revision == channel_state.revision,
+                "Lost-acknowledgement clear did not survive another actual service restart");
+        require(bob.api->conversation_sync().ok, "The online peer could not resume before account deletion");
+        std::cout << "personal channel persistence verified" << std::endl;
         require(alice.api->account_delete("alice_pw", "").ok, "The test account could not be deleted");
         std::string history_update;
         {

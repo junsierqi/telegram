@@ -221,7 +221,7 @@ def test_registration_and_account_switch():
         assert peer.read()['type'] == 'fixture_delivery', 'Switched account has no route'
 
 
-def _server_process(pipe, database, blobs, premium_users=()):
+def _server_process(pipe, database, blobs, premium_users=(), personal_fault_modes=()):
     try:
         app = ServerApplication(db_file=database, attachment_dir=blobs)
         # Explicit entitlement fixture, applied before serving any real requests.
@@ -232,6 +232,10 @@ def _server_process(pipe, database, blobs, premium_users=()):
             }
         if premium_users:
             app.state.save_runtime_state()
+        if personal_fault_modes:
+            from scripts.personal_channel_faults import personal_channel_faults
+            personal_channel_faults(app, personal_fault_modes,
+                                    Path(database).parent / "personal-channel-faults.json")
         with local_server(app) as address:
             pipe.send(('ready', address[1], os.getpid()))
             assert pipe.poll(40), 'Parent fixture did not stop its server'
@@ -241,12 +245,13 @@ def _server_process(pipe, database, blobs, premium_users=()):
 
 
 @contextmanager
-def process_server(directory, *, premium_users: tuple[str, ...] = ()):
+def process_server(directory, *, premium_users: tuple[str, ...] = (),
+                   personal_fault_modes: tuple[str, ...] = ()):
     context = multiprocessing.get_context('spawn')
     parent, child = context.Pipe()
     process = context.Process(target=_server_process,
                               args=(child, str(directory / 'fixture.sqlite'),
-                                    str(directory / 'blobs'), premium_users))
+                                    str(directory / 'blobs'), premium_users, personal_fault_modes))
     process.start()
     child.close()
     try:
