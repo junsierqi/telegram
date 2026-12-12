@@ -65,6 +65,7 @@
 #include "app_desktop/media/video_details_probe.h"
 #include "app_desktop/media/native_photo_preparation.h"
 #include "app_desktop/media/native_photo_content.h"
+#include "app_desktop/media/native_attachment_content.h"
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/accounts/account_runtime.h"
@@ -33042,31 +33043,56 @@ protected:
             dialog->setObjectName(object);dialog->setAttribute(Qt::WA_DeleteOnClose);const QPointer<NativeMessageDialog> owner(dialog);
             dialog->setConfirmationHandler([this,valid,owner,action=std::move(action)]{if(!owner||!valid()||!modal_host_||modal_host_->activeDialog()!=owner)return;if(action()&&owner)owner->accept();});present_dialog(dialog);
         };
-        const auto saveMedia = [this, current, valid, state](const QString& message_id) {
+        const auto saveMedia = [this, current, valid, state, page = QPointer<QDialog>(page)](
+                const QString& message_id) {
             if (!valid() || !state->quick_reply_service || !current->snapshot) {
                 return;
             }
             const auto found = std::find_if(current->snapshot->messages.begin(), current->snapshot->messages.end(),
                 [&](const auto& message) { return qstr(message.id) == message_id; });
-            if (found == current->snapshot->messages.end() || (!found->file && !found->photo)) {
+            if (found == current->snapshot->messages.end() || (!found->file && !found->photo && !found->gif)) {
                 return;
             }
             const auto file = found->file;
             const auto photo = found->photo;
-            const auto attachment = file ? *file : client_media::photo_attachment_item(*photo);
+            const auto gif = found->gif;
             const auto revision = current->snapshot->revision;
-            const auto source_valid = [current, valid, message_id, file, photo, revision] {
+            const auto source_valid = [current, valid, message_id, file, photo, gif, revision] {
                 if (!valid() || !current->snapshot || current->snapshot->revision != revision) {
                     return false;
                 }
                 return std::any_of(current->snapshot->messages.begin(), current->snapshot->messages.end(),
                     [&](const auto& message) {
-                        return qstr(message.id) == message_id && message.file == file && message.photo == photo;
+                        return qstr(message.id) == message_id && message.file == file
+                            && message.photo == photo && message.gif == gif;
                     });
             };
-            save_attachment(qstr(attachment.attachment_id), {}, state->actor,
-                telegram_like::client::downloads::SaveIntent::SaveAs, {}, {}, qstr(attachment.filename),
-                attachment, source_valid);
+            const auto save = [this, state, source_valid](const client_media::AttachmentItem& attachment) {
+                if (source_valid()) {
+                    save_attachment(qstr(attachment.attachment_id), {}, state->actor,
+                        telegram_like::client::downloads::SaveIntent::SaveAs, {}, {}, qstr(attachment.filename),
+                        attachment, source_valid);
+                }
+            };
+            if (gif) {
+                run_project_invite_task(page, [gif = *gif](auto& provider) {
+                    return provider.fetch_attachment(gif.attachment_id);
+                }, [this, page, source_valid, gif = *gif, save](const auto& fetched) {
+                    if (!page || !source_valid()) {
+                        return;
+                    }
+                    constexpr std::int64_t private_gif_max_bytes = 8LL * 1024 * 1024;
+                    const auto metadata = desktop_ui::checked_attachment_metadata(fetched, gif.attachment_id,
+                        gif.filename, gif.mime_type, private_gif_max_bytes);
+                    if (!metadata) {
+                        show_native_toast("The GIF original could not be loaded. Try again.", page);
+                        return;
+                    }
+                    save(*metadata);
+                });
+            } else {
+                save(file ? *file : client_media::photo_attachment_item(*photo));
+            }
         };
         editor->history()->fileSaveRequested = saveMedia;
         editor->history()->photoOpenRequested = [this, state, current, valid, page = QPointer<QDialog>(page)](
@@ -33091,7 +33117,7 @@ protected:
             auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMessageMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
             const auto message=std::find_if(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});if(message==current->snapshot->messages.end()){delete menu;return;}
             const auto body=message->body;
-            if (message->file || message->photo) {
+            if (message->file || message->photo || message->gif) {
                 add_peer_menu_action(menu, "Save As...", message->photo ? "menu_save_image" : "menu_download",
                     [saveMedia, messageId, menuValid] {
                         if (menuValid()) {

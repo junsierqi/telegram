@@ -215,6 +215,7 @@ target_sources(app_desktop PRIVATE
     app_desktop/media/native_attachment_fetch.cpp app_desktop/media/native_attachment_fetch.h
     app_desktop/media/native_photo_preparation.cpp app_desktop/media/native_photo_preparation.h
     app_desktop/media/native_file_card.cpp app_desktop/media/native_file_card.h
+    app_desktop/media/native_attachment_content.cpp app_desktop/media/native_attachment_content.h
     app_desktop/media/native_photo_content.cpp app_desktop/media/native_photo_content.h
     app_desktop/emoji/native_sticker_panel.cpp app_desktop/emoji/native_sticker_panel.h
     app_desktop/settings/native_download_path_pane.cpp app_desktop/settings/native_download_path_pane.h

@@ -8,6 +8,7 @@
 #include "app_desktop/emoji/native_sticker_panel.h"
 #include "app_desktop/media/native_photo_preparation.h"
 #include "app_desktop/media/native_photo_content.h"
+#include "app_desktop/media/native_attachment_content.h"
 #include "backend/chat_backend.h"
 #include <QAction>
 #include <QApplication>
@@ -137,7 +138,8 @@ media::GifItem template_gif_source(const std::shared_ptr<backend::ChatBackend>& 
     return *item;
 }
 
-std::pair<NativeEmojiPanel*, QPushButton*> template_gif_choice(QDialog* page, const media::GifItem& item) {
+std::pair<NativeEmojiPanel*, QPushButton*> template_gif_choice(QDialog* page, const media::GifItem& item,
+        const QString& query = "desktop-library-animation") {
     page->findChild<QPushButton*>("businessTemplateEmoji")->click();
     auto* selector = page->findChild<NativeEmojiPanel*>("businessTemplateEmojiPanel");
     require(selector, "the template GIF selector did not open");
@@ -145,12 +147,12 @@ std::pair<NativeEmojiPanel*, QPushButton*> template_gif_choice(QDialog* page, co
     selector->findChild<QTabBar*>("emojiPanelTabs")->setCurrentIndex(2);
     auto* search = selector->findChild<NativeTaggedTextEdit*>("gifPanelSearch");
     require(search, "the template GIF selector has no search");
-    search->setPlainText("desktop-library-animation");
+    search->setPlainText(query);
     QPointer<QPushButton> cell;
     require(wait_for([&] {
         for (auto* candidate : selector->findChildren<QPushButton*>("gifCatalogItem")) {
             if (candidate->property("gifId").toString().toStdString() == item.id
-                && candidate->property("gifFrameNumber").toInt() >= 2) {
+                && candidate->property("gifFrameNumber").toInt() >= (item.mime_type == "image/gif" ? 1 : 2)) {
                 cell = candidate;
                 return true;
             }
@@ -186,8 +188,9 @@ bool choose_template_path(QWidget* owner, const QString& path, const QString& fi
     });
     picker.start();
     trigger();
+    const bool selected = handled || wait_for([&] { return handled; });
     picker.stop();
-    return handled;
+    return selected;
 }
 
 QDialog* open_template_attachment(QDialog* page, QPushButton* attach, const QString& path,
@@ -957,6 +960,114 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         }), "the current template context menu did not open");
         return menu.data();
     };
+    const auto context_save = [&](const QString& message_id, const media::AttachmentItem& attachment,
+            const backend::AttachmentFetchResult& original, const QString& prefix, bool gif = false) {
+        require(bool(actions.photo_viewer), "the private media viewer observation callback is missing");
+        constexpr std::int64_t source_limit = 8LL * 1024 * 1024;
+        const auto checked = checked_attachment_metadata(original, attachment.attachment_id,
+            attachment.filename, attachment.mime_type, source_limit);
+        require(checked && *checked == attachment, "the original context-save metadata does not match actual bytes");
+        for (int fault = 0; fault < 6; ++fault) {
+            auto altered = original;
+            if (fault == 0) {
+                altered.ok = false;
+            } else if (fault == 1) {
+                altered.attachment_id += "-wrong";
+            } else if (fault == 2) {
+                altered.filename += ".wrong";
+            } else if (fault == 3) {
+                altered.mime_type = "application/octet-stream";
+            } else if (fault == 4) {
+                ++altered.size_bytes;
+            } else {
+                altered.content.clear();
+            }
+            require(!checked_attachment_metadata(altered, attachment.attachment_id,
+                        attachment.filename, attachment.mime_type, source_limit),
+                "the shared context-save metadata check accepted an inconsistent fetch");
+        }
+        const auto downloads = [&] {
+            QFile index(QDir(actions.output_directory).filePath("local-download-index.json"));
+            if (!index.exists()) {
+                return QJsonArray();
+            }
+            require(index.open(QIODevice::ReadOnly), "the actual local download index could not be read");
+            const auto document = QJsonDocument::fromJson(index.readAll());
+            require(document.isObject() && document.object().value("files").isArray(),
+                "the actual local download index is malformed");
+            QJsonArray rows;
+            for (const auto& value : document.object().value("files").toArray()) {
+                if (value.toObject().value("attachment").toString().toStdString() == attachment.attachment_id) {
+                    rows.push_back(value);
+                }
+            }
+            return rows;
+        };
+        const auto draft_before = editor->composer()->richState();
+        const auto downloads_before = downloads();
+        const auto extension = QFileInfo(QString::fromStdString(attachment.filename)).suffix();
+        const auto cancelled_path = QDir(actions.output_directory).filePath(prefix + "-context-cancel." + extension);
+        auto* menu = context_menu(message_id);
+        require(menu->actions().size() >= 2 && menu->actions()[0]->text() == "Save As..."
+                    && menu->actions()[1]->text() == "Copy Image",
+            "the private media menu lost its Save As/Copy Image order");
+        require(menu->grab().save(QDir(actions.output_directory).filePath(prefix + "-context-menu.png")),
+            "the actual private media context menu capture failed");
+        require(choose_template_path(page, cancelled_path, {}, [&] { trigger(menu, "Save As..."); }, false),
+            "the actual private media context cancel dialog did not open");
+        require(!QFileInfo::exists(cancelled_path) && downloads() == downloads_before
+                    && editor->composer()->richState() == draft_before && !actions.photo_viewer(),
+            "cancelled media context save changed bytes, history, draft or viewer");
+        const auto saved_path = QDir(actions.output_directory).filePath(prefix + "-context-saved." + extension);
+        require(choose_template_path(page, saved_path, {}, [&] {
+            trigger(context_menu(message_id), "Save As...");
+        }) && wait_for([&] { return QFileInfo::exists(saved_path); }),
+            "the actual private media context Save As did not finish");
+        QFile saved(saved_path);
+        require(saved.open(QIODevice::ReadOnly) && saved.readAll().toStdString() == original.content
+                    && !actions.photo_viewer() && editor->composer()->richState() == draft_before,
+            "media context Save As changed original bytes/draft or opened a viewer");
+        saved.close();
+        const auto rows = downloads();
+        require(rows.size() == 1, "context save did not record exactly one actual attachment key");
+        const auto row = rows[0].toObject();
+        require(row["origin"].toString() == "private-template"
+                    && row["peer"].toString().toStdString() == actions.actor
+                    && !row["account"].toString().isEmpty() && row["message_id"].toString().isEmpty()
+                    && QFileInfo(row["path"].toString()).absoluteFilePath() == QFileInfo(saved_path).absoluteFilePath(),
+            "media context save fabricated chat authority or lost its actual owner/path");
+        // A later save may update this attachment key; preserve its actual current row.
+        QFile proof(QDir(actions.output_directory).filePath(prefix + "-context-save.json"));
+        require(proof.open(QIODevice::WriteOnly), "the actual media download row proof could not be written");
+        proof.write(QJsonDocument(row).toJson());
+        proof.close();
+        auto* bubble = bubble_for(message_id);
+        require(bubble, "the saved media source bubble disappeared");
+        history->ensureWidgetVisible(bubble);
+        if (gif) {
+            require(wait_for([&] {
+                bool source_visible = false;
+                for (const auto& message : history->messages()) {
+                    if (!message.gif) {
+                        continue;
+                    }
+                    const auto* visible = bubble_for(message.id);
+                    if (!visible || !QRect(visible->mapTo(history->viewport(), QPoint()), visible->size())
+                            .intersects(history->viewport()->rect())) {
+                        continue;
+                    }
+                    source_visible = source_visible || message.id == message_id;
+                    const auto state = visible->property("templateGifState").toString();
+                    if (history->media_frame(message.id).isNull() || (state != "playing" && state != "paused")) {
+                        return false;
+                    }
+                }
+                return source_visible;
+            }), "the private GIF did not restore its real poster after Save As");
+        }
+        require(page->grab().save(QDir(actions.output_directory).filePath(prefix + "-context-saved-page.png")),
+            "the actual media context save source capture failed");
+    };
     trigger(context_menu(extra), nativeBusinessLabel("lng_context_delete_msg"));
     confirm("businessTemplateDeleteMessage");
     require(history->messages().size() == 4, "the native sticker deletion did not remove exactly one message");
@@ -1081,6 +1192,44 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     stored = actions.service->quick_reply(id.toStdString());
     require(stored.ok && stored.messages.size() == 5 && stored.messages.back().gif == gif_asset
         && stored.messages.back().text == "GIF template caption", "the canonical GIF caption is incomplete");
+    const auto gif_original = actions.service->fetch_attachment(gif_asset->attachment_id);
+    const auto gif_metadata = checked_attachment_metadata(gif_original, gif_asset->attachment_id,
+        gif_asset->filename, gif_asset->mime_type, 8LL * 1024 * 1024);
+    require(gif_metadata.has_value(), "the private GIFV original metadata is unavailable");
+    context_save(gif_id, *gif_metadata, gif_original, "quick-reply-gif", true);
+
+    const auto legacy_catalog = actions.service->gif_catalog_query({actions.actor, "legacy-selector", {}, 1});
+    require(legacy_catalog.state == media::GifState::Ready, "the existing legacy GIF source is unavailable");
+    const auto legacy_source = std::find_if(legacy_catalog.items.begin(), legacy_catalog.items.end(),
+        [](const auto& item) { return item.mime_type == "image/gif" && media::valid_gif_item(item); });
+    require(legacy_source != legacy_catalog.items.end(), "the earlier legacy image GIF fixture is missing");
+    const auto [legacy_selector, legacy_cell] = template_gif_choice(page, *legacy_source, "legacy-selector");
+    const QPointer<NativeEmojiPanel> selected_legacy(legacy_selector);
+    legacy_cell->click();
+    require(wait_for([&] {
+        return history->messages().size() == 6 && (!selected_legacy || !selected_legacy->isVisible());
+    }), "the temporary legacy image GIF template did not finish saving");
+    const auto legacy_id = history->messages().back().id;
+    const auto legacy_asset = history->messages().back().gif;
+    require(legacy_asset && legacy_asset->id != legacy_source->id,
+        "the private legacy GIF reused its source identity");
+    trigger(context_menu(legacy_id), nativeBusinessLabel("lng_context_edit_msg"));
+    editor->composer()->setText("Legacy GIF template caption");
+    page->findChild<QPushButton*>("businessTemplateSend")->click();
+    require(wait_for([&] { return history->messages().back().body.text == "Legacy GIF template caption"; })
+                && history->messages().back().gif == legacy_asset && editor->composer()->richState() == draft,
+        "the temporary legacy GIF caption replaced its bytes or lost the independent draft");
+    const auto legacy_original = actions.service->fetch_attachment(legacy_asset->attachment_id);
+    const auto legacy_metadata = checked_attachment_metadata(legacy_original, legacy_asset->attachment_id,
+        legacy_asset->filename, legacy_asset->mime_type, 8LL * 1024 * 1024);
+    require(legacy_metadata.has_value(), "the private legacy GIF original metadata is unavailable");
+    context_save(legacy_id, *legacy_metadata, legacy_original, "quick-reply-legacy-gif", true);
+    trigger(context_menu(legacy_id), nativeBusinessLabel("lng_context_delete_msg"));
+    confirm("businessTemplateDeleteMessage");
+    require(wait_for([&] { return history->messages().size() == 5; })
+                && editor->composer()->richState() == draft && history->messages().back().gif == gif_asset,
+        "removing the temporary legacy GIF changed the canonical template or draft");
+    std::cout << "[ok ] desktop cancelled and saved original private GIFV and image GIF from context menus without a viewer\n";
     const auto photo_asset = append_template_photo(page, editor, actions.service,
         actions.output_directory, "quick-reply-photo", "Photo template caption");
     const auto photo_id = history->messages().back().id;
@@ -1147,62 +1296,7 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         require(original.ok && pixels.size() == QSize(photo_asset.width, photo_asset.height)
             && decode_owned_photo(photo_asset, original) == pixels,
             "the private photo decoder did not retain the original pixels");
-        const auto photo_downloads = [&] {
-            QFile index(QDir(actions.output_directory).filePath("local-download-index.json"));
-            if (!index.exists()) {
-                return QJsonArray();
-            }
-            require(index.open(QIODevice::ReadOnly), "the actual local download index could not be read");
-            const auto document = QJsonDocument::fromJson(index.readAll());
-            require(document.isObject() && document.object().value("files").isArray(),
-                "the actual local download index is malformed");
-            QJsonArray rows;
-            for (const auto& value : document.object().value("files").toArray()) {
-                if (value.toObject().value("attachment").toString().toStdString() == photo_asset.attachment_id) {
-                    rows.push_back(value);
-                }
-            }
-            return rows;
-        };
-        const auto original_draft = editor->composer()->richState();
-        const auto original_downloads = photo_downloads();
-        const auto cancelled_path = QDir(actions.output_directory).filePath("quick-reply-photo-context-cancel.png");
-        auto* save_menu = context_menu(photo_id);
-        require(save_menu->actions().size() >= 2 && save_menu->actions()[0]->text() == "Save As..."
-            && save_menu->actions()[1]->text() == "Copy Image",
-            "the private photo menu lost the source Save As/Copy Image order");
-        require(save_menu->grab().save(QDir(actions.output_directory).filePath("quick-reply-photo-context-menu.png")),
-            "the actual private photo context menu capture failed");
-        require(choose_template_path(page, cancelled_path, {}, [&] { trigger(save_menu, "Save As..."); }, false),
-            "the actual private photo context cancel dialog did not open");
-        require(!QFileInfo::exists(cancelled_path) && photo_downloads() == original_downloads
-            && editor->composer()->richState() == original_draft && !actions.photo_viewer(),
-            "cancelled photo context save changed bytes, history, draft or viewer");
-        const auto context_path = QDir(actions.output_directory).filePath("quick-reply-photo-context-saved.png");
-        require(choose_template_path(page, context_path, {}, [&] {
-            trigger(context_menu(photo_id), "Save As...");
-        }) && wait_for([&] { return QFileInfo::exists(context_path); }),
-            "the actual private photo context Save As did not finish");
-        QFile context_saved(context_path);
-        require(context_saved.open(QIODevice::ReadOnly) && context_saved.readAll().toStdString() == original.content
-            && !actions.photo_viewer() && editor->composer()->richState() == original_draft,
-            "photo context Save As changed original bytes/draft or opened a viewer");
-        context_saved.close();
-        const auto context_rows = photo_downloads();
-        require(context_rows.size() == 1, "photo context save did not record exactly one actual attachment key");
-        const auto context_row = context_rows[0].toObject();
-        require(context_row["origin"].toString() == "private-template"
-            && context_row["peer"].toString().toStdString() == actions.actor
-            && !context_row["account"].toString().isEmpty() && context_row["message_id"].toString().isEmpty()
-            && QFileInfo(context_row["path"].toString()).absoluteFilePath() == QFileInfo(context_path).absoluteFilePath(),
-            "photo context save fabricated chat authority or lost its actual owner/path");
-        // Later viewer Save As updates this same key; preserve the actual prior row.
-        QFile context_proof(QDir(actions.output_directory).filePath("quick-reply-photo-context-save.json"));
-        require(context_proof.open(QIODevice::WriteOnly), "the actual photo download row proof could not be written");
-        context_proof.write(QJsonDocument(context_row).toJson());
-        context_proof.close();
-        require(page->grab().save(QDir(actions.output_directory).filePath("quick-reply-photo-context-saved-page.png")),
-            "the actual photo context save source capture failed");
+        context_save(photo_id, media::photo_attachment_item(photo_asset), original, "quick-reply-photo");
         std::cout << "[ok ] desktop cancelled and saved original private photo from its context menu without a viewer\n";
         for (int fault = 0; fault < 7; ++fault) {
             auto altered = original;

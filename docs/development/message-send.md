@@ -1045,3 +1045,44 @@ the broader acceptance work. No timeout or assertion was weakened.
 No Python schema, API, account permission, photo encoding or old receipt changed.
 Other media, full Business/pages, Linux/macOS and overall desktop/service stages
 remain open; mobile/Wallet discussion follows desktop completion.
+
+## Private GIF template original Save As (TASK-275)
+
+本项通过下述有界验证。模板 GIF/GIFV 的右键另存复用
+文件、照片的私有保存器；原件通过现有已鉴权的完整附件读取建立大小和 SHA，
+再经既有范围下载、暂存校验及发布写入所选文件。完整读取上限为 8 MiB，
+不从显示帧重新编码，也不依赖播放缓存是否就绪。
+
+`checked_attachment_metadata` 核对实际响应的身份、名称、MIME、大小和字节数，
+计算实际 SHA；照片解码也复用它，再与照片既有描述符严格比较，并保留 PNG
+尺寸、解码及缩放校验。这个 UI 层函数不负责授权；Python 服务仍拥有私有
+原件、引用和权限，页面/账号/提供器/版本约束仍由原有调用路径检查。
+
+GIF 另存多一次有界完整读取，之后的范围内容若变化，最终 SHA 校验会拒绝
+发布。文件和照片保留直接使用已知描述符的路径。没有新增协议、公开 DTO
+或存储结构。视频编码、封面、相册及完整阶段继续开放。
+
+已编译当前优化程序及候选四个改动单元。Core/服务的 212 个输入未改动，
+复用已链接程序后实际运行通过，当前服务 PID 为 3508→34872→21112，候选
+为 28996→30200→36632；没有将复用二进制称为重新构建。当前/候选私有范围
+三种存储、当前 GIF 库、快捷回复及 Business 自动回复专项和 Qt 暂存完整性
+检查通过。初版浅色完整回归通过 130/130，但保存后源页图片含异步加载状态，
+没有据此接受视觉结果；测试现等待所有可见 GIF 的真实帧及 playing/paused。
+旧式源复用原有 1×1 单帧透明 GIF，并使用普通临时说明文字辨认，不更改原件。
+这些测试仍保留原照片七项反例、三种格式的共用元数据反例和原六/七/八项
+有序数据。首两轮浅色程序和图片均保留，不以其加载中的源页作为最终视觉证据。
+
+最终优化程序位于 artifacts/template-gif-context-save-desktop-bin-v3，SHA256 为
+b6c23e59816de4cbc8c281fa594ce017a73d253079b91ef89db34a570c5f091d。
+template-gif-context-save-final-native-light-v3.log 与 dark-v1.log 各退出 0、130/130，
+原生音频、编译/加载 Qt 6.11.3 及原 300 秒限制保留。GIFV、旧式 GIF 和照片
+实际取消无输出/索引/草稿/查看器变化；保存后字节匹配真实原件，实际私有来源
+记录为本账号、空聊天消息 ID，原六/七/八项顺序及后续服务数据检查保留。
+逐张检查两主题的 GIF 菜单/源页及相关照片/查看器/文件共 14 张最终原图。
+这是有界 Windows/Qt 对话框证据，未代表物理系统选择器或完整页面验收。
+
+候选共四个改动单元在 /Od /Ob0 编译，随后只重编译源页检查变化的测试单元；
+不称完整候选桌面链接或运行。Core 复用前后均核对上述 212 个输入及二进制
+哈希，当前树及候选各自实际运行，不以单独候选编译代替工作区验证。
+原调用方、权限、协议、数据及旧 GIF/文件/照片行为均保留；第一、第二阶段
+总体、其他平台和其余业务媒体继续开放。

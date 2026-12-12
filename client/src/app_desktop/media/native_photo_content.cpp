@@ -1,24 +1,23 @@
 #include "app_desktop/media/native_photo_content.h"
 
+#include "app_desktop/media/native_attachment_content.h"
 #include "backend/backend_models.h"
 
 #include <QBuffer>
-#include <QCryptographicHash>
 #include <QImageReader>
 
 namespace telegram_like::client::app_desktop {
 
 QImage decode_owned_photo(const media::PhotoItem& photo, const backend::AttachmentFetchResult& fetched, QSize bound) {
-    if (!media::valid_photo_item(photo) || !fetched.ok || fetched.attachment_id != photo.attachment_id
-        || fetched.filename != photo.filename || fetched.mime_type != photo.mime_type
-        || fetched.size_bytes != photo.size_bytes
-        || fetched.content.size() != static_cast<std::size_t>(photo.size_bytes)) {
+    if (!media::valid_photo_item(photo)) {
+        return {};
+    }
+    const auto metadata = checked_attachment_metadata(fetched, photo.attachment_id, photo.filename,
+        photo.mime_type, media::photo_max_bytes);
+    if (!metadata || *metadata != media::photo_attachment_item(photo)) {
         return {};
     }
     auto bytes = QByteArray::fromStdString(fetched.content);
-    if (QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().toStdString() != photo.sha256) {
-        return {};
-    }
     QBuffer buffer(&bytes);
     if (!buffer.open(QIODevice::ReadOnly)) {
         return {};

@@ -506,6 +506,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                              "quick-reply-sticker-selector.png", "quick-reply-sticker-0.png", "quick-reply-sticker-2.png", "quick-reply-sticker-3.png", "quick-reply-sticker-timeline.png", "quick-reply-sticker-workflow.json", "quick-reply-sticker-capacity.json",
                              "automatic-sticker-rule.png", "automatic-sticker-timeline-0.png", "automatic-sticker-timeline-1.png", "automatic-sticker-timeline-2.png", "automatic-sticker-workflow.json",
                              "quick-reply-gif-selector.png", "quick-reply-gif-caption.png", "quick-reply-gif-timeline.png", "automatic-gif-timeline.png",
+                             "quick-reply-gif-context-menu.png", "quick-reply-gif-context-saved-page.png",
+                             "quick-reply-legacy-gif-context-menu.png", "quick-reply-legacy-gif-context-saved-page.png",
                          "owned-groups-runtime.png", "owned-channels-runtime.png",
                          "configured-animation-failed.png", "peer-personal-channel-failed.png"):
                     source = Path(tmp) / name
@@ -567,11 +569,35 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 if args.evidence_dir:
                     shutil.copy2(capture, args.evidence_dir / filename)
             downloads = json.loads((Path(tmp) / "local-download-index.json").read_text(encoding="utf-8"))["files"]
+            assert "desktop cancelled and saved original private GIFV and image GIF from context menus without a viewer" in result.stdout
+            gif_context_proofs = {}
+            gif_context_bodies = {}
+            for prefix, extension, mime in (("quick-reply-gif", "mp4", "video/mp4"),
+                                             ("quick-reply-legacy-gif", "gif", "image/gif")):
+                proof = json.loads((Path(tmp) / f"{prefix}-context-save.json").read_text(encoding="utf-8"))
+                matches = [entry for entry in downloads if entry["attachment"] == proof["attachment"]]
+                assert matches == [proof], "GIF context proof differs from the actual persisted download row"
+                assert proof["origin"] == "private-template" and proof["peer"] == "u_alice"
+                assert proof["account"] and proof["message_id"] == "" and proof["mime_type"] == mime
+                assert proof["attachment"].startswith("quick_reply_media_")
+                assert Path(proof["path"]).name == f"{prefix}-context-saved.{extension}"
+                saved_body = Path(tmp) / f"{prefix}-context-saved.{extension}"
+                assert saved_body.is_file() and saved_body.stat().st_size == int(proof["size"]) > 0
+                gif_context_bodies[prefix] = saved_body.read_bytes()
+                assert not (Path(tmp) / f"{prefix}-context-cancel.{extension}").exists()
+                gif_context_proofs[prefix] = proof
+                for filename in (f"{prefix}-context-save.json", saved_body.name,
+                                 f"{prefix}-context-menu.png", f"{prefix}-context-saved-page.png"):
+                    evidence = Path(tmp) / filename
+                    assert evidence.is_file(), f"Missing actual GIF context-save evidence: {filename}"
+                    if args.evidence_dir:
+                        shutil.copy2(evidence, args.evidence_dir / filename)
             photo_saves = [entry for entry in downloads
                            if Path(entry["path"]).name == "quick-reply-photo-viewer-saved.png"]
             assert len(photo_saves) == 1, "Missing or duplicate actual private photo download history"
             assert photo_saves[0]["origin"] == "private-template" and photo_saves[0]["peer"] == "u_alice"
             assert photo_saves[0]["account"] and photo_saves[0]["message_id"] == ""
+            assert all(proof["account"] == photo_saves[0]["account"] for proof in gif_context_proofs.values())
             assert "desktop cancelled and saved original private photo from its context menu without a viewer" in result.stdout
             context_proof = json.loads((Path(tmp) / "quick-reply-photo-context-save.json").read_text(encoding="utf-8"))
             assert context_proof["origin"] == "private-template" and context_proof["message_id"] == ""
@@ -1215,6 +1241,17 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert row["document_media"] == source_message["document_media"]
             assert row["document_media"]["kind"] == "animation" and attachment.mime_type == "video/mp4"
             assert b64decode(attachment.content_b64, validate=True) == b64decode(source.content_b64, validate=True)
+        for prefix, source_id in (("quick-reply-gif", template_sticker_proof["gif"]["source_id"]),
+                                  ("quick-reply-legacy-gif", next(
+                                      identifier for identifier, attachment in restored.attachments.items()
+                                      if attachment.filename == "legacy-selector.gif"
+                                      and attachment.mime_type == "image/gif"))):
+            source = restored.attachments[source_id]
+            original_body = b64decode(source.content_b64, validate=True)
+            assert gif_context_bodies[prefix] == original_body
+            assert gif_context_proofs[prefix]["attachment"] != source_id
+            assert gif_context_proofs[prefix]["display_name"] == source.filename
+        assert gif_context_proofs["quick-reply-gif"]["attachment"] == template_sticker_proof["gif"]["asset_id"]
         assert template_rows[4]["formatting"] == {
             "spans": [{"offset": 0, "length": 3, "tags": "**"}], "blocks": [],
         }
