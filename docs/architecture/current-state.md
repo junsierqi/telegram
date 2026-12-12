@@ -6,6 +6,32 @@ product direction and may still describe placeholder scaffolds), this file
 walks the directory tree and annotates every real module with its current
 responsibilities and its runtime contract.
 
+## Current desktop/service acceptance scope (2026-12-11)
+
+Desktop stage1 includes Windows, Linux and macOS; Windows is the current priority.
+Stages1/2 develop simultaneously by complete feature through UI, Qt-free Core,
+Python API, authoritative permissions, durable data and real integration tests.
+They are separate acceptance checkpoints, not sequential development phases.
+Discuss mobile stage3 and Wallet stage4 after desktop completion. Older Web
+wording is not current development authorization.
+
+Current code includes protected saved-session recovery in
+[SavedAccountRecovery](../../client/src/app_desktop/accounts/saved_account_recovery.h),
+shared account ownership in [AccountSession](../../client/src/accounts/account_session.h),
+independent chat views in [ChatStore](../../client/src/chat/chat_store.h), and
+prepared-media recovery through the existing account cache/outbox modules.
+See the [cache contract](../development/chat-cache.md),
+[send contract](../development/message-send.md) and
+[current delivery plan](desktop-ui-delivery-plan.md) for implementation and
+bounded acceptance evidence, including committed TASK259/260. The old bullets
+below about missing protected recovery describe their dated baseline only.
+
+Code and docs must corroborate. Keep reasonable responsibilities, simple clear
+code and consistent project style, reusing existing modules and callers.
+Full functional/page/service and platform acceptance remains open; passing local
+regressions does not establish whole-stage completion. The following module
+notes retain their recorded dates and must not override this current scope.
+
 Last audited for desktop backend/identity and supported UI workflows:
 2026-11-14. The detailed legacy module notes below include older milestones;
 the current contract in this section supersedes their old direct-client,
