@@ -5806,8 +5806,7 @@ backend::QuickReplyMediaUploadResult ControlPlaneClient::upload_quick_reply_medi
         if (uploaded->file) {
             metadata = *uploaded->file;
         } else if (uploaded->photo) {
-            const auto& photo = *uploaded->photo;
-            metadata = {photo.id, photo.attachment_id, photo.filename, photo.mime_type, photo.size_bytes, photo.sha256};
+            metadata = media::photo_attachment_item(*uploaded->photo);
         }
     }
     const bool invalid_commit = !result.replayed

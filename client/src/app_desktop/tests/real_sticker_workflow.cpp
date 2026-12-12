@@ -161,25 +161,25 @@ std::pair<NativeEmojiPanel*, QPushButton*> template_gif_choice(QDialog* page, co
 }
 
 bool choose_template_path(QWidget* owner, const QString& path, const QString& filter,
-                          const std::function<void()>& trigger) {
+                          const std::function<void()>& trigger, bool accept_dialog = true) {
     const bool native_dialogs_disabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
     const auto restore_dialog_policy = qScopeGuard([&] {
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, native_dialogs_disabled);
     });
-    bool selected = false;
+    bool handled = false;
     QTimer picker;
     picker.setInterval(10);
     QObject::connect(&picker, &QTimer::timeout, owner, [&] {
         for (auto* widget : QApplication::allWidgets()) {
             if (auto* dialog = qobject_cast<QFileDialog*>(widget); dialog && dialog->isVisible()) {
                 picker.stop();
-                selected = true;
+                handled = true;
                 if (!filter.isEmpty()) {
                     dialog->selectNameFilter(filter);
                 }
                 dialog->selectFile(path);
-                QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                QMetaObject::invokeMethod(dialog, accept_dialog ? "accept" : "reject", Qt::QueuedConnection);
                 return;
             }
         }
@@ -187,7 +187,7 @@ bool choose_template_path(QWidget* owner, const QString& path, const QString& fi
     picker.start();
     trigger();
     picker.stop();
-    return selected;
+    return handled;
 }
 
 QDialog* open_template_attachment(QDialog* page, QPushButton* attach, const QString& path,
@@ -1147,6 +1147,63 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         require(original.ok && pixels.size() == QSize(photo_asset.width, photo_asset.height)
             && decode_owned_photo(photo_asset, original) == pixels,
             "the private photo decoder did not retain the original pixels");
+        const auto photo_downloads = [&] {
+            QFile index(QDir(actions.output_directory).filePath("local-download-index.json"));
+            if (!index.exists()) {
+                return QJsonArray();
+            }
+            require(index.open(QIODevice::ReadOnly), "the actual local download index could not be read");
+            const auto document = QJsonDocument::fromJson(index.readAll());
+            require(document.isObject() && document.object().value("files").isArray(),
+                "the actual local download index is malformed");
+            QJsonArray rows;
+            for (const auto& value : document.object().value("files").toArray()) {
+                if (value.toObject().value("attachment").toString().toStdString() == photo_asset.attachment_id) {
+                    rows.push_back(value);
+                }
+            }
+            return rows;
+        };
+        const auto original_draft = editor->composer()->richState();
+        const auto original_downloads = photo_downloads();
+        const auto cancelled_path = QDir(actions.output_directory).filePath("quick-reply-photo-context-cancel.png");
+        auto* save_menu = context_menu(photo_id);
+        require(save_menu->actions().size() >= 2 && save_menu->actions()[0]->text() == "Save As..."
+            && save_menu->actions()[1]->text() == "Copy Image",
+            "the private photo menu lost the source Save As/Copy Image order");
+        require(save_menu->grab().save(QDir(actions.output_directory).filePath("quick-reply-photo-context-menu.png")),
+            "the actual private photo context menu capture failed");
+        require(choose_template_path(page, cancelled_path, {}, [&] { trigger(save_menu, "Save As..."); }, false),
+            "the actual private photo context cancel dialog did not open");
+        require(!QFileInfo::exists(cancelled_path) && photo_downloads() == original_downloads
+            && editor->composer()->richState() == original_draft && !actions.photo_viewer(),
+            "cancelled photo context save changed bytes, history, draft or viewer");
+        const auto context_path = QDir(actions.output_directory).filePath("quick-reply-photo-context-saved.png");
+        require(choose_template_path(page, context_path, {}, [&] {
+            trigger(context_menu(photo_id), "Save As...");
+        }) && wait_for([&] { return QFileInfo::exists(context_path); }),
+            "the actual private photo context Save As did not finish");
+        QFile context_saved(context_path);
+        require(context_saved.open(QIODevice::ReadOnly) && context_saved.readAll().toStdString() == original.content
+            && !actions.photo_viewer() && editor->composer()->richState() == original_draft,
+            "photo context Save As changed original bytes/draft or opened a viewer");
+        context_saved.close();
+        const auto context_rows = photo_downloads();
+        require(context_rows.size() == 1, "photo context save did not record exactly one actual attachment key");
+        const auto context_row = context_rows[0].toObject();
+        require(context_row["origin"].toString() == "private-template"
+            && context_row["peer"].toString().toStdString() == actions.actor
+            && !context_row["account"].toString().isEmpty() && context_row["message_id"].toString().isEmpty()
+            && QFileInfo(context_row["path"].toString()).absoluteFilePath() == QFileInfo(context_path).absoluteFilePath(),
+            "photo context save fabricated chat authority or lost its actual owner/path");
+        // Later viewer Save As updates this same key; preserve the actual prior row.
+        QFile context_proof(QDir(actions.output_directory).filePath("quick-reply-photo-context-save.json"));
+        require(context_proof.open(QIODevice::WriteOnly), "the actual photo download row proof could not be written");
+        context_proof.write(QJsonDocument(context_row).toJson());
+        context_proof.close();
+        require(page->grab().save(QDir(actions.output_directory).filePath("quick-reply-photo-context-saved-page.png")),
+            "the actual photo context save source capture failed");
+        std::cout << "[ok ] desktop cancelled and saved original private photo from its context menu without a viewer\n";
         for (int fault = 0; fault < 7; ++fault) {
             auto altered = original;
             auto metadata = photo_asset;

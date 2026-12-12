@@ -1,5 +1,7 @@
 #pragma once
 
+#include "media/attachment_item.h"
+
 #include <cstdint>
 #include <string>
 
@@ -21,6 +23,7 @@ struct PhotoItem {
     bool operator==(const PhotoItem&) const = default;
 };
 
+[[nodiscard]] AttachmentItem photo_attachment_item(const PhotoItem& item);
 [[nodiscard]] bool valid_photo_item(const PhotoItem& item);
 
 } // namespace telegram_like::client::media

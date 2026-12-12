@@ -985,3 +985,63 @@ to avoid accepting index-only navigation. Old diagnostic pictures are not final
 evidence. No installed workflow skill or user verification program was changed.
 This milestone leaves template video/album/forwarding/destructive viewer actions,
 cold queues, full Business/pages/platforms and overall stages one/two open.
+
+## Direct template photo context Save As (TASK-273)
+
+The photo context menu adds Save As before Copy Image, using the existing private
+file saver and staged expected-metadata/SHA publisher. Photo and file sources
+share the revision, media identity, account and picker/publication guards. The
+photo remains the project's original normalized PNG; saving does not open a
+viewer or reencode its thumbnail. Download history retains private-template
+origin with no chat message ID.
+
+The Qt-free `photo_attachment_item` projection now serves photo validation,
+upload ACK metadata, viewer saving and the shared context saver. Flat `PhotoItem`
+fields, old photo receipt fingerprints and Python authority remain unchanged.
+New native checks cover actual chooser cancellation, original byte saving and
+the real intermediate download row before viewer saving updates the same key.
+The native workflow compares the selected PNG with actual fetched private bytes,
+checks that cancel creates no selected file or photo download row and retains
+the draft, and confirms no viewer opens. It snapshots the real persisted context
+download row before the later viewer save updates the same attachment key. The
+parent checks that both saved files match and that both records have the same
+actual account/peer/attachment, private-template origin and no chat message ID.
+Existing final viewer-index and six/seven/eight-message assertions remain intact.
+
+Final optimized Windows Qt 6.11.3 app SHA-256:
+`b5d5bdd9574b2179ad955775fcd5555d513d8e9b88bb084a876d5d10e59f45f3`.
+`artifacts/template-context-save-final-native-light-v1.log` and `-dark-v1.log`
+each exit 0 with original 130/130, native audio and the original 300-second
+process limit. Eight final images were individually inspected: context menu,
+source after save, original viewer and file template per theme. Menu order and
+the existing Save Image asset follow pinned 7.4.4; this is bounded Windows/Qt
+dialog evidence, not physical/native-OS-dialog, all-format or full-page acceptance.
+
+Current and candidate Core binaries were rebuilt and fully linked separately:
+current SHA-256 `07c49b1e8932d90089bd75eabea1c7596fbfde069635a7364209057de21ba95f`
+observes real Python PID 36112 to 20740; candidate
+`017a0c2b515269d9d0216ef58263b75a48870eb673441fbea4502829f6761710`
+observes 35324 to 33356. Prior media/receipt/cache/push assertions remain. This is
+graceful restart with retained in-memory credentials and declared initial Premium.
+Both new ordinary-download SDK binaries pass actual API/range/stop/sink/restart
+checks. Current photo API 14 fixture invocations, current/candidate private ranges
+in three stores, freshly linked Qt staged download in three process modes and
+ordinary native transfer in both themes pass. Candidate desktop evidence is two
+changed Qt objects at `/Od /Ob0`, including the final fixture recompile; it is not
+a full candidate desktop link/runtime. Core inputs are frozen across 213 files;
+source/index/current identity and same-agent quality review are checked separately.
+
+Failure history is retained. Initial ordinary-download invocations omitted the
+required evidence directory; a candidate relative path then failed under its
+child's different working directory. Corrected absolute-path invocations pass;
+no product script fix is claimed. The first native diagnostic failed in the
+existing personal-channel removal case before the new photo action: server
+response took 3033 ms against the unchanged 3000 ms client wait, after commit.
+The exact same app then passed a serial diagnostic (that removal took 43 ms) and
+both final complete runs. The latency source was not established; this does not
+claim a personal-channel recovery fix, and overall stability remains subject to
+the broader acceptance work. No timeout or assertion was weakened.
+
+No Python schema, API, account permission, photo encoding or old receipt changed.
+Other media, full Business/pages, Linux/macOS and overall desktop/service stages
+remain open; mobile/Wallet discussion follows desktop completion.

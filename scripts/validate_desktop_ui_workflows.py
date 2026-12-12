@@ -557,6 +557,21 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert len(photo_saves) == 1, "Missing or duplicate actual private photo download history"
             assert photo_saves[0]["origin"] == "private-template" and photo_saves[0]["peer"] == "u_alice"
             assert photo_saves[0]["account"] and photo_saves[0]["message_id"] == ""
+            assert "desktop cancelled and saved original private photo from its context menu without a viewer" in result.stdout
+            context_proof = json.loads((Path(tmp) / "quick-reply-photo-context-save.json").read_text(encoding="utf-8"))
+            assert context_proof["origin"] == "private-template" and context_proof["message_id"] == ""
+            assert all(context_proof[key] == photo_saves[0][key] for key in ("account", "peer", "attachment"))
+            assert Path(context_proof["path"]).name == "quick-reply-photo-context-saved.png"
+            assert (Path(tmp) / "quick-reply-photo-context-saved.png").read_bytes() == (
+                Path(tmp) / "quick-reply-photo-viewer-saved.png"
+            ).read_bytes()
+            assert not (Path(tmp) / "quick-reply-photo-context-cancel.png").exists()
+            for filename in ("quick-reply-photo-context-save.json", "quick-reply-photo-context-saved.png",
+                             "quick-reply-photo-context-menu.png", "quick-reply-photo-context-saved-page.png"):
+                evidence = Path(tmp) / filename
+                assert evidence.is_file(), f"Missing actual photo context-save evidence: {filename}"
+                if args.evidence_dir:
+                    shutil.copy2(evidence, args.evidence_dir / filename)
             assert result.stdout.count("actual photo timeline kept independent image bytes without generic file controls") == 2
             assert "desktop rejected a mismatched photo ACK and retried its frozen intent" in result.stdout
             assert "desktop edited a photo at the twenty-message limit and retained its original media" in result.stdout

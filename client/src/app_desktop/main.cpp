@@ -33042,28 +33042,33 @@ protected:
             dialog->setObjectName(object);dialog->setAttribute(Qt::WA_DeleteOnClose);const QPointer<NativeMessageDialog> owner(dialog);
             dialog->setConfirmationHandler([this,valid,owner,action=std::move(action)]{if(!owner||!valid()||!modal_host_||modal_host_->activeDialog()!=owner)return;if(action()&&owner)owner->accept();});present_dialog(dialog);
         };
-        const auto saveFile = [this, current, valid, state](const QString& message_id) {
+        const auto saveMedia = [this, current, valid, state](const QString& message_id) {
             if (!valid() || !state->quick_reply_service || !current->snapshot) {
                 return;
             }
             const auto found = std::find_if(current->snapshot->messages.begin(), current->snapshot->messages.end(),
                 [&](const auto& message) { return qstr(message.id) == message_id; });
-            if (found == current->snapshot->messages.end() || !found->file) {
+            if (found == current->snapshot->messages.end() || (!found->file && !found->photo)) {
                 return;
             }
-            const auto file = *found->file;
+            const auto file = found->file;
+            const auto photo = found->photo;
+            const auto attachment = file ? *file : client_media::photo_attachment_item(*photo);
             const auto revision = current->snapshot->revision;
-            const auto source_valid = [current, valid, message_id, file, revision] {
+            const auto source_valid = [current, valid, message_id, file, photo, revision] {
                 if (!valid() || !current->snapshot || current->snapshot->revision != revision) {
                     return false;
                 }
                 return std::any_of(current->snapshot->messages.begin(), current->snapshot->messages.end(),
-                    [&](const auto& message) { return qstr(message.id) == message_id && message.file == file; });
+                    [&](const auto& message) {
+                        return qstr(message.id) == message_id && message.file == file && message.photo == photo;
+                    });
             };
-            save_attachment(qstr(file.attachment_id), {}, state->actor,
-                telegram_like::client::downloads::SaveIntent::SaveAs, {}, {}, qstr(file.filename), file, source_valid);
+            save_attachment(qstr(attachment.attachment_id), {}, state->actor,
+                telegram_like::client::downloads::SaveIntent::SaveAs, {}, {}, qstr(attachment.filename),
+                attachment, source_valid);
         };
-        editor->history()->fileSaveRequested = saveFile;
+        editor->history()->fileSaveRequested = saveMedia;
         editor->history()->photoOpenRequested = [this, state, current, valid, page = QPointer<QDialog>(page)](
                 const QString& message_id) {
             if (!valid() || !state->quick_reply_service || !current->snapshot) {
@@ -33080,19 +33085,21 @@ protected:
                 }
             });
         };
-        editor->history()->messageContextMenuRequested=[this,current,valid,active,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync,editor,saveFile](QString messageId,QPoint point){
+        editor->history()->messageContextMenuRequested=[this,current,valid,active,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync,editor,saveMedia](QString messageId,QPoint point){
             if(!active()||!current->snapshot)return;const auto revision=current->snapshot->revision;
             const auto menuValid=[current,valid,revision,messageId]{return valid()&&current->snapshot&&current->snapshot->revision==revision&&std::any_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});};
             auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMessageMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
             const auto message=std::find_if(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});if(message==current->snapshot->messages.end()){delete menu;return;}
             const auto body=message->body;
-            if (message->file) {
-                add_peer_menu_action(menu, "Save As...", "menu_download", [saveFile, messageId, menuValid] {
-                    if (menuValid()) {
-                        saveFile(messageId);
-                    }
-                });
-            } else if (message->photo) {
+            if (message->file || message->photo) {
+                add_peer_menu_action(menu, "Save As...", message->photo ? "menu_save_image" : "menu_download",
+                    [saveMedia, messageId, menuValid] {
+                        if (menuValid()) {
+                            saveMedia(messageId);
+                        }
+                    });
+            }
+            if (message->photo) {
                 const auto photo = *message->photo;
                 add_peer_menu_action(menu, "Copy Image", "copy", [this, menuValid, photo] {
                     copy_owned_attachment_image(qstr(photo.attachment_id), menuValid, photo);
@@ -68188,8 +68195,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return;
             }
             const auto photo = photos.value(item.attachment);
-            const client_media::AttachmentItem expected{photo.id, photo.attachment_id, photo.filename,
-                photo.mime_type, photo.size_bytes, photo.sha256};
+            const auto expected = client_media::photo_attachment_item(photo);
             save_attachment(item.attachment, path, {}, telegram_like::client::downloads::SaveIntent::SaveAs,
                 {}, {}, item.filename, expected, [item_current, id = item.id] { return item_current(id); });
         };
