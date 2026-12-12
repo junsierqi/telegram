@@ -55771,6 +55771,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop configured both Business automatic replies and received the live deliveries\n";
+                desktop_ui::run_real_automatic_sticker_workflow({client_, peer, store_.current_user_id(),
+                    store_.selected_conversation_id(),
+                    qstr(args_.smoke_save_dir), [this] { return show_native_business_automation(true); },
+                    [this](const std::string& target) {
+                        store_.set_selected_conversation(target);
+                        conversation_->setText(qstr(target));
+                        render_store();
+                    },
+                    [this] { return !business_automation_states_[1]->saving; }});
+                modal_host_->dismissAll();
             }
             {
                 show_settings_hub();

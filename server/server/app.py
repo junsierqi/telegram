@@ -322,7 +322,10 @@ class ServerApplication:
         self.emoji_status = EmojiStatusService(self.state)
         self.voice_privacy = VoicePrivacyService(self.state)
         self.business_hours = BusinessHoursService(self.state)
-        self.business_automation = BusinessAutomationService(self.state, self.business_hours)
+        self.business_automation = BusinessAutomationService(
+            self.state, self.business_hours,
+            template_messages=lambda actor, identifier: self.quick_replies.for_automation(actor, identifier),
+        )
         self.business_links = BusinessLinkService(self.state)
         self.business_intro = BusinessIntroService(self.state)
         self.business_location = BusinessLocationService(self.state)

@@ -14,9 +14,11 @@ DAY_MS = 24 * 60 * 60 * 1000
 
 
 class BusinessAutomationService:
-    def __init__(self, state: InMemoryState, hours: BusinessHoursService):
+    def __init__(self, state: InMemoryState, hours: BusinessHoursService, *,
+                 template_messages: Callable[[str, str], list[dict]]):
         self._state = state
         self._hours = hours
+        self._template_messages = template_messages
 
     def get(self, actor: str, kind: str) -> dict:
         if kind not in ("greeting", "away"):
@@ -40,7 +42,7 @@ class BusinessAutomationService:
             }
 
     def update(self, actor: str, request: BusinessAutomationRequestPayload) -> tuple[dict, bool]:
-        with self._state.account_settings_lock:
+        with self._state.account_settings_lock, self._state.persistence_guard():
             current = self.get(actor, request.kind)
             if not current["premium"]:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Business automatic replies require Premium.")
@@ -101,7 +103,20 @@ class BusinessAutomationService:
                        and now_ms - item["created_at_ms"] < DAY_MS for item in history):
                     continue
             # Away takes priority when both rules match the same incoming message.
-            return [{**message, "business_reply": kind} for message in templates[rule["template_id"]]["messages"]]
+            template = templates[rule["template_id"]]
+            messages = template["messages"]
+            if any(message.get("sticker") for message in messages):
+                with self._state.account_settings_lock:
+                    current = self.get(owner, kind)
+                    current_template = self._state.account_features.get(owner, {}).get(
+                        "quick_replies", {},
+                    ).get(rule["template_id"], {})
+                    if (not current["premium"] or not current["rule"]["enabled"]
+                            or current["revision"] != config["revision"]
+                            or current_template.get("revision") != template["revision"]):
+                        return []
+                    messages = self._template_messages(owner, rule["template_id"])
+            return [{**message, "business_reply": kind} for message in messages]
         return []
 
     def _normalize(self, actor: str, kind: str, values: object, replies: dict) -> dict:
@@ -116,11 +131,6 @@ class BusinessAutomationService:
         result = {"enabled": enabled, "template_id": template_id, "all_except": all_except}
         if enabled and not replies.get(template_id, {}).get("messages"):
             raise ServiceError(ErrorCode.QUICK_REPLY_NOT_FOUND, "Save at least one message in the reply template first.")
-        if enabled and any(message.get("sticker") for message in replies[template_id]["messages"]):
-            raise ServiceError(
-                ErrorCode.INVALID_INPUT_PAYLOAD,
-                "Automatic replies currently support text templates. Choose a text-only template.",
-            )
         for scope in ("include", "exclude"):
             types, users = values.get(f"{scope}_types", []), values.get(f"{scope}_users", [])
             if (not isinstance(types, list) or len(types) > len(RECIPIENT_CATEGORIES)

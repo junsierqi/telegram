@@ -473,6 +473,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                              "real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png",
                              "quick-reply-sticker-selector.png", "quick-reply-sticker-0.png", "quick-reply-sticker-2.png", "quick-reply-sticker-3.png", "quick-reply-sticker-timeline.png", "quick-reply-sticker-workflow.json", "quick-reply-sticker-capacity.json",
+                             "automatic-sticker-rule.png", "automatic-sticker-timeline-0.png", "automatic-sticker-timeline-1.png", "automatic-sticker-timeline-2.png", "automatic-sticker-workflow.json",
                          "owned-groups-runtime.png", "owned-channels-runtime.png",
                          "configured-animation-failed.png", "peer-personal-channel-failed.png"):
                     source = Path(tmp) / name
@@ -487,6 +488,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 return 1
             template_sticker_proof = json.loads((Path(tmp) / "quick-reply-sticker-workflow.json").read_text(encoding="utf-8"))
             template_sticker_capacity = json.loads((Path(tmp) / "quick-reply-sticker-capacity.json").read_text(encoding="utf-8"))
+            automatic_sticker_proof = json.loads((Path(tmp) / "automatic-sticker-workflow.json").read_text(encoding="utf-8"))
+            assert [automatic_sticker_proof[key] for key in ("before_revision", "enabled_revision", "disabled_revision")] == [2, 3, 4]
+            assert "desktop configured, delivered and animated real automatic sticker templates" in result.stdout
+            for filename in ("automatic-sticker-rule.png", "automatic-sticker-timeline-0.png",
+                             "automatic-sticker-timeline-1.png", "automatic-sticker-timeline-2.png"):
+                assert (Path(tmp) / filename).is_file(), f"Missing actual automatic template capture: {filename}"
             assert template_sticker_capacity["service_rows"] == template_sticker_capacity["loaded_rows"] == 20
             for filename in ("quick-reply-sticker-selector.png", "quick-reply-sticker-0.png",
                              "quick-reply-sticker-2.png", "quick-reply-sticker-3.png", "quick-reply-sticker-timeline.png"):
@@ -1036,13 +1043,35 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         automation = restored.account_features["u_alice"]["business_automation"]
         for kind, expected in (("greeting", "Desktop welcome reply"), ("away", "Desktop away reply")):
             saved = automation[kind]
-            assert saved["revision"] == 2 and not saved["rule"]["enabled"]
+            assert saved["revision"] == (4 if kind == "away" else 2) and not saved["rule"]["enabled"]
             template = replies[saved["rule"]["template_id"]]
-            template_message, = template["messages"]
+            template_message = template["messages"][0]
+            assert len(template["messages"]) == (4 if kind == "away" else 1)
             assert template_message["text"] == expected
             delivery, = [message for message in restored.conversations["conv_slow"].messages
                          if message.get("business_reply") == kind]
             assert delivery["sender_user_id"] == "u_alice" and delivery["text"] == expected
+        assert automation["away"]["rule"]["template_id"] == automatic_sticker_proof["template_id"]
+        automatic_template = replies[automatic_sticker_proof["template_id"]]
+        assert [message["sticker"]["id"] for message in automatic_template["messages"][1:]] == automatic_sticker_proof["source_ids"]
+        automatic_chat = restored.conversations["conv_alice_bob"]
+        automatic_rows = [message for message in automatic_chat.messages if message.get("business_reply")]
+        assert [message["message_id"] for message in automatic_rows] == automatic_sticker_proof["message_ids"]
+        assert [message["text"] for message in automatic_rows] == ["Desktop away reply", "", "", ""]
+        assert all(message["sender_user_id"] == "u_alice" and message["business_reply"] == "away" for message in automatic_rows)
+        incoming_index = next(index for index, message in enumerate(automatic_chat.messages)
+                              if message["message_id"] == automatic_sticker_proof["incoming_id"])
+        assert automatic_chat.messages[incoming_index]["sender_user_id"] == "u_bob"
+        assert automatic_chat.messages[incoming_index]["text"] == "Desktop customer requests automatic stickers"
+        assert automatic_chat.messages[incoming_index + 1:incoming_index + 5] == automatic_rows
+        assert [message["attachment_id"] for message in automatic_rows[1:]] == automatic_sticker_proof["attachment_ids"]
+        assert len(set(automatic_sticker_proof["attachment_ids"])) == 3
+        for message, source_id in zip(automatic_rows[1:], automatic_sticker_proof["source_ids"], strict=True):
+            source = restored.sticker_catalog.assets[source_id]
+            attachment = restored.attachments[message["attachment_id"]]
+            assert attachment.attachment_id != source_id and attachment.conversation_id == automatic_chat.conversation_id
+            assert attachment.uploader_user_id == "u_alice" and message["document_media"] == source.document_media
+            assert b64decode(attachment.content_b64, validate=True) == b64decode(source.content_b64, validate=True)
         assert restored.account_features["u_bob"]["business_hours"] == {
             "enabled": False, "timezone": "UTC", "revision": 2, "week": [{"start": 0, "end": 10080}],
         }

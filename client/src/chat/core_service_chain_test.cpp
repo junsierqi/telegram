@@ -196,9 +196,11 @@ struct TemplateRestartSnapshot {
     std::string saved_peer;
     std::vector<backend::MessageResult> delivered;
     std::string cleared_attachment;
+    backend::BusinessAutomation automatic;
+    std::vector<backend::SyncedMessage> automatic_messages;
 };
 
-TemplateRestartSnapshot prepare_template_restart(Client& alice, const std::string& source_id) {
+TemplateRestartSnapshot prepare_template_restart(Client& alice, Client& bob, const std::string& source_id) {
     const auto own = alice.api->open_direct_conversation("u_alice");
     require(own.ok, "The Core template Saved target could not be opened");
     const auto saved_peer = own.conversation.conversation_id;
@@ -242,7 +244,34 @@ TemplateRestartSnapshot prepare_template_restart(Client& alice, const std::strin
     const auto empty = alice.api->conversation_history_page(saved_peer);
     require(empty.ok && empty.conversations.size() == 1 && empty.conversations.front().messages.empty(),
         "The pre-restart clear left rows that could mask a missing durable receipt");
-    return {std::move(reply), saved_peer, delivered.messages, cleared.messages[1].attachment_id};
+    const auto initial = alice.api->business_automation("away");
+    require(initial.ok && !initial.rule.enabled, "The Core automatic restart rule was not initially disabled");
+    auto rule = initial.rule;
+    rule.enabled = true;
+    rule.template_id = reply.id;
+    const auto automatic = alice.api->business_automation("away", rule);
+    require(automatic.ok && automatic.rule.enabled && automatic.template_available,
+        "The Core could not enable its mixed automatic template");
+    const auto incoming = bob.api->send_message(peer, "Core customer before service replacement");
+    const auto automatic_history = bob.api->conversation_history_page(peer, {}, 100);
+    require(incoming.ok && automatic_history.ok && automatic_history.conversations.size() == 1,
+        "The Core customer could not trigger the mixed automatic template");
+    const auto& rows = automatic_history.conversations.front().messages;
+    const auto customer = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+        return row.message_id == incoming.message_id;
+    });
+    require(customer != rows.end() && std::distance(customer, rows.end()) == 3,
+        "The Core automatic reply was missing, duplicated or recursive");
+    const auto text = std::next(customer);
+    const auto sticker = std::next(text);
+    require(text->sender_user_id == "u_alice" && text->text == reply.messages[0].text
+        && text->formatting.spans.size() == 1 && text->formatting.spans[0].tags == "**"
+        && sticker->sender_user_id == "u_alice" && sticker->text.empty()
+        && sticker->document_media == reply.messages[1].sticker->document
+        && sticker->attachment_id != source_id && sticker->attachment_id != delivered.messages[1].attachment_id,
+        "The Core automatic template changed formatting, order or copy identity");
+    return {std::move(reply), saved_peer, delivered.messages, cleared.messages[1].attachment_id,
+        automatic, {*text, *sticker}};
 }
 
 void verify_template_restart(Client& alice, Client& bob, const TemplateRestartSnapshot& expected,
@@ -304,6 +333,35 @@ void verify_template_restart(Client& alice, Client& bob, const TemplateRestartSn
             "A template retry changed recipient message order");
     }
     std::cout << "template restart verified" << std::endl;
+    const auto automatic = alice.api->business_automation("away");
+    require(automatic.ok && automatic.rule.enabled && automatic.template_available
+        && automatic.rule.template_id == restored.id
+        && automatic.rule.revision == expected.automatic.rule.revision,
+        "Actual process restart lost the automatic rule or template binding");
+    const auto automatic_text = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+        return row.message_id == expected.automatic_messages[0].message_id;
+    });
+    require(automatic_text != rows.end() && std::next(automatic_text) != rows.end()
+        && automatic_text->text == text.text && automatic_text->formatting.spans.size() == 1
+        && automatic_text->formatting.spans[0].tags == "**"
+        && std::next(automatic_text)->message_id == expected.automatic_messages[1].message_id
+        && std::next(automatic_text)->attachment_id == expected.automatic_messages[1].attachment_id
+        && std::next(automatic_text)->document_media == sticker.sticker->document,
+        "Actual process restart changed the ordered automatic reply");
+    const auto automatic_bytes = bob.api->fetch_attachment(expected.automatic_messages[1].attachment_id);
+    require(automatic_bytes.ok && automatic_bytes.content == source_bytes,
+        "Actual process restart lost the automatic recipient copy");
+    const auto follow_up = bob.api->send_message(peer, "Core customer after service replacement");
+    const auto cooled = bob.api->conversation_history_page(peer);
+    require(follow_up.ok && cooled.ok && cooled.conversations.size() == 1
+        && cooled.conversations.front().messages.size() == rows.size() + 1
+        && cooled.conversations.front().messages.back().message_id == follow_up.message_id,
+        "Actual process restart lost the automatic reply cooldown");
+    auto disabled = automatic.rule;
+    disabled.enabled = false;
+    require(alice.api->business_automation("away", disabled).ok,
+        "The automatic restart rule could not be disabled");
+    std::cout << "automatic sticker restart verified" << std::endl;
 }
 
 std::string verify_gif_library(Client& alice, Client& bob, unsigned short port) {
@@ -1234,7 +1292,7 @@ int main(int argc, char** argv) {
         require(feedback.ok && feedback.poll && feedback.poll->explanation_photo_id == explanation_photo,
                 "The valid vote did not reveal the quiz feedback photo");
         b.apply_poll_update(feedback);
-        const auto template_restart = prepare_template_restart(alice, saved_sticker.first);
+        const auto template_restart = prepare_template_restart(alice, bob, saved_sticker.first);
         catch_up(alice, a); catch_up(bob, b);
         require(a.save_to_file((directory / "alice.json").string()) && b.save_to_file((directory / "bob.json").string()), "Cache save failed");
         const auto shared_photos = alice.api->shared_media_page(peer, "media", 0, 100);
@@ -1260,6 +1318,8 @@ int main(int argc, char** argv) {
         recover(alice, restored_a, directory / "alice.json", port_number(new_port), original, offline);
         recover(bob, restored_b, directory / "bob.json", port_number(new_port), original, offline);
         verify_template_restart(alice, bob, template_restart, saved_sticker.second);
+        catch_up(alice, restored_a);
+        catch_up(bob, restored_b);
         const auto restored_channel = alice.api->personal_channel();
         require(restored_channel.ok && restored_channel.channel
                     && restored_channel.channel->conversation_id == personal_channel_id,

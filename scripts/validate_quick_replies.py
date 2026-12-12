@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,6 +18,44 @@ from scripts.validate_sticker_library import WEBP, upload_sticker
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
+
+
+def reject_staged_feature_save(app: ServerApplication, peer: Peer, operation: MessageType,
+                               request: dict, feature: str) -> None:
+    """Reject an actual feature save while another real whole-state save waits."""
+    staged = threading.Event()
+    release = threading.Event()
+    attempted = threading.Event()
+    previous = deepcopy(app.state.account_features.get(peer.actor, {}).get(feature))
+    original_save = app.state.save_runtime_state
+
+    def reject() -> None:
+        assert app.state.account_features.get(peer.actor, {}).get(feature) != previous
+        staged.set()
+        assert release.wait(5), "The owned feature save barrier timed out"
+        raise OSError("feature save")
+
+    def save_other_state() -> None:
+        attempted.set()
+        original_save()
+
+    with (patch.object(app.state, "save_runtime_state", side_effect=reject),
+          ThreadPoolExecutor(max_workers=2) as executor):
+        failed = executor.submit(peer.request, operation, request)
+        try:
+            assert staged.wait(5), "The actual mutation did not stage its feature"
+            saving = executor.submit(save_other_state)
+            assert attempted.wait(5), "The concurrent state save did not start"
+            try:
+                saving.result(timeout=0.15)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError("A concurrent whole-state save published an uncommitted feature")
+        finally:
+            release.set()
+        assert failed.result(timeout=5)["payload"]["code"] == "unknown"
+        saving.result(timeout=5)
 
 
 def verify_sticker_templates(*, attachment_dir: str | None = None, **storage: str) -> None:
@@ -55,31 +94,7 @@ def verify_sticker_templates(*, attachment_dir: str | None = None, **storage: st
             assert alice.request(update, {**create, "sticker_id": invalid})["payload"]["code"] == code
         assert alice.request(update, {**create, "text": "Invalid caption"})[
             "payload"]["code"] == "invalid_input_payload"
-        staged = threading.Event()
-        release = threading.Event()
-        original_save = app.state.save_runtime_state
-
-        def reject_template_save() -> None:
-            staged.set()
-            assert release.wait(5), "The owned template save barrier timed out"
-            raise OSError("template save")
-
-        with (patch.object(app.state, "save_runtime_state", side_effect=reject_template_save),
-              ThreadPoolExecutor(max_workers=2) as executor):
-            failed = executor.submit(alice.request, update, create)
-            try:
-                assert staged.wait(5)
-                saving = executor.submit(original_save)
-                try:
-                    saving.result(timeout=0.15)
-                except TimeoutError:
-                    pass
-                else:
-                    raise AssertionError("A concurrent whole-state save published an uncommitted template")
-            finally:
-                release.set()
-            assert failed.result(timeout=5)["payload"]["code"] == "unknown"
-            saving.result(timeout=5)
+        reject_staged_feature_save(app, alice, update, create, "quick_replies")
         assert not ServerApplication(attachment_dir=attachment_dir, **storage).state.account_features[
             "u_alice"].get("quick_replies")
         assert alice.request(MessageType.QUICK_REPLIES_LIST_REQUEST, {})["payload"]["shortcuts"] == []
@@ -98,23 +113,35 @@ def verify_sticker_templates(*, attachment_dir: str | None = None, **storage: st
         assert len(reply["messages"]) == 3
         initial = alice.request(MessageType.BUSINESS_AUTOMATION_GET_REQUEST, {"kind": "greeting"})["payload"]
         enabled_rule = {**initial["rule"], "enabled": True, "template_id": identifier}
-        assert alice.request(MessageType.BUSINESS_AUTOMATION_UPDATE_REQUEST, {
+        enabled = alice.request(MessageType.BUSINESS_AUTOMATION_UPDATE_REQUEST, {
             "kind": "greeting", "revision": 0, "rule": enabled_rule,
-        })["payload"]["code"] == "invalid_input_payload"
+        })
+        assert enabled["type"] == MessageType.BUSINESS_AUTOMATION_RESPONSE.value
+        assert enabled["payload"]["revision"] == 1 and enabled["payload"]["template_available"]
         text_id = "local:00000000-0000-4000-a000-000000000005"
         assert alice.request(update, {
             "id": text_id, "operation": "create", "revision": 1, "name": "active_text", "text": "Hello",
         })["type"] == "quick_reply_response"
         enabled_rule["template_id"] = text_id
         assert alice.request(MessageType.BUSINESS_AUTOMATION_UPDATE_REQUEST, {
-            "kind": "greeting", "revision": 0, "rule": enabled_rule,
-        })["type"] == MessageType.BUSINESS_AUTOMATION_RESPONSE.value
-        assert alice.request(update, {
+            "kind": "greeting", "revision": 1, "rule": enabled_rule,
+        })["payload"]["revision"] == 2
+        appended = alice.request(update, {
             "id": text_id, "operation": "append", "revision": 2, "sticker_id": sticker["id"],
-        })["payload"]["code"] == "invalid_input_payload"
+        })
+        assert appended["type"] == "quick_reply_response"
+        assert appended["payload"]["revision"] == 3 and len(appended["payload"]["messages"]) == 2
+        assert appended["payload"]["messages"][1]["sticker"] == sticker
         assert alice.request(MessageType.BUSINESS_AUTOMATION_UPDATE_REQUEST, {
-            "kind": "greeting", "revision": 1, "rule": {**enabled_rule, "enabled": False},
-        })["type"] == MessageType.BUSINESS_AUTOMATION_RESPONSE.value
+            "kind": "greeting", "revision": 2, "rule": {**enabled_rule, "enabled": False},
+        })["payload"]["revision"] == 3
+        # Remove the extra reference through the real API before the last-owner ACL checks below.
+        removed = alice.request(update, {
+            "id": text_id, "operation": "remove", "revision": 3,
+            "message_id": appended["payload"]["messages"][1]["id"],
+        })
+        assert removed["type"] == "quick_reply_response" and removed["payload"]["revision"] == 4
+        assert [message["text"] for message in removed["payload"]["messages"]] == ["Hello"]
         request = {"conversation_id": "conv_alice_bob", "id": identifier, "revision": 4, "send_key": "1" * 32}
         attachment_ids = set(app.state.attachments)
         disk_files = set(Path(attachment_dir).glob("*.bin")) if attachment_dir else set()
@@ -248,7 +275,7 @@ def verify_sticker_templates(*, attachment_dir: str | None = None, **storage: st
         assert deleted["type"] == "account_delete_response", deleted["payload"]
         assert retained["id"] not in restored.state.sticker_catalog.assets
         assert not attachment_dir or not (Path(attachment_dir) / f"{retained['id']}.bin").exists()
-    print("[ok ] canonical sticker templates, no hidden sends, batch bytes/rollback/replay, asset ACL/retention/reload and text-only automation boundary")
+    print("[ok ] canonical sticker templates, no hidden sends, batch bytes/rollback/replay, asset ACL/retention/reload and active automatic media templates")
 
 
 def verify_durable_batches(**storage: str) -> None:

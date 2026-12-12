@@ -464,12 +464,12 @@ The same typed sticker reader parses catalogue and template descriptors; shared
 Core models remain independent of Qt. Preview text paths remain separate from
 actual service acceptance.
 
-This slice does not implement arbitrary photo/file/GIF templates or automatic
-media replies. Enabling a media-containing Greeting/Away template is explicitly
-refused, as is adding a sticker to a template used by an enabled automatic rule.
-Existing text automation remains supported. The original service rejected the
+At the TASK-265 milestone, this slice did not implement arbitrary photo/file/GIF
+templates or automatic media replies. Media-containing automatic rules and active
+media edits were explicitly refused. TASK-267 below extends the regular-sticker subset.
+The original service rejected the
 new real TCP create case with `invalid_input_payload` before this implementation.
-The extended API checks pass for inline SQLite, inline JSON and SQLite with a
+The TASK-265 extended API checks passed for inline SQLite, inline JSON and SQLite with a
 blob directory, including canonical bytes, reference ACL/withdrawal/reload,
 mixed order, rollback, concurrent replay, count limits and account cleanup.
 
@@ -556,3 +556,52 @@ SHA-256 remains `1a355ab2acf73a565291a856ed3d29985364ef1f5aff80de3d1d059d7fbe333
 No presentation changed; this does not add full-page or physical-platform visual
 acceptance. Same-agent review and complete candidate/current source checks cover
 the eight scoped files. Remaining desktop/service stages stay open.
+
+## Regular-sticker automatic replies (TASK-267, bounded acceptance)
+
+Greeting/Away now resolve canonical template-owned WebP/TGS/WebM through the
+same content reader and attachment preparation used by manual templates. The
+incoming message, automatic rows, cloned attachments and send receipt share the
+existing guarded transaction. Saving a template still creates no chat message.
+Automatic delivery uses the ordinary media payload and never re-enters automatic
+selection. Text eligibility, recipient filters, Away priority and cooldown remain.
+
+Catalogue writers keep their existing sticker/account/persistence order. The
+narrow template reader requires an owned reference and holds account/persistence
+through integrity-checked reads without taking the sticker lock after chat.
+Business configuration saves also hold persistence through staging and rollback;
+a real concurrent-save probe exposed publication before this guard was added.
+Shared attachment staging distinguishes successful durable saves from later
+notification errors; committed bytes remain available through ordinary sync.
+
+Current and complete isolated candidate APIs pass JSON, SQLite and physical-blob
+cases: mixed bytes/order, rollback, post-write failure, corrupt source, concurrent
+withdrawal, lost committed ACK, active edit/conflict, scheduled release and reload
+cooldown. Failed notifications are injected after commit, not used as successful
+push evidence. Core checks passed with actual Python PIDs 14004 to 34672 and
+22788 to 12084, retaining a rich-text/WebP rule/copy/cooldown and the original
+cache/delta tests. The three-format object reload and native decoder checks are
+separate evidence; the replaced-process case does not exercise all three formats.
+Premium setup, media fixtures, controlled clocks and faults are declared test
+inputs. Clients retain in-memory credentials; this is graceful service replacement.
+
+The optimized Windows Qt 6.11.3 app passed both original 130-scenario native
+runs with native audio and the unchanged 300-second process limit. Each Python
+driver exited zero and its strict durable-data checks passed. The existing text
+cases and chat-link assertion remain; the added test restores its original chat.
+Evidence: `artifacts/automatic-stickers-native-light-v2.log` and
+`artifacts/automatic-stickers-native-dark-v1.log`. Executable SHA-256:
+`167d9152eaa4ae97ad4a2c6ba3af32ec7b5d35c3aa75af6f64eaf33156e4a340`.
+Manual inspection covered the actual rule page and three recipient timeline
+captures in each theme. Animation is established by runtime frame changes, not
+by these still images. These are Windows offscreen captures, not physical or
+full-page acceptance. Two earlier failed attempts remain recorded: a private
+host type referenced by the test and a test that failed to restore its chat.
+
+All 2577 tracked candidate/current files matched. Current and isolated candidate
+Core executables linked and ran; candidate desktop proof is changed-object
+compilation with `/Od /Ob0`, not a full candidate link/runtime. Actual desktop
+used the normal optimized build. Same-agent review checked consumers, ownership,
+lock order, rollback, old assertions and evidence boundaries. Arbitrary
+photo/file/GIF templates, whole Business pages, physical desktop, Linux/macOS,
+mobile, Wallet and overall stages remain open.

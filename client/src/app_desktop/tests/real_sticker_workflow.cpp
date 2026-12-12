@@ -35,6 +35,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <iostream>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 
@@ -54,6 +55,68 @@ bool wait_for(const std::function<bool()>& condition) {
         QThread::msleep(5);
     }
     return condition();
+}
+
+std::vector<media::StickerItem> template_sticker_sources(
+        const std::shared_ptr<backend::ChatBackend>& service, const std::string& actor) {
+    std::vector<media::StickerItem> sources;
+    for (const auto& query : {"Desktop sticker library", "Desktop animated stickers"}) {
+        const auto page = service->sticker_catalog_query({actor, query, {}, {}, 1});
+        require(page.state == media::StickerCatalogState::Ready, "the template sticker catalogue is unavailable");
+        for (const auto& group : page.groups) {
+            sources.insert(sources.end(), group.items.begin(), group.items.end());
+        }
+    }
+    require(sources.size() == 3, "the template fixture needs WebP, TGS and WebM sources");
+    std::sort(sources.begin(), sources.end(), [](const auto& left, const auto& right) {
+        return int(left.document.sticker->format) < int(right.document.sticker->format);
+    });
+    require(sources[0].document.sticker->format == media::StickerFormat::Webp
+        && sources[1].document.sticker->format == media::StickerFormat::Tgs
+        && sources[2].document.sticker->format == media::StickerFormat::Webm,
+        "the template fixture formats are incomplete");
+    return sources;
+}
+
+std::pair<NativeEmojiPanel*, QPushButton*> template_sticker_choice(QDialog* page, const media::StickerItem& item) {
+    page->findChild<QPushButton*>("businessTemplateEmoji")->click();
+    auto* selector = page->findChild<NativeEmojiPanel*>("businessTemplateEmojiPanel");
+    require(selector, "the template sticker selector did not open");
+    selector->setHoverEnabled(false);
+    selector->findChild<QTabBar*>("emojiPanelTabs")->setCurrentIndex(1);
+    auto* search = selector->findChild<NativeTaggedTextEdit*>("stickerPanelSearch");
+    require(search, "the template sticker selector has no catalogue search");
+    search->setPlainText(item.document.sticker->format == media::StickerFormat::Webp
+        ? "Desktop sticker library" : "Desktop animated stickers");
+    QPointer<QPushButton> cell;
+    require(wait_for([&] {
+        for (auto* candidate : selector->findChildren<QPushButton*>("stickerCatalogItem")) {
+            if (candidate->property("stickerId").toString().toStdString() == item.id
+                && candidate->property("stickerLoaded").toBool()) {
+                cell = candidate;
+                return true;
+            }
+        }
+        return false;
+    }), "the real template sticker did not load its canonical bytes");
+    return {selector, cell.data()};
+}
+
+QModelIndex visible_message_index(const std::string& message, QPointer<BubbleListView>& timeline) {
+    for (auto* widget : QApplication::allWidgets()) {
+        auto* view = qobject_cast<BubbleListView*>(widget);
+        if (!view || !view->isVisible()) {
+            continue;
+        }
+        const auto matches = view->model()->match(view->model()->index(0, 0),
+            BubbleMessageModel::MessageIdRole, QString::fromStdString(message), 1, Qt::MatchExactly);
+        if (!matches.empty()) {
+            timeline = view;
+            view->scrollTo(matches.front());
+            return matches.front();
+        }
+    }
+    return {};
 }
 
 QString fixture_factor(const QByteArray& secret, qint64 unix_seconds) {
@@ -118,6 +181,119 @@ void refresh_fixture_factor() {
 }
 }
 
+void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& actions) {
+    const auto before = actions.service->business_automation("away");
+    require(before.ok && !before.rule.enabled && before.rule.revision == 2,
+        "the automatic sticker case must follow both original text rule checks");
+    auto* page = actions.open_rule();
+    require(page, "the automatic sticker rule page did not open");
+    auto* enabled = page->findChild<QPushButton*>("businessAutomationEnabled");
+    require(enabled && enabled->accessibleDescription() == "Off", "the automatic sticker rule was already enabled");
+    enabled->click();
+    auto* template_button = page->findChild<QPushButton*>("businessAutomationTemplate");
+    require(template_button && wait_for([&] { return template_button->isVisible(); }),
+        "the automatic sticker template entry did not appear");
+    template_button->click();
+    QPointer<QDialog> editor_page;
+    require(wait_for([&] {
+        for (auto* widget : QApplication::allWidgets()) {
+            if (widget->objectName() == "businessTemplateModal" && widget->isVisible()) {
+                editor_page = qobject_cast<QDialog*>(widget);
+                return bool(editor_page);
+            }
+        }
+        return false;
+    }), "the automatic sticker template did not open");
+    auto* editor = dynamic_cast<NativeBusinessTemplateEditor*>(editor_page->findChild<QWidget*>("businessTemplateEditor"));
+    require(editor && editor->history()->messages().size() == 1
+        && editor->history()->messages().front().body.text == "Desktop away reply",
+        "the automatic sticker case lost the original Away text");
+    const auto sources = template_sticker_sources(actions.service, actions.actor);
+    QJsonArray source_ids;
+    for (const auto& source : sources) {
+        const auto count = editor->history()->messages().size();
+        const auto [selector, cell] = template_sticker_choice(editor_page, source);
+        const QPointer<NativeEmojiPanel> selected(selector);
+        cell->click();
+        require(wait_for([&] { return editor->history()->messages().size() == count + 1; }),
+            "the automatic template did not save a chosen real sticker");
+        require(wait_for([&] { return !selected || !selected->isVisible(); }),
+            "the automatic template selector did not hide");
+        source_ids.push_back(QString::fromStdString(source.id));
+    }
+    const auto template_id = editor_page->property("businessTemplateId").toString().toStdString();
+    editor_page->reject();
+    require(page->grab().save(QDir(actions.output_directory).filePath("automatic-sticker-rule.png")),
+        "the actual automatic sticker rule capture failed");
+    page->findChild<QToolButton*>("nativeSettingsBack")->click();
+    require(wait_for(actions.save_finished), "the automatic sticker rule did not finish saving");
+    const auto saved = actions.service->business_automation("away");
+    require(saved.ok && saved.rule.enabled && saved.rule.revision == 3 && saved.rule.template_id == template_id,
+        "the native automatic sticker rule did not reach the service");
+    actions.show_conversation("conv_alice_bob");
+    const auto incoming = actions.customer->send_message("conv_alice_bob", "Desktop customer requests automatic stickers");
+    require(incoming.ok, "the real customer could not trigger the automatic sticker rule");
+    const auto history = actions.customer->conversation_history_page("conv_alice_bob", {}, 100);
+    require(history.ok && history.conversations.size() == 1, "the automatic recipient history is unavailable");
+    const auto& rows = history.conversations.front().messages;
+    const auto customer = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+        return row.message_id == incoming.message_id;
+    });
+    require(customer != rows.end() && std::distance(customer, rows.end()) == 5,
+        "the desktop automatic batch is missing, duplicated or recursive");
+    const auto text = std::next(customer);
+    require(text->text == "Desktop away reply" && text->sender_user_id == actions.actor,
+        "the automatic batch lost its original text");
+    QJsonArray message_ids{QString::fromStdString(text->message_id)};
+    QJsonArray attachment_ids;
+    QPointer<BubbleListView> timeline;
+    int source_index = 0;
+    for (auto row = std::next(text); row != rows.end(); ++row, ++source_index) {
+        const auto& source = sources[source_index];
+        const auto original = actions.service->fetch_attachment(source.attachment_id);
+        const auto copy = actions.customer->fetch_attachment(row->attachment_id);
+        require(row->sender_user_id == actions.actor && row->text.empty() && row->document_media == source.document
+            && row->attachment_id != source.id && original.ok && copy.ok && original.content == copy.content,
+            "the automatic recipient copy differs from its canonical sticker");
+        const auto index = [&] { return visible_message_index(row->message_id, timeline); };
+        require(wait_for([&] {
+            const auto current = index();
+            return current.isValid() && current.data(BubbleMessageModel::StickerDocumentRole).toBool()
+                && current.data(BubbleMessageModel::StickerLoadedRole).toBool();
+        }), "the automatic sticker did not decode in the actual desktop timeline");
+        if (source.document.sticker->format != media::StickerFormat::Webp) {
+            const auto first = index().data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage().copy();
+            require(wait_for([&] {
+                return index().data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage() != first;
+            }), "the automatic TGS/WebM sticker remained on a static poster");
+        }
+        require(timeline->grab().save(QDir(actions.output_directory).filePath(
+            QString("automatic-sticker-timeline-%1.png").arg(source_index))),
+            "the automatic sticker timeline capture failed");
+        message_ids.push_back(QString::fromStdString(row->message_id));
+        attachment_ids.push_back(QString::fromStdString(row->attachment_id));
+    }
+    page = actions.open_rule();
+    require(page, "the saved automatic sticker rule did not reopen");
+    enabled = page->findChild<QPushButton*>("businessAutomationEnabled");
+    require(enabled && enabled->accessibleDescription() == "On", "the reopened automatic sticker rule lost its enabled state");
+    enabled->click();
+    page->findChild<QToolButton*>("nativeSettingsBack")->click();
+    require(wait_for(actions.save_finished), "the automatic sticker rule did not finish disabling");
+    const auto disabled = actions.service->business_automation("away");
+    require(disabled.ok && !disabled.rule.enabled && disabled.rule.revision == 4,
+        "the native automatic sticker disable did not reach the service");
+    QFile proof(QDir(actions.output_directory).filePath("automatic-sticker-workflow.json"));
+    require(proof.open(QIODevice::WriteOnly), "the measured automatic sticker proof could not be written");
+    proof.write(QJsonDocument(QJsonObject{{"template_id", QString::fromStdString(template_id)},
+        {"incoming_id", QString::fromStdString(incoming.message_id)}, {"message_ids", message_ids},
+        {"source_ids", source_ids}, {"attachment_ids", attachment_ids},
+        {"before_revision", double(before.rule.revision)}, {"enabled_revision", double(saved.rule.revision)},
+        {"disabled_revision", double(disabled.rule.revision)}}).toJson());
+    actions.show_conversation(actions.original_conversation);
+    std::cout << "[ok ] desktop configured, delivered and animated real automatic sticker templates\n";
+}
+
 void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actions) {
     const auto find_dialog = [](const QString& name) -> QDialog* {
         for (auto* widget : QApplication::allWidgets()) {
@@ -168,22 +344,7 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         }
     }
 
-    std::vector<media::StickerItem> sources;
-    for (const auto& query : {"Desktop sticker library", "Desktop animated stickers"}) {
-        const auto page = actions.service->sticker_catalog_query({actions.actor, query, {}, {}, 1});
-        require(page.state == media::StickerCatalogState::Ready, "the template sticker catalogue is unavailable");
-        for (const auto& group : page.groups) {
-            sources.insert(sources.end(), group.items.begin(), group.items.end());
-        }
-    }
-    require(sources.size() == 3, "the template fixture needs WebP, TGS and WebM sources");
-    std::sort(sources.begin(), sources.end(), [](const auto& left, const auto& right) {
-        return int(left.document.sticker->format) < int(right.document.sticker->format);
-    });
-    require(sources[0].document.sticker->format == media::StickerFormat::Webp
-        && sources[1].document.sticker->format == media::StickerFormat::Tgs
-        && sources[2].document.sticker->format == media::StickerFormat::Webm,
-        "the template fixture formats are incomplete");
+    const auto sources = template_sticker_sources(actions.service, actions.actor);
     {
         const auto limit_id = "local:" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
         backend::QuickReplyUpdate update;
@@ -271,26 +432,7 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     const auto choose = [&](const media::StickerItem& item, bool retire_page = false) {
         const auto draft = editor->composer()->richState();
         const auto count = editor->history()->messages().size();
-        page->findChild<QPushButton*>("businessTemplateEmoji")->click();
-        auto* selector = page->findChild<NativeEmojiPanel*>("businessTemplateEmojiPanel");
-        require(selector, "the template sticker selector did not open");
-        selector->setHoverEnabled(false);
-        selector->findChild<QTabBar*>("emojiPanelTabs")->setCurrentIndex(1);
-        auto* search = selector->findChild<NativeTaggedTextEdit*>("stickerPanelSearch");
-        require(search, "the template sticker selector has no catalogue search");
-        search->setPlainText(item.document.sticker->format == media::StickerFormat::Webp
-            ? "Desktop sticker library" : "Desktop animated stickers");
-        QPointer<QPushButton> cell;
-        require(wait_for([&] {
-            for (auto* candidate : selector->findChildren<QPushButton*>("stickerCatalogItem")) {
-                if (candidate->property("stickerId").toString().toStdString() == item.id
-                    && candidate->property("stickerLoaded").toBool()) {
-                    cell = candidate;
-                    return true;
-                }
-            }
-            return false;
-        }), "the real template sticker did not load its canonical bytes");
+        const auto [selector, cell] = template_sticker_choice(page, item);
         if (count == 0 && !retire_page) {
             require(selector->grab().save(QDir(actions.output_directory).filePath("quick-reply-sticker-selector.png")),
                 "the real template selector screenshot failed");
@@ -455,22 +597,9 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     QPointer<BubbleListView> sent_view;
     for (const auto& message : sticker_messages) {
         require(wait_for([&] {
-            for (auto* widget : QApplication::allWidgets()) {
-                auto* view = qobject_cast<BubbleListView*>(widget);
-                if (!view || !view->isVisible()) {
-                    continue;
-                }
-                const auto matches = view->model()->match(view->model()->index(0, 0),
-                    BubbleMessageModel::MessageIdRole, QString::fromStdString(message), 1, Qt::MatchExactly);
-                if (matches.empty()) {
-                    continue;
-                }
-                sent_view = view;
-                view->scrollTo(matches.front());
-                return matches.front().data(BubbleMessageModel::StickerDocumentRole).toBool()
-                    && matches.front().data(BubbleMessageModel::StickerLoadedRole).toBool();
-            }
-            return false;
+            const auto index = visible_message_index(message, sent_view);
+            return index.isValid() && index.data(BubbleMessageModel::StickerDocumentRole).toBool()
+                && index.data(BubbleMessageModel::StickerLoadedRole).toBool();
         }), "the template batch sticker did not render in the real Saved timeline");
     }
     require(sent_view && sent_view->grab().save(QDir(actions.output_directory).filePath("quick-reply-sticker-timeline.png")),

@@ -225,6 +225,7 @@ class ChatService:
         self._on_history_reopened = on_history_reopened
         self._on_call_message_deleted = on_call_message_deleted
         self._message_counter = self._next_message_counter()
+        self._message_commit_sequence = 0
         self._upload_counter = 0
         self._uploads: dict[str, _UploadSession] = {}
         self._membership_lock = threading.RLock()
@@ -1102,38 +1103,10 @@ class ChatService:
                         raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "This send was already used for another shortcut.")
                     return [], True
             now = self._now_ms()
-            messages = []
-            attachments = []
-            pending_blob = ""
-            try:
-                for item in reply["messages"]:
-                    message = {
-                        "message_id": self._allocate_message_id(conversation), "sender_user_id": actor,
-                        "text": item["text"], "created_at_ms": now, "formatting": item["formatting"],
-                        "quick_reply_send_key": send_key,
-                        "quick_reply_id": reply["id"], "quick_reply_revision": reply["revision"],
-                    }
-                    if sticker := item.get("sticker"):
-                        attachment_id = "att_" + secrets.token_hex(16)
-                        contents = base64.b64decode(item["sticker_content_b64"], validate=True)
-                        pending_blob = f"{attachment_id}.bin"
-                        storage_key = self._attachment_store.put(attachment_id, contents)
-                        attachments.append(AttachmentRecord(
-                            attachment_id=attachment_id, conversation_id=conversation_id,
-                            uploader_user_id=actor, filename=sticker["filename"],
-                            mime_type=sticker["mime_type"], size_bytes=len(contents),
-                            content_b64="" if storage_key else item["sticker_content_b64"],
-                            storage_key=storage_key,
-                        ))
-                        pending_blob = ""
-                        message["attachment_id"] = attachment_id
-                        message["document_media"] = deepcopy(sticker["document_media"])
-                    messages.append(message)
-            except (OSError, ValueError):
-                self._discard_attachment_blob(pending_blob)
-                for attachment in attachments:
-                    self._discard_attachment_blob(attachment.storage_key)
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not prepare the shortcut attachments.") from None
+            templates = [{**item, "quick_reply_send_key": send_key,
+                          "quick_reply_id": reply["id"], "quick_reply_revision": reply["revision"]}
+                         for item in reply["messages"]]
+            messages, attachments = self._prepare_template_messages(conversation, actor, templates, now)
             receipt = MessageSendReceipt(
                 actor, send_key, conversation_id, messages[0]["message_id"], fingerprint,
             )
@@ -1146,6 +1119,43 @@ class ChatService:
             else:
                 self._commit_new_messages(conversation, messages, now, send_receipt=receipt)
             return [self._message_delivery(conversation_id, item) for item in messages], False
+
+    def _prepare_template_messages(self, conversation: ConversationRecord, actor: str,
+                                   templates: list[dict], now_ms: int) -> tuple[list[dict], list[AttachmentRecord]]:
+        messages = []
+        attachments = []
+        pending_blob = ""
+        try:
+            for item in templates:
+                message = {
+                    key: item[key] for key in (
+                        "text", "formatting", "business_reply", "quick_reply_send_key",
+                        "quick_reply_id", "quick_reply_revision",
+                    ) if key in item
+                }
+                message.update(message_id=self._allocate_message_id(conversation),
+                               sender_user_id=actor, created_at_ms=now_ms)
+                if sticker := item.get("sticker"):
+                    attachment_id = "att_" + secrets.token_hex(16)
+                    contents = base64.b64decode(item["sticker_content_b64"], validate=True)
+                    pending_blob = f"{attachment_id}.bin"
+                    storage_key = self._attachment_store.put(attachment_id, contents)
+                    attachments.append(AttachmentRecord(
+                        attachment_id=attachment_id, conversation_id=conversation.conversation_id,
+                        uploader_user_id=actor, filename=sticker["filename"],
+                        mime_type=sticker["mime_type"], size_bytes=len(contents),
+                        content_b64="" if storage_key else item["sticker_content_b64"], storage_key=storage_key,
+                    ))
+                    pending_blob = ""
+                    message["attachment_id"] = attachment_id
+                    message["document_media"] = deepcopy(sticker["document_media"])
+                messages.append(message)
+        except (OSError, ValueError):
+            self._discard_attachment_blob(pending_blob)
+            for attachment in attachments:
+                self._discard_attachment_blob(attachment.storage_key)
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not prepare the template attachments.") from None
+        return messages, attachments
 
     def send_story_reply(self, actor: str, recipient: str, story_id: str,
                          text: str, send_key: str, formatting: dict | None
@@ -1192,7 +1202,7 @@ class ChatService:
         first = messages[0]
         scheduled = first.get("scheduled")
         try:
-            with self._membership_lock, self._delivery_lock:
+            with self.message_mutation():
                 actor = first["sender_user_id"]
                 if (
                     self.require_message_delivery(conversation.conversation_id, actor)
@@ -1220,87 +1230,90 @@ class ChatService:
                     source = self._require_participant(forward_source[0], actor)
                     if self._find_visible_message(source, forward_source[1], actor).get("deleted"):
                         raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-                replies = [] if scheduled else self._business_responses(conversation, actor, now_ms)
-                messages = [*messages, *replies]
-                next_scheduled = (
-                    self._next_repeated_message(conversation, first, now_ms)
-                    if not scheduled
-                    else None
+                replies, reply_attachments = (
+                    ([], []) if scheduled else self._business_responses(conversation, actor, now_ms)
                 )
-                if not scheduled and periods[0]:
-                    first["schedule_repeat_period"] = 0
-                preferences = (
-                    self._archive_service.incoming_message(
-                        conversation,
-                        actor,
-                        first=not any(not item.get("scheduled") for item in conversation.messages),
-                        now_ms=now_ms,
+                with self._staged_attachments(tuple(reply_attachments)):
+                    messages = [*messages, *replies]
+                    next_scheduled = (
+                        self._next_repeated_message(conversation, first, now_ms)
+                        if not scheduled
+                        else None
                     )
-                    if self._archive_service is not None and not scheduled
-                    else nullcontext({})
-                )
-                reveal = nullcontext(()) if scheduled else self._reveal_history(conversation)
-                with preferences as changes, reveal as reopened, self._state.persistence_guard():
-                    if not scheduled:
-                        for message in messages:
-                            initialize_mentions(
-                                conversation, message, self._state.users,
-                                self._visible_history(conversation, message["sender_user_id"]),
-                            )
-                    if not scheduled and conversation.auto_delete_seconds:
-                        for message in messages:
-                            message["expires_at_ms"] = (
-                                now_ms + conversation.auto_delete_seconds * 1000
-                            )
-                    receipt_key = None
-                    if send_receipt is not None:
-                        receipt_key = (send_receipt.user_id, send_receipt.request_id)
-                        if (
-                            receipt_key in self._state.message_send_receipts
-                            or send_receipt.user_id != actor
-                            or send_receipt.conversation_id != conversation.conversation_id
-                            or send_receipt.message_id != first["message_id"]
-                        ):
-                            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-                    previous_message_count = len(conversation.messages)
-                    previous_sequence = conversation.change_seq
-                    previous_changes = list(conversation.changes)
-                    try:
-                        if receipt_key is not None:
-                            self._state.message_send_receipts[receipt_key] = send_receipt
-                        conversation.messages.extend(messages)
-                        if next_scheduled is not None:
-                            conversation.messages.append(next_scheduled)
-                        if not scheduled:
-                            self._record_change(
-                                conversation, kind="message_deliver",
-                                message_id=first["message_id"], sender_user_id=actor,
-                                text=first["text"],
-                            )
-                        self._state.save_runtime_state()
-                    except Exception:
-                        del conversation.messages[previous_message_count:]
-                        conversation.change_seq = previous_sequence
-                        conversation.changes = previous_changes
-                        if receipt_key is not None:
-                            self._state.message_send_receipts.pop(receipt_key, None)
-                        raise
-                for message in messages:
-                    if scheduled:
-                        self._schedule_revision += 1
-                        heapq.heappush(
-                            self._scheduled,
-                            (
-                                message["scheduled_at_ms"],
-                                conversation.conversation_id,
-                                message["message_id"],
-                            ),
+                    if not scheduled and periods[0]:
+                        first["schedule_repeat_period"] = 0
+                    preferences = (
+                        self._archive_service.incoming_message(
+                            conversation,
+                            actor,
+                            first=not any(not item.get("scheduled") for item in conversation.messages),
+                            now_ms=now_ms,
                         )
-                    else:
-                        self._queue_expiration(conversation, message)
-                if next_scheduled is not None:
-                    self._schedule_revision += 1
-                    self._queue_repeated_message(conversation, next_scheduled)
+                        if self._archive_service is not None and not scheduled
+                        else nullcontext({})
+                    )
+                    reveal = nullcontext(()) if scheduled else self._reveal_history(conversation)
+                    with preferences as changes, reveal as reopened, self._state.persistence_guard():
+                        if not scheduled:
+                            for message in messages:
+                                initialize_mentions(
+                                    conversation, message, self._state.users,
+                                    self._visible_history(conversation, message["sender_user_id"]),
+                                )
+                        if not scheduled and conversation.auto_delete_seconds:
+                            for message in messages:
+                                message["expires_at_ms"] = (
+                                    now_ms + conversation.auto_delete_seconds * 1000
+                                )
+                        receipt_key = None
+                        if send_receipt is not None:
+                            receipt_key = (send_receipt.user_id, send_receipt.request_id)
+                            if (
+                                receipt_key in self._state.message_send_receipts
+                                or send_receipt.user_id != actor
+                                or send_receipt.conversation_id != conversation.conversation_id
+                                or send_receipt.message_id != first["message_id"]
+                            ):
+                                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+                        previous_message_count = len(conversation.messages)
+                        previous_sequence = conversation.change_seq
+                        previous_changes = list(conversation.changes)
+                        try:
+                            if receipt_key is not None:
+                                self._state.message_send_receipts[receipt_key] = send_receipt
+                            conversation.messages.extend(messages)
+                            if next_scheduled is not None:
+                                conversation.messages.append(next_scheduled)
+                            if not scheduled:
+                                self._record_change(
+                                    conversation, kind="message_deliver",
+                                    message_id=first["message_id"], sender_user_id=actor,
+                                    text=first["text"],
+                                )
+                            self._save_message_batch()
+                        except Exception:
+                            del conversation.messages[previous_message_count:]
+                            conversation.change_seq = previous_sequence
+                            conversation.changes = previous_changes
+                            if receipt_key is not None:
+                                self._state.message_send_receipts.pop(receipt_key, None)
+                            raise
+                    for message in messages:
+                        if scheduled:
+                            self._schedule_revision += 1
+                            heapq.heappush(
+                                self._scheduled,
+                                (
+                                    message["scheduled_at_ms"],
+                                    conversation.conversation_id,
+                                    message["message_id"],
+                                ),
+                            )
+                        else:
+                            self._queue_expiration(conversation, message)
+                    if next_scheduled is not None:
+                        self._schedule_revision += 1
+                        self._queue_repeated_message(conversation, next_scheduled)
         except ServiceError:
             raise
         except Exception:
@@ -1315,31 +1328,28 @@ class ChatService:
         if next_scheduled is not None:
             self._notify_scheduled_queue_change(conversation.conversation_id, actor)
 
-    def _business_responses(self, conversation: ConversationRecord, customer: str, now_ms: int) -> list[dict]:
+    def _business_responses(self, conversation: ConversationRecord, customer: str,
+                            now_ms: int) -> tuple[list[dict], list[AttachmentRecord]]:
         if (self._business_automation is None or conversation.effective_peer_kind != "user"
                 or len(conversation.participant_user_ids) != 2):
-            return []
+            return [], []
         owner = next(peer for peer in conversation.participant_user_ids if peer != customer)
-        templates = self._business_automation.reply(owner, customer, conversation.messages, now_ms, is_online=self._is_online)
-        if not templates:
-            return []
         try:
             self.require_message_delivery(conversation.conversation_id, owner)
         except ServiceError:
-            return []
-        return [{
-            "message_id": self._allocate_message_id(conversation), "sender_user_id": owner,
-            "text": template["text"], "formatting": template["formatting"],
-            "created_at_ms": now_ms, "business_reply": template["business_reply"],
-        } for template in templates]
+            return [], []
+        templates = self._business_automation.reply(
+            owner, customer, conversation.messages, now_ms, is_online=self._is_online,
+        )
+        return self._prepare_template_messages(conversation, owner, templates, now_ms)
 
     def _publish_business_responses(self, conversation: ConversationRecord, replies: list[dict]) -> None:
         if self._on_business_reply is not None:
             for reply in replies:
-                self._on_business_reply(MessageDeliverPayload(
-                    conversation.conversation_id, reply["message_id"], reply["sender_user_id"],
-                    reply["text"], created_at_ms=reply["created_at_ms"], formatting=reply["formatting"],
-                ))
+                try:
+                    self._on_business_reply(self._message_delivery(conversation.conversation_id, reply))
+                except Exception:
+                    logging.getLogger(__name__).exception("Could not publish a committed automatic reply")
 
     def commit_poll_message(self, conversation: ConversationRecord, message: dict, now_ms: int,
                             photo_b64: str, option_photos_b64: list[str], explanation_photo_b64: str) -> None:
@@ -1874,92 +1884,94 @@ class ChatService:
     def _deliver_scheduled_message(
         self, conversation: ConversationRecord, message: dict, due_at: int, now: int
     ) -> tuple[MessageDeliverPayload, dict, list[str], list[dict]]:
-        self.message_privacy.require_delivery(conversation, message["sender_user_id"])
-        self._require_voice_delivery(conversation, message)
-        self._require_group_send(conversation, message, now)
-        replies = self._business_responses(conversation, message["sender_user_id"], now)
-        preferences = (
-            self._archive_service.incoming_message(
-                conversation,
-                message["sender_user_id"],
-                first=not any(not item.get("scheduled") for item in conversation.messages),
-                now_ms=now,
-            )
-            if self._archive_service is not None
-            else nullcontext({})
-        )
-        timestamp = due_at if due_at > 0 else now
-        next_scheduled = self._next_repeated_message(conversation, message, now)
-        try:
-            with preferences as changes, self._reveal_history(conversation) as reopened, self._state.persistence_guard():
-                previous = dict(message)
-                message.update(scheduled=False, scheduled_at_ms=0, created_at_ms=timestamp)
-                initialize_media_read(message)
-                for delivered in (message, *replies):
-                    initialize_mentions(
-                        conversation, delivered, self._state.users,
-                        self._visible_history(conversation, delivered["sender_user_id"]),
-                    )
-                if "schedule_repeat_period" in message:
-                    message["schedule_repeat_period"] = 0
-                if conversation.auto_delete_seconds:
-                    message["expires_at_ms"] = now + conversation.auto_delete_seconds * 1000
-                    for reply in replies:
-                        reply["expires_at_ms"] = message["expires_at_ms"]
-                sequence, prior_changes = conversation.change_seq, list(conversation.changes)
-                previous_length = len(conversation.messages)
-                conversation.messages.extend(replies)
-                if next_scheduled is not None:
-                    conversation.messages.append(next_scheduled)
-                try:
-                    self._record_change(
+        with self.message_mutation():
+            self.message_privacy.require_delivery(conversation, message["sender_user_id"])
+            self._require_voice_delivery(conversation, message)
+            self._require_group_send(conversation, message, now)
+            replies, reply_attachments = self._business_responses(conversation, message["sender_user_id"], now)
+            with self._staged_attachments(tuple(reply_attachments)):
+                preferences = (
+                    self._archive_service.incoming_message(
                         conversation,
-                        kind="message_deliver",
+                        message["sender_user_id"],
+                        first=not any(not item.get("scheduled") for item in conversation.messages),
+                        now_ms=now,
+                    )
+                    if self._archive_service is not None
+                    else nullcontext({})
+                )
+                timestamp = due_at if due_at > 0 else now
+                next_scheduled = self._next_repeated_message(conversation, message, now)
+                try:
+                    with preferences as changes, self._reveal_history(conversation) as reopened, self._state.persistence_guard():
+                        previous = dict(message)
+                        message.update(scheduled=False, scheduled_at_ms=0, created_at_ms=timestamp)
+                        initialize_media_read(message)
+                        for delivered in (message, *replies):
+                            initialize_mentions(
+                                conversation, delivered, self._state.users,
+                                self._visible_history(conversation, delivered["sender_user_id"]),
+                            )
+                        if "schedule_repeat_period" in message:
+                            message["schedule_repeat_period"] = 0
+                        if conversation.auto_delete_seconds:
+                            message["expires_at_ms"] = now + conversation.auto_delete_seconds * 1000
+                            for reply in replies:
+                                reply["expires_at_ms"] = message["expires_at_ms"]
+                        sequence, prior_changes = conversation.change_seq, list(conversation.changes)
+                        previous_length = len(conversation.messages)
+                        conversation.messages.extend(replies)
+                        if next_scheduled is not None:
+                            conversation.messages.append(next_scheduled)
+                        try:
+                            self._record_change(
+                                conversation,
+                                kind="message_deliver",
+                                message_id=message["message_id"],
+                                sender_user_id=message["sender_user_id"],
+                                text=message["text"],
+                                reply_to_message_id=str(message.get("reply_to_message_id", "")),
+                                silent=bool(message.get("silent")),
+                            )
+                            self._save_message_batch()
+                            self._queue_expiration(conversation, message)
+                            for reply in replies:
+                                self._queue_expiration(conversation, reply)
+                            self._schedule_revision += 1
+                            self._queue_repeated_message(conversation, next_scheduled)
+                        except Exception:
+                            message.clear()
+                            message.update(previous)
+                            del conversation.messages[previous_length:]
+                            conversation.change_seq, conversation.changes = sequence, prior_changes
+                            raise
+                except Exception:
+                    raise ServiceError(
+                        ErrorCode.UNKNOWN, "Could not release the scheduled message."
+                    ) from None
+                filename, mime, size = self._attachment_meta(message)
+                return (
+                    MessageDeliverPayload(
+                        conversation_id=conversation.conversation_id,
                         message_id=message["message_id"],
                         sender_user_id=message["sender_user_id"],
                         text=message["text"],
+                        created_at_ms=timestamp,
                         reply_to_message_id=str(message.get("reply_to_message_id", "")),
                         silent=bool(message.get("silent")),
-                    )
-                    self._state.save_runtime_state()
-                    self._queue_expiration(conversation, message)
-                    for reply in replies:
-                        self._queue_expiration(conversation, reply)
-                    self._schedule_revision += 1
-                    self._queue_repeated_message(conversation, next_scheduled)
-                except Exception:
-                    message.clear()
-                    message.update(previous)
-                    del conversation.messages[previous_length:]
-                    conversation.change_seq, conversation.changes = sequence, prior_changes
-                    raise
-        except Exception:
-            raise ServiceError(
-                ErrorCode.UNKNOWN, "Could not release the scheduled message."
-            ) from None
-        filename, mime, size = self._attachment_meta(message)
-        return (
-            MessageDeliverPayload(
-                conversation_id=conversation.conversation_id,
-                message_id=message["message_id"],
-                sender_user_id=message["sender_user_id"],
-                text=message["text"],
-                created_at_ms=timestamp,
-                reply_to_message_id=str(message.get("reply_to_message_id", "")),
-                silent=bool(message.get("silent")),
-                formatting=message.get("formatting"),
-                document_media=message.get("document_media"),
-                media_unread=media_unread(conversation, message, message["sender_user_id"]),
-                checklist=self._checklist_descriptor(message),
-                attachment_id=str(message.get("attachment_id", "")),
-                filename=filename,
-                mime_type=mime,
-                size_bytes=size,
-            ),
-            changes,
-            reopened,
-            replies,
-        )
+                        formatting=message.get("formatting"),
+                        document_media=message.get("document_media"),
+                        media_unread=media_unread(conversation, message, message["sender_user_id"]),
+                        checklist=self._checklist_descriptor(message),
+                        attachment_id=str(message.get("attachment_id", "")),
+                        filename=filename,
+                        mime_type=mime,
+                        size_bytes=size,
+                    ),
+                    changes,
+                    reopened,
+                    replies,
+                )
 
     # ---- chunked upload (M88) ----
 
@@ -2294,22 +2306,34 @@ class ChatService:
                                    additional_messages: tuple[dict, ...] = (),
                                    send_receipt: MessageSendReceipt | None = None) -> None:
         attachments = (attachment, *additional)
-        with self.message_mutation():
-            self._state.attachments.update((record.attachment_id, record) for record in attachments)
-            try:
-                timestamp = self._now_ms() if now_ms is None else now_ms
-                if additional_messages:
-                    self._commit_new_messages(
-                        conversation, [message, *additional_messages], timestamp,
-                        send_receipt=send_receipt,
-                    )
-                else:
-                    self._commit_new_message(conversation, message, timestamp, send_receipt=send_receipt)
-            except ServiceError:
+        with self.message_mutation(), self._staged_attachments(attachments):
+            timestamp = self._now_ms() if now_ms is None else now_ms
+            if additional_messages:
+                self._commit_new_messages(
+                    conversation, [message, *additional_messages], timestamp,
+                    send_receipt=send_receipt,
+                )
+            else:
+                self._commit_new_message(conversation, message, timestamp, send_receipt=send_receipt)
+
+    @contextmanager
+    def _staged_attachments(self, attachments: tuple[AttachmentRecord, ...]) -> Iterator[None]:
+        # Callers hold the message/persistence guards through staging and rollback.
+        sequence = self._message_commit_sequence
+        self._state.attachments.update((record.attachment_id, record) for record in attachments)
+        try:
+            yield
+        except Exception:
+            # A later notification error cannot discard already committed bytes.
+            if self._message_commit_sequence == sequence:
                 for record in attachments:
                     self._state.attachments.pop(record.attachment_id, None)
                     self._discard_attachment_blob(record.storage_key)
-                raise
+            raise
+
+    def _save_message_batch(self) -> None:
+        self._state.save_runtime_state()
+        self._message_commit_sequence += 1
 
     def fetch_attachment(
         self, *, attachment_id: str, requester_user_id: str

@@ -307,15 +307,35 @@ class StickerLibraryService:
             return None
         with self._state.sticker_libraries_lock:
             asset = self._asset(attachment_id, self._library(actor), actor)
-            try:
-                contents = (self._blobs.get(asset.storage_key) if asset.storage_key
-                            else base64.b64decode(asset.content_b64, validate=True))
-            except (OSError, ValueError):
-                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT) from None
-            if len(contents) != asset.size_bytes or hashlib.sha256(contents).hexdigest() != asset.sha256:
+            return self._fetch_asset(asset)
+
+    def fetch_template(self, actor: str, attachment_id: str) -> AttachmentFetchResponsePayload:
+        """Read an owned template without acquiring the catalogue lock after chat.
+
+        Catalogue replacement/pruning and lifecycle commits hold persistence;
+        normal account mutations also hold the account lock. Keep both through
+        the read, including the standalone lifecycle persistence-guard fallback.
+        Public/Favorite/Recent grants do not authorize this narrower operation.
+        """
+        self._token(attachment_id)
+        with self._state.account_settings_lock, self._state.persistence_guard():
+            if attachment_id not in quick_reply_sticker_ids(self._state.account_features.get(actor, {})):
                 raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
-            return AttachmentFetchResponsePayload(
-                attachment_id=asset.sticker_id, conversation_id="", uploader_user_id="",
-                filename=asset.filename, mime_type=asset.mime_type, size_bytes=asset.size_bytes,
-                content_b64=base64.b64encode(contents).decode("ascii"),
-            )
+            asset = self._state.sticker_catalog.assets.get(attachment_id)
+            if asset is None:
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+            return self._fetch_asset(asset)
+
+    def _fetch_asset(self, asset: StickerAssetRecord) -> AttachmentFetchResponsePayload:
+        try:
+            contents = (self._blobs.get(asset.storage_key) if asset.storage_key
+                        else base64.b64decode(asset.content_b64, validate=True))
+        except (OSError, ValueError):
+            raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT) from None
+        if len(contents) != asset.size_bytes or hashlib.sha256(contents).hexdigest() != asset.sha256:
+            raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+        return AttachmentFetchResponsePayload(
+            attachment_id=asset.sticker_id, conversation_id="", uploader_user_id="",
+            filename=asset.filename, mime_type=asset.mime_type, size_bytes=asset.size_bytes,
+            content_b64=base64.b64encode(contents).decode("ascii"),
+        )

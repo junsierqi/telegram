@@ -37,4 +37,17 @@ struct RealTemplateStickerWorkflow {
 };
 
 void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actions);
+
+struct RealAutomaticStickerWorkflow {
+    std::shared_ptr<backend::ChatBackend> service;
+    std::shared_ptr<backend::ChatBackend> customer;
+    std::string actor;
+    std::string original_conversation;
+    QString output_directory;
+    std::function<QDialog*()> open_rule;
+    std::function<void(const std::string&)> show_conversation;
+    std::function<bool()> save_finished;
+};
+
+void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& actions);
 }

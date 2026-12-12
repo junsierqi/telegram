@@ -48,14 +48,22 @@ class QuickReplyService:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Sending quick replies requires Premium.")
             if reply["revision"] != revision:
                 raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "The shortcut was changed on another device.")
-            messages = []
-            for message in reply["messages"]:
-                if message.get("sticker"):
-                    fetched = self._stickers.fetch(actor, message["sticker"]["id"])
-                    messages.append({**message, "sticker_content_b64": fetched.content_b64})
-                else:
-                    messages.append(message)
-            return {**reply, "messages": messages}
+            return {**reply, "messages": self._messages_with_content(actor, reply["messages"])}
+
+    def for_automation(self, actor: str, identifier: str) -> list[dict]:
+        # The selecting rule holds this lock while checking its captured revisions.
+        with self._state.account_settings_lock:
+            return self._messages_with_content(actor, self.get(actor, identifier)["messages"])
+
+    def _messages_with_content(self, actor: str, messages: list[dict]) -> list[dict]:
+        result = []
+        for message in messages:
+            if message.get("sticker"):
+                fetched = self._stickers.fetch_template(actor, message["sticker"]["id"])
+                result.append({**message, "sticker_content_b64": fetched.content_b64})
+            else:
+                result.append(message)
+        return result
 
     def update(self, actor: str, request: QuickReplyRequestPayload) -> dict:
         operation, identifier = request.operation, request.id
@@ -106,13 +114,6 @@ class QuickReplyService:
                         del replies[identifier]
                         reply["deleted"] = True
 
-            if (any(message.get("sticker") for message in reply["messages"])
-                    and any(config["rule"]["enabled"] and config["rule"]["template_id"] == identifier
-                            for config in previous.get("business_automation", {}).values())):
-                raise ServiceError(
-                    ErrorCode.INVALID_INPUT_PAYLOAD,
-                    "Disable automatic replies using this template before adding stickers.",
-                )
             self._state.account_features[actor] = {**previous, "quick_replies": replies}
             try:
                 self._state.save_runtime_state()

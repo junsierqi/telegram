@@ -120,6 +120,9 @@ def validate(binary):
                 assert wait_line(lines) == 'template restart verified', (
                     'Current C++ binary did not verify the template/bytes/cleared-receipt restart path'
                 )
+                assert wait_line(lines) == 'automatic sticker restart verified', (
+                    'Current C++ binary did not verify the automatic rule/copy/cooldown restart path'
+                )
                 assert wait_line(lines) == 'complete', 'C++ cache/delta/post-restart push chain failed'
                 assert child.wait(timeout=8) == 0, 'C++ core process failed after checkpoint'
             reader.join(5)
@@ -159,6 +162,7 @@ def main():
     print('fixture observations: ' + json.dumps(report, sort_keys=True))
     print('[ok] typed mixed sticker template and recipient bytes survived service PID replacement; '
           'cleared Saved batch replay stayed empty')
+    print('[ok] mixed automatic rule, recipient copy and cooldown survived actual service PID replacement')
     print('scope: graceful service process restart and Store reload; backend credentials retained '
           'in memory; Premium is declared first-process fixture data, not a purchase flow')
 
