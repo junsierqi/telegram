@@ -425,6 +425,7 @@ struct PreviewBusinessTemplateMessage {
     NativeRichTextState body;
     std::optional<media::StickerItem> sticker;
     std::optional<media::GifItem> gif;
+    std::optional<media::PhotoItem> photo;
     bool operator==(const PreviewBusinessTemplateMessage&)const=default;
 };
 struct PreviewBusinessTemplateSnapshot {
@@ -444,6 +445,7 @@ struct PreviewBusinessTemplateMutation {
     std::vector<std::string> message_ids;
     std::string sticker_id;
     std::string gif_id;
+    std::string photo_id;
 };
 struct PreviewBusinessTemplateResult {
     backend::AckResult ack;

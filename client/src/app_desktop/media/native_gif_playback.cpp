@@ -3,11 +3,8 @@
 #include "app_desktop/desktop_widgets.h"
 #include "files/prepared_file_content.h"
 
-#include <QCoreApplication>
 #include <QByteArray>
 #include <QPointer>
-#include <QThreadPool>
-#include <exception>
 
 namespace telegram_like::client::app_desktop {
 NativeGifPlayback::NativeGifPlayback(Callbacks callbacks, QObject* parent)
@@ -20,6 +17,7 @@ NativeGifPlayback::~NativeGifPlayback() {
 
 void NativeGifPlayback::cancel() {
     ++generation_;
+    fetch_.clear();
     player_.reset();
     item_.reset();
     invalid_reason_ = {};
@@ -117,22 +115,9 @@ void NativeGifPlayback::load(media::GifItem item, Fetch fetch, InvalidReason inv
     if (!life || !current(generation)) {
         return;
     }
-    const QPointer<QCoreApplication> application(QCoreApplication::instance());
-    QThreadPool::globalInstance()->start([life, application, fetch = std::move(fetch), generation] {
-        backend::AttachmentFetchResult result;
-        try {
-            if (fetch) {
-                result = fetch();
-            }
-        } catch (const std::exception&) {
-            result.error_message = "GIF could not be loaded.";
-        }
-        if (application) {
-            QMetaObject::invokeMethod(application, [life, generation, result = std::move(result)]() mutable {
-                if (life) {
-                    life->accept(generation, std::move(result));
-                }
-            }, Qt::QueuedConnection);
+    fetch_.load(std::move(fetch), [life, generation](backend::AttachmentFetchResult result) {
+        if (life) {
+            life->accept(generation, std::move(result));
         }
     });
 }

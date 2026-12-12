@@ -140,6 +140,8 @@ from .protocol import (
     PushTokenRegisterRequestPayload,
     PushTokenUnregisterRequestPayload,
     AttachmentUploadInitRequestPayload,
+    QuickReplyPhotoUploadInitRequestPayload,
+    QuickReplyPhotoUploadCompleteRequestPayload,
     AttachmentUploadInitOnceRequestPayload,
     AttachmentUploadChunkOnceRequestPayload,
     AttachmentUploadCompleteOnceRequestPayload,
@@ -229,6 +231,8 @@ from .services.voice_privacy import VoicePrivacyService
 from .services.business_hours import BusinessHoursService
 from .services.quick_replies import QuickReplyService
 from .services.quick_reply_media import QuickReplyMediaService
+from .services.attachment_uploads import AttachmentUploads
+from .services.quick_reply_uploads import QuickReplyUploads
 from .services.business_automation import BusinessAutomationService
 from .services.business_links import BusinessLinkService
 from .services.business_intro import BusinessIntroService
@@ -331,8 +335,10 @@ class ServerApplication:
         self.business_intro = BusinessIntroService(self.state)
         self.business_location = BusinessLocationService(self.state)
         self.birthday = BirthdayService(self.state, self.clock)
+        self.attachment_uploads = AttachmentUploads()
         self.chat_service = ChatService(
             self.state, attachment_store=attachments, voice_privacy=self.voice_privacy,
+            uploads=self.attachment_uploads,
             business_automation=self.business_automation,
             is_online=lambda user_id: self.presence_service.is_user_online(user_id),
             on_business_reply=self._defer_business_reply,
@@ -357,6 +363,7 @@ class ServerApplication:
             self.state, self.sticker_library, self.quick_reply_media,
             mutation_guard=self.chat_service.message_mutation,
         )
+        self.quick_reply_uploads = QuickReplyUploads(self.attachment_uploads, self.quick_replies)
         # M116: optional Redis hot-state cache. Default None preserves the
         # pre-M116 direct-state read path; callers (server/main.py) bind a
         # bridge when --redis-url / --redis-fake is passed.
@@ -401,6 +408,7 @@ class ServerApplication:
         self.account_lifecycle_service = AccountLifecycleService(
             self.state, clock=self.clock, two_fa_service=self.two_fa_service,
             discard_media=attachments.discard,
+            discard_uploads=self.attachment_uploads.discard_user,
             mutation_guard=self.chat_service.message_mutation,
         )
         self._next_account_inactivity_scan = 0.0
@@ -2006,6 +2014,29 @@ class ServerApplication:
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST,
+                            MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST):
+            try:
+                if message_type == MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST:
+                    assert isinstance(payload, QuickReplyPhotoUploadInitRequestPayload)
+                    upload_id, chunk_size = self.quick_reply_uploads.init(session.user_id, payload)
+                    response_type = MessageType.ATTACHMENT_UPLOAD_INIT_RESPONSE
+                    response_payload = {"upload_id": upload_id, "chunk_size": chunk_size,
+                                        "request_id": payload.request_id}
+                else:
+                    assert isinstance(payload, QuickReplyPhotoUploadCompleteRequestPayload)
+                    response_payload = self.quick_reply_uploads.complete(
+                        session.user_id, payload.upload_id, payload.request_id,
+                    )
+                    response_type = MessageType.QUICK_REPLY_RESPONSE
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=response_payload,
+                ).to_dict()
+            except ServiceError as error:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=error)
 
         if message_type in (MessageType.QUICK_REPLIES_LIST_REQUEST, MessageType.QUICK_REPLY_GET_REQUEST,
                             MessageType.QUICK_REPLY_UPDATE_REQUEST):

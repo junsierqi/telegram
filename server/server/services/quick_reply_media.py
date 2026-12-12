@@ -10,19 +10,23 @@ from uuid import uuid4
 from ..protocol import AttachmentFetchResponsePayload, ErrorCode, ServiceError
 from ..state import InMemoryState
 from .attachment_store import AttachmentBlobStore
+from .image_metadata import png_dimensions
 
 
 MEDIA_PREFIX = "quick_reply_media_"
 MEDIA_FEATURE = "quick_reply_media"
+MAX_PHOTO_BYTES = 8 * 1024 * 1024
+MAX_PHOTO_SIDE = 4096
 
 
 def quick_reply_media_ids(features: dict) -> set[str]:
     return {
-        message["gif"]["attachment_id"]
+        message[media_key]["attachment_id"]
         for reply in features.get("quick_replies", {}).values()
         for message in reply.get("messages", ())
-        if isinstance(message.get("gif"), dict)
-        and isinstance(message["gif"].get("attachment_id"), str)
+        for media_key in ("gif", "photo")
+        if isinstance(message.get(media_key), dict)
+        and isinstance(message[media_key].get("attachment_id"), str)
     }
 
 
@@ -31,7 +35,8 @@ def quick_reply_media_metadata(features: dict) -> list[dict]:
     return [
         {"id": identifier, **{
             key: deepcopy(assets[identifier][key])
-            for key in ("filename", "mime_type", "size_bytes", "sha256", "document_media")
+            for key in ("filename", "mime_type", "size_bytes", "sha256", "document_media",
+                        "kind", "width", "height") if key in assets[identifier]
         }}
         for identifier in sorted(quick_reply_media_ids(features)) if identifier in assets
     ]
@@ -60,6 +65,8 @@ class QuickReplyMediaService:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a valid GIF.")
         if source_id.startswith(MEDIA_PREFIX):
             asset = self._owned_asset(actor, source_id)
+            if asset.get("kind", "gif") != "gif":
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
             self._read(asset)
             return self._descriptor(source_id, asset), None
         item, contents = self._source_reader(actor, source_id)
@@ -72,6 +79,50 @@ class QuickReplyMediaService:
         }
         return self._descriptor(identifier, asset), asset
 
+    @staticmethod
+    def validate_photo_metadata(filename: str, mime_type: str, size_bytes: int) -> None:
+        if (not isinstance(filename, str) or not filename.strip() or len(filename) > 255
+                or any(character in filename for character in ("\0", "/", "\\"))
+                or mime_type != "image/png" or type(size_bytes) is not int or size_bytes <= 0):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        try:
+            filename.encode("utf-8")
+        except UnicodeError:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from None
+        if size_bytes > MAX_PHOTO_BYTES:
+            raise ServiceError(ErrorCode.UPLOAD_TOO_LARGE)
+
+    @staticmethod
+    def _photo_descriptor(identifier: str, asset: dict) -> dict:
+        return {"id": identifier, "attachment_id": identifier, **{
+            key: asset[key] for key in ("filename", "mime_type", "size_bytes", "sha256", "width", "height")
+        }}
+
+    def prepare_photo(self, actor: str, identifier: str) -> tuple[dict, None]:
+        if (not isinstance(identifier, str) or not identifier.startswith(MEDIA_PREFIX)
+                or len(identifier) > 512):
+            raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+        asset = self._owned_asset(actor, identifier)
+        if asset.get("kind") != "photo":
+            raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+        self._read(asset)
+        return self._photo_descriptor(identifier, asset), None
+
+    def prepare_uploaded_photo(self, filename: str, contents: bytes) -> tuple[dict, dict]:
+        self.validate_photo_metadata(filename, "image/png", len(contents))
+        dimensions = png_dimensions(contents)
+        if (dimensions is None or not all(0 < value <= MAX_PHOTO_SIDE for value in dimensions)
+                or max(dimensions) > 20 * min(dimensions)):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a valid photo.")
+        identifier = MEDIA_PREFIX + uuid4().hex
+        asset = {
+            "id": identifier, "kind": "photo", "filename": filename, "mime_type": "image/png",
+            "size_bytes": len(contents), "sha256": hashlib.sha256(contents).hexdigest(),
+            "width": dimensions[0], "height": dimensions[1],
+            "content_b64": base64.b64encode(contents).decode("ascii"), "storage_key": "",
+        }
+        return self._photo_descriptor(identifier, asset), asset
+
     def publish(self, asset: dict) -> dict:
         # Preparation has no filesystem side effect; publish is inside the final
         # guarded feature transaction, after normalization/limits have passed.
@@ -80,7 +131,8 @@ class QuickReplyMediaService:
             key = self._blobs.put(asset["id"], contents)
         except (OSError, ValueError):
             self.discard([{"storage_key": asset["id"] + ".bin"}])
-            raise ServiceError(ErrorCode.UNKNOWN, "The template GIF could not be stored.") from None
+            kind = "photo" if asset.get("kind") == "photo" else "GIF"
+            raise ServiceError(ErrorCode.UNKNOWN, f"The template {kind} could not be stored.") from None
         return {**asset, "storage_key": key, "content_b64": "" if key else asset["content_b64"]}
 
     def discard(self, assets: Iterable[dict]) -> None:

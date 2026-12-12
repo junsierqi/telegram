@@ -191,6 +191,129 @@ std::pair<std::string, std::string> verify_sticker_library(Client& alice, Client
 constexpr auto template_private_key = "26600000000000000000000000000001";
 constexpr auto template_cleared_key = "26600000000000000000000000000002";
 
+struct PhotoTemplateSnapshot {
+    backend::QuickReplyPhotoUploadResult uploaded;
+    backend::QuickReplyUpdate update;
+    backend::MessageResult delivered;
+};
+
+PhotoTemplateSnapshot prepare_photo_template(Client& alice, Client& bob, unsigned short port) {
+    const auto bytes = avatar_fixture_image();
+    std::string body = bytes;
+    std::string filename = "core-photo.png";
+    std::string key = "photo.core.complete";
+    backend::QuickReplyUpdate update;
+    update.operation = backend::QuickReplyOperation::Create;
+    update.revision = 1;
+    update.name = "core_photo_reply";
+    update.text = "Core photo caption";
+    update.formatting.spans.push_back({0, 4, "**"});
+    const auto frozen_update = update;
+    {
+        Client retired;
+        require(retired.api->connect("127.0.0.1", port)
+            && retired.api->login("alice", "alice_pw", "core-photo-retirement").ok,
+            "The photo account-retirement client could not authenticate");
+        const auto stopped = retired.api->upload_quick_reply_photo(
+            "local:26900000-0000-4000-8000-000000000007", update, filename, body, "photo.retired",
+            [&](std::size_t received, std::size_t) {
+                if (received == 0) {
+                    retired.api->disconnect();
+                    require(retired.api->connect("127.0.0.1", port)
+                        && retired.api->login("bob", "bob_pw", "core-photo-switched").ok,
+                        "The photo callback could not switch its actual account");
+                }
+            });
+        require(!stopped.ok && stopped.error_code == "invalid_session",
+            "The typed photo upload continued after its account changed");
+        require(alice.api->quick_reply("local:26900000-0000-4000-8000-000000000007").error_code
+            == "quick_reply_not_found", "A retired upload created a template");
+    }
+    std::size_t progress_calls = 0;
+    const auto uploaded = alice.api->upload_quick_reply_photo(
+        "local:26900000-0000-4000-8000-000000000001", update, filename, body, key,
+        [&](std::size_t received, std::size_t total) {
+            require(total == bytes.size() && received <= total, "Photo upload progress changed its frozen size");
+            ++progress_calls;
+            body.clear();
+            filename = "changed.png";
+            key = "changed.key";
+            update.text = "changed caption";
+        }, 16);
+    require(uploaded.ok && !uploaded.replayed && uploaded.messages.size() == 1 && progress_calls > 2,
+        "The typed Core photo upload failed or skipped its actual chunks");
+    const auto& item = uploaded.messages.front();
+    require(item.photo && media::valid_photo_item(*item.photo) && item.text == frozen_update.text
+        && item.photo->filename == "core-photo.png" && item.photo->size_bytes == bytes.size()
+        && uploaded.upload_request_id == "photo.core.complete" && uploaded.uploaded_photo_id == item.photo->id,
+        "The typed photo upload failed to retain its original intent");
+    const auto fetched = alice.api->fetch_attachment(item.photo->attachment_id);
+    require(fetched.ok && fetched.content == bytes && !bob.api->fetch_attachment(item.photo->attachment_id).ok,
+        "The private Core photo lost its bytes or account boundary");
+    const auto replayed = alice.api->upload_quick_reply_photo(uploaded.id, frozen_update,
+        "core-photo.png", bytes, "photo.core.complete", {}, 16);
+    require(replayed.ok && replayed.replayed && replayed.revision == uploaded.revision
+        && replayed.messages.size() == 1 && replayed.messages.front().photo == item.photo,
+        "The typed Core photo retry duplicated the committed template");
+    const auto mismatched = alice.api->upload_quick_reply_photo(uploaded.id, frozen_update,
+        "other.png", bytes, "photo.core.complete");
+    require(!mismatched.ok && mismatched.error_code == "quick_reply_conflict",
+        "The photo operation key accepted different upload metadata");
+    const auto sent = alice.api->send_quick_reply(peer, uploaded.id, uploaded.revision,
+        "26900000000000000000000000000001");
+    require(sent.ok && sent.messages.size() == 1 && sent.messages.front().text == item.text
+        && sent.messages.front().attachment_id != item.photo->attachment_id
+        && !sent.messages.front().document_media,
+        "The photo template did not create an independent ordinary photo message");
+    const auto received = bob.api->fetch_attachment(sent.messages.front().attachment_id);
+    require(received.ok && received.content == bytes && received.mime_type == "image/png",
+        "The recipient did not receive the actual Core photo bytes");
+    return {uploaded, frozen_update, sent.messages.front()};
+}
+
+void verify_photo_template_restart(Client& alice, Client& bob, const PhotoTemplateSnapshot& expected) {
+    const auto& uploaded = expected.uploaded;
+    const auto restored = alice.api->quick_reply(uploaded.id);
+    require(restored.ok && restored.revision == uploaded.revision && restored.messages.size() == 1
+        && restored.messages.front().photo == uploaded.messages.front().photo,
+        "Actual process restart changed the typed photo template");
+    const auto bytes = avatar_fixture_image();
+    const auto retry = alice.api->upload_quick_reply_photo(uploaded.id, expected.update,
+        "core-photo.png", bytes, "photo.core.complete");
+    require(retry.ok && retry.replayed && retry.revision == uploaded.revision,
+        "Actual process restart lost the durable photo upload receipt");
+    const auto private_id = uploaded.messages.front().photo->attachment_id;
+    require(alice.api->fetch_attachment(private_id).content == bytes
+        && !bob.api->fetch_attachment(private_id).ok
+        && bob.api->fetch_attachment(expected.delivered.attachment_id).content == bytes,
+        "Actual process restart lost photo bytes or ownership");
+    backend::QuickReplyUpdate replace;
+    replace.operation = backend::QuickReplyOperation::Edit;
+    replace.revision = restored.revision;
+    replace.message_id = restored.messages.front().id;
+    replace.text = "Photo replaced after restart";
+    const auto replaced = alice.api->quick_reply(uploaded.id, replace);
+    require(replaced.ok && !replaced.messages.front().photo && !alice.api->fetch_attachment(private_id).ok,
+        "Replacing the last photo reference retained its private bytes");
+    const auto replaced_retry = alice.api->upload_quick_reply_photo(uploaded.id, expected.update,
+        "core-photo.png", bytes, "photo.core.complete");
+    require(replaced_retry.ok && replaced_retry.replayed && replaced_retry.revision == replaced.revision
+        && replaced_retry.messages.size() == 1 && !replaced_retry.messages.front().photo
+        && replaced_retry.messages.front().text == replace.text,
+        "The typed retry restored a removed photo instead of returning current template state");
+    backend::QuickReplyUpdate remove;
+    remove.operation = backend::QuickReplyOperation::Delete;
+    remove.revision = replaced.revision;
+    require(alice.api->quick_reply(uploaded.id, remove).ok, "Core photo template deletion failed");
+    const auto deleted_retry = alice.api->upload_quick_reply_photo(uploaded.id, expected.update,
+        "core-photo.png", bytes, "photo.core.complete");
+    require(!deleted_retry.ok && deleted_retry.error_code == "quick_reply_not_found"
+        && !alice.api->fetch_attachment(private_id).ok
+        && bob.api->fetch_attachment(expected.delivered.attachment_id).content == bytes,
+        "A delayed upload recreated a deleted template or destroyed its recipient copy");
+    std::cout << "photo template restart verified" << std::endl;
+}
+
 struct TemplateRestartSnapshot {
     backend::QuickReply reply;
     std::string saved_peer;
@@ -1353,6 +1476,7 @@ int main(int argc, char** argv) {
         require(feedback.ok && feedback.poll && feedback.poll->explanation_photo_id == explanation_photo,
                 "The valid vote did not reveal the quiz feedback photo");
         b.apply_poll_update(feedback);
+        const auto photo_restart = prepare_photo_template(alice, bob, port_number(argv[1]));
         const auto template_restart = prepare_template_restart(alice, bob, saved_sticker.first, saved_gif_id);
         catch_up(alice, a); catch_up(bob, b);
         require(a.save_to_file((directory / "alice.json").string()) && b.save_to_file((directory / "bob.json").string()), "Cache save failed");
@@ -1379,6 +1503,7 @@ int main(int argc, char** argv) {
         recover(alice, restored_a, directory / "alice.json", port_number(new_port), original, offline);
         recover(bob, restored_b, directory / "bob.json", port_number(new_port), original, offline);
         verify_template_restart(alice, bob, template_restart, saved_sticker.second);
+        verify_photo_template_restart(alice, bob, photo_restart);
         catch_up(alice, restored_a);
         catch_up(bob, restored_b);
         const auto restored_channel = alice.api->personal_channel();

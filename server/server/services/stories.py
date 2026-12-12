@@ -15,6 +15,7 @@ from typing import Callable
 from ..protocol import ErrorCode, ServiceError, StoryAlbumRequestPayload
 from ..state import InMemoryState, StoryRecord
 from .attachment_store import AttachmentBlobStore
+from .image_metadata import png_dimensions
 
 _MAX_STORY_ORDER = (1 << 53) - 1
 
@@ -89,11 +90,10 @@ class StoriesService:
             image = base64.b64decode(encoded, validate=True)
         except (ValueError, binascii.Error) as error:
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from error
-        if (not 45 <= len(image) <= 8 * 1024 * 1024 or not image.startswith(b"\x89PNG\r\n\x1a\n")
-                or image[8:16] != b"\x00\x00\x00\x0dIHDR"
-                or not image.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82")):
+        dimensions = png_dimensions(image)
+        if not 45 <= len(image) <= 8 * 1024 * 1024 or dimensions is None:
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a valid PNG image.")
-        width, height = struct.unpack(">II", image[16:24])
+        width, height = dimensions
         if not 0 < width <= 4096 or not 0 < height <= 4096:
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a photo up to 4096 pixels on either side.")
         return image

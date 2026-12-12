@@ -34,6 +34,7 @@ add_library(client_core STATIC
     "${core_sources}/calls/call_transition.h"
     "${core_sources}/calls/push_to_talk.h"
     "${core_sources}/media/gif_catalog.cpp"
+    "${core_sources}/media/photo_item.cpp"
     "${core_sources}/media/gif_catalog.h"
     "${core_sources}/media/sticker_catalog.cpp"
     "${core_sources}/media/sticker_catalog.h"

@@ -10,9 +10,12 @@
 #include "app_desktop/media/native_gif_playback.h"
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
+#include <QBuffer>
+#include <QCryptographicHash>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QHash>
+#include <QImageReader>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPaintEvent>
@@ -92,23 +95,27 @@ public:
             return;
         }
         const bool media_changed = message_.id != message.id || message_.sticker != message.sticker
-            || message_.gif != message.gif;
+            || message_.gif != message.gif || message_.photo != message.photo;
         message_ = message;
         setProperty("templateMessageId", message.id);
         body_->setMessageState(message.body, true);
         setAccessibleName(message.body.text);
         if (media_changed) {
             gif_playback_->clear();
+            photo_fetch_.clear();
+            photo_requested_ = false;
             frame_ = {};
             error_.clear();
             gif_size_bytes_ = 0;
             gif_manual_.reset();
         }
-        body_->setVisible(!message.sticker && (!message.gif || !message.body.text.isEmpty()));
+        body_->setVisible(!message.sticker && ((!message.gif && !message.photo) || !message.body.text.isEmpty()));
         if (message.sticker) {
             setAccessibleName(QString::fromStdString(message.sticker->document.sticker->alt));
         } else if (message.gif) {
             setAccessibleName(QString::fromStdString(message.gif->filename) + " " + message.body.text);
+        } else if (message.photo) {
+            setAccessibleName(QString::fromStdString(message.photo->filename) + " " + message.body.text);
         }
     }
     void present_sticker(QImage image, QString error) {
@@ -119,6 +126,12 @@ public:
     QImage sticker_frame() const { return frame_; }
     void clear_gif() {
         gif_playback_->clear();
+        photo_fetch_.clear();
+        photo_requested_ = false;
+        if (message_.photo) {
+            frame_ = {};
+            update();
+        }
         gif_manual_.reset();
         gif_size_bytes_ = 0;
     }
@@ -132,34 +145,89 @@ public:
             gif_playback_->set_animated(gif_manual_.value_or(allowed));
         }
     }
-    void sync_gif(const animation::StickerPlaybackScope& scope, bool visible,
+    void sync_media(const animation::StickerPlaybackScope& scope, bool visible,
                   std::function<bool()> scope_current) {
-        if (!message_.gif || !visible) {
+        if ((!message_.gif && !message_.photo) || !visible) {
             gif_playback_->clear(true);
+            photo_fetch_.clear();
+            photo_requested_ = false;
             return;
         }
-        const auto item = *message_.gif;
+        const auto gif = message_.gif;
+        const auto photo = message_.photo;
         const auto id = message_.id;
         const QPointer<TemplateBubble> life(this);
         const auto history = history_;
         update_gif_animation();
-        if (!life || !history || message_.id != id || message_.gif != item) {
+        if (!life || !history || message_.id != id || message_.gif != gif || message_.photo != photo) {
             return;
         }
-        gif_playback_->load(item, [provider = scope.backend, item] {
-            return provider ? provider->fetch_attachment(item.attachment_id) : backend::AttachmentFetchResult{};
-        }, [life, history, id, item, scope_current = std::move(scope_current)]() -> QString {
+        auto invalid_reason = [life, history, id, gif, photo, scope_current = std::move(scope_current)]() -> QString {
             if (!life || !history || (scope_current && !scope_current())) {
                 return "context";
             }
-            if (!life || !history || life->message_.id != id || life->message_.gif != item) {
+            if (!life || !history || life->message_.id != id || life->message_.gif != gif
+                || life->message_.photo != photo) {
                 return "message";
             }
             const auto* modal = QApplication::activeModalWidget();
             return history->isVisible() && (!modal || modal == history->window())
                 && QRect(life->mapTo(history->viewport(), QPoint()), life->size())
                 .intersects(history->viewport()->rect()) ? QString() : QString("viewport");
-        }, gif_manual_.value_or(gif_animation_allowed_));
+        };
+        if (photo) {
+            const auto reason = invalid_reason();
+            if (!life) {
+                return;
+            }
+            if (reason.isEmpty() && !photo_requested_ && frame_.isNull()) {
+                photo_requested_ = true;
+                setProperty("templatePhotoState", "loading");
+                if (!life) {
+                    return;
+                }
+                photo_fetch_.load([provider = scope.backend, photo] {
+                    return provider ? provider->fetch_attachment(photo->attachment_id) : backend::AttachmentFetchResult{};
+                }, [life, photo, invalid_reason](backend::AttachmentFetchResult result) {
+                    if (!invalid_reason().isEmpty() || !life) {
+                        return;
+                    }
+                    life->accept_photo(*photo, std::move(result));
+                });
+            }
+            return;
+        }
+        gif_playback_->load(*gif, [provider = scope.backend, gif] {
+            return provider ? provider->fetch_attachment(gif->attachment_id) : backend::AttachmentFetchResult{};
+        }, std::move(invalid_reason), gif_manual_.value_or(gif_animation_allowed_));
+    }
+    void accept_photo(const media::PhotoItem& photo, backend::AttachmentFetchResult result) {
+        const QPointer<TemplateBubble> life(this);
+        QImage image;
+        if (result.ok && result.attachment_id == photo.attachment_id && result.mime_type == photo.mime_type
+            && result.content.size() == static_cast<std::size_t>(photo.size_bytes)
+            && result.content.size() <= media::photo_max_bytes) {
+            auto bytes = QByteArray::fromStdString(result.content);
+            if (QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().toStdString() == photo.sha256) {
+                QBuffer buffer(&bytes);
+                buffer.open(QIODevice::ReadOnly);
+                QImageReader reader(&buffer, "PNG");
+                if (reader.size() == QSize(photo.width, photo.height)) {
+                    reader.setScaledSize(reader.size().scaled(430, 430, Qt::KeepAspectRatio));
+                    image = reader.read();
+                }
+            }
+        }
+        frame_ = std::move(image);
+        error_ = frame_.isNull() ? QString("Photo is unavailable.") : QString();
+        setProperty("templatePhotoState", frame_.isNull() ? "failed" : "ready");
+        if (!life) {
+            return;
+        }
+        update();
+        if (layoutChanged) {
+            layoutChanged();
+        }
     }
     void setGrouping(bool previous,bool next){previous_=previous;next_=next;update();}
     void setSelected(bool value){selected_=value;setProperty("templateMessageSelected",value);update();}
@@ -173,20 +241,22 @@ public:
             }
             return size + QSize(12, 22);
         }
-        if (message_.gif) {
-            const int side = std::max(1, std::min(224, available - 12));
-            QSize size(message_.gif->document.width, message_.gif->document.height);
+        if (message_.gif || message_.photo) {
+            const int side = std::max(1, std::min(message_.photo ? 430 : 224, available - 12));
+            QSize size = message_.photo ? QSize(message_.photo->width, message_.photo->height)
+                : QSize(message_.gif->document.width, message_.gif->document.height);
             if (size.isEmpty()) {
                 size = frame_.isNull() ? QSize(4, 3) : frame_.size();
             }
             size.scale(side, side, Qt::KeepAspectRatio);
+            const int media_width = message_.photo ? size.width() : side;
             const bool caption = !message_.body.text.isEmpty();
-            gif_rect_ = QRect(caption ? 6 : 0, 0, side, size.height());
+            gif_rect_ = QRect(caption ? 6 : 0, 0, media_width, size.height());
             if (!caption) {
-                return QSize(side + 12, size.height() + 22);
+                return QSize(media_width + 12, size.height() + 22);
             }
-            const auto text = fitted_text(side + 12, size.height());
-            return QSize(side + 12, size.height() + text.height());
+            const auto text = fitted_text(media_width + 12, size.height());
+            return QSize(media_width + 12, size.height() + text.height());
         }
         return fitted_text(available, 0);
     }
@@ -235,7 +305,7 @@ protected:
     }
     void paintEvent(QPaintEvent*)override{
         QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::TextAntialiasing);
-        if (message_.gif) {
+        if (message_.gif || message_.photo) {
             const QRect bubble(0, 0, std::max(1, width() - 6), std::max(1, height() - 1));
             if (!message_.body.text.isEmpty()) {
                 paint_bubble(painter, bubble);
@@ -250,7 +320,7 @@ protected:
             } else {
                 painter.setPen(QColor(design::active_theme().text_secondary));
                 painter.drawText(gif_rect_, Qt::AlignCenter | Qt::TextWordWrap,
-                    error_.isEmpty() ? "Loading GIF..." : error_);
+                    error_.isEmpty() ? (message_.photo ? "Loading photo..." : "Loading GIF...") : error_);
             }
             paintNativeShortcutSent(painter, QPoint(width() - 30, height() - 19),
                 design::native_message_color(design::NativeMessageColor::OutgoingCheck));
@@ -332,6 +402,8 @@ private:
     QImage frame_;
     QString error_;
     std::unique_ptr<NativeGifPlayback> gif_playback_;
+    NativeAttachmentFetch photo_fetch_;
+    bool photo_requested_ = false;
     QRect gif_rect_;
     std::optional<bool> gif_manual_;
     std::size_t gif_size_bytes_ = 0;
@@ -419,7 +491,7 @@ struct NativeTemplateHistory::Impl {
         const auto snapshot = messages;
         for (const auto& message : snapshot) {
             auto* bubble = bubbles.value(message.id, nullptr);
-            if (!bubble || !message.gif) {
+            if (!bubble || (!message.gif && !message.photo)) {
                 continue;
             }
             if (!valid) {
@@ -427,7 +499,7 @@ struct NativeTemplateHistory::Impl {
             } else {
                 const bool shown = owner->isVisible() && uncovered && QRect(bubble->mapTo(owner->viewport(), QPoint()),
                     bubble->size()).intersects(owner->viewport()->rect());
-                bubble->sync_gif(scope, shown, scope_current);
+                bubble->sync_media(scope, shown, scope_current);
             }
             if (!life) {
                 return;
@@ -567,8 +639,9 @@ NativeTemplateHistory::~NativeTemplateHistory(){
 }
 bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages){
     for (const auto& message : messages) {
-        if ((message.sticker && (!media::valid_sticker_item(*message.sticker) || message.gif))
-            || (message.gif && !media::valid_gif_item(*message.gif))) {
+        if ((message.sticker && (!media::valid_sticker_item(*message.sticker) || message.gif || message.photo))
+            || (message.gif && (!media::valid_gif_item(*message.gif) || message.photo))
+            || (message.photo && !media::valid_photo_item(*message.photo))) {
             return false;
         }
     }

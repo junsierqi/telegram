@@ -2,6 +2,7 @@
 
 #include "backend/backend_models.h"
 #include "media/gif_catalog.h"
+#include "app_desktop/media/native_attachment_fetch.h"
 
 #include <QImage>
 #include <QObject>
@@ -44,6 +45,7 @@ private:
     void cancel();
     void accept(quint64 generation, backend::AttachmentFetchResult result);
     Callbacks callbacks_;
+    NativeAttachmentFetch fetch_;
     InvalidReason invalid_reason_;
     std::optional<media::GifItem> item_;
     std::unique_ptr<NativeCachedVideoPlayer> player_;

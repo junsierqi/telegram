@@ -1,17 +1,31 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import unicodedata
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from dataclasses import dataclass, replace
 from uuid import uuid4
 
 from ..protocol import ErrorCode, QuickReplyRequestPayload, ServiceError
 from ..state import InMemoryState
+from ..message_sends import validate_send_request_id
 from .rich_text import normalize_rich_text
 from .quick_reply_media import MEDIA_FEATURE, QuickReplyMediaService, quick_reply_media_ids
 from .sticker_library import StickerLibraryService
+
+
+UPLOAD_RECEIPTS_FEATURE = "quick_reply_upload_receipts"
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoUploadCommit:
+    filename: str
+    contents: bytes
+    request_id: str
+    fingerprint: str
 
 
 class QuickReplyService:
@@ -68,87 +82,167 @@ class QuickReplyService:
             if message.get("sticker"):
                 fetched = self._stickers.fetch_template(actor, message["sticker"]["id"])
                 result.append({**message, "sticker_content_b64": fetched.content_b64})
-            elif message.get("gif"):
-                fetched = self._media.fetch(actor, message["gif"]["attachment_id"])
+            elif media := message.get("gif") or message.get("photo"):
+                fetched = self._media.fetch(actor, media["attachment_id"])
                 if fetched is None:
                     raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
-                result.append({**message, "gif_content_b64": fetched.content_b64})
+                key = "gif_content_b64" if message.get("gif") else "photo_content_b64"
+                result.append({**message, key: fetched.content_b64})
             else:
                 result.append(message)
         return result
 
-    def update(self, actor: str, request: QuickReplyRequestPayload) -> dict:
+    @staticmethod
+    def _validate_request(request: QuickReplyRequestPayload) -> None:
         operation, identifier = request.operation, request.id
         if (not isinstance(operation, str) or not isinstance(identifier, str) or len(identifier) > 64
                 or type(request.revision) is not int or not isinstance(request.message_id, str)
                 or len(request.message_id) > 64):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid shortcut operation.")
+
+    def update(self, actor: str, request: QuickReplyRequestPayload) -> dict:
+        self._validate_request(request)
         with (self._state.gif_libraries_lock, self._state.sticker_libraries_lock,
               self._mutation_guard()):
-            previous = self._state.account_features.get(actor, {})
-            if not previous.get("premium"):
-                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Quick replies require Premium.")
-            replies = dict(previous.get("quick_replies", {}))
-            prepared_media = None
-            if operation in ("create", "rename"):
-                name = self._name(request.name)
-                match = next((key for key, item in replies.items() if item["name"] == name), None)
-                if match is not None and (operation == "create" or match != identifier):
-                    raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "This shortcut name already exists.")
+            return self._update_locked(actor, request)
 
-            if operation == "create":
-                if (request.revision != 1 or identifier in replies
-                        or not re.fullmatch(r"local:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", identifier)):
-                    raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "Open the shortcut again before editing.")
-                if len(replies) >= 100:
-                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "You can save up to 100 shortcuts.")
-                message, prepared_media = self._message(actor, request, uuid4().hex)
-                ordinal = max((item["ordinal"] for item in replies.values()), default=0) + 1
-                reply = {"name": name, "revision": 2, "messages": [message], "ordinal": ordinal}
+    def _update_context(self, actor: str, request: QuickReplyRequestPayload) -> tuple[dict, dict, str | None, dict | None]:
+        operation, identifier = request.operation, request.id
+        previous = self._state.account_features.get(actor, {})
+        if not previous.get("premium"):
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Quick replies require Premium.")
+        replies = dict(previous.get("quick_replies", {}))
+        name = None
+        current = None
+        if operation in ("create", "rename"):
+            name = self._name(request.name)
+            match = next((key for key, item in replies.items() if item["name"] == name), None)
+            if match is not None and (operation == "create" or match != identifier):
+                raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "This shortcut name already exists.")
+
+        if operation == "create":
+            if (request.revision != 1 or identifier in replies
+                    or not re.fullmatch(r"local:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", identifier)):
+                raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "Open the shortcut again before editing.")
+            if len(replies) >= 100:
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "You can save up to 100 shortcuts.")
+        else:
+            current = replies.get(identifier)
+            if current is None:
+                raise ServiceError(ErrorCode.QUICK_REPLY_NOT_FOUND)
+            if current["revision"] != request.revision:
+                raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "The shortcut was changed on another device.")
+        return previous, replies, name, current
+
+    def _update_locked(self, actor: str, request: QuickReplyRequestPayload,
+                       photo_upload: PhotoUploadCommit | None = None) -> dict:
+        operation, identifier = request.operation, request.id
+        previous, replies, name, current = self._update_context(actor, request)
+        prepared_media = None
+        if operation == "create":
+            message, prepared_media = self._message(actor, request, uuid4().hex, photo_upload)
+            ordinal = max((item["ordinal"] for item in replies.values()), default=0) + 1
+            reply = {"name": name, "revision": 2, "messages": [message], "ordinal": ordinal}
+            replies[identifier] = reply
+        else:
+            assert current is not None
+            if operation == "delete":
+                del replies[identifier]
+                reply = {"name": current["name"], "revision": request.revision + 1, "messages": [], "deleted": True}
+            elif operation == "rename":
+                reply = {**current, "name": name, "revision": request.revision + 1}
                 replies[identifier] = reply
             else:
-                current = replies.get(identifier)
-                if current is None:
-                    raise ServiceError(ErrorCode.QUICK_REPLY_NOT_FOUND)
-                if current["revision"] != request.revision:
-                    raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "The shortcut was changed on another device.")
-                if operation == "delete":
-                    del replies[identifier]
-                    reply = {"name": current["name"], "revision": request.revision + 1, "messages": [], "deleted": True}
-                elif operation == "rename":
-                    reply = {**current, "name": name, "revision": request.revision + 1}
+                messages, prepared_media = self._edit_messages(actor, current["messages"], request, photo_upload)
+                reply = {**current, "messages": messages, "revision": request.revision + 1}
+                if messages:
                     replies[identifier] = reply
                 else:
-                    messages, prepared_media = self._edit_messages(actor, current["messages"], request)
-                    reply = {**current, "messages": messages, "revision": request.revision + 1}
-                    if messages:
-                        replies[identifier] = reply
-                    else:
-                        del replies[identifier]
-                        reply["deleted"] = True
+                    del replies[identifier]
+                    reply["deleted"] = True
 
-            features = {**previous, "quick_replies": replies}
-            assets = dict(previous.get(MEDIA_FEATURE, {}))
-            published = self._media.publish(prepared_media) if prepared_media else None
+        features = {**previous, "quick_replies": replies}
+        if photo_upload is not None:
+            receipts = dict(previous.get(UPLOAD_RECEIPTS_FEATURE, {}))
+            receipts[photo_upload.request_id] = {
+                "id": identifier, "fingerprint": photo_upload.fingerprint,
+                "photo_id": reply["messages"][-1]["photo"]["id"],
+            }
+            features[UPLOAD_RECEIPTS_FEATURE] = receipts
+        assets = dict(previous.get(MEDIA_FEATURE, {}))
+        published = self._media.publish(prepared_media) if prepared_media else None
+        if published:
+            assets[published["id"]] = published
+        retained = quick_reply_media_ids(features)
+        retired = [asset for identifier, asset in assets.items() if identifier not in retained]
+        assets = {identifier: asset for identifier, asset in assets.items() if identifier in retained}
+        if assets:
+            features[MEDIA_FEATURE] = assets
+        else:
+            features.pop(MEDIA_FEATURE, None)
+        self._state.account_features[actor] = features
+        try:
+            self._state.save_runtime_state()
+        except Exception:
+            self._state.account_features[actor] = previous
             if published:
-                assets[published["id"]] = published
-            retained = quick_reply_media_ids(features)
-            retired = [asset for identifier, asset in assets.items() if identifier not in retained]
-            assets = {identifier: asset for identifier, asset in assets.items() if identifier in retained}
-            if assets:
-                features[MEDIA_FEATURE] = assets
+                self._media.discard([published])
+            raise ServiceError(ErrorCode.UNKNOWN, "The shortcut could not be saved.") from None
+        self._media.discard(retired)
+        return self._descriptor(identifier, reply, True)
+
+    def _photo_upload_request(self, request: QuickReplyRequestPayload,
+                              request_id: str) -> QuickReplyRequestPayload:
+        self._validate_request(request)
+        if (not validate_send_request_id(request_id) or request.operation not in ("create", "append")
+                or request.message_id != "" or request.message_ids != []
+                or any(value != "" for value in (request.sticker_id, request.gif_id, request.photo_id))):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid photo template upload.")
+        return replace(request, name=self._name(request.name) if request.operation == "create" else "",
+                       formatting=self._caption(request), message_ids=[])
+
+    def prepare_photo_upload(self, actor: str, request: QuickReplyRequestPayload,
+                             request_id: str) -> QuickReplyRequestPayload:
+        normalized = self._photo_upload_request(request, request_id)
+        with self._state.account_settings_lock, self._state.persistence_guard():
+            receipt = self._state.account_features.get(actor, {}).get(
+                UPLOAD_RECEIPTS_FEATURE, {},
+            ).get(request_id)
+            if receipt is not None:
+                if receipt["id"] != normalized.id:
+                    raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "This upload key belongs to another template.")
             else:
-                features.pop(MEDIA_FEATURE, None)
-            self._state.account_features[actor] = features
-            try:
-                self._state.save_runtime_state()
-            except Exception:
-                self._state.account_features[actor] = previous
-                if published:
-                    self._media.discard([published])
-                raise ServiceError(ErrorCode.UNKNOWN, "The shortcut could not be saved.") from None
-            self._media.discard(retired)
-            return self._descriptor(identifier, reply, True)
+                _, _, _, current = self._update_context(actor, normalized)
+                if current is not None:
+                    self._require_append_capacity(current["messages"])
+        return normalized
+
+    def complete_photo_upload(self, actor: str, request: QuickReplyRequestPayload,
+                              request_id: str, filename: str, contents: bytes) -> dict:
+        normalized = self._photo_upload_request(request, request_id)
+        fingerprint = hashlib.sha256(json.dumps({
+            "id": normalized.id, "operation": normalized.operation, "revision": normalized.revision,
+            "name": normalized.name, "text": normalized.text, "formatting": normalized.formatting,
+            "filename": filename, "mime_type": "image/png", "size_bytes": len(contents),
+            "sha256": hashlib.sha256(contents).hexdigest(),
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        with (self._state.gif_libraries_lock, self._state.sticker_libraries_lock,
+              self._mutation_guard()):
+            receipts = self._state.account_features.get(actor, {}).get(UPLOAD_RECEIPTS_FEATURE, {})
+            receipt = receipts.get(request_id)
+            replayed = receipt is not None
+            if receipt is not None:
+                if receipt["fingerprint"] != fingerprint:
+                    raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "This upload key has different content.")
+                # Read current state, including removals. A deleted shortcut
+                # must fail rather than be created again by a delayed retry.
+                reply = self.get(actor, normalized.id)
+            else:
+                reply = self._update_locked(actor, normalized,
+                    PhotoUploadCommit(filename, contents, request_id, fingerprint))
+                receipt = self._state.account_features[actor][UPLOAD_RECEIPTS_FEATURE][request_id]
+            return {**reply, "upload_request_id": request_id, "uploaded_photo_id": receipt["photo_id"],
+                    "replayed": replayed}
 
     @staticmethod
     def _descriptor(identifier: str, reply: dict, premium: bool) -> dict:
@@ -168,8 +262,13 @@ class QuickReplyService:
                 return name
         raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Enter a valid shortcut name of up to 32 characters.")
 
-    def _edit_messages(self, actor: str, current: list[dict],
-                       request: QuickReplyRequestPayload) -> tuple[list[dict], dict | None]:
+    @staticmethod
+    def _require_append_capacity(current: list[dict]) -> None:
+        if len(current) >= 20:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "A shortcut can contain up to 20 messages.")
+
+    def _edit_messages(self, actor: str, current: list[dict], request: QuickReplyRequestPayload,
+                       photo_upload: PhotoUploadCommit | None = None) -> tuple[list[dict], dict | None]:
         operation = request.operation
         if operation not in ("append", "edit", "remove", "remove_many"):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid shortcut operation.")
@@ -185,8 +284,7 @@ class QuickReplyService:
 
         messages = list(current)
         if operation == "append":
-            if len(messages) >= 20:
-                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "A shortcut can contain up to 20 messages.")
+            self._require_append_capacity(messages)
             index = len(messages)
             identifier = uuid4().hex
         else:
@@ -194,7 +292,7 @@ class QuickReplyService:
             index = next((i for i, item in enumerate(messages) if item["id"] == identifier), None)
             if index is None:
                 raise ServiceError(ErrorCode.QUICK_REPLY_NOT_FOUND, "Shortcut message not found.")
-        message, prepared_media = self._message(actor, request, identifier)
+        message, prepared_media = self._message(actor, request, identifier, photo_upload)
         if operation == "append":
             messages.append(message)
         else:
@@ -203,11 +301,20 @@ class QuickReplyService:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "The shortcut is too large.")
         return messages, prepared_media
 
-    def _message(self, actor: str, request: QuickReplyRequestPayload,
-                 identifier: str) -> tuple[dict, dict | None]:
+    @staticmethod
+    def _caption(request: QuickReplyRequestPayload) -> dict:
+        return normalize_rich_text(
+            request.text, {} if request.formatting is None else request.formatting,
+            max_units=1024, max_entries=256, code=ErrorCode.INVALID_INPUT_PAYLOAD,
+            error="Invalid GIF caption formatting." if request.gif_id else "Invalid photo caption formatting.",
+        )
+
+    def _message(self, actor: str, request: QuickReplyRequestPayload, identifier: str,
+                 photo_upload: PhotoUploadCommit | None = None) -> tuple[dict, dict | None]:
         text = request.text
-        if (not isinstance(request.sticker_id, str) or not isinstance(request.gif_id, str)
-                or (request.sticker_id and request.gif_id)):
+        media_ids = (request.sticker_id, request.gif_id, request.photo_id)
+        if (any(not isinstance(value, str) for value in media_ids)
+                or sum(bool(value) for value in media_ids) + (photo_upload is not None) > 1):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose one valid media item.")
         if request.sticker_id:
             if text != "" or request.formatting not in (None, {}, {"spans": [], "blocks": []}):
@@ -217,14 +324,16 @@ class QuickReplyService:
                 raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a regular sticker.")
             return ({"id": identifier, "text": "", "formatting": {"spans": [], "blocks": []},
                      "sticker": sticker}, None)
-        if request.gif_id:
-            formatting = normalize_rich_text(
-                text, {} if request.formatting is None else request.formatting,
-                max_units=1024, max_entries=256, code=ErrorCode.INVALID_INPUT_PAYLOAD,
-                error="Invalid GIF caption formatting.",
-            )
-            gif, prepared_media = self._media.prepare(actor, request.gif_id)
-            return ({"id": identifier, "text": text, "formatting": formatting, "gif": gif}, prepared_media)
+        if request.gif_id or request.photo_id or photo_upload is not None:
+            formatting = self._caption(request)
+            kind = "photo" if request.photo_id or photo_upload is not None else "gif"
+            if photo_upload is not None:
+                item, prepared_media = self._media.prepare_uploaded_photo(photo_upload.filename, photo_upload.contents)
+            elif request.photo_id:
+                item, prepared_media = self._media.prepare_photo(actor, request.photo_id)
+            else:
+                item, prepared_media = self._media.prepare(actor, request.gif_id)
+            return ({"id": identifier, "text": text, "formatting": formatting, kind: item}, prepared_media)
         if not isinstance(text, str) or not text.strip():
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Enter a message.")
         formatting = normalize_rich_text(

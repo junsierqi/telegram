@@ -6,6 +6,7 @@
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/emoji/native_sticker_panel.h"
+#include "app_desktop/media/native_photo_preparation.h"
 #include "backend/chat_backend.h"
 #include <QAction>
 #include <QApplication>
@@ -18,6 +19,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -28,6 +30,7 @@
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QStyleOptionViewItem>
 #include <QTabBar>
 #include <QThread>
@@ -153,6 +156,172 @@ std::pair<NativeEmojiPanel*, QPushButton*> template_gif_choice(QDialog* page, co
         return false;
     }), "the template GIF selector did not decode and animate the real source");
     return {selector, cell.data()};
+}
+
+media::PhotoItem append_template_photo(QDialog* page, NativeBusinessTemplateEditor* editor,
+        const std::shared_ptr<backend::ChatBackend>& service, const QString& output, const QString& prefix,
+        const QString& caption) {
+    const auto original_draft = editor->composer()->richState();
+    NativeRichTextState photo_caption;
+    photo_caption.text = caption;
+    if (!caption.isEmpty()) {
+        photo_caption.spans = {{0, 5, "**"}};
+    }
+    editor->composer()->setRichState(photo_caption);
+    const auto path = QDir(output).filePath(prefix + "-source.png");
+    QImage original(960, 540, QImage::Format_RGB32);
+    original.fill(QColor("#29a39a"));
+    require(original.save(path, "PNG"), "the native template photo fixture could not be written");
+    auto* attach = page->findChild<QPushButton*>("businessTemplateAttach");
+    require(attach && attach->isVisible() && attach->isEnabled(), "the photo attachment control is unavailable");
+    const bool native_dialogs_disabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+    const auto restore_dialog_policy = qScopeGuard([&] {
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, native_dialogs_disabled);
+    });
+    const auto open_photo = [&]() -> QDialog* {
+        bool selected = false;
+        QTimer picker;
+        picker.setInterval(10);
+        QObject::connect(&picker, &QTimer::timeout, page, [&] {
+            for (auto* widget : QApplication::allWidgets()) {
+                if (auto* dialog = qobject_cast<QFileDialog*>(widget); dialog && dialog->isVisible()) {
+                    selected = true;
+                    picker.stop();
+                    dialog->selectFile(path);
+                    QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                    return;
+                }
+            }
+        });
+        picker.start();
+        attach->click();
+        picker.stop();
+        require(selected, "the real photo file picker was not exercised");
+        for (auto* widget : QApplication::allWidgets()) {
+            if (widget->objectName() == "businessTemplatePhotoModal" && widget->isVisible()) {
+                return qobject_cast<QDialog*>(widget);
+            }
+        }
+        throw std::runtime_error("the real template photo preview did not open");
+    };
+    const auto before = editor->history()->messages().size();
+    auto* preview = open_photo();
+    preview->reject();
+    require(editor->history()->messages().size() == before && editor->composer()->richState() == photo_caption,
+        "cancelling the photo preview changed the template or caption draft");
+    preview = open_photo();
+    for (const auto* name : {"sendFilesAdd", "sendFilesAsDocuments", "sendFilesGroupItems", "sendFilesTitleMenuButton"}) {
+        auto* control = preview->findChild<QWidget*>(name);
+        require(control && !control->isVisible(), "the single photo preview exposed unsupported file actions");
+    }
+    // The source changes after preparation; preview/edit/upload must use its immutable snapshot.
+    QImage replacement(19, 17, QImage::Format_RGB32);
+    replacement.fill(Qt::red);
+    require(replacement.save(path, "PNG"), "the immutable photo source counterexample could not be written");
+    auto* photo_preview = preview->findChild<QWidget*>("sendPhotoPreview");
+    require(photo_preview, "the actual photo preview is missing");
+    const auto point = QPointF(photo_preview->rect().center());
+    const auto global = QPointF(photo_preview->mapToGlobal(point.toPoint()));
+    QMouseEvent press(QEvent::MouseButtonPress, point, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, point, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(photo_preview, &press);
+    QApplication::sendEvent(photo_preview, &release);
+    QPointer<QDialog> photo_editor;
+    require(wait_for([&] {
+        for (auto* widget : QApplication::allWidgets()) {
+            if (widget->objectName() == "photoEditorModal" && widget->isVisible()) {
+                photo_editor = qobject_cast<QDialog*>(widget);
+                return bool(photo_editor);
+            }
+        }
+        return false;
+    }), "the shared photo editor did not open from the template preview");
+    auto* editing = photo_editor->findChild<NativePhotoEditor*>();
+    require(editing, "the shared native photo editor is missing");
+    editing->rotateCounterclockwise();
+    const auto expected = editing->editedImage();
+    require(expected.size() == QSize(540, 960), "the photo editor reread the changed source or lost rotation");
+    photo_editor->findChild<QPushButton*>("photoEditorApply")->click();
+    require(preview->grab().save(QDir(output).filePath(prefix + "-preview.png")), "photo preview capture failed");
+    preview->findChild<QPushButton*>("sendFilesSend")->click();
+    if (prefix == "quick-reply-photo") {
+        auto* retry = preview->findChild<QPushButton*>("sendFilesSend");
+        require(wait_for([&] { return retry->isEnabled() && retry->text() == "Retry"; }),
+            "the actual mismatched photo acknowledgement was not rejected by the client");
+        require(editor->history()->messages().size() == before,
+            "the rejected photo acknowledgement was incorrectly applied to the template view");
+        const auto caption_fields = preview->findChildren<NativeTaggedTextEdit*>();
+        require(caption_fields.size() == 1 && !caption_fields.front()->isEnabled(),
+            "an uncertain photo save allowed its caption to change");
+        auto* snapshot = preview->findChild<QWidget*>("sendPhotoPreview");
+        require(snapshot, "the uncertain photo save lost its prepared snapshot");
+        for (auto* button : snapshot->findChildren<QToolButton*>()) {
+            require(!button->isEnabled(), "an uncertain photo save allowed its media to change");
+        }
+        require(preview->grab().save(QDir(output).filePath(prefix + "-retry.png")),
+            "the actual uncertain photo save capture failed");
+        retry->click();
+        std::cout << "[ok ] desktop rejected a mismatched photo ACK and retried its frozen intent\n";
+    }
+    require(wait_for([&] { return editor->history()->messages().size() == before + 1; }),
+        "saving the actual photo preview did not update the canonical template");
+    // Keep an owned snapshot across event processing and the history's timer-driven layout.
+    const auto message = editor->history()->messages().back();
+    require(message.photo && message.body == photo_caption && editor->composer()->text().isEmpty(),
+        "the saved photo lost its caption or did not clear its submitted draft");
+    const auto photo = *message.photo;
+    const auto fetched = service->fetch_attachment(photo.attachment_id);
+    require(fetched.ok && fetched.content == encode_native_photo_png(expected).toStdString()
+        && photo.width == expected.width() && photo.height == expected.height(),
+        "the service did not retain the actual edited snapshot bytes");
+    for (auto* bubble : editor->history()->findChildren<QWidget*>("templateMessageBubble")) {
+        if (bubble->property("templateMessageId").toString() == message.id) {
+            editor->history()->ensureWidgetVisible(bubble);
+        }
+    }
+    QElapsedTimer rendered;
+    rendered.start();
+    require(wait_for([&] {
+        return rendered.elapsed() >= 160 && !editor->history()->media_frame(message.id).isNull();
+    }),
+        "the saved photo did not decode through the actual template view");
+    const auto thumbnail = editor->history()->media_frame(message.id);
+    require(thumbnail.width() <= 430 && thumbnail.height() <= 430,
+        "the template retained a full resolution photo as its thumbnail");
+    require(page->grab().save(QDir(output).filePath(prefix + "-template.png")), "photo template capture failed");
+    editor->composer()->setRichState(original_draft);
+    std::cout << "[ok ] desktop picked, cancelled, edited and saved immutable private photo template bytes\n";
+    return photo;
+}
+
+QJsonObject verify_template_photo_copy(const std::shared_ptr<backend::ChatBackend>& owner,
+        const std::shared_ptr<backend::ChatBackend>& recipient, const auto& message,
+        const media::PhotoItem& photo, const QString& capture) {
+    const auto source = owner->fetch_attachment(photo.attachment_id);
+    const auto copy = recipient->fetch_attachment(message.attachment_id);
+    require(source.ok && copy.ok && source.content == copy.content && copy.mime_type == "image/png"
+        && message.attachment_id != photo.attachment_id && !message.document_media,
+        "the photo recipient copy lost actual bytes or shared the private asset identity");
+    QPointer<BubbleListView> timeline;
+    const auto index = [&] { return visible_message_index(message.message_id, timeline); };
+    require(wait_for([&] {
+        const auto current = index();
+        return current.isValid() && !current.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull();
+    }), "the copied photo did not load in the actual message timeline");
+    const auto* delegate = dynamic_cast<BubbleDelegate*>(timeline->itemDelegate());
+    QStyleOptionViewItem option;
+    option.widget = timeline;
+    option.rect = timeline->visualRect(index());
+    require(delegate && delegate->attachmentCardRect(option, index()).isEmpty(),
+        "the copied photo exposed generic file controls");
+    require(timeline->grab().save(capture), "the actual photo timeline capture failed");
+    std::cout << "[ok ] actual photo timeline kept independent image bytes without generic file controls\n";
+    return {{"asset_id", QString::fromStdString(photo.id)},
+        {"attachment_id", QString::fromStdString(message.attachment_id)},
+        {"message_id", QString::fromStdString(message.message_id)},
+        {"sha256", QString::fromStdString(photo.sha256)}, {"size_bytes", double(photo.size_bytes)},
+        {"width", photo.width}, {"height", photo.height}, {"filename", QString::fromStdString(photo.filename)}};
 }
 
 void verify_timeline_gif(const std::string& message, const QString& capture) {
@@ -289,6 +458,8 @@ void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& act
         "the automatic GIF selector did not hide");
     const auto gif_asset = editor->history()->messages().back().gif;
     require(gif_asset && gif_asset->id != gif_source.id, "the automatic GIF has no independent owner asset");
+    const auto photo_asset = append_template_photo(editor_page, editor, actions.service,
+        actions.output_directory, "automatic-photo", {});
     const auto template_id = editor_page->property("businessTemplateId").toString().toStdString();
     editor_page->reject();
     require(page->grab().save(QDir(actions.output_directory).filePath("automatic-sticker-rule.png")),
@@ -307,7 +478,7 @@ void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& act
     const auto customer = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
         return row.message_id == incoming.message_id;
     });
-    require(customer != rows.end() && std::distance(customer, rows.end()) == 6,
+    require(customer != rows.end() && std::distance(customer, rows.end()) == 7,
         "the desktop automatic batch is missing, duplicated or recursive");
     const auto text = std::next(customer);
     require(text->text == "Desktop away reply" && text->sender_user_id == actions.actor,
@@ -341,7 +512,7 @@ void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& act
         message_ids.push_back(QString::fromStdString(row->message_id));
         attachment_ids.push_back(QString::fromStdString(row->attachment_id));
     }
-    const auto& gif_row = rows.back();
+    const auto& gif_row = *std::next(text, 4);
     const auto original_gif = actions.service->fetch_attachment(gif_source.attachment_id);
     const auto copied_gif = actions.customer->fetch_attachment(gif_row.attachment_id);
     require(gif_row.sender_user_id == actions.actor && gif_row.text.empty()
@@ -355,6 +526,12 @@ void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& act
         {"asset_id", QString::fromStdString(gif_asset->attachment_id)},
         {"attachment_id", QString::fromStdString(gif_row.attachment_id)},
         {"message_id", QString::fromStdString(gif_row.message_id)}};
+    const auto& photo_row = rows.back();
+    require(photo_row.text.empty() && photo_row.sender_user_id == actions.actor,
+        "the automatic photo changed its caption or sender");
+    const auto photo_proof = verify_template_photo_copy(actions.service, actions.customer, photo_row, photo_asset,
+        QDir(actions.output_directory).filePath("automatic-photo-timeline.png"));
+    message_ids.push_back(QString::fromStdString(photo_row.message_id));
     page = actions.open_rule();
     require(page, "the saved automatic sticker rule did not reopen");
     enabled = page->findChild<QPushButton*>("businessAutomationEnabled");
@@ -369,12 +546,13 @@ void run_real_automatic_sticker_workflow(const RealAutomaticStickerWorkflow& act
     require(proof.open(QIODevice::WriteOnly), "the measured automatic sticker proof could not be written");
     proof.write(QJsonDocument(QJsonObject{{"template_id", QString::fromStdString(template_id)},
         {"incoming_id", QString::fromStdString(incoming.message_id)}, {"message_ids", message_ids},
-        {"source_ids", source_ids}, {"attachment_ids", attachment_ids}, {"gif", gif_proof},
+        {"source_ids", source_ids}, {"attachment_ids", attachment_ids}, {"gif", gif_proof}, {"photo", photo_proof},
         {"before_revision", double(before.rule.revision)}, {"enabled_revision", double(saved.rule.revision)},
         {"disabled_revision", double(disabled.rule.revision)}}).toJson());
     actions.show_conversation(actions.original_conversation);
     std::cout << "[ok ] desktop configured, delivered and animated real automatic sticker templates\n";
     std::cout << "[ok ] desktop configured, delivered and animated a real automatic GIF template\n";
+    std::cout << "[ok ] desktop configured and delivered a real automatic photo template\n";
 }
 
 void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actions) {
@@ -555,13 +733,16 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     choose(sources[0]);
     const auto extra = editor->history()->messages().back().id;
     auto* history = editor->history();
-    const auto context_menu = [&](const QString& message) {
-        QWidget* bubble = nullptr;
+    const auto bubble_for = [&](const QString& message) -> QWidget* {
         for (auto* widget : history->findChildren<QWidget*>("templateMessageBubble")) {
             if (widget->property("templateMessageId").toString() == message) {
-                bubble = widget;
+                return widget;
             }
         }
+        return nullptr;
+    };
+    const auto context_menu = [&](const QString& message) {
+        auto* bubble = bubble_for(message);
         require(bubble, "the actual sticker template bubble is missing");
         history->ensureWidgetVisible(bubble);
         QContextMenuEvent event(QContextMenuEvent::Mouse, bubble->rect().center(),
@@ -679,12 +860,7 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     require(history->messages().size() == 5, "the extra GIF caption message was not removed");
     editor->composer()->setRichState(draft);
 
-    QWidget* gif_bubble = nullptr;
-    for (auto* widget : history->findChildren<QWidget*>("templateMessageBubble")) {
-        if (widget->property("templateMessageId").toString() == gif_id) {
-            gif_bubble = widget;
-        }
-    }
+    auto* gif_bubble = bubble_for(gif_id);
     require(gif_bubble, "the actual template GIF bubble is missing");
     history->ensureWidgetVisible(gif_bubble);
     require(wait_for([&] { return !history->media_frame(gif_id).isNull(); }),
@@ -708,6 +884,64 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     stored = actions.service->quick_reply(id.toStdString());
     require(stored.ok && stored.messages.size() == 5 && stored.messages.back().gif == gif_asset
         && stored.messages.back().text == "GIF template caption", "the canonical GIF caption is incomplete");
+    const auto photo_asset = append_template_photo(page, editor, actions.service,
+        actions.output_directory, "quick-reply-photo", "Photo template caption");
+    const auto photo_id = history->messages().back().id;
+    {
+        const auto independent_draft = editor->composer()->richState();
+        const auto original_caption = history->messages().back().body;
+        QStringList fillers;
+        auto* photo_send = page->findChild<QPushButton*>("businessTemplateSend");
+        for (int index = 6; index < 20; ++index) {
+            editor->composer()->setText("Temporary photo capacity " + QString::number(index));
+            photo_send->click();
+            require(wait_for([&] { return history->messages().size() == index + 1; }),
+                "the actual photo capacity setup did not save its filler message");
+            fillers.push_back(history->messages().back().id);
+        }
+        trigger(context_menu(photo_id), nativeBusinessLabel("lng_context_edit_msg"));
+        require(editor->composer()->isVisible() && editor->composer()->isEnabled() && photo_send->isEnabled(),
+            "photo caption editing was blocked by the twenty-message append limit");
+        auto changed_caption = original_caption;
+        changed_caption.text = "Photo caption at capacity";
+        editor->composer()->setRichState(changed_caption);
+        photo_send->click();
+        require(wait_for([&] { return history->messages()[5].body == changed_caption; }),
+            "the photo caption edit at capacity did not reach the actual template");
+        require(history->messages().size() == 20 && history->messages()[5].photo == photo_asset,
+            "editing a full template appended a message or changed its photo identity");
+        QElapsedTimer layout_settled;
+        layout_settled.start();
+        require(wait_for([&] { return layout_settled.elapsed() >= 160; }),
+            "the full-template edit layout did not settle");
+        auto* edited_bubble = bubble_for(photo_id);
+        require(edited_bubble, "the edited photo bubble disappeared at capacity");
+        history->ensureWidgetVisible(edited_bubble);
+        qApp->processEvents(QEventLoop::AllEvents, 20);
+        require(page->grab().save(QDir(actions.output_directory).filePath("quick-reply-photo-capacity.png")),
+            "the actual full-template photo caption capture failed");
+        for (const auto& filler : fillers) {
+            require(history->setMessageSelected(filler, true), "the capacity filler could not be selected");
+        }
+        page->findChild<QToolButton*>("businessTemplateSelectionDelete")->click();
+        confirm("businessTemplateDeleteSelected");
+        require(wait_for([&] { return history->messages().size() == 6; }),
+            "the capacity cleanup removed original template messages or retained fillers");
+        trigger(context_menu(photo_id), nativeBusinessLabel("lng_context_edit_msg"));
+        editor->composer()->setRichState(original_caption);
+        photo_send->click();
+        require(wait_for([&] { return history->messages()[5].body == original_caption; }),
+            "the original photo caption could not be restored through the native edit action");
+        editor->composer()->setRichState(independent_draft);
+        std::cout << "[ok ] desktop edited a photo at the twenty-message limit and retained its original media\n";
+    }
+    QApplication::clipboard()->clear();
+    trigger(context_menu(photo_id), "Copy Image");
+    require(wait_for([&] { return QApplication::clipboard()->image().size() == QSize(photo_asset.width, photo_asset.height); }),
+        "Copy Image used the bounded thumbnail instead of the full photo bytes");
+    stored = actions.service->quick_reply(id.toStdString());
+    require(stored.ok && stored.messages.size() == 6 && stored.messages.back().photo == photo_asset,
+        "the canonical mixed photo template is incomplete");
     const auto before_send = actions.service->conversation_history_page(saved_peer, {}, 50);
     std::set<std::string> unchanged;
     for (const auto& chat : before_send.conversations) {
@@ -718,7 +952,7 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     require(before_send.ok && unchanged == original_messages, "saving a template created hidden Saved messages");
     page->reject();
     open_existing();
-    require(editor && editor->history()->messages().size() == 5
+    require(editor && editor->history()->messages().size() == 6
         && editor->composer()->text() == "Preserved unsent template note", "reopening lost template media or draft");
     actions.close_dialogs();
     actions.send_saved("/template_sticker", id);
@@ -727,6 +961,7 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     QJsonArray message_ids, attachment_ids, source_ids;
     QJsonObject gif_proof{{"source_id", QString::fromStdString(gif_source.attachment_id)},
         {"asset_id", QString::fromStdString(gif_asset->attachment_id)}};
+    QJsonObject photo_proof;
     std::vector<std::string> sticker_messages;
     std::size_t position = 0;
     for (const auto& chat : after_send.conversations) {
@@ -759,10 +994,16 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
                     "the native GIF copy lost bytes, rich caption or independent identity");
                 gif_proof["message_id"] = QString::fromStdString(message.message_id);
                 gif_proof["attachment_id"] = QString::fromStdString(message.attachment_id);
+            } else if (expected.photo) {
+                require(message.formatting.spans.size() == 1 && message.formatting.spans.front().offset == 0
+                    && message.formatting.spans.front().length == 5 && message.formatting.spans.front().tags == "**",
+                    "the manual photo copy lost its actual rich caption");
+                photo_proof = verify_template_photo_copy(actions.service, actions.service, message, *expected.photo,
+                    QDir(actions.output_directory).filePath("quick-reply-photo-timeline.png"));
             }
         }
     }
-    require(position == 5, "the native shortcut did not send all mixed template messages");
+    require(position == 6, "the native shortcut did not send all mixed template messages");
     QPointer<BubbleListView> sent_view;
     for (const auto& message : sticker_messages) {
         require(wait_for([&] {
@@ -785,14 +1026,18 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         "deleting the shortcut retained its private GIF asset");
     require(actions.service->fetch_attachment(gif_proof["attachment_id"].toString().toStdString()).ok,
         "deleting the shortcut removed its independent recipient copy");
+    require(!actions.service->fetch_attachment(photo_asset.attachment_id).ok
+        && actions.service->fetch_attachment(photo_proof["attachment_id"].toString().toStdString()).ok,
+        "deleting the shortcut retained its private photo or removed the recipient copy");
     actions.close_dialogs();
     QFile proof(QDir(actions.output_directory).filePath("quick-reply-sticker-workflow.json"));
     require(proof.open(QIODevice::WriteOnly), "the measured template proof could not be written");
     proof.write(QJsonDocument(QJsonObject{{"shortcut_id", id}, {"saved_conversation", QString::fromStdString(saved_peer)},
         {"message_ids", message_ids}, {"attachment_ids", attachment_ids}, {"source_ids", source_ids},
-        {"frame_sha256", frame_hashes}, {"gif", gif_proof}}).toJson());
+        {"frame_sha256", frame_hashes}, {"gif", gif_proof}, {"photo", photo_proof}}).toJson());
     std::cout << "[ok ] desktop saved/reopened/played/copied/deleted real sticker templates and sent an ordered mixed batch\n";
     std::cout << "[ok ] desktop selected, captioned, reopened, animated and sent a real GIF template\n";
+    std::cout << "[ok ] desktop saved, reopened, copied and sent a real photo template\n";
 }
 
 void run_real_sticker_workflow(const RealStickerWorkflow& actions) {

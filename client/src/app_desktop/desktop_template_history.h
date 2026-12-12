@@ -4,6 +4,7 @@
 #include "animation/sticker_playback.h"
 #include "media/sticker_catalog.h"
 #include "media/gif_catalog.h"
+#include "media/photo_item.h"
 #include <QScrollArea>
 #include <cstddef>
 #include <functional>
@@ -18,6 +19,7 @@ struct NativeTemplateMessage {
     NativeRichTextState body;
     std::optional<media::StickerItem> sticker;
     std::optional<media::GifItem> gif;
+    std::optional<media::PhotoItem> photo;
     bool operator==(const NativeTemplateMessage&)const=default;
 };
 

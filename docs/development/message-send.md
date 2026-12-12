@@ -685,3 +685,109 @@ review checked the quality contract, callers, ownership, locks, old assertions,
 cleanup and alternatives. Arbitrary photo/file templates, inline bots, complete
 Business/full-page/physical/platform acceptance, mobile, Wallet and overall
 stages remain open.
+
+### TASK-269: local single-photo templates
+
+One local still photo can be prepared, edited and saved directly into an owned
+shortcut, with a rich caption of up to 1024 UTF-16 units. The client normalizes
+the image to PNG within 8 MiB, 4096 pixels per side and aspect ratio 20. The
+single-photo dialog hides unsupported file/group/add actions. This is the
+declared format/size boundary, not support for every image plugin or input.
+
+Normal chat and template photos share the actual upload byte registry,
+actor/key ownership, sequence/size checks, quotas and monotonic expiry.
+Completing buffers retain quota until persistence finishes. The existing Core
+chunk loop and QuickReply codec are also shared; no second uploader, SQL table
+or hidden chat/Saved anchor was introduced. Photo media, references and the
+completed-body operation fingerprint/receipt commit in the existing feature
+transaction. Private assets survive independent recipient copies; the last
+template reference removes private bytes without removing recipient bytes.
+
+Unknown save outcomes retain an immutable body, caption and operation key;
+editing is locked until the same operation is resolved. A committed retry
+returns current template state, including later photo removal. A deleted
+template is never recreated by an old upload. Closing a dialog does not undo
+an already authorized service commit. A cold application upload queue is not
+provided by this feature.
+
+The desktop reuses the existing prepared-file dialog, photo editor, caption
+emoji wiring and clipboard account/source/sequence guards. Full-image copying
+fetches verified original bytes rather than the bounded 430-pixel thumbnail.
+GIF playback and photo views share the fetch lifetime helper; GIF decoding
+remains on its existing cached decoder. Stories and template preparation share
+PNG encoding. The shared twenty-message append restriction now permits editing
+an existing message at capacity; it still prevents a twenty-first append.
+
+Real TCP JSON/SQLite/blob checks pass metadata/rich-caption rejection, actual
+post-write and save rollback, ownership/export, mixed chat/photo quota, crossed
+purpose/key/actor, expiry, held-completion quota, response loss and same-key
+retransmission. Dimension/aspect boundaries, twenty references, rich edits,
+last-reference cleanup and delayed retries pass. Account deletion failures
+retain actual photos and buffers; successful deletion removes only that
+account's private photos/blobs and buffers. The other account's photo and
+pending upload remain usable. Current and candidate evidence:
+`artifacts/photo-templates-api-account-cleanup-v1.log` and
+`artifacts/photo-templates-api-candidate-account-cleanup-v1.log`.
+
+Existing mixed Business cases now include a photo alongside text, stickers,
+GIF and GIFV. The original ordering, corruption, transaction rollback,
+catalogue concurrency, notification failure, lost ACK, priority, scheduled
+release, active edit, deletion and reload/cooldown assertions remain and pass
+in current and candidate runs (`photo-templates-automation[-candidate]-v1.log`).
+Original ordinary-media API 21 checks, Stories, lifecycle and QuickReply
+regressions pass. The ordinary-upload run has 23 checks: 22 SDK scenarios plus
+one legacy fingerprint fixture. Media draft policy has 50 API/SDK checks.
+
+The Qt-free current and candidate Core chains both link and run through actual
+service PID replacement. Photo checks cover progress-callback caller mutation,
+real account switching, private/recipient bytes, replay/conflict, replacement
+with text and deleted-template retry, while retaining old text/sticker/GIF
+checks. Current SHA-256
+`4a3a4f31b77e22a3f1e33f3543f1787f205bf15b9294e350572f5a1596affe32`
+observed PID 30484 to 30496; candidate
+`209c4dd2f6a6556f24f98d16aeaaf57daa90814382a512703e8f6e8b37aa4135`
+observed PID 35192 to 32700. This is a graceful restart with credentials retained
+in memory and Premium declared as first-process fixture data, not a purchase.
+
+Final optimized Windows Qt 6.11.3 executable SHA-256:
+`d7ebebc948d3608b422090ce53c2c9a6ffd88bef77163c4dd21f75d2911be80a`.
+Both complete drivers exit 0 and report the original 130/130 scenarios, retaining
+native audio, the Qt version check and the original 300-second limit:
+`artifacts/photo-templates-final-native-light-v1.log` and
+`artifacts/photo-templates-final-native-dark-v1.log`. Added checks exercise the
+actual Qt file picker (the fixture disables OS-native dialogs), cancellation,
+source-file mutation after preparation, rotation/apply, rich captions, reopen,
+full-image copy, manual and Away delivery and private cleanup. An actual service
+commit with a deliberately mismatched outward ACK must leave the view unchanged,
+lock edits and retry the same key to one durable asset. The full-template case
+uses actual composer operations, edits at twenty, deletes only fourteen temporary
+messages through the existing selection confirmation, and restores the original
+six-item mixed template and draft. No old prefix/byte/ID assertion was removed.
+
+Twenty final images per theme were individually inspected: eight photo images
+and twelve affected GIF/sticker/rule/timeline images, forty total. Captures are
+bounded viewports; some non-target media are temporarily loading, and a manual
+timeline crop cuts part of the time footer. These images do not establish full
+page, physical desktop, all formats or other-platform acceptance.
+
+Failure history is retained. A stale Core test object failed the required new
+marker and was explicitly rebuilt. The first native build exposed a missing
+namespace qualification. The first complete native child then failed the outer
+obsolete five-message count. A later access violation was traced from an actual
+dump and an identical-code-section MAP link to a new test holding a Qt container
+element reference across GUI events; an owned snapshot and timer-boundary check
+fixed it. A real before-case confirmed full-template editing was blocked; the
+shared restriction was corrected. Capture timing was then settled before the
+final two-theme reruns. Earlier passes or pictures were not substituted for
+final-source evidence.
+
+The complete 2590-file current/candidate trees match. Candidate Core evidence is
+a full link/runtime; candidate desktop evidence is seven changed compilation
+units at `/Od /Ob0`, not a candidate full desktop link/runtime. The actual desktop
+above is optimized and fully linked. Review is by the same agent, including the
+quality contract, shared callers, locks, ownership, counterexamples and simpler
+alternatives. PNG envelope/dimension parsing follows the existing service photo
+convention and is not a full server image codec. Arbitrary file/album/video
+templates, template photo viewer, inline/custom emoji, complete Business,
+full-page/physical/Linux/macOS acceptance and overall stages remain open.
+Mobile and Wallet remain for discussion after desktop completion.

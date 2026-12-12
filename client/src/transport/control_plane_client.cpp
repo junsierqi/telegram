@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -1893,6 +1894,107 @@ MessageResult ControlPlaneClient::send_attachment_once(
         std::move(progress), chunk_size, frozen_key);
 }
 
+static std::optional<JsonObject> parse_domain_response(
+    const std::optional<std::string>& response, std::string_view expected_type, AckResult& result);
+
+std::optional<std::string> ControlPlaneClient::upload_content(
+    const ChunkedUploadRequest& request, const std::string& content,
+    ChunkedUploadProgressCallback progress, std::size_t chunk_size, backend::AckResult& error) {
+    const bool once = !request.request_id.empty();
+    const auto current = [&] {
+        return !request.require_binding
+            || (user_id_ == request.expected_actor && session_id_ == request.expected_session);
+    };
+    const auto failed = [&](const char* code, const char* message) -> std::optional<std::string> {
+        error.error_code = code;
+        error.error_message = message;
+        return {};
+    };
+    const auto retired = [&] {
+        return failed("invalid_session", "The account changed while sending this attachment.");
+    };
+    const auto invalid = [&] {
+        return failed("bad_response", "The attachment acknowledgement does not match the original upload.");
+    };
+    if (!current()) {
+        return retired();
+    }
+    const auto init_response = send_and_wait(request.init_type, request.init_payload);
+    if (!current()) {
+        return retired();
+    }
+    const auto initialized = parse_domain_response(init_response, "attachment_upload_init_response", error);
+    if (!initialized) {
+        return {};
+    }
+    if (once && extract_string(*initialized, "request_id") != request.request_id) {
+        return invalid();
+    }
+    const auto upload_id = extract_string(*initialized, "upload_id");
+    if (upload_id.empty()) {
+        return invalid();
+    }
+    const auto suggested = read_nonnegative_integer(*initialized, "chunk_size");
+    if (once && (!suggested || *suggested == 0)) {
+        return invalid();
+    }
+    const auto server_chunk = suggested ? static_cast<std::size_t>(*suggested) : 0;
+    if (server_chunk > 0 && server_chunk < chunk_size) {
+        chunk_size = server_chunk;
+    }
+    if (chunk_size == 0) {
+        chunk_size = 256 * 1024;
+    }
+    const auto request_key = once ? ",\"request_id\":" + quote(request.request_id) : std::string();
+    const auto total = content.size();
+    if (progress) {
+        progress(0, total);
+    }
+    std::size_t offset = 0;
+    int sequence = 0;
+    while (offset < total) {
+        if (!current()) {
+            return retired();
+        }
+        const auto size = (std::min)(chunk_size, total - offset);
+        const auto payload = "{\"upload_id\":" + quote(upload_id) + request_key
+            + ",\"sequence\":" + std::to_string(sequence)
+            + ",\"content_b64\":" + quote(base64_encode(content.substr(offset, size))) + '}';
+        const auto response = send_and_wait(
+            once ? "attachment_upload_chunk_once_request" : "attachment_upload_chunk_request", payload);
+        if (!current()) {
+            return retired();
+        }
+        const auto chunk = parse_domain_response(response, "attachment_upload_chunk_ack", error);
+        if (!chunk) {
+            return {};
+        }
+        if (once && (extract_string(*chunk, "request_id") != request.request_id
+            || extract_string(*chunk, "upload_id") != upload_id
+            || read_nonnegative_integer(*chunk, "sequence") != sequence
+            || read_nonnegative_integer(*chunk, "received_bytes") != static_cast<long long>(offset + size))) {
+            return invalid();
+        }
+        offset += size;
+        if (progress) {
+            progress(offset, total);
+        }
+        ++sequence;
+    }
+    if (!current()) {
+        return retired();
+    }
+    const auto response = send_and_wait(request.complete_type,
+        "{\"upload_id\":" + quote(upload_id) + request_key + request.complete_fields + '}');
+    if (!current()) {
+        return retired();
+    }
+    if (!response) {
+        error.error_code = "transport_error";
+    }
+    return response;
+}
+
 MessageResult ControlPlaneClient::upload_attachment(
     const std::string& conversation_id, const std::string& caption, const std::string& filename,
     const std::string& mime_type, const std::string& content, const backend::MessageSendOptions& options,
@@ -1917,25 +2019,12 @@ MessageResult ControlPlaneClient::upload_attachment(
 
     const auto expected_actor = user_id_;
     const auto expected_session = session_id_;
-    const auto binding_current = [&] {
-        return !once && !options.media_clear_draft.has_value()
-            || (user_id_ == expected_actor && session_id_ == expected_session);
-    };
-    const auto binding_error = [] {
-        MessageResult error;
-        error.error_code = "invalid_session";
-        error.error_message = "The account changed while sending this attachment.";
-        return error;
-    };
     const auto support = check_send_support(options,
         once ? SendCapabilityMode::ReliableMedia : SendCapabilityMode::Media);
     if (!support.ok) {
         result.error_code = support.error_code;
         result.error_message = support.error_message;
         return result;
-    }
-    if (!binding_current()) {
-        return binding_error();
     }
 
     // ---- 1. init ----
@@ -1969,20 +2058,21 @@ MessageResult ControlPlaneClient::upload_attachment(
         init_payload += '}';
     }
     init_payload += '}';
-    auto init_resp = send_and_wait(once ? "attachment_upload_init_once_request"
-        : configured ? "attachment_upload_init_configured_request" : "attachment_upload_init_request", init_payload);
-    if (!binding_current()) {
-        return binding_error();
-    }
-    if (!init_resp) { result.error_code = "transport_error"; return result; }
-    auto init_obj = parse_payload(*init_resp);
-    if (!init_obj || extract_type(*init_resp) != "attachment_upload_init_response") {
-        if (init_obj) {
-            result.error_code = extract_string(*init_obj, "code");
-            result.error_message = extract_string(*init_obj, "message");
-        } else {
-            result.error_code = "bad_response";
-        }
+    ChunkedUploadRequest request;
+    request.init_type = once ? "attachment_upload_init_once_request"
+        : configured ? "attachment_upload_init_configured_request" : "attachment_upload_init_request";
+    request.init_payload = std::move(init_payload);
+    request.complete_type = once ? "attachment_upload_complete_once_request" : "attachment_upload_complete_request";
+    request.complete_fields = ",\"caption\":" + quote(caption);
+    request.request_id = request_id;
+    request.expected_actor = expected_actor;
+    request.expected_session = expected_session;
+    request.require_binding = once || options.media_clear_draft.has_value();
+    backend::AckResult upload_error;
+    const auto complete_resp = upload_content(request, content, std::move(progress), chunk_size, upload_error);
+    if (!complete_resp) {
+        result.error_code = std::move(upload_error.error_code);
+        result.error_message = std::move(upload_error.error_message);
         return result;
     }
     const auto invalid_acknowledgement = [] {
@@ -1991,79 +2081,6 @@ MessageResult ControlPlaneClient::upload_attachment(
         error.error_message = "The attachment acknowledgement does not match the original upload.";
         return error;
     };
-    if (once && extract_string(*init_obj, "request_id") != request_id) {
-        return invalid_acknowledgement();
-    }
-    const std::string upload_id = extract_string(*init_obj, "upload_id");
-    if (upload_id.empty()) { result.error_code = "bad_response"; return result; }
-    // Server may suggest a chunk_size; honour it when smaller than ours.
-    const auto suggested_chunk = read_nonnegative_integer(*init_obj, "chunk_size");
-    if (once && (!suggested_chunk || *suggested_chunk == 0)) {
-        return invalid_acknowledgement();
-    }
-    const auto server_chunk = suggested_chunk ? static_cast<std::size_t>(*suggested_chunk) : 0;
-    if (server_chunk > 0 && server_chunk < chunk_size) {
-        chunk_size = server_chunk;
-    }
-    if (chunk_size == 0) chunk_size = 256 * 1024;
-
-    // ---- 2. chunks ----
-    const std::string request_key = once ? ",\"request_id\":" + quote(request_id) : std::string();
-    const std::size_t total = content.size();
-    if (progress) progress(0, total);
-    std::size_t offset = 0;
-    int sequence = 0;
-    while (offset < total) {
-        if (!binding_current()) {
-            return binding_error();
-        }
-        // Parenthesise std::min so MSVC's <windows.h> `min` macro doesn't
-        // intercept the call — Schannel headers in our TLS path pull it in.
-        const std::size_t this_chunk = (std::min)(chunk_size, total - offset);
-        const std::string body = content.substr(offset, this_chunk);
-        const std::string chunk_payload =
-            "{\"upload_id\":" + quote(upload_id) + request_key
-          + ",\"sequence\":" + std::to_string(sequence)
-          + ",\"content_b64\":" + quote(base64_encode(body)) + "}";
-        auto chunk_resp = send_and_wait(once ? "attachment_upload_chunk_once_request" : "attachment_upload_chunk_request", chunk_payload);
-        if (!binding_current()) {
-            return binding_error();
-        }
-        if (!chunk_resp) { result.error_code = "transport_error"; return result; }
-        auto chunk_obj = parse_payload(*chunk_resp);
-        if (!chunk_obj || extract_type(*chunk_resp) != "attachment_upload_chunk_ack") {
-            if (chunk_obj) {
-                result.error_code = extract_string(*chunk_obj, "code");
-                result.error_message = extract_string(*chunk_obj, "message");
-            } else {
-                result.error_code = "bad_response";
-            }
-            return result;
-        }
-        if (once && (extract_string(*chunk_obj, "request_id") != request_id
-                || extract_string(*chunk_obj, "upload_id") != upload_id
-                || read_nonnegative_integer(*chunk_obj, "sequence") != sequence
-                || read_nonnegative_integer(*chunk_obj, "received_bytes")
-                    != static_cast<long long>(offset + this_chunk))) {
-            return invalid_acknowledgement();
-        }
-        offset += this_chunk;
-        if (progress) progress(offset, total);
-        ++sequence;
-    }
-
-    // ---- 3. complete ----
-    if (!binding_current()) {
-        return binding_error();
-    }
-    const std::string complete_payload =
-        "{\"upload_id\":" + quote(upload_id) + request_key
-      + ",\"caption\":" + quote(caption) + "}";
-    auto complete_resp = send_and_wait(once ? "attachment_upload_complete_once_request" : "attachment_upload_complete_request", complete_payload);
-    if (!binding_current()) {
-        return binding_error();
-    }
-    if (!complete_resp) { result.error_code = "transport_error"; return result; }
     auto complete_obj = parse_payload(*complete_resp);
     if (!complete_obj || extract_type(*complete_resp) != "message_deliver") {
         if (complete_obj) {
@@ -5570,8 +5587,27 @@ backend::QuickReplies ControlPlaneClient::list_quick_replies() {
 static std::optional<media::StickerItem> read_sticker_item(const JsonObject& body);
 static std::optional<media::GifItem> read_gif_item(const JsonObject& body);
 
-backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const std::optional<backend::QuickReplyUpdate>& update) {
-    std::string payload = "{\"id\":" + quote(id);
+static std::optional<media::PhotoItem> read_photo_item(const JsonObject& body) {
+    const auto size = read_nonnegative_integer(body, "size_bytes");
+    const auto width = read_nonnegative_integer(body, "width");
+    const auto height = read_nonnegative_integer(body, "height");
+    if (!size || !width || !height || *width > media::photo_max_side || *height > media::photo_max_side) {
+        return {};
+    }
+    media::PhotoItem item;
+    item.id = extract_string(body, "id");
+    item.attachment_id = extract_string(body, "attachment_id");
+    item.filename = extract_string(body, "filename");
+    item.mime_type = extract_string(body, "mime_type");
+    item.sha256 = extract_string(body, "sha256");
+    item.size_bytes = *size;
+    item.width = static_cast<int>(*width);
+    item.height = static_cast<int>(*height);
+    return media::valid_photo_item(item) ? std::optional(item) : std::nullopt;
+}
+
+static std::string quick_reply_fields(const std::string& id, const backend::QuickReplyUpdate* update) {
+    std::string payload = "\"id\":" + quote(id);
     if (update) {
         const char* operation = "";
         switch (update->operation) {
@@ -5589,24 +5625,32 @@ backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const
             + ",\"name\":" + quote(update->name) + ",\"message_id\":" + quote(update->message_id)
             + ",\"message_ids\":" + quote_string_array(update->message_ids) + ",\"text\":" + quote(update->text)
             + ",\"formatting\":" + formatting.str() + ",\"sticker_id\":" + quote(update->sticker_id)
-            + ",\"gif_id\":" + quote(update->gif_id);
+            + ",\"gif_id\":" + quote(update->gif_id) + ",\"photo_id\":" + quote(update->photo_id);
     }
+    return payload;
+}
+
+static backend::QuickReply read_quick_reply(const JsonObject& body, const std::string& id) {
     backend::QuickReply result;
-    const auto body = parse_domain_response(send_and_wait(update ? "quick_reply_update_request" : "quick_reply_get_request",
-        payload + '}'), "quick_reply_response", result);
-    if (!body) return result;
-    result.id = extract_string(*body, "id");
-    result.name = extract_string(*body, "name");
-    result.revision = extract_number(*body, "revision");
-    result.premium = extract_bool(*body, "premium");
-    result.deleted = extract_bool(*body, "deleted");
-    const auto* messages = find_member(*body, "messages");
+    result.error_code = "bad_response";
+    result.error_message = "Invalid shortcut response.";
+    result.id = extract_string(body, "id");
+    result.name = extract_string(body, "name");
+    const auto revision = read_nonnegative_integer(body, "revision");
+    result.revision = revision.value_or(0);
+    result.premium = extract_bool(body, "premium");
+    result.deleted = extract_bool(body, "deleted");
+    const auto* messages = find_member(body, "messages");
     if (result.id != id || result.name.empty() || result.revision < 2 || !messages || !messages->is_array()) return result;
     for (const auto& value : *messages->as_array()) {
         const auto* item = value.as_object();
         if (!item) return result;
         auto message_id = extract_string(*item, "id");
         auto message_text = extract_string(*item, "text");
+        const auto* text_value = find_member(*item, "text");
+        if (!text_value || !std::holds_alternative<std::string>(text_value->storage)) {
+            return result;
+        }
         std::optional<media::StickerItem> sticker;
         if (const auto* sticker_value = find_member(*item, "sticker")) {
             const auto* descriptor = sticker_value->as_object();
@@ -5617,19 +5661,103 @@ backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const
         std::optional<media::GifItem> gif;
         if (const auto* gif_value = find_member(*item, "gif")) {
             const auto* descriptor = gif_value->as_object();
-            const auto* text_value = find_member(*item, "text");
             if (!descriptor || !(gif = read_gif_item(*descriptor)) || sticker
                 || !text_value || !std::holds_alternative<std::string>(text_value->storage)) {
                 return result;
             }
         }
-        if (message_id.empty() || (message_text.empty() && !sticker && !gif)) {
+        std::optional<media::PhotoItem> photo;
+        if (const auto* photo_value = find_member(*item, "photo")) {
+            const auto* descriptor = photo_value->as_object();
+            if (!descriptor || !(photo = read_photo_item(*descriptor)) || sticker || gif) {
+                return result;
+            }
+        }
+        if (message_id.empty() || (message_text.empty() && !sticker && !gif && !photo)) {
             return result;
         }
         result.messages.push_back({std::move(message_id), std::move(message_text), read_text_formatting(*item),
-            std::move(sticker), std::move(gif)});
+            std::move(sticker), std::move(gif), std::move(photo)});
     }
     result.ok = true;
+    result.error_code.clear();
+    result.error_message.clear();
+    return result;
+}
+
+backend::QuickReply ControlPlaneClient::quick_reply(
+    const std::string& id, const std::optional<backend::QuickReplyUpdate>& update) {
+    backend::QuickReply result;
+    const auto payload = "{" + quick_reply_fields(id, update ? &*update : nullptr) + '}';
+    const auto body = parse_domain_response(send_and_wait(
+        update ? "quick_reply_update_request" : "quick_reply_get_request", payload), "quick_reply_response", result);
+    return body ? read_quick_reply(*body, id) : result;
+}
+
+backend::QuickReplyPhotoUploadResult ControlPlaneClient::upload_quick_reply_photo(
+    const std::string& id, const backend::QuickReplyUpdate& update, const std::string& filename,
+    const std::string& content, const std::string& request_id,
+    ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    backend::QuickReplyPhotoUploadResult result;
+    if (request_id.empty() || !backend::valid_send_request_id(request_id)
+        || update.revision < 1 || update.revision > 9007199254740991LL
+        || content.empty() || content.size() > media::photo_max_bytes
+        || filename.empty() || filename.find('\0') != std::string::npos
+        || filename.find_first_of("/\\") != std::string::npos
+        || (update.operation != backend::QuickReplyOperation::Create
+            && update.operation != backend::QuickReplyOperation::Append)
+        || !update.sticker_id.empty() || !update.gif_id.empty() || !update.photo_id.empty()) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    // Progress callbacks may edit the caller's state. Freeze the operation before invoking any callback.
+    const auto frozen_content = content;
+    const auto frozen_id = id;
+    const auto frozen_filename = filename;
+    const auto frozen_revision = update.revision;
+    const auto frozen_caption = update.text;
+    ChunkedUploadRequest request;
+    request.init_type = "quick_reply_photo_upload_init_request";
+    request.init_payload = "{" + quick_reply_fields(frozen_id, &update)
+        + ",\"filename\":" + quote(frozen_filename) + ",\"mime_type\":\"image/png\""
+        + ",\"total_size_bytes\":" + std::to_string(frozen_content.size())
+        + ",\"request_id\":" + quote(request_id) + '}';
+    request.complete_type = "quick_reply_photo_upload_complete_request";
+    request.request_id = request_id;
+    request.expected_actor = user_id_;
+    request.expected_session = session_id_;
+    request.require_binding = true;
+    const auto response = upload_content(request, frozen_content, std::move(progress), chunk_size, result);
+    if (!response) {
+        return result;
+    }
+    const auto body = parse_domain_response(response, "quick_reply_response", result);
+    if (!body) {
+        return result;
+    }
+    static_cast<backend::QuickReply&>(result) = read_quick_reply(*body, frozen_id);
+    if (!result.ok) {
+        return result;
+    }
+    result.upload_request_id = extract_string(*body, "upload_request_id");
+    result.uploaded_photo_id = extract_string(*body, "uploaded_photo_id");
+    const auto* replayed = find_member(*body, "replayed");
+    const auto uploaded = std::find_if(result.messages.begin(), result.messages.end(), [&](const auto& message) {
+        return message.photo && message.photo->id == result.uploaded_photo_id;
+    });
+    const bool invalid_receipt = result.upload_request_id != request.request_id || result.uploaded_photo_id.empty()
+        || !replayed || !std::holds_alternative<bool>(replayed->storage);
+    result.replayed = replayed && extract_bool(*body, "replayed");
+    const bool invalid_commit = !result.replayed
+        && (result.revision <= frozen_revision || result.revision - frozen_revision != 1
+            || uploaded == result.messages.end() || uploaded->photo->filename != frozen_filename
+            || uploaded != std::prev(result.messages.end()) || uploaded->text != frozen_caption
+            || uploaded->photo->size_bytes != static_cast<long long>(frozen_content.size()) || result.deleted);
+    if (invalid_receipt || invalid_commit) {
+        result.ok = false;
+        result.error_code = "bad_response";
+        result.error_message = "The photo acknowledgement does not match the original upload.";
+    }
     return result;
 }
 

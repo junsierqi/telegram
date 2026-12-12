@@ -105,7 +105,7 @@ class BusinessAutomationService:
             # Away takes priority when both rules match the same incoming message.
             template = templates[rule["template_id"]]
             messages = template["messages"]
-            if any(message.get("sticker") or message.get("gif") for message in messages):
+            if any(message.get("sticker") or message.get("gif") or message.get("photo") for message in messages):
                 with self._state.account_settings_lock:
                     current = self.get(owner, kind)
                     current_template = self._state.account_features.get(owner, {}).get(

@@ -64,6 +64,7 @@ class AccountLifecycleService:
         clock: Callable[[], float] | None = None,
         two_fa_service: Optional[TwoFAService] = None,
         discard_media: Callable[[str], None] | None = None,
+        discard_uploads: Callable[[str], None] | None = None,
         mutation_guard: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> None:
         self._state = state
@@ -73,6 +74,7 @@ class AccountLifecycleService:
         # Optional because legacy tests construct the service standalone.
         self._two_fa = two_fa_service
         self._discard_media = discard_media
+        self._discard_uploads = discard_uploads
         self._mutation_guard = mutation_guard or state.persistence_guard
 
     @staticmethod
@@ -364,6 +366,8 @@ class AccountLifecycleService:
 
         if self._two_fa is not None:
             self._two_fa.discard_pending_enrollment(user_id)
+        if self._discard_uploads is not None:
+            self._discard_uploads(user_id)
         if self._discard_media:
             for key in orphaned_media:
                 try:

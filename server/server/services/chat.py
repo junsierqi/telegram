@@ -102,6 +102,10 @@ from .conversation_preferences import (
     advance_preference_version, preference_snapshot, preference_version, restore_preference_version,
 )
 from .document_media import validate_document_media
+from .attachment_uploads import (
+    AttachmentUploads, BufferedUpload, DEFAULT_CHUNK_SIZE_BYTES, MAX_ACTIVE_UPLOADS_PER_USER,
+    MAX_ACTIVE_UPLOADS_TOTAL, MAX_CHUNKED_UPLOAD_BYTES, UPLOAD_IDLE_TIMEOUT_SECONDS,
+)
 from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
 from .business_automation import BusinessAutomationService
@@ -127,47 +131,26 @@ PRIVATE_READ_TIME_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 CHANNEL_USERNAME_PATTERN = re.compile(r"[a-z][a-z0-9_]{4,31}", re.ASCII)
 INVITE_TOKEN_PATTERN = re.compile(r"iv1_[A-Za-z0-9_-]{32}", re.ASCII)
 
-# Chunked upload tunables (M88).
-DEFAULT_CHUNK_SIZE_BYTES = 1_048_576       # 1 MB suggested chunk
-MAX_CHUNKED_UPLOAD_BYTES = 64 * 1_048_576  # 64 MB hard cap per upload
-MAX_ACTIVE_UPLOADS_PER_USER = 8
-# Server-wide cap so a 1000-user system can't OOM on 8000 concurrent
-# in-memory upload buffers. Hits before MAX_ACTIVE_UPLOADS_PER_USER for
-# users beyond ~125 concurrent uploaders. Operators can lift this once the
-# blob store gains a streaming write path.
-MAX_ACTIVE_UPLOADS_TOTAL = 256
-UPLOAD_IDLE_TIMEOUT_SECONDS = 15 * 60
 
-
-class _UploadSession:
+class _UploadSession(BufferedUpload):
     """Per-upload state held in memory while the client streams chunks.
 
-    Lives only inside ChatService; not persisted. If the server restarts
-    mid-upload the client must restart from init — the same as Telegram's
-    own upload contract.
+    Stored in the shared byte registry, never persisted. After a process
+    restart the client starts another buffer with its original operation key.
     """
     __slots__ = (
-        "upload_id", "user_id", "conversation_id", "filename", "mime_type",
-        "total_size_bytes", "next_sequence", "buffer", "options", "draft_to_clear", "request_id",
-        "last_activity_seconds",
+        "conversation_id", "filename", "mime_type", "options", "draft_to_clear",
     )
 
-    def __init__(self, upload_id: str, user_id: str, conversation_id: str,
+    def __init__(self, user_id: str, conversation_id: str,
                  filename: str, mime_type: str, total_size_bytes: int, options: dict | None = None,
-                 draft_before_send: DraftRecord | None = None, request_id: str = "",
-                 now_seconds: float = 0) -> None:
-        self.request_id = request_id
-        self.upload_id = upload_id
-        self.user_id = user_id
+                 draft_before_send: DraftRecord | None = None, request_id: str = "") -> None:
+        super().__init__(user_id, request_id, "chat", total_size_bytes)
         self.conversation_id = conversation_id
         self.filename = filename
         self.mime_type = mime_type
-        self.total_size_bytes = total_size_bytes
-        self.next_sequence = 0
-        self.buffer = bytearray()
         self.options = deepcopy(options or {})
         self.draft_to_clear = draft_before_send if self.options.get("clear_draft", False) else None
-        self.last_activity_seconds = now_seconds
 
 
 class ChatService:
@@ -189,6 +172,7 @@ class ChatService:
         on_call_message_deleted: Callable[[str, MessageDeletedPayload], None] | None = None,
         notification_activity: NotificationActivityService | None = None,
         on_scheduled_queue_change: Callable[[str, str], None] | None = None,
+        uploads: AttachmentUploads | None = None,
     ) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
@@ -226,8 +210,8 @@ class ChatService:
         self._on_call_message_deleted = on_call_message_deleted
         self._message_counter = self._next_message_counter()
         self._message_commit_sequence = 0
-        self._upload_counter = 0
-        self._uploads: dict[str, _UploadSession] = {}
+        self.uploads = uploads or AttachmentUploads()
+        self._uploads = self.uploads.sessions
         self._membership_lock = threading.RLock()
         self._delivery_lock = threading.RLock()
         self._deletion_receipts = MessageDeletionReceipts(state)
@@ -1135,8 +1119,10 @@ class ChatService:
                 }
                 message.update(message_id=self._allocate_message_id(conversation),
                                sender_user_id=actor, created_at_ms=now_ms)
-                if media := item.get("sticker") or item.get("gif"):
-                    content_b64 = item["sticker_content_b64" if item.get("sticker") else "gif_content_b64"]
+                if media := item.get("sticker") or item.get("gif") or item.get("photo"):
+                    content_key = ("sticker_content_b64" if item.get("sticker") else
+                                   "gif_content_b64" if item.get("gif") else "photo_content_b64")
+                    content_b64 = item[content_key]
                     attachment_id = "att_" + secrets.token_hex(16)
                     contents = base64.b64decode(content_b64, validate=True)
                     pending_blob = f"{attachment_id}.bin"
@@ -1149,7 +1135,8 @@ class ChatService:
                     ))
                     pending_blob = ""
                     message["attachment_id"] = attachment_id
-                    message["document_media"] = deepcopy(media["document_media"])
+                    if "document_media" in media:
+                        message["document_media"] = deepcopy(media["document_media"])
                 messages.append(message)
         except (OSError, ValueError):
             self._discard_attachment_blob(pending_blob)
@@ -1976,20 +1963,13 @@ class ChatService:
 
     # ---- chunked upload (M88) ----
 
-    @staticmethod
-    def _upload_now_seconds() -> float:
-        return time.monotonic()
+    def _upload_now_seconds(self) -> float:
+        return self.uploads.now_seconds()
 
     def _owned_upload(self, upload_id: str, user_id: str, request_id: str) -> _UploadSession:
-        # Called under the upload domain locks. Invalid callers never retire or
-        # refresh another operation, even when its buffer is due for expiration.
-        session = self._uploads.get(upload_id)
-        if (session is None or session.user_id != user_id
-                or session.request_id != request_id):
-            raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
-        if self._upload_now_seconds() - session.last_activity_seconds >= UPLOAD_IDLE_TIMEOUT_SECONDS:
-            self._uploads.pop(upload_id, None)
-            raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
+        session = self.uploads.owned(upload_id, user_id, request_id, purpose="chat",
+                                     now_seconds=self._upload_now_seconds())
+        assert isinstance(session, _UploadSession)
         return session
 
     def init_upload(
@@ -2053,23 +2033,7 @@ class ChatService:
                             options["document_media"], mime_type
                         ),
                     }
-            if type(total_size_bytes) is not int or total_size_bytes <= 0:
-                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-            if total_size_bytes > MAX_CHUNKED_UPLOAD_BYTES:
-                raise ServiceError(ErrorCode.UPLOAD_TOO_LARGE)
-            now_seconds = self._upload_now_seconds()
-            for old_id, old in list(self._uploads.items()):
-                if now_seconds - old.last_activity_seconds >= UPLOAD_IDLE_TIMEOUT_SECONDS:
-                    self._uploads.pop(old_id, None)
-            if len(self._uploads) >= MAX_ACTIVE_UPLOADS_TOTAL:
-                raise ServiceError(ErrorCode.UPLOAD_LIMIT_REACHED)
-            active = sum(1 for s in self._uploads.values() if s.user_id == user_id)
-            if active >= MAX_ACTIVE_UPLOADS_PER_USER:
-                raise ServiceError(ErrorCode.UPLOAD_LIMIT_REACHED)
-            self._upload_counter += 1
-            upload_id = "upl_" + secrets.token_hex(16) if request_id else f"upl_{self._upload_counter}"
-            self._uploads[upload_id] = _UploadSession(
-                upload_id=upload_id,
+            upload = _UploadSession(
                 user_id=user_id,
                 conversation_id=conversation_id,
                 filename=filename,
@@ -2078,9 +2042,8 @@ class ChatService:
                 options=options,
                 draft_before_send=draft_before_send,
                 request_id=request_id,
-                now_seconds=now_seconds,
             )
-            return upload_id, DEFAULT_CHUNK_SIZE_BYTES
+            return self.uploads.create(upload, now_seconds=self._upload_now_seconds())
 
     def upload_draft_to_clear(self, upload_id: str, user_id: str) -> DraftRecord | None:
         with self._membership_lock, self._delivery_lock:
@@ -2099,26 +2062,8 @@ class ChatService:
         request_id: str = "",
     ) -> int:
         with self._membership_lock, self._delivery_lock:
-            session = self._owned_upload(upload_id, user_id, request_id)
-            if sequence != session.next_sequence:
-                raise ServiceError(ErrorCode.UPLOAD_CHUNK_OUT_OF_ORDER)
-            if not content_b64:
-                # Empty body would silently no-op and force the client to
-                # eventually trip UPLOAD_SIZE_MISMATCH at complete time. Reject
-                # up-front so the client gets a useful, immediate error.
-                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-            try:
-                chunk = base64.b64decode(content_b64, validate=True)
-            except (binascii.Error, ValueError) as exc:
-                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from exc
-            if len(session.buffer) + len(chunk) > session.total_size_bytes:
-                # Refuse to over-fill the declared size; the upload as a whole
-                # would fail UPLOAD_SIZE_MISMATCH on complete anyway.
-                raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
-            session.buffer.extend(chunk)
-            session.next_sequence += 1
-            session.last_activity_seconds = self._upload_now_seconds()
-            return len(session.buffer)
+            return self.uploads.accept(upload_id, user_id, request_id, sequence, content_b64,
+                                       now_seconds=self._upload_now_seconds())
 
     def complete_upload(
         self, *, upload_id: str, user_id: str, caption: str,
@@ -2136,24 +2081,17 @@ class ChatService:
     def _complete_upload(
         self, upload_id: str, user_id: str, caption: str, request_id: str,
     ) -> tuple[MessageDeliverPayload, bool]:
-        with self._membership_lock, self._delivery_lock:
-            # A crossed legacy/once route or another key must not retire this buffer.
-            self._owned_upload(upload_id, user_id, request_id)
-            try:
-                return self._complete_upload_locked(upload_id, user_id, caption)
-            except ServiceError:
-                self._uploads.pop(upload_id, None)
-                raise
+        with (self._membership_lock, self._delivery_lock,
+              self.uploads.completing(upload_id, user_id, request_id, purpose="chat",
+                                      now_seconds=self._upload_now_seconds()) as session):
+            assert isinstance(session, _UploadSession)
+            return self._complete_upload_locked(session, caption)
 
     def _complete_upload_locked(
-        self, upload_id: str, user_id: str, caption: str
+        self, session: _UploadSession, caption: str
     ) -> tuple[MessageDeliverPayload, bool]:
-        session = self._uploads.get(upload_id)
-        if session is None or session.user_id != user_id:
-            raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
+        user_id = session.user_id
         if len(session.buffer) != session.total_size_bytes:
-            # Tear down the session — client must restart from init.
-            self._uploads.pop(upload_id, None)
             raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
 
         if not isinstance(caption, str):
@@ -2175,7 +2113,6 @@ class ChatService:
             )
             if not message.get("attachment_id") or message["attachment_id"] not in self._state.attachments:
                 raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
-            self._uploads.pop(upload_id, None)
             return self._message_delivery(session.conversation_id, message), True
         now = self._now_ms()
         scheduled_at = session.options.get("scheduled_at_ms", 0)
@@ -2235,8 +2172,6 @@ class ChatService:
                 user_id, session.request_id, session.conversation_id, message_id, fingerprint,
             )
         self._commit_attachment_message(conversation, message, attachment, send_receipt=receipt)
-        # Session served its purpose; release memory.
-        self._uploads.pop(upload_id, None)
         return self._message_delivery(session.conversation_id, message), False
 
     def send_attachment_message(
@@ -3142,9 +3077,9 @@ class ChatService:
             discard_conference_rooms(
                 self._state.conference_rooms, self._state.conference_media_routes, set(ended_calls),
             )
-            for upload_id, upload in self._uploads.copy().items():
-                if upload.conversation_id == conversation_id:
-                    self._uploads.pop(upload_id, None)
+            for upload in self._uploads.copy().values():
+                if isinstance(upload, _UploadSession) and upload.conversation_id == conversation_id:
+                    self.uploads.discard(upload)
         for key in original_attachments.keys() - retained.keys():
             try:
                 self._attachment_store.discard(original_attachments[key].storage_key)

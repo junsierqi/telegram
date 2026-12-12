@@ -558,6 +558,14 @@ public:
     virtual PeerProfileDetails peer_profile_details(const std::string&) { return {}; }
     virtual QuickReplies list_quick_replies() { return {}; }
     virtual QuickReply quick_reply(const std::string&, const std::optional<QuickReplyUpdate>& = {}) { return {}; }
+    virtual QuickReplyPhotoUploadResult upload_quick_reply_photo(
+        const std::string&, const QuickReplyUpdate&, const std::string&, const std::string&, const std::string&,
+        ChunkedUploadProgressCallback = {}, std::size_t = 256 * 1024) {
+        QuickReplyPhotoUploadResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Photo templates are unavailable for this account service.";
+        return result;
+    }
     virtual QuickReplySendResult send_quick_reply(const std::string&, const std::string&, long long, const std::string&) { return {}; }
     virtual EmojiStatus emoji_status(const std::optional<EmojiStatusUpdate>& = {}) {
         EmojiStatus status;

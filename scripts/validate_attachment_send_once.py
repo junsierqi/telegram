@@ -42,6 +42,9 @@ CAPTION = "Owned reliable media"
 FORMATTING = {"spans": [{"offset": 0, "length": 5, "tags": "**"}], "blocks": []}
 SOURCES = (
     "server/server/protocol.py", "server/server/app.py", "server/server/services/chat.py",
+    "server/server/services/attachment_uploads.py", "server/server/services/quick_reply_uploads.py",
+    "server/server/services/quick_replies.py", "server/server/services/quick_reply_media.py",
+    "server/server/services/image_metadata.py",
     "server/server/message_sends.py", "server/server/contact_cards.py",
     "client/src/backend/backend_models.h", "client/src/backend/chat_backend.h",
     "client/src/backend/text_send_operation.h", "client/src/transport/control_plane_client.h",
@@ -85,6 +88,20 @@ def send(peer: Peer, key: str, **overrides) -> dict:
     })
 
 
+def send_upload_chunks(peer: Peer, upload_id: str, key: str, contents: bytes,
+                       chunk_size: int | None = None) -> None:
+    size = len(contents) if chunk_size is None else chunk_size
+    for sequence, offset in enumerate(range(0, len(contents), size)):
+        body = contents[offset:offset + size]
+        response = peer.request(MessageType.ATTACHMENT_UPLOAD_CHUNK_ONCE_REQUEST, {
+            "upload_id": upload_id, "request_id": key, "sequence": sequence,
+            "content_b64": base64.b64encode(body).decode("ascii"),
+        })
+        assert response["type"] == "attachment_upload_chunk_ack", response["payload"]
+        assert response["payload"] == {"upload_id": upload_id, "request_id": key,
+                                       "sequence": sequence, "received_bytes": offset + len(body)}
+
+
 def prepare(peer: Peer, key: str, *, contents: bytes = BODY, **overrides) -> str:
     """Expose the real intermediate buffer for crossed-route and commit fault tests."""
     response = peer.request(MessageType.ATTACHMENT_UPLOAD_INIT_ONCE_REQUEST, {
@@ -94,12 +111,7 @@ def prepare(peer: Peer, key: str, *, contents: bytes = BODY, **overrides) -> str
     assert response["type"] == "attachment_upload_init_response", response["payload"]
     assert response["payload"]["request_id"] == key
     upload_id = response["payload"]["upload_id"]
-    chunk = peer.request(MessageType.ATTACHMENT_UPLOAD_CHUNK_ONCE_REQUEST, {
-        "upload_id": upload_id, "sequence": 0, "request_id": key,
-        "content_b64": base64.b64encode(contents).decode("ascii"),
-    })
-    assert chunk["type"] == "attachment_upload_chunk_ack", chunk["payload"]
-    assert chunk["payload"]["request_id"] == key and chunk["payload"]["received_bytes"] == len(contents)
+    send_upload_chunks(peer, upload_id, key, contents)
     return upload_id
 
 

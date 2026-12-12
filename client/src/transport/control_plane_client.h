@@ -433,6 +433,10 @@ public:
     [[nodiscard]] backend::PeerProfileDetails peer_profile_details(const std::string& conversation_id) override;
     [[nodiscard]] backend::QuickReplies list_quick_replies() override;
     [[nodiscard]] backend::QuickReply quick_reply(const std::string& id, const std::optional<backend::QuickReplyUpdate>& update = {}) override;
+    [[nodiscard]] backend::QuickReplyPhotoUploadResult upload_quick_reply_photo(
+        const std::string& id, const backend::QuickReplyUpdate& update, const std::string& filename,
+        const std::string& content, const std::string& request_id, ChunkedUploadProgressCallback progress = {},
+        std::size_t chunk_size = 256 * 1024) override;
     [[nodiscard]] backend::QuickReplySendResult send_quick_reply(const std::string& conversation, const std::string& id,
                                                                 long long revision, const std::string& send_key) override;
     [[nodiscard]] backend::EmojiStatus emoji_status(const std::optional<backend::EmojiStatusUpdate>& update = {}) override;
@@ -601,6 +605,19 @@ public:
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
 private:
+    struct ChunkedUploadRequest {
+        std::string init_type;
+        std::string init_payload;
+        std::string complete_type;
+        std::string complete_fields;
+        std::string request_id;
+        std::string expected_actor;
+        std::string expected_session;
+        bool require_binding = false;
+    };
+    [[nodiscard]] std::optional<std::string> upload_content(
+        const ChunkedUploadRequest& request, const std::string& content,
+        ChunkedUploadProgressCallback progress, std::size_t chunk_size, backend::AckResult& error);
     [[nodiscard]] MessagePinResult request_pin_update(
         const std::string& operation, const std::string& payload,
         const std::string& conversation_id, const std::string& message_id, bool pinned);
