@@ -7,7 +7,10 @@ from collections.abc import Callable, Iterable
 from copy import deepcopy
 from uuid import uuid4
 
-from ..protocol import AttachmentFetchResponsePayload, ErrorCode, ServiceError
+from ..protocol import (
+    MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES, AttachmentFetchChunkResponsePayload,
+    AttachmentFetchResponsePayload, ErrorCode, ServiceError,
+)
 from ..state import InMemoryState
 from .attachment_store import AttachmentBlobStore
 from .image_metadata import png_dimensions
@@ -169,5 +172,37 @@ class QuickReplyMediaService:
             return AttachmentFetchResponsePayload(
                 attachment_id=attachment_id, conversation_id="", uploader_user_id=actor,
                 filename=asset["filename"], mime_type=asset["mime_type"], size_bytes=asset["size_bytes"],
+                content_b64=base64.b64encode(contents).decode("ascii"),
+            )
+
+    def fetch_chunk(self, actor: str, attachment_id: str, offset_bytes: int,
+                    limit_bytes: int) -> AttachmentFetchChunkResponsePayload | None:
+        if (not isinstance(attachment_id, str) or not attachment_id
+                or type(offset_bytes) is not int or offset_bytes < 0
+                or type(limit_bytes) is not int
+                or not 1 <= limit_bytes <= MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        if not attachment_id.startswith(MEDIA_PREFIX):
+            return None
+        # A removed last reference revokes the next request, including EOF reads.
+        with self._state.account_settings_lock, self._state.persistence_guard():
+            asset = self._owned_asset(actor, attachment_id)
+            size = asset.get("size_bytes")
+            if type(size) is not int or size < 0:
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+            if offset_bytes > size:
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+            expected = min(limit_bytes, size - offset_bytes)
+            try:
+                contents = self._blobs.read_range(
+                    key=asset["storage_key"], content_b64=asset["content_b64"],
+                    size_bytes=size, offset=offset_bytes, length=expected,
+                )
+            except (OSError, ValueError, KeyError, TypeError):
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT) from None
+            return AttachmentFetchChunkResponsePayload(
+                attachment_id=attachment_id, conversation_id="", uploader_user_id=actor,
+                filename=asset["filename"], mime_type=asset["mime_type"], size_bytes=size,
+                offset_bytes=offset_bytes, complete=offset_bytes + expected == size,
                 content_b64=base64.b64encode(contents).decode("ascii"),
             )

@@ -2354,21 +2354,12 @@ class ChatService:
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
             expected = min(limit_bytes, attachment.size_bytes - offset_bytes)
             try:
-                if attachment.storage_key:
-                    contents = self._attachment_store.get_range(attachment.storage_key, offset_bytes, expected)
-                else:
-                    encoded = attachment.content_b64
-                    padding = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
-                    if len(encoded) % 4 or len(encoded) // 4 * 3 - padding != attachment.size_bytes:
-                        raise ValueError("Invalid stored attachment size")
-                    first = offset_bytes // 3 * 4
-                    last = (offset_bytes + expected + 2) // 3 * 4
-                    decoded = base64.b64decode(encoded[first:last], validate=True)
-                    contents = decoded[offset_bytes % 3:offset_bytes % 3 + expected]
+                contents = self._attachment_store.read_range(
+                    key=attachment.storage_key, content_b64=attachment.content_b64,
+                    size_bytes=attachment.size_bytes, offset=offset_bytes, length=expected,
+                )
             except (OSError, ValueError):
                 raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT) from None
-            if len(contents) != expected:
-                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
             return AttachmentFetchChunkResponsePayload(
                 attachment_id=attachment.attachment_id, conversation_id=attachment.conversation_id,
                 uploader_user_id=attachment.uploader_user_id, filename=attachment.filename,

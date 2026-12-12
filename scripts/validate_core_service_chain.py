@@ -129,6 +129,9 @@ def validate(binary):
                 assert wait_line(lines) == 'photo template restart verified', (
                     'Current C++ binary did not verify private photo upload/replay/bytes/deletion after PID replacement'
                 )
+                assert wait_line(lines) == 'private template range restart verified', (
+                    'Current C++ binary did not verify the existing private bounded downloader and ref revocation'
+                )
                 assert wait_line(lines) == 'complete', 'C++ cache/delta/post-restart push chain failed'
                 assert child.wait(timeout=8) == 0, 'C++ core process failed after checkpoint'
             reader.join(5)
@@ -172,6 +175,8 @@ def main():
     print('[ok] private GIF template/caption and manual/automatic copy bytes survived actual service PID replacement')
     print('[ok] typed photo upload froze caller intent; durable replay, private/recipient bytes and '
           'deleted-template retry survived actual service PID replacement')
+    print('[ok] existing bounded downloader retained private photo bytes/metadata and owner isolation; '
+          'removing the final reference revoked the next range, including EOF')
     print('scope: graceful service process restart and Store reload; backend credentials retained '
           'in memory; Premium is declared first-process fixture data, not a purchase flow')
 

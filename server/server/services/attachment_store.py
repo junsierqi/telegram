@@ -89,6 +89,28 @@ class AttachmentBlobStore:
             stream.seek(offset)
             return stream.read(length)
 
+    def read_range(self, *, key: str, content_b64: str, size_bytes: int,
+                   offset: int, length: int) -> bytes:
+        """Read bounded bytes; callers own authorization and whole-object integrity."""
+        if (type(size_bytes) is not int or size_bytes < 0
+                or type(offset) is not int or not 0 <= offset <= size_bytes
+                or type(length) is not int or not 0 <= length <= size_bytes - offset
+                or not isinstance(key, str) or not isinstance(content_b64, str)):
+            raise ValueError("Invalid stored attachment byte range")
+        if key:
+            contents = self.get_range(key, offset, length)
+        else:
+            padding = 2 if content_b64.endswith("==") else 1 if content_b64.endswith("=") else 0
+            if len(content_b64) % 4 or len(content_b64) // 4 * 3 - padding != size_bytes:
+                raise ValueError("Invalid stored attachment size")
+            first = offset // 3 * 4
+            last = (offset + length + 2) // 3 * 4
+            decoded = base64.b64decode(content_b64[first:last], validate=True)
+            contents = decoded[offset % 3:offset % 3 + length]
+        if len(contents) != length:
+            raise ValueError("Incomplete stored attachment byte range")
+        return contents
+
     def discard(self, key: str) -> None:
         if not key or self._root_dir is None:
             return

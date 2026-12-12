@@ -2623,10 +2623,14 @@ class ServerApplication:
         if message_type == MessageType.ATTACHMENT_FETCH_CHUNK_REQUEST:
             try:
                 assert isinstance(payload, AttachmentFetchChunkRequestPayload)
-                fetched = self.chat_service.fetch_attachment_chunk(
-                    attachment_id=payload.attachment_id, requester_user_id=session.user_id,
-                    offset_bytes=payload.offset_bytes, limit_bytes=payload.limit_bytes,
+                fetched = self.quick_reply_media.fetch_chunk(
+                    session.user_id, payload.attachment_id, payload.offset_bytes, payload.limit_bytes,
                 )
+                if fetched is None:
+                    fetched = self.chat_service.fetch_attachment_chunk(
+                        attachment_id=payload.attachment_id, requester_user_id=session.user_id,
+                        offset_bytes=payload.offset_bytes, limit_bytes=payload.limit_bytes,
+                    )
                 return make_response(
                     MessageType.ATTACHMENT_FETCH_CHUNK_RESPONSE,
                     correlation_id=correlation_id, session_id=session_id,

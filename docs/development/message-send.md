@@ -791,3 +791,40 @@ convention and is not a full server image codec. Arbitrary file/album/video
 templates, template photo viewer, inline/custom emoji, complete Business,
 full-page/physical/Linux/macOS acceptance and overall stages remain open.
 Mobile and Wallet remain for discussion after desktop completion.
+
+## Private template attachment ranges (TASK-270)
+
+The existing `attachment_fetch_chunk_request` now also reads referenced private
+GIF/photo template assets. It returns the existing chunk DTO with an empty
+`conversation_id` and the authenticated owner as `uploader_user_id`. Every request,
+including an EOF request, checks the current owner and template references. Other
+accounts and removed last references return `unknown_attachment`; invalid ranges
+retain `invalid_attachment_payload`. No hidden message, peer, schema or new
+download protocol is introduced.
+
+Ordinary chat and private template reads share `AttachmentBlobStore.read_range`.
+File blobs use bounded seek/read; inline base64 uses aligned bounded decoding.
+The caller retains domain authorization and locks. Missing/short data is rejected;
+each range checks its byte count, without computing a whole-object SHA. The
+existing full private-media fetch still checks its stored SHA and rejects
+equal-size corruption. A future file-template consumer must verify final content
+before publication. This prerequisite does not implement file templates or their
+Save As UI.
+
+`validate_template_media_ranges.py` uses real TCP, existing photo/GIF uploads and
+JSON/SQLite/blob reloads. Declared fault fixtures cover missing/truncated storage,
+invalid inline base64, equal-size corruption and a held actual range while a
+received delete waits. Other checks cover odd offsets, EOF, bounds/types, another
+actor, shared references and last-reference revocation. Full-read spies ensure
+the bounded path does not load the entire blob. The existing Qt-free downloader
+also reads exact photo bytes before and after real service PID replacement in
+`core_service_chain_test`; its parent requires the new range-completion marker.
+
+Current and isolated candidate Core builds/runs and ordinary range API/SDK checks
+passed separately. Logs use `artifacts/private-media-range-*`; current Core SHA256
+is `4bbfc4bd4fe42077e7fd329c03332ad7c665ab02a6381427c7fe803f19b3a040`,
+candidate is `f7b074a183e79bee8009a79db5f5c5fcbf3274d43af9ae654d06d47c166c769a`.
+The final unchanged optimized desktop driver passed 130/130 in each theme with
+native audio, Qt 6.11.3 and its original 300-second process limit. Existing photo
+upload, QuickReply and Business regressions also passed. No presentation changed;
+this adds no full-page, physical-device, Linux/macOS or whole-stage acceptance.

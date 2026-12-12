@@ -2,6 +2,7 @@
 #include "chat/chat_store.h"
 #include "calls/call_transition.h"
 #include "transport/control_plane_client.h"
+#include "transfers/attachment_download.h"
 
 #include <algorithm>
 #include <chrono>
@@ -197,6 +198,22 @@ struct PhotoTemplateSnapshot {
     backend::MessageResult delivered;
 };
 
+void verify_photo_ranges(Client& alice, Client& bob, const std::string& private_id,
+                         const std::string& bytes) {
+    std::string downloaded;
+    const auto ranged = telegram_like::client::transfers::download_attachment(*alice.api, private_id,
+        [&](std::string_view chunk) {
+            downloaded += chunk;
+            return true;
+        }, {}, {}, 17);
+    const auto metadata = alice.api->fetch_attachment_chunk(private_id, 0, 17);
+    require(ranged.ok && downloaded == bytes && ranged.filename == "core-photo.png"
+        && ranged.mime_type == "image/png" && ranged.received_bytes == static_cast<long long>(bytes.size())
+        && metadata.ok && metadata.conversation_id.empty() && metadata.uploader_user_id == alice.api->user_id()
+        && !bob.api->fetch_attachment_chunk(private_id, 0, 17).ok,
+        "Existing bounded downloader lost private template bytes, metadata or owner isolation");
+}
+
 PhotoTemplateSnapshot prepare_photo_template(Client& alice, Client& bob, unsigned short port) {
     const auto bytes = avatar_fixture_image();
     std::string body = bytes;
@@ -268,6 +285,7 @@ PhotoTemplateSnapshot prepare_photo_template(Client& alice, Client& bob, unsigne
     const auto received = bob.api->fetch_attachment(sent.messages.front().attachment_id);
     require(received.ok && received.content == bytes && received.mime_type == "image/png",
         "The recipient did not receive the actual Core photo bytes");
+    verify_photo_ranges(alice, bob, item.photo->attachment_id, bytes);
     return {uploaded, frozen_update, sent.messages.front()};
 }
 
@@ -287,6 +305,7 @@ void verify_photo_template_restart(Client& alice, Client& bob, const PhotoTempla
         && !bob.api->fetch_attachment(private_id).ok
         && bob.api->fetch_attachment(expected.delivered.attachment_id).content == bytes,
         "Actual process restart lost photo bytes or ownership");
+    verify_photo_ranges(alice, bob, private_id, bytes);
     backend::QuickReplyUpdate replace;
     replace.operation = backend::QuickReplyOperation::Edit;
     replace.revision = restored.revision;
@@ -295,6 +314,8 @@ void verify_photo_template_restart(Client& alice, Client& bob, const PhotoTempla
     const auto replaced = alice.api->quick_reply(uploaded.id, replace);
     require(replaced.ok && !replaced.messages.front().photo && !alice.api->fetch_attachment(private_id).ok,
         "Replacing the last photo reference retained its private bytes");
+    require(!alice.api->fetch_attachment_chunk(private_id, static_cast<long long>(bytes.size()), 17).ok,
+        "The private EOF range remained authorized after its last reference was removed");
     const auto replaced_retry = alice.api->upload_quick_reply_photo(uploaded.id, expected.update,
         "core-photo.png", bytes, "photo.core.complete");
     require(replaced_retry.ok && replaced_retry.replayed && replaced_retry.revision == replaced.revision
@@ -312,6 +333,7 @@ void verify_photo_template_restart(Client& alice, Client& bob, const PhotoTempla
         && bob.api->fetch_attachment(expected.delivered.attachment_id).content == bytes,
         "A delayed upload recreated a deleted template or destroyed its recipient copy");
     std::cout << "photo template restart verified" << std::endl;
+    std::cout << "private template range restart verified" << std::endl;
 }
 
 struct TemplateRestartSnapshot {
