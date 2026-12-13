@@ -63,13 +63,14 @@ class EmojiStatusService:
             expires = now_ms + duration_seconds * 1000 if duration_seconds else 0
             if (text, expires) != (status.get("text", ""), status.get("expires_at_ms", 0)):
                 features["emoji_status_v2"] = {"text": text, "expires_at_ms": expires, "revision": revision + 1}
-                self._state.account_features[viewer] = features
-                try:
-                    self._state.save_runtime_state()
-                except Exception:
-                    if before is None:
-                        del self._state.account_features[viewer]
-                    else:
-                        self._state.account_features[viewer] = before
-                    raise ServiceError(ErrorCode.UNKNOWN, "The emoji status could not be saved.") from None
+                with self._state.persistence_guard():
+                    self._state.account_features[viewer] = features
+                    try:
+                        self._state.save_runtime_state()
+                    except Exception:
+                        if before is None:
+                            del self._state.account_features[viewer]
+                        else:
+                            self._state.account_features[viewer] = before
+                        raise ServiceError(ErrorCode.UNKNOWN, "The emoji status could not be saved.") from None
             return self.get(viewer, now_ms)
