@@ -1880,3 +1880,41 @@ for all visible documents to decode. Two old dark1x history-refresh frames still
 show partial curated loading and do not establish full-feed visual acceptance.
 Production artwork, primary anchored/direct/fly/collectibles and full stages remain
 open. Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-292/final-proof.json`.
+
+### TASK-293: actual badge-origin status primary (bounded verification passed)
+
+The project drawer status link and name-side badge now use the existing floating
+NativeEmojiPanel with an EmojiStatus mode and the authoritative TASK-292 feed.
+The existing drawerEmojiStatusDocument media identity moves beside drawerName,
+matching the pinned MainMenu caller; actual Premium or legacy fallback retains
+the same document properties and clear/expiry checks. Cold reads bind to the
+visible drawer/account before presentation. Generic and preview modes retain
+their previous interfaces.
+
+Ordinary source choice and Clear use one factored existing status update/conflict
+recovery path, with the existing QWidget async worker and canonical settlement.
+No Python API, permissions, schema, durable data or Core ABI change is introduced.
+Real service integration remains required: original requests, source role ACL,
+bytes, revision/Premium, rollback/reload and current/Recent authority are reused.
+Native feedback preserves the selected source for explicit retry; set/Custom
+child ownership is separate from the hidden source, with actor/provider/account/
+generation/passcode guards. Custom may retain its authorized document after the
+selector is destroyed. Existing APIs/data and all old assertions/deadlines remain.
+
+Current native cases append actual drawer/badge geometry/toggle/dismiss, set read/
+cancel, direct17 failure/retry, Clear18, preset19, independent Custom20, Clear21
+and late scope rejection after the original status16/history4 prefix. Final v4
+native light/dark/2x passed within the original60 seconds, ending status21/
+history4/Recent5. Current and independent candidate each passed38 status,2 storage,
+14 quick reply,11 lifecycle,6 tone and9 actual entrypoint groups; unchanged Core/
+transport/backend sources reuse the prior complete verified no-Qt Core/SDK builds,
+with actual SDK bytes/reload and eleven malformed plus old unsupported checks rerun.
+Actual optimized full Qt link and four candidate UI objects passed separately;
+candidate UI runtime is not claimed. The final `62e8afca` program passed130/130
+in both themes, Qt6.11.3/native audio and original300 seconds. Inspected54 final
+raw images: dark1x set frame catches a short disabled refresh guard; reopened
+clear frames may precede badge repaint. These frames alone do not prove settled
+presentation. Fixture artwork is not production visual acceptance. Final proof:
+`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-293/final-proof.json`.
+Genuine fly animation, collectible inventory/ownership, production artwork/full
+pages, platform/provider/PostgreSQL and complete desktop1/Python2 remain open.

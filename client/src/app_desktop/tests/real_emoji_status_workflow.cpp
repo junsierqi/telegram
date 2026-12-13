@@ -12,12 +12,17 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMouseEvent>
+#include <QKeyEvent>
 #include <QPointer>
 #include <QPushButton>
 #include <QThread>
 #include <QVariant>
 #include <QVariantAnimation>
 
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
 #include <set>
 #include <stdexcept>
 
@@ -297,16 +302,24 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     require(wait_for([&] { return recent_ids(true).size() == 3; }), "Recent capture lacks decoded media");
     capture(actions, "document-status-recent");
     const auto remove_recent = [&](bool capture_menu) {
-        QPushButton* cell = nullptr;
-        for (auto* candidate : picker->findChildren<QPushButton*>()) {
-            if (candidate->property("stickerId").toString() == removed_id && candidate->isVisible()) {
-                cell = candidate;
-                break;
+        QPointer<QPushButton> cell;
+        require(wait_for([&] {
+            if (!picker) {
+                return false;
             }
-        }
+            for (auto* candidate : picker->findChildren<QPushButton*>()) {
+                if (candidate->property("stickerId").toString() == removed_id && candidate->isVisible()
+                        && candidate->property("statusRecent").toBool()
+                        && candidate->property("stickerLoaded").toBool()) {
+                    cell = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }), "Actual owned recent document did not settle after catalogue refresh");
         require(cell && QMetaObject::invokeMethod(cell, "customContextMenuRequested",
             Qt::DirectConnection, Q_ARG(QPoint, QPoint(10, 10))), "Actual custom recent menu did not open");
-        auto* menu = cell->findChild<QMenu*>("stickerCatalogMenu");
+        const QPointer<QMenu> menu(cell->findChild<QMenu*>("stickerCatalogMenu"));
         auto* remove = menu ? menu->findChild<QAction*>("stickerCatalogRemoveRecent") : nullptr;
         const auto* favorite = menu ? menu->findChild<QAction*>("stickerCatalogFavorite") : nullptr;
         const auto* pack = menu ? menu->findChild<QAction*>("stickerCatalogSet") : nullptr;
@@ -317,7 +330,9 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
                 "Actual recent context menu capture failed");
         }
         remove->trigger();
-        menu->close();
+        if (menu) {
+            menu->close();
+        }
     };
     remove_recent(true);
     require(wait_for([&] {
@@ -580,6 +595,245 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     picker->reject();
     page->reject();
     clear_from_catalog(16);
+    QPointer<QWidget> primary;
+    QPointer<QWidget> primary_drawer;
+    const auto click_widget = [](QWidget* widget) {
+        require(widget && widget->isVisible(), "Actual primary trigger is not visible");
+        const QPointF local(widget->rect().center());
+        const QPointF global(widget->mapToGlobal(local.toPoint()));
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
+            Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton,
+            Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(widget, &press);
+        QApplication::sendEvent(widget, &release);
+    };
+    const auto find_primary = []() -> QWidget* {
+        for (auto* widget : QApplication::allWidgets()) {
+            if (widget->property("emojiStatusPrimary").toBool() && widget->isVisible()
+                    && !widget->property("emojiStatusPrimaryClosed").toBool()) {
+                return widget;
+            }
+        }
+        return nullptr;
+    };
+    const auto open_primary = [&] {
+        const auto drawer_settled = [&] {
+            for (auto* animation : actions.host->findChildren<QVariantAnimation*>("drawerSlideAnimation")) {
+                if (animation->state() == QAbstractAnimation::Running) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        require(wait_for(drawer_settled), "Previous primary drawer transition did not settle");
+        if (!primary_drawer || !primary_drawer->isVisible()) {
+            primary_drawer = actions.open_drawer();
+        }
+        require(wait_for([&] {
+            return drawer_settled() && primary_drawer && primary_drawer->isVisible()
+                && primary_drawer->findChild<QLabel*>("drawerStatus");
+        }), "Actual primary drawer did not settle");
+        click_widget(primary_drawer->findChild<QLabel*>("drawerStatus"));
+        require(wait_for([&] {
+            primary = find_primary();
+            if (!primary) {
+                return false;
+            }
+            int decoded = 0;
+            for (auto* cell : primary->findChildren<QPushButton*>()) {
+                if (cell->property("statusFeatured").toBool()) {
+                    if (!cell->property("stickerLoaded").toBool()) {
+                        return false;
+                    }
+                    ++decoded;
+                }
+            }
+            return decoded == 11;
+        }), "Actual primary source Mode did not load eleven decoded documents");
+        require(!visible_dialog("projectEmojiStatus") && !visible_dialog("emojiStatusCatalogModal"),
+            "Actual primary opened the legacy editor or centred chooser");
+    };
+    const auto capture_primary = [&](const QString& name) {
+        require(wait_for([&] {
+            if (!primary) {
+                return false;
+            }
+            for (auto* animation : primary->findChildren<QVariantAnimation*>()) {
+                if ((animation->objectName() == "emojiPanelReveal"
+                        || animation->objectName() == "emojiPanelOpacity")
+                        && animation->state() == QAbstractAnimation::Running) {
+                    return false;
+                }
+            }
+            return true;
+        }), "Primary source reveal did not settle");
+        capture(actions, name);
+    };
+    const auto primary_cell = [&](const std::string& id) -> QPushButton* {
+        require(primary, "Primary source is missing");
+        for (auto* cell : primary->findChildren<QPushButton*>()) {
+            if (cell->property("statusFeatured").toBool() && cell->property("stickerLoaded").toBool()
+                    && cell->property("stickerId").toString() == QString::fromStdString(id)) {
+                return cell;
+            }
+        }
+        throw std::runtime_error("Primary source document is not decoded");
+    };
+    const auto primary_menu = [&](const std::string& id) -> QPointer<QMenu> {
+        auto* cell = primary_cell(id);
+        require(QMetaObject::invokeMethod(cell, "customContextMenuRequested", Qt::DirectConnection,
+            Q_ARG(QPoint, QPoint(10, 10))), "Primary source context did not open");
+        auto* menu = cell->findChild<QMenu*>("stickerCatalogMenu");
+        require(menu, "Primary source context menu missing");
+        return menu;
+    };
+    const auto primary_duration = [&](const std::string& id, int seconds) {
+        const auto menu = primary_menu(id);
+        auto* action = menu->findChild<QAction*>("stickerStatusDuration" + QString::number(seconds));
+        require(action, "Primary source duration action missing");
+        action->trigger();
+        if (menu) {
+            menu->close();
+        }
+    };
+    open_primary();
+    auto* name = primary_drawer->findChild<QLabel*>("drawerName");
+    auto* anchor = primary_drawer->findChild<QLabel*>("drawerEmojiStatusDocument");
+    require(name && anchor && anchor->isVisible() && anchor->parentWidget() == name->parentWidget()
+        && std::abs(anchor->geometry().center().y() - name->geometry().center().y()) <= 1
+        && anchor->x() > name->x(), "Primary origin is not the real name-side badge");
+    const QRect owner(actions.host->mapToGlobal(QPoint()), actions.host->size());
+    const auto anchor_global = anchor->mapToGlobal(QPoint());
+    const int source_left = std::clamp(anchor_global.x() + anchor->width() * 3 - 365,
+        owner.left(), std::max(owner.left(), owner.right() + 1 - 365)) + 10;
+    require(primary->width() == 345 && primary->mapToGlobal(QPoint()).x() == source_left
+        && primary->mapToGlobal(QPoint()).y() > anchor_global.y()
+        && primary->mapToGlobal(QPoint()).y() < anchor_global.y() + 45,
+        "Primary is not positioned by the pinned badge-relative source formula");
+    capture_primary("document-status-primary-open");
+    click_widget(anchor);
+    require(wait_for([&] { return !primary || !primary->isVisible(); }), "Same badge did not toggle primary closed");
+    require(actions.service->emoji_status().revision == 16, "Primary toggle wrote a status");
+    open_primary();
+    {
+        const auto menu = primary_menu(colored.front().id);
+        auto* view = menu->findChild<QAction*>("stickerCatalogSet");
+        require(view, "Primary View Emoji Set action missing");
+        view->trigger();
+        std::cout << "[primary-menu] retired_after_view_set=" << !menu << std::endl;
+        if (menu) {
+            menu->close();
+        }
+        QPointer<QDialog> set;
+        require(wait_for([&] {
+            set = visible_dialog("stickerSetModal");
+            return bool(set);
+        }), "Primary actual set child did not open");
+        require(wait_for([&] {
+            std::set<QString> decoded;
+            if (set) {
+                for (auto* cell : set->findChildren<QPushButton*>()) {
+                    if (cell->property("stickerLoaded").toBool()) {
+                        decoded.insert(cell->property("stickerId").toString());
+                    }
+                }
+            }
+            return decoded.size() == 9;
+        }), "Primary set child lost source ownership or real media");
+        capture(actions, "document-status-primary-set");
+        set->reject();
+        require(actions.service->emoji_status().revision == 16, "Set child cancel wrote a status");
+    }
+    open_primary();
+    primary_cell(colored[1].id)->click();
+    require(wait_for([&] {
+        const auto* message = primary ? primary->findChild<QLabel*>("stickerCatalogState") : nullptr;
+        return message && message->isVisible() && message->text().contains("could not");
+    }), "Direct primary persistence failure is not visible");
+    require(primary->isVisible() && actions.service->emoji_status().revision == 16,
+        "Failed direct selection closed its source or changed current status");
+    capture_primary("document-status-primary-error");
+    primary_cell(colored[1].id)->click();
+    require(wait_for([&] { return !primary || !primary->isVisible(); }), "Direct primary retry did not close source");
+    const auto direct = actions.service->emoji_status();
+    require(direct.ok && direct.revision == 17 && direct.document && direct.document->id == colored[1].id
+        && direct.expires_at_ms == 0, "Ordinary primary choice did not directly save permanent status");
+    verify_badge(primary_drawer->findChild<QWidget*>("drawerEmojiStatusDocument"), colored[1]);
+    capture(actions, "document-status-primary-saved");
+    const auto primary_clear = [&](int revision) {
+        open_primary();
+        capture_primary("document-status-primary-clear-" + QString::number(revision));
+        button(primary, "emojiStatusCatalogClear")->click();
+        require(wait_for([&] { return !primary || !primary->isVisible(); }), "Primary Clear did not close source");
+        const auto cleared = actions.service->emoji_status();
+        require(cleared.ok && cleared.revision == revision && !cleared.document && cleared.text.empty(),
+            "Primary Clear did not commit the exact canonical state");
+    };
+    primary_clear(18);
+    open_primary();
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(primary, &escape);
+    require(wait_for([&] { return !primary || !primary->isVisible(); }), "Primary Escape did not dismiss source");
+    open_primary();
+    click_widget(actions.host);
+    require(wait_for([&] { return !primary || !primary->isVisible(); }), "Primary outside press did not dismiss");
+    require(primary_drawer && primary_drawer->isVisible() && actions.service->emoji_status().revision == 18,
+        "Primary dismissal closed the drawer or wrote a status");
+    open_primary();
+    primary_duration(colored[2].id, 3600);
+    require(wait_for([&] { return !primary || !primary->isVisible(); }), "Primary preset did not save directly");
+    const auto primary_preset = actions.service->emoji_status();
+    const auto preset_remaining = primary_preset.expires_at_ms - QDateTime::currentMSecsSinceEpoch();
+    require(primary_preset.revision == 19 && primary_preset.document
+        && primary_preset.document->id == colored[2].id && preset_remaining > 3590000
+        && preset_remaining <= 3600000, "Primary preset identity/duration differs");
+    verify_badge(primary_drawer->findChild<QWidget*>("drawerEmojiStatusDocument"), colored[2]);
+    capture(actions, "document-status-primary-preset");
+    const auto open_primary_custom = [&] {
+        open_primary();
+        primary_duration(colored.front().id, -1);
+        QPointer<QDialog> child;
+        require(wait_for([&] {
+            child = visible_dialog("emojiStatusDurationModal");
+            return child && (!primary || !primary->isVisible());
+        }), "Independent primary Custom did not outlive the hidden source");
+        if (primary) {
+            primary->deleteLater();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
+        require(!primary, "Primary destruction test did not retire its actual selector");
+        return child;
+    };
+    auto primary_custom = open_primary_custom();
+    capture(actions, "document-status-primary-custom-cancel");
+    button(primary_custom, "emojiStatusDurationCancel")->click();
+    require(actions.service->emoji_status().revision == 19, "Primary Custom cancel wrote a status");
+    primary_custom = open_primary_custom();
+    actions.select_two_hours(primary_custom);
+    capture(actions, "document-status-primary-custom");
+    button(primary_custom, "emojiStatusDurationSave")->click();
+    require(wait_for([&] { return !primary_custom || !primary_custom->isVisible(); }),
+        "Primary Custom could not save after selector destruction");
+    const auto primary_custom_saved = actions.service->emoji_status();
+    const auto primary_custom_remaining = primary_custom_saved.expires_at_ms - QDateTime::currentMSecsSinceEpoch();
+    require(primary_custom_saved.revision == 20 && primary_custom_saved.document
+        && primary_custom_saved.document->id == colored.front().id && primary_custom_remaining > 7190000
+        && primary_custom_remaining <= 7200000, "Primary Custom exact state differs");
+    if (!primary_drawer || !primary_drawer->isVisible()) {
+        primary_drawer = actions.open_drawer();
+    }
+    verify_badge(primary_drawer->findChild<QWidget*>("drawerEmojiStatusDocument"), colored.front());
+    capture(actions, "document-status-primary-custom-saved");
+    primary_clear(21);
+    open_primary();
+    require(bool(actions.retire_primary_scope), "Actual primary scope-retirement hook missing");
+    primary_cell(colored[3].id)->click();
+    actions.retire_primary_scope();
+    require(wait_for([&] { return !primary || !primary->isVisible(); }), "Retired scope left a private primary visible");
+    require(actions.service->emoji_status().revision == 21, "Late retired-scope source choice wrote status");
+    capture(actions, "document-status-primary-retired");
+    actions.close_drawer();
     owner_device.disconnect();
     peer.disconnect();
 }

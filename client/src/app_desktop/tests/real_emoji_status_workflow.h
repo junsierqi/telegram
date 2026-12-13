@@ -19,6 +19,7 @@ struct RealEmojiStatusWorkflow {
     std::function<QWidget*()> open_drawer;
     std::function<void()> close_drawer, show_peer;
     std::function<void(QDialog*)> select_two_hours;
+    std::function<void()> retire_primary_scope;
 };
 
 void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions);

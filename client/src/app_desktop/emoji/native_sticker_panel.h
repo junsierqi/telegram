@@ -31,6 +31,7 @@ struct NativeStickerProvider {
     bool status_context = false;
     bool status_catalog_mode = false;
     std::function<void()> clear_status;
+    bool keep_status_set_open = false;
 };
 class NativeStickerPanel final:public QWidget {
 public:
@@ -40,6 +41,7 @@ public:
     void configure(NativeStickerProvider);
     void setQuery(QString);
     void reload();
+    void set_status_feedback(QString message, bool pending = false);
 protected:
     void showEvent(QShowEvent*)override;
     void hideEvent(QHideEvent*)override;

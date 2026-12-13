@@ -3244,3 +3244,27 @@ and do not establish complete catalogue visual acceptance. Full primary anchored
 fly animation, collectible inventory/ownership and overall page/platform/provider
 acceptance remain mandatory. Stages one and two remain open; stages three and
 four retain their agreed order. Evidence: `artifacts/resume-292/` in the active ledger.
+
+### TASK-293: real anchored primary and direct selection (bounded verification passed)
+
+Pinned MainMenu chooses the name-side badge even when its status text initiates
+the action. The project now reuses the original status media widget at that
+position and the existing floating panel geometry/reveal for an EmojiStatus
+mode. The drawer remains the live origin; ordinary document choice and Clear
+save directly through the shared original guarded status path. Legacy/preview
+paths remain, and independent Custom/set ownership does not depend on a visible
+source. Python remains the existing durable authority, with real integration
+checks rather than a duplicate writer or fake successful backend.
+
+Ten UI/test/doc files changed. Actual optimized full build/link and four independent
+index candidate UI objects passed; candidate UI runtime is not claimed. Core/
+transport/backend/build sources are unchanged and reuse the prior complete no-Qt
+builds. Current/candidate each passed38 status/2 storage/14 quick reply/11 lifecycle/
+6 tone/9 entrypoint groups plus SDK byte/reload/eleven malformed and old unsupported
+checks. Final `62e8afca` native light/dark/2x passed original60 seconds; both themes
+passed130/130, Qt6.11.3/native audio/original300 seconds. Original status16/history4
+prefix stays; direct/clear/preset/Custom ends status21/history4/Recent5. Inspected54
+final raw images, with short disabled-refresh and pre-repaint clear frames explicitly
+partial. Fixture artwork does not establish production parity. Fly, collectible authority, full-page/production
+artwork/platform/provider and overall stages remain mandatory open. Evidence:
+`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-293/`.

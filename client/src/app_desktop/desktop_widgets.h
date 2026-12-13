@@ -682,7 +682,7 @@ struct NativeEmojiKeywordResults {
 class NativeEmojiPanel final : public QFrame {
     Q_OBJECT
 public:
-    enum class Mode { Full, EmojiOnly, PeerTitle, QrReactions };
+    enum class Mode { Full, EmojiOnly, PeerTitle, QrReactions, EmojiStatus };
     enum class FieldPlacement { Automatic, Above };
     explicit NativeEmojiPanel(QWidget* parent = nullptr,Mode mode=Mode::Full);
     ~NativeEmojiPanel() override;

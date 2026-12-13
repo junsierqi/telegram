@@ -153,6 +153,7 @@ struct NativeStickerPanel::Impl {
     QLabel* state;
     QTimer delay, watch;
     QString query;
+    QString status_message;
     std::string set_id;
     std::vector<QPointer<StickerCell>> cells;
     std::map<std::string, QPointer<StickerFooterButton>> covers;
@@ -161,6 +162,7 @@ struct NativeStickerPanel::Impl {
     std::uint64_t generation = 0;
     std::uint64_t observed_change_sequence = 0;
     bool busy = false, active = false, action_busy = false;
+    bool status_pending = false;
     explicit Impl(NativeStickerPanel* o) : owner(o) {
         auto* layout = new QVBoxLayout(o);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -302,6 +304,10 @@ struct NativeStickerPanel::Impl {
         ++generation;
         delay.stop();
         busy = action_busy = false;
+        status_pending = false;
+        status_message.clear();
+        body->setEnabled(true);
+        footer->setEnabled(true);
         if (catalog) {
             catalog->invalidate();
         }
@@ -325,7 +331,7 @@ struct NativeStickerPanel::Impl {
             suspend();
             return;
         }
-        if (action_busy) {
+        if (action_busy || status_pending) {
             return;
         }
         observed_change_sequence = change_sequence();
@@ -429,8 +435,9 @@ struct NativeStickerPanel::Impl {
         clear();
         const auto& page = catalog->page();
         const bool ready = page.state == media::StickerCatalogState::Ready;
-        state->setVisible(!ready || page.groups.empty());
-        state->setText(!ready            ? QObject::tr("Stickers are unavailable for this account service.")
+        state->setVisible(!ready || page.groups.empty() || !status_message.isEmpty());
+        state->setText(!status_message.isEmpty() ? status_message
+                       : !ready         ? QObject::tr("Stickers are unavailable for this account service.")
                        : !set_id.empty() ? QObject::tr("Sticker set not found.")
                                          : QObject::tr("No stickers found"));
         int row = 0;
@@ -460,7 +467,7 @@ struct NativeStickerPanel::Impl {
                 clear->setIconSize(QSize(28, 28));
                 members.push_back(clear);
                 QObject::connect(clear, &QPushButton::clicked, owner, [this] {
-                    if (valid() && !busy && !action_busy && provider.clear_status) {
+                    if (valid() && !busy && !action_busy && !status_pending && provider.clear_status) {
                         provider.clear_status();
                     }
                 });
@@ -484,7 +491,7 @@ struct NativeStickerPanel::Impl {
                 QObject::connect(
                     c, &QWidget::customContextMenuRequested, owner,
                     [this, c = QPointer<StickerCell>(c), kind = group.kind](QPoint position) {
-                        if (!c || !valid() || busy || action_busy || !catalog->find(c->item.id)) {
+                        if (!c || !valid() || busy || action_busy || status_pending || !catalog->find(c->item.id)) {
                             return;
                         }
                         auto* menu = new QMenu(c);
@@ -651,7 +658,7 @@ struct NativeStickerPanel::Impl {
         }
     }
     void act(media::StickerActionKind kind, const std::string& id, bool enabled) {
-        if (!valid() || action_busy) {
+        if (!valid() || action_busy || status_pending) {
             return;
         }
         const auto& p = catalog->page();
@@ -704,7 +711,7 @@ struct NativeStickerPanel::Impl {
     }
     void select(const std::string& id, NativeStickerSendMode mode = NativeStickerSendMode::Normal,
             std::optional<int> status_duration_seconds = std::nullopt) {
-        if (!valid() || busy || action_busy || !catalog->find(id)) {
+        if (!valid() || busy || action_busy || status_pending || !catalog->find(id)) {
             return;
         }
         auto intent = provider.prepare_send ? provider.prepare_send(mode)
@@ -782,7 +789,7 @@ struct NativeStickerPanel::Impl {
         });
     }
     void open_set(const std::string& id) {
-        if (!valid() || busy || action_busy || id.empty()) {
+        if (!valid() || busy || action_busy || status_pending || id.empty()) {
             return;
         }
         auto* dialog = NativeStickerPanel::make_set_dialog(owner, id, provider);
@@ -828,8 +835,9 @@ QDialog* NativeStickerPanel::make_set_dialog(QWidget* owner, const std::string& 
     };
     nested.owner_valid = nested.valid;
     auto selected = nested.selected;
-    nested.selected = [page, selected](auto item, auto bytes, auto image, auto intent) {
-        if (page) {
+    nested.selected = [page, selected, keep_open = nested.keep_status_set_open](
+            auto item, auto bytes, auto image, auto intent) {
+        if (page && !keep_open) {
             page->accept();
         }
         if (selected) {
@@ -858,7 +866,7 @@ QDialog* NativeStickerPanel::make_set_dialog(QWidget* owner, const std::string& 
         }
         const auto& p = child->impl_->catalog->page();
         toggle->setEnabled(p.state == media::StickerCatalogState::Ready && !p.groups.empty() &&
-                           !child->impl_->action_busy && !child->impl_->busy);
+                           !child->impl_->action_busy && !child->impl_->busy && !child->impl_->status_pending);
         if (!p.groups.empty()) {
             toggle->setText(p.groups.front().installed
                 ? (custom ? QObject::tr("Remove emoji") : QObject::tr("Remove Stickers"))
@@ -890,7 +898,7 @@ void NativeStickerPanel::configure(NativeStickerProvider p) {
     }
 }
 void NativeStickerPanel::setQuery(QString q) {
-    if (q == impl_->query) {
+    if (impl_->status_pending || q == impl_->query) {
         return;
     }
     impl_->stop();
@@ -904,6 +912,17 @@ void NativeStickerPanel::setQuery(QString q) {
 }
 void NativeStickerPanel::reload() {
     impl_->load(false);
+}
+void NativeStickerPanel::set_status_feedback(QString message, bool pending) {
+    if (!impl_->provider.status_context) {
+        return;
+    }
+    impl_->status_message = std::move(message);
+    impl_->status_pending = pending;
+    impl_->body->setEnabled(!pending);
+    impl_->footer->setEnabled(!pending);
+    impl_->state->setText(impl_->status_message);
+    impl_->state->setVisible(!impl_->status_message.isEmpty());
 }
 void NativeStickerPanel::showEvent(QShowEvent* e) {
     QWidget::showEvent(e);

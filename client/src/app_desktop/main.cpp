@@ -19837,8 +19837,12 @@ private:
 
         if (watched->property("drawerEmojiStatusAction").toBool()
             || target->property("drawerEmojiStatusAction").toBool()) {
-            close_account_widgets("accountDrawer");
-            update_emoji_status_from_dialog();
+            if (uses_project_backend()) {
+                activate_project_emoji_status_primary(target);
+            } else {
+                close_account_widgets("accountDrawer");
+                update_emoji_status_from_dialog();
+            }
             event->accept();
             return true;
         }
@@ -19848,6 +19852,10 @@ private:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
         if (auto* widget = qobject_cast<QWidget*>(watched)) {
+            if (widget == emoji_status_primary_popup_.data() && event->type() == QEvent::Hide
+                    && !widget->property("emojiStatusChildActive").toBool()) {
+                widget->setProperty("emojiStatusPrimaryClosed", true);
+            }
             const auto primary = widget_account_primary(widget);
             const auto own_primary = account_owner_ ? account_owner_.data() : this;
             if (primary && primary != own_primary) {
@@ -22681,7 +22689,7 @@ protected:
     }
 
     template <typename Call, typename Complete>
-    void run_project_photo_task(QWidget* widget, std::function<bool()> valid, Call call, Complete complete) {
+    void run_project_widget_task(QWidget* widget, std::function<bool()> valid, Call call, Complete complete) {
         const auto owner = QPointer<DesktopWindow>(this);
         const auto page = QPointer<QWidget>(widget);
         const auto provider = client_;
@@ -22729,7 +22737,7 @@ protected:
                 return;
             }
             const auto id = str(guarded->currentItem()->id);
-            run_project_photo_task(guarded, current, [id](auto& api) { return api.fetch_attachment(id); },
+            run_project_widget_task(guarded, current, [id](auto& api) { return api.fetch_attachment(id); },
                 [guarded, id](const auto& result) {
                     const auto image = decode_project_avatar(result);
                     if (image.isNull()) {
@@ -22794,7 +22802,7 @@ protected:
                     return;
                 }
                 *busy = true;
-                run_project_photo_task(page, valid, [id, revision](auto& api) {
+                run_project_widget_task(page, valid, [id, revision](auto& api) {
                     const auto result = api.delete_profile_photo(id, revision);
                     QImage image;
                     if (result.ok && !result.current_photo_id.empty()) {
@@ -22857,7 +22865,7 @@ protected:
                         return;
                     }
                     *busy = true;
-                    run_project_photo_task(guarded, current, [id](auto& api) {
+                    run_project_widget_task(guarded, current, [id](auto& api) {
                         backend::ProfilePhotosResult result;
                         const auto saved = api.update_profile_avatar(str(id));
                         if (!saved.ok) {
@@ -22894,7 +22902,7 @@ protected:
             if (!valid()) {
                 return;
             }
-            run_project_photo_task(this, valid, [](auto& api) { return api.profile_photos(); },
+            run_project_widget_task(this, valid, [](auto& api) { return api.profile_photos(); },
                 [this, valid](const auto& result) {
                     if (!result.ok) {
                         show_native_toast("Could not load profile photos. Try again.");
@@ -36289,54 +36297,77 @@ protected:
     }
 
     void refresh_drawer_emoji_status() {
-        if(!account_drawer_) return;
-        auto* label=account_drawer_->findChild<QLabel*>("drawerStatus"); if(!label) return;
-        QString text="Set Emoji Status";
+        if (!account_drawer_) {
+            return;
+        }
+        auto* label = account_drawer_->findChild<QLabel*>("drawerStatus");
+        if (!label) {
+            return;
+        }
+        QString text = "Set Emoji Status";
         if (uses_project_backend()) {
             const auto* status = stored_emoji_status();
-            auto* icon = label->findChild<QLabel*>("drawerEmojiStatusDocument", Qt::FindDirectChildrenOnly);
-            if (!icon) {
-                icon = new QLabel(label);
-                icon->setObjectName("drawerEmojiStatusDocument");
-                icon->setFixedSize(18, 18);
-                icon->setAttribute(Qt::WA_TransparentForMouseEvents);
-            }
-            const bool active = status && status->document
-                && (!status->expires_at_ms || status->expires_at_ms > QDateTime::currentMSecsSinceEpoch());
-            const auto scope = emoji_status_media_scope();
-            const QPointer<QLabel> target(icon);
-            icon->setVisible(active);
-            icon->move(0, std::max(0, (label->height() - 18) / 2));
-            label->setContentsMargins(active ? 24 : 0, 0, 0, 0);
-            desktop_ui::set_emoji_status_media(icon, scope, active ? status->document : std::nullopt,
-                active ? status->expires_at_ms : 0, emoji_status_media_current(scope),
-                [target](QImage image, QString error, bool visible) {
-                    if (target) {
-                        target->setPixmap(QPixmap::fromImage(image));
-                        target->setAccessibleDescription(error);
-                        target->setVisible(visible);
-                    }
-                });
-            if (active) {
-                text = "Change Emoji Status";
-                if (status->expires_at_ms) {
-                    text += " · " + QLocale().toString(
-                        QDateTime::fromMSecsSinceEpoch(status->expires_at_ms), QLocale::ShortFormat);
-                }
-                label->setText("Change Emoji Status");
-                label->setToolTip(text);
+            auto* name = account_drawer_->findChild<QLabel*>("drawerName");
+            if (!name) {
                 return;
             }
-            if (status && !status->text.empty() &&
-                    (status->expires_at_ms == 0 || status->expires_at_ms > QDateTime::currentMSecsSinceEpoch())) {
+            auto* icon = account_drawer_->findChild<QLabel*>("drawerEmojiStatusDocument");
+            if (!icon) {
+                icon = new QLabel(name->parentWidget());
+                icon->setObjectName("drawerEmojiStatusDocument");
+                icon->setFixedSize(18, 18);
+                icon->setProperty("drawerEmojiStatusAction", true);
+                icon->setAccessibleName("Emoji Status");
+                icon->setCursor(Qt::PointingHandCursor);
+                icon->installEventFilter(this);
+            }
+            const auto until = status ? status->expires_at_ms : 0;
+            const bool active = status && (!until || until > QDateTime::currentMSecsSinceEpoch());
+            const bool document = active && status->document.has_value();
+            const bool legacy = active && !document && !status->text.empty();
+            const bool premium = status && status->premium;
+            const int name_width = name->fontMetrics().horizontalAdvance(name->text())
+                + name->fontMetrics().horizontalAdvance(QStringLiteral(" "));
+            icon->move(name->x() + std::min(name_width, std::max(0, name->width() - icon->width())),
+                name->y() + std::max(0, (name->height() - icon->height()) / 2));
+            icon->raise();
+            label->setContentsMargins(0, 0, 0, 0);
+            const auto fallback = legacy
+                ? desktop_assets::native_emoji_pixmap(qstr(status->text), 18, icon->devicePixelRatioF())
+                : premium ? desktop_assets::native_icon("settings_premium", 18,
+                    icon->palette().color(QPalette::WindowText)).pixmap(QSize(18, 18), icon->devicePixelRatioF())
+                          : QPixmap();
+            icon->setVisible(document || !fallback.isNull());
+            const auto scope = emoji_status_media_scope();
+            const QPointer<QLabel> target(icon);
+            desktop_ui::set_emoji_status_media(icon, scope, document ? status->document : std::nullopt,
+                document ? until : 0, emoji_status_media_current(scope),
+                [target, fallback, document](QImage image, QString error, bool visible) {
+                    if (target) {
+                        target->setPixmap(image.isNull() ? fallback : QPixmap::fromImage(image));
+                        target->setAccessibleDescription(error);
+                        target->setVisible(visible || document || !fallback.isNull());
+                    }
+                });
+            if (document) {
+                text = "Change Emoji Status";
+                if (until) {
+                    text += " · " + QLocale().toString(
+                        QDateTime::fromMSecsSinceEpoch(until), QLocale::ShortFormat);
+                }
+                label->setText("Change Emoji Status");
+            } else if (legacy) {
                 text = qstr(status->text) + " Change Emoji Status";
-                if (status->expires_at_ms > 0) text += " · "
-                    + QLocale().toString(QDateTime::fromMSecsSinceEpoch(status->expires_at_ms), QLocale::ShortFormat);
+                if (until) {
+                    text += " · " + QLocale().toString(
+                        QDateTime::fromMSecsSinceEpoch(until), QLocale::ShortFormat);
+                }
                 label->setText(qstr(status->text) + " Change Emoji Status");
             } else {
                 label->setText(text);
             }
             label->setToolTip(text);
+            icon->setToolTip(text);
             return;
         }
         if(client_) if(const auto value=desktop_ui::preview_emoji_status(*client_,store_.current_user_id())) {
@@ -36414,7 +36445,9 @@ protected:
         connect(dialog, &QDialog::finished, dialog, [dialog] {
             dialog->setProperty("emojiStatusClosed", true);
         });
-        connect(owner, &QDialog::finished, dialog, &QDialog::reject);
+        if (owner) {
+            connect(owner, &QDialog::finished, dialog, &QDialog::reject);
+        }
         connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
         dialog->resize(320, 302);
         return {dialog, drum, save, status};
@@ -36520,6 +36553,237 @@ protected:
         });
         connect(parent, &QDialog::finished, page, &QDialog::reject);
         present_dialog(page);
+    }
+
+    template <typename Complete>
+    void run_emoji_status_update(QWidget* surface, std::function<bool()> valid,
+            const backend::EmojiStatusUpdate& update, Complete complete) {
+        run_project_widget_task(surface, valid, [update](auto& service) {
+            auto result = service.emoji_status(update);
+            if (result.error_code != "emoji_status_conflict") {
+                return result;
+            }
+            auto fresh = service.emoji_status();
+            if (!fresh.ok) {
+                return result;
+            }
+            fresh.error_code = result.error_code;
+            fresh.error_message = result.error_message;
+            return fresh;
+        }, [this, complete = std::move(complete)](const auto& result) {
+            accept_emoji_status(result);
+            complete(result);
+        });
+    }
+
+    static void set_status_surface_feedback(QWidget* surface, const QString& message, bool pending) {
+        if (!surface) {
+            return;
+        }
+        for (auto* widget : surface->findChildren<QWidget*>()) {
+            if (auto* catalog = dynamic_cast<desktop_ui::NativeStickerPanel*>(widget)) {
+                catalog->set_status_feedback(message, pending);
+                break;
+            }
+        }
+        if (auto* search = surface->findChild<QLineEdit*>("stickerPanelSearch")) {
+            search->setEnabled(!pending);
+        }
+    }
+
+    void show_project_emoji_status_primary(QWidget* anchor) {
+        struct State {
+            bool pending = false;
+            bool closed = false;
+            QPointer<QDialog> child;
+        };
+        const auto state = std::make_shared<State>();
+        const QPointer<NativeEmojiPanel> panel(new NativeEmojiPanel(this, NativeEmojiPanel::Mode::EmojiStatus));
+        emoji_status_primary_popup_ = panel;
+        panel->setProperty("emojiStatusPrimary", true);
+        panel->setEmbedded(true);
+        panel->setProperty("emojiStatusPrimaryClosed", false);
+        panel->installEventFilter(this);
+        const auto scope = emoji_status_media_scope();
+        const auto account_current = emoji_status_media_current(scope, [this] {
+            return logged_in_ && !local_desktop_locked_ && !presentation_closed_;
+        });
+        const auto current = [panel, state, account_current] {
+            return account_current() && !state->closed
+                && ((state->child && state->child->isVisible())
+                    || (panel && !panel->property("emojiStatusPrimaryClosed").toBool()));
+        };
+        emoji_status_primary_current_ = current;
+        panel->setSelectionGuard(current);
+        panel->setPresentationGuard(current);
+        const auto feedback = [panel, state](const QString& message, bool pending) {
+            set_status_surface_feedback(state->child ? static_cast<QWidget*>(state->child.data()) : panel.data(),
+                message, pending);
+        };
+        const auto present_child = [this, panel, state, current](QDialog* child) {
+            if (!current()) {
+                child->deleteLater();
+                return;
+            }
+            const auto previous = state->child;
+            state->child = child;
+            if (panel) {
+                panel->setProperty("emojiStatusChildActive", true);
+                panel->hideAnimated();
+            }
+            const QPointer<QDialog> page(child);
+            connect(child, &QDialog::finished, this, [panel, state, page] {
+                if (state->child != page) {
+                    return;
+                }
+                state->child.clear();
+                state->closed = true;
+                if (panel) {
+                    panel->setProperty("emojiStatusChildActive", false);
+                    panel->setProperty("emojiStatusPrimaryClosed", true);
+                }
+            });
+            if (previous && previous != child) {
+                previous->reject();
+            }
+            present_dialog(child);
+        };
+        const auto submit = [this, panel, state, current, feedback](
+                std::optional<telegram_like::client::media::StickerItem> item, int seconds,
+                const EmojiStatusDurationControls& duration) {
+            auto* surface = state->child ? static_cast<QWidget*>(state->child.data()) : panel.data();
+            const auto* status = stored_emoji_status();
+            if (!current() || state->pending || !surface || !surface->isVisible() || !status || !status->ok) {
+                return;
+            }
+            if (item && !status->premium) {
+                show_native_promo_feature_preview("emoji_status");
+                return;
+            }
+            const backend::EmojiStatusUpdate update{{}, item ? seconds : 0, status->revision,
+                item ? item->id : std::string()};
+            state->pending = true;
+            feedback("Saving status...", true);
+            if (duration.page) {
+                duration.drum->setEnabled(false);
+                duration.save->setEnabled(false);
+                duration.status->setText("Saving status...");
+                duration.status->show();
+                resize_emoji_status_duration(duration.page);
+            }
+            run_emoji_status_update(surface, current, update,
+                    [this, panel, state, current, feedback, duration, remove = !item](const auto& result) {
+                state->pending = false;
+                if (!current()) {
+                    return;
+                }
+                if (!result.ok || !result.error_code.empty()) {
+                    const auto message = qstr(result.error_message.empty()
+                        ? "The status could not be saved." : result.error_message);
+                    feedback(message, false);
+                    if (duration.page) {
+                        duration.status->setText(message);
+                        duration.drum->setEnabled(true);
+                        duration.save->setEnabled(true);
+                        resize_emoji_status_duration(duration.page);
+                    }
+                    return;
+                }
+                feedback({}, false);
+                state->closed = true;
+                if (panel) {
+                    panel->setProperty("emojiStatusPrimaryClosed", true);
+                    panel->hideAnimated();
+                }
+                if (state->child) {
+                    state->child->accept();
+                }
+                show_native_toast(remove ? "Emoji status removed." : "Emoji status set.", this);
+            });
+        };
+        const auto open_custom = [this, state, current, submit, present_child](
+                telegram_like::client::media::StickerItem item) {
+            if (!current() || state->pending) {
+                return;
+            }
+            const auto controls = make_emoji_status_duration(nullptr);
+            connect(controls.save, &QPushButton::clicked, controls.page, [submit, item, controls] {
+                submit(item, emoji_status_durations()[controls.drum->index()], controls);
+            });
+            present_child(controls.page);
+        };
+        desktop_ui::NativeStickerProvider provider;
+        provider.backend = scope.backend;
+        provider.actor = scope.actor;
+        provider.set_kind = telegram_like::client::media::StickerSetKind::CustomEmoji;
+        provider.status_context = true;
+        provider.status_catalog_mode = true;
+        provider.keep_status_set_open = true;
+        provider.silent_allowed = false;
+        provider.schedule_allowed = false;
+        provider.owner_valid = current;
+        provider.valid = current;
+        provider.prepare_send = [this, state, current](auto) -> std::optional<desktop_ui::NativeStickerSendIntent> {
+            const auto* status = stored_emoji_status();
+            if (!current() || state->pending || !status || !status->ok) {
+                return std::nullopt;
+            }
+            if (!status->premium) {
+                show_native_promo_feature_preview("emoji_status");
+                return std::nullopt;
+            }
+            return desktop_ui::NativeStickerSendIntent{};
+        };
+        provider.present_dialog = present_child;
+        provider.clear_status = [submit] { submit(std::nullopt, 0, {}); };
+        provider.selected = [submit, open_custom](auto item, auto, auto, auto intent) {
+            const auto seconds = intent.status_duration_seconds.value_or(0);
+            if (seconds == -1) {
+                open_custom(std::move(item));
+            } else {
+                submit(std::move(item), seconds, {});
+            }
+        };
+        panel->setStickerProvider(std::move(provider));
+        panel->showAt(anchor);
+    }
+
+    void activate_project_emoji_status_primary(QWidget* source) {
+        if (local_desktop_locked_ || !logged_in_ || !source || !source->isVisible()
+                || (modal_host_ && modal_host_->activeDialog())) {
+            return;
+        }
+        const auto request = ++emoji_status_primary_request_;
+        if (emoji_status_primary_popup_ && emoji_status_primary_current_ && emoji_status_primary_current_()
+                && emoji_status_primary_popup_->isVisible()) {
+            emoji_status_primary_popup_->hideAnimated();
+            return;
+        }
+        const QPointer<QWidget> origin(source);
+        const auto scope = emoji_status_media_scope();
+        const auto current = emoji_status_media_current(scope, [this, origin, request] {
+            return origin && origin->isVisible() && request == emoji_status_primary_request_
+                && logged_in_ && !local_desktop_locked_ && !presentation_closed_
+                && (!modal_host_ || !modal_host_->activeDialog());
+        });
+        run_project_widget_task(source, current, [](auto& service) { return service.emoji_status(); },
+                [this](const auto& result) {
+            accept_emoji_status(result);
+            if (!result.ok) {
+                show_native_toast("Emoji status is unavailable.", this);
+                return;
+            }
+            auto* anchor = account_drawer_
+                ? account_drawer_->findChild<QLabel*>("drawerEmojiStatusDocument") : nullptr;
+            if (!anchor || !anchor->isVisible()) {
+                show_native_promo_feature_preview("emoji_status");
+                return;
+            }
+            if (emoji_status_primary_popup_) {
+                emoji_status_primary_popup_->deleteLater();
+            }
+            show_project_emoji_status_primary(anchor);
+        });
     }
 
     void show_project_emoji_status() {
@@ -36655,18 +36919,10 @@ protected:
                 child.status->show();
                 resize_emoji_status_duration(child.page);
             }
-            run_project_invite_task(page, [update](auto& backend) {
-                auto result = backend.emoji_status(update);
-                if (result.error_code != "emoji_status_conflict") return result;
-                auto fresh = backend.emoji_status();
-                if (!fresh.ok) return result;
-                fresh.error_code = result.error_code;
-                fresh.error_message = result.error_message;
-                return fresh;
-            }, [this, page, valid, status, set_enabled, pending, remove, child](const auto& result) {
+            run_emoji_status_update(page, valid, update,
+                    [this, page, valid, status, set_enabled, pending, remove, child](const auto& result) {
                 *pending = false;
                 if (!valid()) return;
-                accept_emoji_status(result);
                 if (!result.ok || !result.error_code.empty()) {
                     if (const auto* current = stored_emoji_status()) set_enabled(*current);
                     const auto message = qstr(result.error_message.empty()
@@ -51537,6 +51793,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 drum->selectIndex(3);
             };
+            actions.retire_primary_scope = [this] {
+                ++session_generation_;
+                render_store();
+            };
             desktop_ui::run_real_emoji_status_workflow(actions);
             std::cout << "[ok] actual document status three formats, draft/cancel, atomic retry, owner/peer media and recent\n";
             QApplication::exit(0);
@@ -56587,8 +56847,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     QMouseEvent release(QEvent::MouseButtonRelease, QPointF(local), QPointF(drawer_status->mapToGlobal(local)),
                         Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
                     QApplication::sendEvent(drawer_status, &release);
+                    require(wait_for([&] {
+                        const auto primary = emoji_status_primary_popup_;
+                        const auto* clear = primary
+                            ? primary->findChild<QPushButton*>("emojiStatusCatalogClear") : nullptr;
+                        return primary && primary->isVisible()
+                            && !primary->property("emojiStatusPrimaryClosed").toBool()
+                            && clear && clear->isVisible();
+                    }), "drawer status action did not open the real picker");
+                    require(!first_top_level("projectEmojiStatus"),
+                        "the actual drawer primary still opened the legacy status editor");
+                    emoji_status_primary_popup_->hide();
+                    close_account_widgets("accountDrawer");
+                    // Keep the original Unicode/editor compatibility checks after
+                    // independently asserting the new actual drawer entry.
+                    show_project_emoji_status();
                     auto* picker = first_top_level("projectEmojiStatus");
-                    require(picker, "drawer status action did not open the real picker");
+                    require(picker, "the legacy status compatibility editor did not open");
                     return picker;
                 };
                 auto* status_picker = open_status();
@@ -71377,6 +71652,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::string voice_capture_scope_;
     std::string voice_capture_actor_;
     QPointer<NativeEmojiPanel> native_emoji_popup_;
+    QPointer<NativeEmojiPanel> emoji_status_primary_popup_;
+    std::function<bool()> emoji_status_primary_current_;
+    std::uint64_t emoji_status_primary_request_ = 0;
     std::function<bool()> native_emoji_actor_valid_;
     bool emoji_dock_enabled_=false,emoji_dock_switching_=false;
     QPointer<DesktopCaption> desktop_caption_;

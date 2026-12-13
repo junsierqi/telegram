@@ -3579,6 +3579,9 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_TranslucentBackground);
     setAccessibleName(mode_!=Mode::Full ? tr("Emoji") : tr("Emoji, stickers and GIFs"));
+    if (mode_ == Mode::EmojiStatus) {
+        setAccessibleName(tr("Emoji Status"));
+    }
     setFocusPolicy(Qt::StrongFocus);
     variant_picker_=new NativeEmojiVariantPicker(this);
     resize(360, 420);
@@ -3614,6 +3617,11 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     empty_->setMargin(20);
 
     if(mode_==Mode::Full){gifs_=new NativeGifPanel(this);gifs_->hide();stickers_=new NativeStickerPanel(this);stickers_->setObjectName("nativeStickerCatalog");stickers_->hide();}
+    if (mode_ == Mode::EmojiStatus) {
+        stickers_ = new NativeStickerPanel(this);
+        stickers_->setObjectName("nativeStickerCatalog");
+        stickers_->hide();
+    }
     categories_ = new NativeEmojiFooter(this);
     categories_->setObjectName("emojiPanelCategories");
     const QStringList labels {tr("Recent"),tr("Emoji & People"),tr("Nature"),tr("Food & Drink"),tr("Activity"),tr("Travel and Places"),tr("Objects"),tr("Symbols and Flags")};
@@ -3635,7 +3643,10 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     connect(tabs_, &QTabBar::currentChanged, this, [this] { updateTab(); });
     if(mode_!=Mode::PeerTitle) {
         category_=0;
-        for(int index=0;index<(mode_==Mode::Full?3:1);++index){
+        for(int index=0;index<((mode_==Mode::Full||mode_==Mode::EmojiStatus)?3:1);++index){
+            if (mode_ == Mode::EmojiStatus && index != 1) {
+                continue;
+            }
             auto* bar=new NativeEmojiSearchBar(index?this:body);searches_[index]=bar;
             bar->editor()->setObjectName(index==0?"emojiPanelSearch":index==1?"stickerPanelSearch":"gifPanelSearch");
             bar->escaped=[this]{if(!isDocked())close();};
@@ -3654,7 +3665,9 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     if(searches_[0])searches_[0]->editor()->installEventFilter(this);
     keyword_timer_=new QTimer(this);keyword_timer_->setInterval(250);
     connect(keyword_timer_,&QTimer::timeout,this,[this]{if(isVisible()&&tabs_->currentIndex()==0&&!emoji_search_query_.isEmpty())refreshKeywordSearch();});
-    rebuildGrid();
+    if (mode_ != Mode::EmojiStatus) {
+        rebuildGrid();
+    }
     updateTab();
 }
 
@@ -3823,6 +3836,17 @@ void NativeEmojiPanel::scrollToCategory(int category) {
 }
 
 void NativeEmojiPanel::updateTab() {
+    if (mode_ == Mode::EmojiStatus) {
+        tabs_->hide();
+        categories_->hide();
+        scroll_->hide();
+        empty_->hide();
+        searches_[1]->setGeometry(9, 11, std::max(1, width() - 19), 33);
+        searches_[1]->show();
+        stickers_->setGeometry(8, 49, std::max(1, width() - 16), std::max(1, height() - 49));
+        stickers_->setVisible(stickers_->property("stickerProviderConfigured").toBool());
+        return;
+    }
     const bool emoji=tabs_->currentIndex()==0;
     const bool searching=emoji&&!emoji_search_query_.isEmpty();
     categories_->setVisible(emoji);scroll_->setVisible(emoji);empty_->setVisible(!emoji||searching);
@@ -3882,14 +3906,15 @@ void NativeEmojiPanel::showAtImpl(const QRect& globalAnchor,std::optional<QRect>
     auto* screen = QGuiApplication::screenAt(globalAnchor.center());
     if (!screen) screen = QGuiApplication::primaryScreen();
     const auto available = screen ? screen->availableGeometry() : QRect(globalAnchor.topLeft(), QSize(1000, 800));
-    if(mode_==Mode::PeerTitle) {
+    if(mode_==Mode::PeerTitle||mode_==Mode::EmojiStatus) {
         // TabbedPanel's selector surface, excluding its10px external shadow:
         // footer36 + radius8; content ratio1/min139/max278, parent-bounded.
         auto owner=parentWidget()?QRect(parentWidget()->mapToGlobal(QPoint()),parentWidget()->size()).intersected(available):available;
         if(owner.width()<21 || owner.height()<21) owner=available;
         const int surfaceWidth=std::max(1,std::min(345,owner.width()-20));
         const int outerWidth=surfaceWidth+20;
-        const int outerTop=globalAnchor.bottom()+1;
+        const int outerTop = globalAnchor.bottom() + 1
+            - (mode_ == Mode::EmojiStatus ? fontMetrics().height() / 2 : 0);
         const int content=44+std::clamp(owner.bottom()+1-outerTop-44-20,139,278);
         const int outerLeft=std::clamp(globalAnchor.left()+globalAnchor.width()*3-outerWidth,owner.left(),std::max(owner.left(),owner.right()+1-outerWidth));
         const int top=std::clamp(outerTop+10,owner.top()+10,std::max(owner.top()+10,owner.bottom()+1-content-10));
@@ -4010,7 +4035,12 @@ bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
                 else if(event->type()==QEvent::Enter)updateHoverPosition(static_cast<QEnterEvent*>(event)->globalPosition().toPoint());
                 else if(event->type()==QEvent::Leave&&(widget==this||widget==window()))updateHoverPosition(QCursor::pos());
             }
-            if(event->type()==QEvent::MouseButtonPress){const auto point=static_cast<QMouseEvent*>(event)->globalPosition().toPoint();const auto anchor=QRect(parentWidget()->mapToGlobal(embedded_->anchor_in_parent.topLeft()),embedded_->anchor_in_parent.size());if(!QRect(mapToGlobal(QPoint()),size()).contains(point)&&!anchor.contains(point)){if(!isDocked())hide();else if(variant_picker_)variant_picker_->dismiss();}}
+            if(event->type()==QEvent::MouseButtonPress){const auto point=static_cast<QMouseEvent*>(event)->globalPosition().toPoint();const auto anchor=QRect(parentWidget()->mapToGlobal(embedded_->anchor_in_parent.topLeft()),embedded_->anchor_in_parent.size());if(!QRect(mapToGlobal(QPoint()),size()).contains(point)&&!anchor.contains(point)){
+                if (mode_ == Mode::EmojiStatus) {
+                    hideAnimated();
+                    return true;
+                }
+                if(!isDocked())hide();else if(variant_picker_)variant_picker_->dismiss();}}
             else if(event->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(event)->key()==Qt::Key_Escape){if(variant_picker_&&variant_picker_->active())variant_picker_->dismiss();else if(!isDocked())hide();else return QFrame::eventFilter(watched,event);event->accept();return true;}
             else if(event->type()==QEvent::Show&&qobject_cast<QDialog*>(widget)){if(!isDocked())hide();else if(variant_picker_)variant_picker_->dismiss();}
         }

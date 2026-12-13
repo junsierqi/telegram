@@ -59,6 +59,7 @@ def main() -> int:
             history_failed = False
             preset_failed = False
             context_custom_failed = False
+            primary_failed = False
 
             def update(viewer: str, text: str, duration_seconds: int, revision: int, now_ms: int,
                        document_id: str = "") -> dict:
@@ -90,7 +91,7 @@ def main() -> int:
                     entry["after_library_revision"] = library.revision if library else 1
 
             def save() -> None:
-                nonlocal failed, history_failed, preset_failed, context_custom_failed
+                nonlocal failed, history_failed, preset_failed, context_custom_failed, primary_failed
                 features = app.state.account_features["u_alice"]
                 status = features.get("emoji_status_v2", {})
                 if status.get("document_id") and not failed:
@@ -103,6 +104,9 @@ def main() -> int:
                 if status.get("document_id") and status.get("revision") == 5 and not preset_failed:
                     preset_failed = True
                     raise OSError("Owned native context preset persistence interruption")
+                if status.get("document_id") and status.get("revision") == 17 and not primary_failed:
+                    primary_failed = True
+                    raise OSError("Owned primary direct persistence interruption")
                 if status.get("document_id") and status.get("revision") == 9 and not context_custom_failed:
                     context_custom_failed = True
                     raise OSError("Owned native context Custom persistence interruption")
@@ -154,6 +158,10 @@ def main() -> int:
             (output / "attempts.json").write_text(json.dumps(attempts, indent=2), encoding="utf-8")
             (output / "history-attempts.json").write_text(json.dumps(history_attempts, indent=2), encoding="utf-8")
             print(transcript, end="")
+            (output / "process-result.json").write_text(json.dumps({
+                "returncode": result.returncode, "elapsed_seconds": elapsed,
+                "binary_sha256": binary_hash, "theme": args.theme, "scale": args.scale,
+            }, indent=2) + "\n", encoding="utf-8")
             assert result.returncode == 0, "Actual native document workflow failed"
             required_images = ["document-status-picker", "document-status-draft", "document-status-save-error",
                                "document-status-recent", "document-status-peer-clear",
@@ -168,6 +176,9 @@ def main() -> int:
             required_images += ["document-status-source-order", "document-status-source-live",
                                 "document-status-source-current", "document-status-source-clear-14",
                                 "document-status-source-clear-16"]
+            required_images += ["document-status-primary-" + name for name in (
+                "open", "set", "error", "saved", "clear-18", "preset", "custom-cancel",
+                "custom", "custom-saved", "clear-21", "retired")]
             for name in required_images:
                 image = output / (name + "-host.png")
                 assert image.is_file() and image.stat().st_mtime_ns >= started_ns, image
@@ -178,7 +189,7 @@ def main() -> int:
             version = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", transcript)
             assert version and version.group(1) == version.group(2) == "6.11.3"
             own = [entry for entry in attempts if entry["actor"] == "u_alice"]
-            assert len(own) == 19 and failed and preset_failed and context_custom_failed, own
+            assert len(own) == 25 and failed and preset_failed and context_custom_failed and primary_failed, own
             original = own[:5]
             assert original[0]["before"] == original[0]["after"] and "result" not in original[0]
             assert original[0]["document_id"] == original[1]["document_id"] == items[0]["id"]
@@ -198,9 +209,17 @@ def main() -> int:
             assert all(entry["document_id"] == items[0]["id"] for entry in presets)
             assert own[10]["duration"] == own[11]["duration"] == 7200
             assert own[12]["result"]["revision"] == 10 and own[12]["document_id"] == ""
-            assert [entry["result"]["revision"] for entry in own[13:]] == list(range(11, 17))
+            assert [entry["result"]["revision"] for entry in own[13:19]] == list(range(11, 17))
             assert own[15]["document_id"] == curated[0]["id"]
             assert own[16]["document_id"] == own[18]["document_id"] == ""
+            primary = own[19:]
+            assert primary[0]["before"] == primary[0]["after"] and "result" not in primary[0]
+            assert primary[0]["document_id"] == primary[1]["document_id"] == curated[1]["id"]
+            assert primary[0]["revision"] == primary[1]["revision"] == 16
+            assert [entry["duration"] for entry in primary] == [0, 0, 0, 3600, 7200, 0]
+            assert [entry["result"]["revision"] for entry in primary[1:]] == [17, 18, 19, 20, 21]
+            assert [entry["document_id"] for entry in primary[2:]] == [
+                "", curated[2]["id"], curated[0]["id"], ""]
             assert history_failed and len(history_attempts) == 4
             failed_history, retried_history = history_attempts[:2]
             assert failed_history["before"] == failed_history["after"] and "result" not in failed_history
@@ -214,9 +233,10 @@ def main() -> int:
                        for entry in history_attempts[2:])
         restored = ServerApplication(**storage)
         features = restored.state.account_features["u_alice"]
-        assert features["emoji_status_v2"]["revision"] == 16
+        assert features["emoji_status_v2"]["revision"] == 21
         assert not features["emoji_status_v2"].get("document_id")
-        assert features["emoji_status_recent"] == [curated[0]["id"], items[0]["id"], items[1]["id"]]
+        assert features["emoji_status_recent"] == [curated[0]["id"], curated[2]["id"], curated[1]["id"],
+                                                  items[0]["id"], items[1]["id"]]
         library = restored.state.sticker_libraries.get("u_alice")
         assert library is not None and not library.recent_ids and library.revision == 4
         assert features["preserved"] == "Owner preference"
@@ -233,12 +253,18 @@ def main() -> int:
         "source_clear_revisions": [14, 16], "final_source_revision": 16,
         "source_default_documents": 9, "source_colored_cap": 7, "final_history_revision": 4,
         "source_artwork": "explicit real media fixture; production source artwork not accepted",
+        "primary_failed_revision": 16, "primary_direct_revision": 17,
+        "primary_clear_revisions": [18, 21], "primary_preset_revision": 19,
+        "primary_custom_revision": 20, "primary_final_revision": 21, "primary_recent_documents": 5,
+        "primary_custom_survives_actual_selector_destruction": True,
+        "primary_actual_drawer_events_and_badge_geometry": True,
+        "primary_retired_scope_writes": 0,
         "storage": "SQLite", "surface": "Windows offscreen",
         "peer_real_expiry_seconds": 3,
         "images": sorted([name + "-host.png" for name in required_images]
                          + [menu_image.name, duration_menu_image.name]),
     }, indent=2) + "\n", encoding="utf-8")
-    print("[ok ] native documents/presets/Custom/source order/live refresh/current/Clear; SQLite status16/history4")
+    print("[ok ] native legacy/source + actual anchored primary/direct retry/Clear/preset/independent Custom/guard; SQLite status21/history4")
     return 0
 
 
