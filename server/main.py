@@ -12,6 +12,7 @@ from .server.media_plane import CALL_MEDIA_PREFIX, serve_udp_in_thread
 from .server.screen_source import make_test_pattern_source
 from .server.services.phone_otp import configured_sender
 from .server.services.email_registration import configured_email_sender
+from .server.services.emoji_status import EmojiStatusCatalogConfig
 from .server.services.conference import conference_media_grant
 from .server.services.call_session import call_sessions_active
 from .server.state import InMemoryState
@@ -137,6 +138,21 @@ def main() -> None:
         help="Existing service user ID for Settings support; empty disables support chat.",
     )
     parser.add_argument(
+        "--emoji-status-catalog-owner-user-id",
+        default=os.getenv("TELEGRAM_EMOJI_STATUS_CATALOG_OWNER_USER_ID", ""),
+        help="Trusted service user ID owning the public default and colored status packs.",
+    )
+    parser.add_argument(
+        "--emoji-status-default-set-short-name",
+        default=os.getenv("TELEGRAM_EMOJI_STATUS_DEFAULT_SET_SHORT_NAME", ""),
+        help="Existing public custom emoji set short name owned by the configured status curator.",
+    )
+    parser.add_argument(
+        "--emoji-status-colored-set-short-name",
+        default=os.getenv("TELEGRAM_EMOJI_STATUS_COLORED_SET_SHORT_NAME", ""),
+        help="Existing public custom emoji set short name for the status first row.",
+    )
+    parser.add_argument(
         "--call-relay-endpoint",
         default=os.getenv("TELEGRAM_CALL_RELAY_ENDPOINT", ""),
         help="Reachable host:port to advertise to callers when binding UDP to a wildcard address.",
@@ -245,6 +261,8 @@ def main() -> None:
         call_relay_endpoint=relay_endpoint if args.udp_port else "",
         support_user_id=args.support_user_id,
         notification_audio_decoder=args.notification_audio_decoder,
+        emoji_status_catalog=EmojiStatusCatalogConfig(args.emoji_status_catalog_owner_user_id,
+            args.emoji_status_default_set_short_name, args.emoji_status_colored_set_short_name),
     )
 
     screen_source = None

@@ -29,6 +29,8 @@ struct NativeStickerProvider {
     std::function<void(QDialog*)> present_dialog;
     media::StickerSetKind set_kind = media::StickerSetKind::Regular;
     bool status_context = false;
+    bool status_catalog_mode = false;
+    std::function<void()> clear_status;
 };
 class NativeStickerPanel final:public QWidget {
 public:

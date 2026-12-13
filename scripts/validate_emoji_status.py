@@ -19,27 +19,32 @@ from scripts.validate_sticker_library import DOCUMENT, WEBP, rejected, upload_st
 from server.server.app import ServerApplication
 from server.server.protocol import ErrorCode, MessageType
 from server.server.state import ConversationRecord
+from server.server.services.emoji_status import EmojiStatusCatalogConfig
 
 
 def publish_status_documents(publisher: Peer, reader: Peer,
-                             short_name: str = "status_documents") -> list[dict]:
+                             short_name: str = "status_documents", *, count: int = 3,
+                             title: str = "Status documents") -> list[dict]:
+    assert 1 <= count <= 120
     sources = []
-    for filename, mime, sticker_format, alt in (
+    formats = (
         ("smile.webp", "image/webp", "webp", "\U0001f319"),
         ("moving_square.tgs", "application/x-tgsticker", "tgs", "\u2615"),
         ("transparent.webm", "video/webm", "webm", "\U0001f4bc"),
-    ):
+    )
+    for index in range(count):
+        filename, mime, sticker_format, alt = formats[index % len(formats)]
         document = deepcopy(DOCUMENT)
         document["sticker"].update(set_kind="custom_emoji", format=sticker_format,
                                    alt=alt, text_color=sticker_format == "tgs")
         contents = WEBP if sticker_format == "webp" else (
             Path(__file__).resolve().parents[1] / "client/src/animation/tests/fixtures" / filename
         ).read_bytes()
-        uploaded = upload_sticker(publisher, filename=filename, mime_type=mime,
+        uploaded = upload_sticker(publisher, filename=filename if index < 3 else f"{index}-{filename}", mime_type=mime,
                                    contents=contents, document=document)
         sources.append(uploaded["attachment_id"])
     published = publisher.request(MessageType.STICKER_SET_PUBLISH_REQUEST, {
-        "actor": publisher.actor, "title": "Status documents", "short_name": short_name,
+        "actor": publisher.actor, "title": title, "short_name": short_name,
         "attachment_ids": sources,
     })
     assert published["type"] == "sticker_set_publish_response", published
@@ -48,7 +53,9 @@ def publish_status_documents(publisher: Peer, reader: Peer,
     })
     assert page["type"] == "sticker_catalog_response", page
     items = page["payload"]["groups"][0]["items"]
-    assert [item["document_media"]["sticker"]["format"] for item in items] == ["webp", "tgs", "webm"]
+    assert [item["document_media"]["sticker"]["format"] for item in items] == [
+        formats[index % len(formats)][2] for index in range(count)
+    ]
     return items
 
 
@@ -1024,6 +1031,147 @@ def verify_duration_contract(storage: dict[str, str]) -> None:
     print("[ok ] all16 source durations, exact expiry/reload and atomic invalid duration refusal")
 
 
+def verify_source_catalog_atomic(**storage: str) -> None:
+    now = 1_800_000_000
+    config = EmojiStatusCatalogConfig(owner_user_id="u_bob", default_set_short_name="atomic_sources")
+    app = ServerApplication(clock=lambda: now, emoji_status_catalog=config, **storage)
+    app.state.account_features["u_alice"] = {"premium": True}
+    staged, release, reading, finished = Event(), Event(), Event(), Event()
+    read = MessageType.EMOJI_STATUS_CATALOG_REQUEST
+    with (local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob,
+          Peer(endpoint) as observer):
+        alice.login("alice")
+        bob.login("bob")
+        session = observer.request(MessageType.LOGIN_REQUEST, {
+            "username": "alice", "password": "alice_pw", "device_id": "atomic-source-reader",
+        })["payload"]
+        observer.credential, observer.actor = session["session_id"], session["user_id"]
+        items = publish_status_documents(bob, alice, "atomic_sources")
+        before = alice.request(read, {})["payload"]
+        committed = deepcopy(app.state.account_features)
+        original_save = app.state.save_runtime_state
+
+        def failed_save() -> None:
+            assert app.state.account_features["u_alice"]["emoji_status_v2"]["revision"] == 1
+            staged.set()
+            assert release.wait(5), "Atomic source save fault was not released"
+            raise OSError("Owned source catalogue persistence interruption")
+
+        def read_catalog() -> dict:
+            reading.set()
+            try:
+                return observer.request(read, {})
+            finally:
+                finished.set()
+
+        request = {"document_id": items[0]["id"], "revision": 0}
+        with ThreadPoolExecutor(2) as pool, patch.object(app.state, "save_runtime_state", side_effect=failed_save):
+            writer = pool.submit(alice.request, MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST, request)
+            reader = None
+            try:
+                assert staged.wait(5)
+                reader = pool.submit(read_catalog)
+                assert reading.wait(5)
+                assert not finished.wait(.2)
+            finally:
+                release.set()
+            assert writer.result(5)["payload"]["code"] == "unknown"
+            assert reader is not None and reader.result(5)["payload"] == before
+        assert app.state.account_features == committed
+        restored = ServerApplication(clock=lambda: now, emoji_status_catalog=config, **storage)
+        assert restored.emoji_status.catalog("u_alice", now * 1000) == before
+        with patch.object(app.state, "save_runtime_state", wraps=original_save) as saved:
+            assert alice.request(MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST, request)["type"] == "emoji_status_response"
+            assert saved.call_count == 1
+        after = observer.request(read, {})["payload"]
+        assert after["status"]["revision"] == 1
+        assert after["current_item"] == after["recent"][0] == after["default"][0]
+        restored = ServerApplication(clock=lambda: now, emoji_status_catalog=config, **storage)
+        assert restored.emoji_status.catalog("u_alice", now * 1000) == after
+    print("[ok ] source catalogue blocks staged status/Recent write, exact failed rollback/reload, one-save retry")
+
+
+def verify_source_catalog(**storage: str) -> None:
+    now = 1_800_000_000
+    config = EmojiStatusCatalogConfig(owner_user_id="u_bob", default_set_short_name="Source_symbols",
+                                    colored_set_short_name="source_symbols")
+    assert config.default_set_short_name == "source_symbols"
+    for options in ({"default_set_short_name": "source_symbols"}, {"owner_user_id": None},
+                    {"owner_user_id": "u_bob", "colored_set_short_name": "bad/name"},
+                    {"owner_user_id": "u_bob", "default_set_short_name": True}):
+        try:
+            EmojiStatusCatalogConfig(**options)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid trusted source configuration accepted")
+    app = ServerApplication(clock=lambda: now, emoji_status_catalog=config, **storage)
+    app.state.account_features["u_alice"] = {"premium": True, "preserved": "Source owner"}
+    read = MessageType.EMOJI_STATUS_CATALOG_REQUEST
+    with (local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob,
+          Peer(endpoint) as stranger):
+        alice.login("alice")
+        bob.login("bob")
+        before = deepcopy(app.state.account_features)
+        with patch.object(app.state, "save_runtime_state", wraps=app.state.save_runtime_state) as saved:
+            empty = alice.request(read, {})["payload"]
+            assert not empty["colored"] and not empty["default"] and not empty["recent"]
+            assert empty["current_item"] is None and saved.call_count == 0
+        assert app.state.account_features == before
+        assert stranger.request(read, {})["type"] == "error"
+        error(alice, read, {"actor": "u_bob"}, "conversation_permission_denied")
+        for invalid in (True, 1, None, [], {}):
+            error(alice, read, {"actor": invalid}, "invalid_input_payload")
+        items = publish_status_documents(bob, alice, "source_symbols", count=9, title="Source symbols")
+        identifiers = [item["id"] for item in items]
+        page = alice.request(read, {})["payload"]
+        assert page["colored"] == page["default"] == items
+        assert not page["recent"] and page["current_item"] is None
+        # A publication alone does not grant the publisher an operator role.
+        unconfigured = ServerApplication(clock=lambda: now, **storage)
+        assert not unconfigured.emoji_status.catalog("u_alice", now * 1000)["default"]
+        foreign = ServerApplication(clock=lambda: now, emoji_status_catalog=EmojiStatusCatalogConfig(
+            owner_user_id="u_alice", default_set_short_name="source_symbols"), **storage)
+        assert not foreign.emoji_status.catalog("u_alice", now * 1000)["default"]
+        regular_source = upload_sticker(bob)
+        app.sticker_library.publish_set("u_bob", "Regular source", "regular_source",
+                                       [regular_source["attachment_id"]])
+        regular = ServerApplication(clock=lambda: now, emoji_status_catalog=EmojiStatusCatalogConfig(
+            owner_user_id="u_bob", default_set_short_name="regular_source"), **storage)
+        assert not regular.emoji_status.catalog("u_alice", now * 1000)["default"]
+        page = alice.request(read, {})["payload"]
+        assert alice.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST, {
+            "actor": alice.actor, "scope": page["scope"], "revision": page["revision"],
+            "id": identifiers[0], "operation": "favorite", "enabled": True,
+        })["type"] == "sticker_library_update_response"
+        assert not alice.request(read, {})["payload"]["recent"]
+        result = alice.request(MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST, {
+            "document_id": identifiers[0], "revision": 0,
+        })
+        assert result["type"] == "emoji_status_response", result
+        chosen = alice.request(read, {})["payload"]
+        assert [item["id"] for item in chosen["recent"]] == [identifiers[0]]
+        assert chosen["current_item"] == chosen["recent"][0] == chosen["default"][0]
+        assert chosen["current_item"]["favorite"] and not chosen["status"]["document"]["favorite"]
+        assert not bob.request(read, {})["payload"]["recent"]
+        restored = ServerApplication(clock=lambda: now, emoji_status_catalog=config, **storage)
+        assert restored.emoji_status.catalog("u_alice", now * 1000) == chosen
+        assert bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
+            "actor": bob.actor, "set_id": items[0]["document_media"]["sticker"]["set_id"], "revision": 1,
+        })["type"] == "sticker_set_withdraw_response"
+        withdrawn = alice.request(read, {})["payload"]
+        assert not withdrawn["colored"] and not withdrawn["default"]
+        assert withdrawn["recent"] == chosen["recent"]
+        assert withdrawn["current_item"] == chosen["current_item"]
+        fetched = alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": identifiers[0]})
+        assert fetched["type"] == "attachment_fetch_response"
+        assert len(base64.b64decode(fetched["payload"]["content_b64"])) == items[0]["size_bytes"]
+        restored = ServerApplication(clock=lambda: now, emoji_status_catalog=config, **storage)
+        assert restored.emoji_status.catalog("u_alice", now * 1000) == withdrawn
+        assert restored.state.account_features["u_alice"]["preserved"] == "Source owner"
+    print("[ok ] trusted source config/auth/order/favorite privacy/status-only Recent/withdrawal/durable bytes")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="telegram-emoji-status-") as directory:
         verify(db_file=str(Path(directory) / "status.sqlite"))
@@ -1047,6 +1195,10 @@ if __name__ == "__main__":
         for kind in ("sqlite", "json"):
             suffix = "sqlite" if kind == "sqlite" else "json"
             key = "db_file" if kind == "sqlite" else "state_file"
+            verify_source_catalog(**{key: str(Path(directory) / f"source-catalog.{suffix}"),
+                                      "attachment_dir": str(Path(directory) / f"source-catalog-{kind}-media")})
+            verify_source_catalog_atomic(**{key: str(Path(directory) / f"source-atomic.{suffix}"),
+                                             "attachment_dir": str(Path(directory) / f"source-atomic-{kind}-media")})
             verify_documents(**{key: str(Path(directory) / f"documents.{suffix}"),
                                 "attachment_dir": str(Path(directory) / f"documents-{kind}-media")})
             verify_document_eviction(**{key: str(Path(directory) / f"eviction.{suffix}"),

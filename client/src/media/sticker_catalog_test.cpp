@@ -138,6 +138,48 @@ int main() {
     StickerCatalog invalid_kind("alice", StickerSetKind::Masks);
     p = {invalid_kind.begin(), StickerCatalogState::Unavailable, {}, {}, "Unavailable", 0, {}};
     check(!invalid_kind.accept(p));
+    std::vector<StickerItem> status_items;
+    for (int index = 0; index < 121; ++index) {
+        auto item = custom;
+        item.id = "status-" + std::to_string(index);
+        item.attachment_id = "status-attachment-" + std::to_string(index);
+        status_items.push_back(std::move(item));
+    }
+    EmojiStatusLists lists;
+    lists.colored.assign(status_items.begin(), status_items.begin() + 9);
+    lists.recent = {status_items[1], status_items[9], status_items[0]};
+    lists.defaults = {status_items[9], status_items[8], status_items[10]};
+    lists.current = status_items[11];
+    const auto composed = compose_emoji_status_items(lists);
+    const std::vector<std::string> expected_status_ids{
+        "status-0", "status-1", "status-2", "status-3", "status-4", "status-5", "status-6",
+        "status-9", "status-8", "status-10", "status-11"};
+    check(composed && composed->size() == expected_status_ids.size());
+    for (std::size_t index = 0; index < expected_status_ids.size(); ++index) {
+        check((*composed)[index].id == expected_status_ids[index]);
+    }
+    lists.current = status_items[0];
+    check(compose_emoji_status_items(lists)->size() == 10);
+    auto invalid_lists = lists;
+    invalid_lists.current->filename = "contradictory.webp";
+    check(!valid_emoji_status_lists(invalid_lists) && !compose_emoji_status_items(invalid_lists));
+    invalid_lists = lists;
+    invalid_lists.recent.push_back(status_items[1]);
+    check(!valid_emoji_status_lists(invalid_lists));
+    invalid_lists = lists;
+    invalid_lists.defaults.front().favorite = !invalid_lists.defaults.front().favorite;
+    check(!valid_emoji_status_lists(invalid_lists));
+    invalid_lists = lists;
+    invalid_lists.colored = status_items;
+    check(!valid_emoji_status_lists(invalid_lists));
+    invalid_lists = lists;
+    invalid_lists.recent.assign(status_items.begin(), status_items.begin() + 41);
+    check(!valid_emoji_status_lists(invalid_lists));
+    invalid_lists = lists;
+    invalid_lists.current = a;
+    check(!valid_emoji_status_lists(invalid_lists));
+    const auto empty_status = compose_emoji_status_items({});
+    check(empty_status && empty_status->empty());
     std::cout << "portable sticker catalogue "
-                 "atomic/stale/canonical/scope/revision/opaque-cycle/set tests passed\n";
+                 "atomic/stale/canonical/scope/revision/opaque-cycle/set/status-source-order tests passed\n";
 }

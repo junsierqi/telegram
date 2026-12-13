@@ -1837,3 +1837,46 @@ Core 或持久化结构。当前树和独立候选各 7 组实际入口/工厂�
 实际树与独立候选分别核对全部 2618 个索引文件；其他 1870 个客户端文件保持前一基线。
 原程序 `f9ecfb38`、`dc7ec191`、`82e3c17c` 等均保留。证据位于
 `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-291/final-proof.json`。
+
+### TASK-292: trusted emoji status source catalogue (bounded feature verified)
+
+`emoji_status_catalog_request` returns the authenticated owner's current status,
+canonical current item, status-only Recent, Default and Colored lists under the
+existing library/account locks. It reuses durable public custom-emoji packs;
+there is no new schema, role mutation API or implicit publisher privilege.
+`EmojiStatusCatalogConfig` binds role short names to a trusted owner, and is
+forwarded by both the public factory and the actual CLI. The CLI flags are
+`--emoji-status-catalog-owner-user-id`, `--emoji-status-default-set-short-name`
+and `--emoji-status-colored-set-short-name`, with corresponding
+`TELEGRAM_EMOJI_STATUS_*` environment defaults. Missing configuration or withdrawn
+sources yield empty source lists. Existing current/history/favorite references
+retain their original media and permissions. Nested published status documents
+keep favorite=false; canonical catalogue items carry the viewer's favorite.
+
+The portable Core validates bounded, consistent lists and composes at most seven
+Colored items, own Recent, Default, then an absent active current item, deduplicated
+by document ID. The native status chooser uses this feed, a real Clear control,
+eight columns and an own-status refresh sequence. Ordinary sticker providers and
+their change counter retain their existing behavior. Left selection still uses
+the existing draft/save flow; the anchored primary entry, direct permanent
+selection, fly animation and collectible ownership remain open. Real uploaded
+test media establish functionality, not production default artwork acceptance.
+Actual tree and independent index candidate each passed38 status groups,2 storage,
+14 quick replies,11 lifecycle and6 tone groups. The public factory and actual CLI
+passed their original7 and new2 configuration/restart groups in both trees.
+Both complete no-Qt Core builds and fresh SDKs passed canonical ordering, eleven
+malformed responses, old unsupported service, all nine original uploaded byte
+comparisons and reload. The actual optimized Qt full build/link passed; candidate
+compiled three changed UI units separately, without a candidate Qt runtime claim.
+
+Final `artifacts/status-source-catalog-desktop-bin-v2/app_desktop.exe` SHA256:
+`0064944a98dba698da4b40a372285e59047da65929704372d2edb9010bcb6b24`.
+Native light/dark/2x cases passed within the original60 seconds, retaining all old
+failure/retry/duration assertions and adding source/live/Clear/current paths;
+SQLite reload ended at status16/history4. The same program passed original130/130
+overall scenarios in both themes, Qt6.11.3/native audio/original300 seconds.
+Viewed39 final raw images plus3 early captures. Fifteen final source images wait
+for all visible documents to decode. Two old dark1x history-refresh frames still
+show partial curated loading and do not establish full-feed visual acceptance.
+Production artwork, primary anchored/direct/fly/collectibles and full stages remain
+open. Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-292/final-proof.json`.

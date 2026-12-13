@@ -46,6 +46,7 @@ from .protocol import (
     ChecklistCreateRequestPayload,
     ChecklistUpdateRequestPayload,
     EmojiStatusSetRequestPayload,
+    EmojiStatusCatalogRequestPayload,
     StoryListRequestPayload,
     StoryManageRequestPayload,
     StoryPhotoRequestPayload,
@@ -226,7 +227,7 @@ from .services.attachment_store import AttachmentBlobStore
 from .services.gif_library import GifLibraryService
 from .services.sticker_library import StickerLibraryService
 from .services.stories import StoriesService
-from .services.emoji_status import EmojiStatusService
+from .services.emoji_status import EmojiStatusCatalogConfig, EmojiStatusService
 from .services.voice_privacy import VoicePrivacyService
 from .services.business_hours import BusinessHoursService
 from .services.quick_replies import QuickReplyService
@@ -299,6 +300,7 @@ class ServerApplication:
         support_user_id: str = "",
         notification_audio_decoder: str = "",
         notification_tone_limits: NotificationToneLimits | None = None,
+        emoji_status_catalog: EmojiStatusCatalogConfig | None = None,
     ) -> None:
         if not isinstance(support_user_id, str) or len(support_user_id) > 256 or "\0" in support_user_id:
             raise ValueError("Support account must be a bounded service user ID.")
@@ -361,7 +363,7 @@ class ServerApplication:
         self.sticker_library = StickerLibraryService(
             self.state, attachments, self.chat_service, clock=self.clock,
         )
-        self.emoji_status = EmojiStatusService(self.state, self.sticker_library)
+        self.emoji_status = EmojiStatusService(self.state, self.sticker_library, catalog=emoji_status_catalog)
         self.quick_reply_media = QuickReplyMediaService(
             self.state, attachments, source_reader=self.gif_library.source_for_template,
         )
@@ -2066,6 +2068,21 @@ class ServerApplication:
                     result = self.quick_replies.update(session.user_id, payload)
                 return make_response(response_type, correlation_id=correlation_id, session_id=session_id,
                                      actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
+        if message_type == MessageType.EMOJI_STATUS_CATALOG_REQUEST:
+            try:
+                if (not isinstance(payload, EmojiStatusCatalogRequestPayload)
+                        or not isinstance(payload.actor, str)):
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+                if payload.actor not in ("", session.user_id):
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+                result = self.emoji_status.catalog(session.user_id, int(self.clock() * 1000))
+                return make_response(MessageType.EMOJI_STATUS_CATALOG_RESPONSE,
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
@@ -5838,6 +5855,7 @@ def create_app(
     support_user_id: str = "",
     notification_audio_decoder: str = "",
     notification_tone_limits: NotificationToneLimits | None = None,
+    emoji_status_catalog: EmojiStatusCatalogConfig | None = None,
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -5855,4 +5873,5 @@ def create_app(
         support_user_id=support_user_id,
         notification_audio_decoder=notification_audio_decoder,
         notification_tone_limits=notification_tone_limits,
+        emoji_status_catalog=emoji_status_catalog,
     )

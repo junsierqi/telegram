@@ -78,13 +78,13 @@ QPointer<QDialog> open_ready(const RealEmojiStatusWorkflow& actions) {
 }
 
 void choose_document(QDialog* page, const media::StickerItem& item, const RealEmojiStatusWorkflow& actions,
-        bool capture_picker) {
+        bool capture_picker, const QString& query = QStringLiteral("Status documents")) {
     button(page, "liveEmojiStatusChooseDocument")->click();
     QPointer<QDialog> picker(visible_dialog("emojiStatusCatalogModal"));
     require(picker, "Actual custom catalogue did not open");
     auto* search = picker->findChild<QLineEdit*>("emojiStatusCatalogSearch");
     require(search, "Actual custom catalogue search missing");
-    search->setText("Status documents");
+    search->setText(query);
     QPointer<QPushButton> cell;
     require(wait_for([&] {
         if (!picker) {
@@ -272,7 +272,7 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
         }
         std::set<QString> recent;
         for (auto* cell : picker->findChildren<QPushButton*>()) {
-            if (cell->property("stickerGroup").toInt() == int(media::StickerGroupKind::Recent)
+            if (cell->property("statusRecent").toBool()
                     && !cell->property("stickerId").toString().isEmpty()) {
                 recent.insert(cell->property("stickerId").toString());
             }
@@ -286,7 +286,7 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
             for (auto* cell : picker->findChildren<QPushButton*>()) {
                 const auto id = cell->property("stickerId").toString();
                 if (!id.isEmpty() && cell->isVisible()
-                        && cell->property("stickerGroup").toInt() == int(media::StickerGroupKind::Recent)
+                        && cell->property("statusRecent").toBool()
                         && (!require_loaded || cell->property("stickerLoaded").toBool())) {
                     result.insert(id);
                 }
@@ -458,6 +458,129 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     const auto final_status = actions.service->emoji_status();
     require(final_status.ok && final_status.revision == 10 && !final_status.document,
         "Final timed status state differs");
+    const auto source_catalog = actions.service->emoji_status_catalog("u_alice");
+    require(source_catalog.ok && source_catalog.lists.colored.size() == 9
+        && source_catalog.lists.defaults == source_catalog.lists.colored,
+        "Configured real source catalogue missing");
+    const auto& colored = source_catalog.lists.colored;
+    const auto open_catalog = [&] {
+        page = open_ready(actions);
+        button(page, "liveEmojiStatusChooseDocument")->click();
+        picker = visible_dialog("emojiStatusCatalogModal");
+        require(picker, "Source status catalogue missing");
+    };
+    const auto featured_ids = [&] {
+        std::vector<std::string> ids;
+        if (picker) {
+            for (auto* cell : picker->findChildren<QPushButton*>()) {
+                if (cell->property("statusFeatured").toBool()) {
+                    ids.push_back(cell->property("stickerId").toString().toStdString());
+                }
+            }
+        }
+        return ids;
+    };
+    const auto panel_revision = [&] {
+        if (picker) {
+            for (auto* widget : picker->findChildren<QWidget*>()) {
+                const auto revision = widget->property("emojiStatusCatalogRevision");
+                if (revision.isValid()) {
+                    return revision.toInt();
+                }
+            }
+        }
+        return -1;
+    };
+    const auto capture_source = [&](const QString& name) {
+        require(wait_for([&] {
+            bool found = false;
+            if (!picker) {
+                return false;
+            }
+            for (auto* cell : picker->findChildren<QPushButton*>()) {
+                if (cell->property("statusFeatured").toBool() && cell->isVisible()) {
+                    found = true;
+                    if (!cell->property("stickerLoaded").toBool()) {
+                        return false;
+                    }
+                }
+            }
+            return found;
+        }), "Source catalogue capture has undecoded visible documents");
+        capture(actions, name);
+    };
+    open_catalog();
+    std::vector<std::string> expected_featured;
+    for (std::size_t index = 0; index < 7; ++index) {
+        expected_featured.push_back(colored[index].id);
+    }
+    expected_featured.insert(expected_featured.end(), {items[0].id, items[1].id,
+        colored[7].id, colored[8].id});
+    require(wait_for([&] { return featured_ids() == expected_featured; }),
+        "Source order must cap Colored at seven, merge own Recent and Default without duplicates");
+    auto* clear_cell = button(picker, "emojiStatusCatalogClear");
+    QPushButton* first_colored = nullptr;
+    for (auto* candidate : picker->findChildren<QPushButton*>()) {
+        if (candidate->property("statusFeatured").toBool()
+                && candidate->property("stickerId").toString() == QString::fromStdString(colored.front().id)) {
+            first_colored = candidate;
+            break;
+        }
+    }
+    require(first_colored && clear_cell->geometry().top() == first_colored->geometry().top()
+        && clear_cell->geometry().left() < first_colored->geometry().left(),
+        "Clear must precede the seven Colored cells in the first row");
+    capture_source("document-status-source-order");
+    transport::ControlPlaneClient owner_device;
+    require(owner_device.connect("127.0.0.1", actions.port)
+        && owner_device.login("alice", "alice_pw", "status-native-second-owner").ok,
+        "Second owner device login failed");
+    require(owner_device.emoji_status(backend::EmojiStatusUpdate{{}, 0, 10, items.back().id}).ok,
+        "Second owner device status update failed");
+    require(wait_for([&] { return panel_revision() == 11 && recent_ids().contains(removed_id); }),
+        "Open catalogue did not refresh its own-account Recent after a second-device update");
+    capture_source("document-status-source-live");
+    require(owner_device.emoji_status(backend::EmojiStatusUpdate{{}, 0, 11, {}}).ok,
+        "Second owner clear failed");
+    require(wait_for([&] { return panel_revision() == 12; }), "Open catalogue did not refresh own clear");
+    remove_recent(false);
+    require(wait_for([&] { return !recent_ids().contains(removed_id) && recent_ids().size() == 2; }),
+        "Live Recent removal failed");
+    require(actions.service->emoji_status().revision == 12, "Recent removal changed current status");
+    picker->reject();
+    page->reject();
+    page = open_ready(actions);
+    choose_document(page, colored.front(), actions, false, QStringLiteral("Default status symbols"));
+    button(page, "liveEmojiStatusSave")->click();
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Colored status save failed");
+    require(actions.service->emoji_status().revision == 13, "Colored status revision differs");
+    const auto clear_from_catalog = [&](int revision) {
+        open_catalog();
+        require(wait_for([&] { return panel_revision() == revision - 1; }), "Clear source did not load");
+        capture_source("document-status-source-clear-" + QString::number(revision));
+        button(picker, "emojiStatusCatalogClear")->click();
+        require(wait_for([&] { return !page || !page->isVisible(); }), "Actual source Clear did not save");
+        const auto cleared = actions.service->emoji_status();
+        require(cleared.ok && cleared.revision == revision && !cleared.document,
+            "Actual source Clear retained current document");
+    };
+    clear_from_catalog(14);
+    require(owner_device.emoji_status(backend::EmojiStatusUpdate{{}, 0, 14, items.back().id}).ok,
+        "Current-only status setup failed");
+    open_catalog();
+    require(wait_for([&] { return panel_revision() == 15 && recent_ids().contains(removed_id); }),
+        "Current-only Recent did not load");
+    remove_recent(false);
+    require(wait_for([&] {
+        const auto ids = featured_ids();
+        return !recent_ids().contains(removed_id) && !ids.empty() && ids.back() == items.back().id;
+    }), "Active current absent from all source lists was not appended");
+    require(actions.service->emoji_status().revision == 15, "Removing current from history cleared status");
+    capture_source("document-status-source-current");
+    picker->reject();
+    page->reject();
+    clear_from_catalog(16);
+    owner_device.disconnect();
     peer.disconnect();
 }
 

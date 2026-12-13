@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import dataclass
 import unicodedata
 import re
 
@@ -14,10 +15,42 @@ from ..sticker_library import (
 from .sticker_library import StickerLibraryService
 
 
+@dataclass(frozen=True, slots=True)
+class EmojiStatusCatalogConfig:
+    owner_user_id: str = ""
+    default_set_short_name: str = ""
+    colored_set_short_name: str = ""
+
+    def __post_init__(self) -> None:
+        if not StickerLibraryService._valid_text(self.owner_user_id, 256):
+            raise ValueError("Status catalogue owner must be a bounded service user ID.")
+        for name in ("default_set_short_name", "colored_set_short_name"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or (value and not StickerLibraryService.valid_short_name(value)):
+                raise ValueError("Status catalogue roles must use valid sticker set short names.")
+            if value and not self.owner_user_id:
+                raise ValueError("Status catalogue roles require a trusted owner user ID.")
+            object.__setattr__(self, name, value.casefold())
+
+
 class EmojiStatusService:
-    def __init__(self, state: InMemoryState, stickers: StickerLibraryService | None = None) -> None:
+    def __init__(self, state: InMemoryState, stickers: StickerLibraryService | None = None, *,
+                 catalog: EmojiStatusCatalogConfig | None = None) -> None:
         self._state = state
         self._stickers = stickers
+        if catalog is not None and not isinstance(catalog, EmojiStatusCatalogConfig):
+            raise ValueError("Invalid status catalogue configuration.")
+        self._catalog_config = catalog if catalog is not None else EmojiStatusCatalogConfig()
+
+    def catalog(self, viewer: str, now_ms: int) -> dict:
+        if self._stickers is None:
+            raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT, "Custom emoji status is unavailable.")
+        config = self._catalog_config
+        with self._state.sticker_libraries_lock, self._state.account_settings_lock:
+            result = self._stickers.status_catalog(viewer, config.owner_user_id,
+                config.default_set_short_name, config.colored_set_short_name, now_ms)
+            result["status"] = self.get(viewer, now_ms)
+            return result
 
     def get(self, viewer: str, now_ms: int) -> dict:
         with self._state.account_settings_lock:

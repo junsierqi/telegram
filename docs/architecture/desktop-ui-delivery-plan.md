@@ -3218,3 +3218,29 @@ Qt 6.11.3 和原 300 秒期限不变。实际选择/取消/源文件改写后旋
 文件/相册/视频模板、模板照片查看器、内联/自定义表情、完整 Business/整页/实机/
 Linux/macOS 与第一第二阶段总体仍开放。第三阶段移动端、第四阶段 Wallet 均留待
 桌面完成后讨论。
+
+### TASK-292: status catalogue vertical (bounded feature verified)
+
+Desktop and Python service continue together: a typed trusted source configuration,
+authenticated atomic status catalogue, Qt-free validation/composition and native
+source feed/Clear/own-device refresh. Sources are existing public custom-emoji
+packs with explicit trusted owner binding. Default deployment stays honestly empty
+until configured. Nine uploaded real media fixtures exercise source order, the
+seven Colored cap, deduplication, private Recent, current fallback, clear and
+second-device updates. They do not establish production artwork parity.
+
+The original three-format/failure/retry/expiry/duration assertions and process
+deadlines remain, with new source scenarios appended. Actual and independent index
+candidate each passed38 status/2 storage/14 quick reply/11 lifecycle/6 tone groups,
+actual CLI/factory configuration and restart, complete no-Qt builds and fresh SDKs
+including nine original-byte reads/reload and eleven malformed counterexamples.
+Actual optimized full Qt build/link and candidate changed UI object compilation
+passed separately; candidate Qt runtime is not claimed. Final native light/dark/2x
+passed original60-second limits with status16/history4 after restart. The same
+`0064944a` program passed original130/130 in both themes, Qt6.11.3/native audio and
+original300 seconds. Viewed39 final raw images plus3 early captures;15 new source
+images are fully decoded. Two old dark1x history-refresh frames remain partial
+and do not establish complete catalogue visual acceptance. Full primary anchored entry, direct permanent selection,
+fly animation, collectible inventory/ownership and overall page/platform/provider
+acceptance remain mandatory. Stages one and two remain open; stages three and
+four retain their agreed order. Evidence: `artifacts/resume-292/` in the active ledger.

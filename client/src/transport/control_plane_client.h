@@ -444,6 +444,10 @@ public:
         const std::string& mime_type, const std::string& content, const std::string& request_id,
         ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) override;
     [[nodiscard]] backend::EmojiStatus emoji_status(const std::optional<backend::EmojiStatusUpdate>& update = {}) override;
+    [[nodiscard]] backend::EmojiStatusCatalog emoji_status_catalog(const std::string& actor) override;
+    [[nodiscard]] std::uint64_t emoji_status_catalog_change_sequence() const noexcept override {
+        return sticker_catalog_change_sequence() + emoji_status_change_sequence_.load();
+    }
     [[nodiscard]] backend::VoicePrivacy voice_privacy(const std::optional<backend::VoicePrivacyUpdate>& update = {}) override;
     [[nodiscard]] backend::PresencePrivacy presence_privacy(const std::optional<backend::PeoplePrivacyRule>& update = {}) override;
     [[nodiscard]] backend::PrivateReadTime private_read_time(const std::string& conversation, const std::string& message) override;
@@ -687,6 +691,7 @@ private:
     std::atomic<std::uint64_t> conversation_calls_change_sequence_ {0};
     std::atomic<std::uint64_t> gif_catalog_change_sequence_ {0};
     std::atomic<std::uint64_t> sticker_catalog_change_sequence_ {0};
+    std::atomic<std::uint64_t> emoji_status_change_sequence_ {0};
 
     unsigned rpc_timeout_ms_ {3000};
 

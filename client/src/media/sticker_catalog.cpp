@@ -62,6 +62,54 @@ bool valid_sticker_groups(const std::vector<StickerGroup>& groups, StickerSetKin
     }
     return true;
 }
+bool valid_emoji_status_lists(const EmojiStatusLists& lists) {
+    if (lists.colored.size() > 120 || lists.defaults.size() > 120 || lists.recent.size() > 40) {
+        return false;
+    }
+    std::map<std::string, StickerItem> canonical;
+    const auto accept = [&](const StickerItem& item) {
+        if (!valid_sticker_item(item, StickerSetKind::CustomEmoji)) {
+            return false;
+        }
+        const auto [position, inserted] = canonical.emplace(item.id, item);
+        return inserted || position->second == item;
+    };
+    for (const auto* list : {&lists.colored, &lists.recent, &lists.defaults}) {
+        std::set<std::string> identifiers;
+        for (const auto& item : *list) {
+            if (!identifiers.insert(item.id).second || !accept(item)) {
+                return false;
+            }
+        }
+    }
+    return !lists.current || accept(*lists.current);
+}
+
+std::optional<std::vector<StickerItem>> compose_emoji_status_items(const EmojiStatusLists& lists) {
+    if (!valid_emoji_status_lists(lists)) {
+        return {};
+    }
+    std::vector<StickerItem> result;
+    std::set<std::string> seen;
+    const auto append = [&](const StickerItem& item) {
+        if (seen.insert(item.id).second) {
+            result.push_back(item);
+        }
+    };
+    for (std::size_t index = 0; index < std::min<std::size_t>(7, lists.colored.size()); ++index) {
+        append(lists.colored[index]);
+    }
+    for (const auto* list : {&lists.recent, &lists.defaults}) {
+        for (const auto& item : *list) {
+            append(item);
+        }
+    }
+    if (lists.current) {
+        append(*lists.current);
+    }
+    return result;
+}
+
 StickerRequest StickerCatalog::begin(std::string query, std::string set_id) {
     pending_ = {actor_, std::move(query), std::move(set_id), {}, ++serial_, set_kind_};
     waiting_ = true;

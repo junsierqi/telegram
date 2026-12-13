@@ -154,6 +154,36 @@ class StickerLibraryService:
             library = self._library(actor)
             return self._item(self._asset(identifier, library, actor), library)
 
+    @staticmethod
+    def valid_short_name(value: str) -> bool:
+        return isinstance(value, str) and bool(_SHORT_NAME.fullmatch(value.casefold()))
+
+    def status_catalog(self, actor: str, owner: str, default_short_name: str,
+                       colored_short_name: str, now_ms: int) -> dict:
+        with self._state.sticker_libraries_lock, self._state.account_settings_lock:
+            library = self._library(actor)
+            catalog = self._state.sticker_catalog
+
+            def items(identifiers: list[str]) -> list[dict]:
+                return [self._item(catalog.assets[identifier], library) for identifier in identifiers
+                        if identifier in catalog.assets
+                        and catalog.assets[identifier].document_media["sticker"]["set_kind"] == "custom_emoji"]
+
+            def configured(short_name: str) -> list[dict]:
+                if not short_name or owner not in self._state.users:
+                    return []
+                pack = next((value for value in catalog.sets.values()
+                             if value.owner_user_id == owner and value.short_name == short_name), None)
+                return items(pack.sticker_ids[:MAX_PACK_ITEMS]) if pack else []
+
+            features = self._state.account_features.get(actor, {})
+            identifier = active_status_document_id(features, now_ms)
+            current = items([identifier]) if identifier else []
+            return {"user_id": actor, "scope": self._scope(actor, "custom_emoji"),
+                    "revision": library.revision, "colored": configured(colored_short_name),
+                    "recent": items(status_recent_sticker_ids(features)),
+                    "default": configured(default_short_name), "current_item": current[0] if current else None}
+
     def _discard(self, keys: list[str]) -> None:
         for key in keys:
             try:
@@ -190,8 +220,7 @@ class StickerLibraryService:
 
     def publish_set(self, actor: str, title: str, short_name: str, attachment_ids: list[str]) -> dict:
         """Explicit publication copies authorized source bytes into new public assets."""
-        if (not self._valid_text(title, 512) or not title.strip() or not isinstance(short_name, str)
-                or not _SHORT_NAME.fullmatch(short_name.casefold())
+        if (not self._valid_text(title, 512) or not title.strip() or not self.valid_short_name(short_name)
                 or not isinstance(attachment_ids, list) or not 0 < len(attachment_ids) <= MAX_PACK_ITEMS
                 or any(not isinstance(identifier, str) for identifier in attachment_ids)
                 or len(set(attachment_ids)) != len(attachment_ids)):

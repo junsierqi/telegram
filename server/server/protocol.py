@@ -554,6 +554,8 @@ class MessageType(StrEnum):
     ACCOUNT_FEATURES_GET_REQUEST = "account_features_get_request"
     ACCOUNT_FEATURES_UPDATE_REQUEST = "account_features_update_request"
     EMOJI_STATUS_GET_REQUEST = "emoji_status_get_request"
+    EMOJI_STATUS_CATALOG_REQUEST = "emoji_status_catalog_request"
+    EMOJI_STATUS_CATALOG_RESPONSE = "emoji_status_catalog_response"
     EMOJI_STATUS_SET_REQUEST = "emoji_status_set_request"
     EMOJI_STATUS_DOCUMENT_SET_REQUEST = "emoji_status_document_set_request"
     EMOJI_STATUS_RESPONSE = "emoji_status_response"
@@ -1445,6 +1447,11 @@ class QuickReplyPhotoUploadCompleteRequestPayload(QuickReplyMediaUploadCompleteR
 @dataclass(slots=True)
 class QuickReplyFileUploadCompleteRequestPayload(QuickReplyMediaUploadCompleteRequestPayload):
     pass
+
+
+@dataclass(slots=True)
+class EmojiStatusCatalogRequestPayload:
+    actor: str = ""
 
 
 @dataclass(slots=True)
@@ -3370,6 +3377,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.QUICK_REPLIES_LIST_REQUEST:
         return {}
+    if message_type == MessageType.EMOJI_STATUS_CATALOG_REQUEST:
+        return EmojiStatusCatalogRequestPayload(payload.get("actor", ""))
     if message_type in (MessageType.EMOJI_STATUS_SET_REQUEST,
                         MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST):
         return EmojiStatusSetRequestPayload(

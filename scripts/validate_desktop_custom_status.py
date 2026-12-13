@@ -19,6 +19,7 @@ sys.path.insert(0, str(REPO))
 from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_emoji_status import publish_status_documents
 from server.server.app import ServerApplication
+from server.server.services.emoji_status import EmojiStatusCatalogConfig
 
 
 def main() -> int:
@@ -36,7 +37,9 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="native-document-status-", dir=REPO / "artifacts") as directory:
         root = Path(directory)
         storage = {"db_file": str(root / "service.sqlite"), "attachment_dir": str(root / "blobs")}
-        app = ServerApplication(**storage)
+        app = ServerApplication(**storage, emoji_status_catalog=EmojiStatusCatalogConfig(
+            owner_user_id="u_bob", default_set_short_name="native_status_symbols",
+            colored_set_short_name="native_status_symbols"))
         # Explicit entitlement fixture; all document writes use the real service.
         app.state.account_features["u_alice"] = {"premium": True, "preserved": "Owner preference"}
         app.state.account_features["u_bob"] = {"premium": True, "foreign": "Peer preference"}
@@ -44,6 +47,8 @@ def main() -> int:
             publisher.login("bob")
             reader.login("alice")
             items = publish_status_documents(publisher, reader, "native_document_status")
+            curated = publish_status_documents(publisher, reader, "native_status_symbols", count=9,
+                                               title="Default status symbols")
             app.state.save_runtime_state()
             original_update = app.emoji_status.update
             original_history_update = app.sticker_library.update
@@ -160,6 +165,9 @@ def main() -> int:
             required_images += [f"document-status-preset-{seconds}" for seconds in (3600, 28800, 86400, 604800)]
             required_images += [f"document-status-{owner}-{index}"
                                 for owner in ("self", "peer") for index in range(3)]
+            required_images += ["document-status-source-order", "document-status-source-live",
+                                "document-status-source-current", "document-status-source-clear-14",
+                                "document-status-source-clear-16"]
             for name in required_images:
                 image = output / (name + "-host.png")
                 assert image.is_file() and image.stat().st_mtime_ns >= started_ns, image
@@ -170,7 +178,7 @@ def main() -> int:
             version = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", transcript)
             assert version and version.group(1) == version.group(2) == "6.11.3"
             own = [entry for entry in attempts if entry["actor"] == "u_alice"]
-            assert len(own) == 13 and failed and preset_failed and context_custom_failed, own
+            assert len(own) == 19 and failed and preset_failed and context_custom_failed, own
             original = own[:5]
             assert original[0]["before"] == original[0]["after"] and "result" not in original[0]
             assert original[0]["document_id"] == original[1]["document_id"] == items[0]["id"]
@@ -190,21 +198,27 @@ def main() -> int:
             assert all(entry["document_id"] == items[0]["id"] for entry in presets)
             assert own[10]["duration"] == own[11]["duration"] == 7200
             assert own[12]["result"]["revision"] == 10 and own[12]["document_id"] == ""
-            assert history_failed and len(history_attempts) == 2
-            failed_history, retried_history = history_attempts
+            assert [entry["result"]["revision"] for entry in own[13:]] == list(range(11, 17))
+            assert own[15]["document_id"] == curated[0]["id"]
+            assert own[16]["document_id"] == own[18]["document_id"] == ""
+            assert history_failed and len(history_attempts) == 4
+            failed_history, retried_history = history_attempts[:2]
             assert failed_history["before"] == failed_history["after"] and "result" not in failed_history
             assert failed_history["id"] == retried_history["id"] == items[-1]["id"]
             assert failed_history["revision"] == retried_history["revision"] == 1
             assert failed_history["after_library_revision"] == 1
             assert retried_history["result"]["changed"] and retried_history["result"]["revision"] == 2
             assert retried_history["before"]["emoji_status_v2"] == retried_history["after"]["emoji_status_v2"]
+            assert [entry["result"]["revision"] for entry in history_attempts[2:]] == [3, 4]
+            assert all(entry["before"]["emoji_status_v2"] == entry["after"]["emoji_status_v2"]
+                       for entry in history_attempts[2:])
         restored = ServerApplication(**storage)
         features = restored.state.account_features["u_alice"]
-        assert features["emoji_status_v2"]["revision"] == 10
+        assert features["emoji_status_v2"]["revision"] == 16
         assert not features["emoji_status_v2"].get("document_id")
-        assert features["emoji_status_recent"] == [item["id"] for item in items[:-1]]
+        assert features["emoji_status_recent"] == [curated[0]["id"], items[0]["id"], items[1]["id"]]
         library = restored.state.sticker_libraries.get("u_alice")
-        assert library is not None and not library.recent_ids and library.revision == 2
+        assert library is not None and not library.recent_ids and library.revision == 4
         assert features["preserved"] == "Owner preference"
         assert restored.state.account_features["u_bob"]["foreign"] == "Peer preference"
     assert hashlib.sha256(args.binary.read_bytes()).hexdigest() == binary_hash
@@ -216,12 +230,15 @@ def main() -> int:
         "recent_documents": 2, "history_failed_revision": 1, "history_retry_revision": 2,
         "preset_seconds": [3600, 28800, 86400, 604800], "preset_failed_revision": 4,
         "context_custom_failed_revision": 8, "context_custom_retry_revision": 9, "final_clear_revision": 10,
+        "source_clear_revisions": [14, 16], "final_source_revision": 16,
+        "source_default_documents": 9, "source_colored_cap": 7, "final_history_revision": 4,
+        "source_artwork": "explicit real media fixture; production source artwork not accepted",
         "storage": "SQLite", "surface": "Windows offscreen",
         "peer_real_expiry_seconds": 3,
         "images": sorted([name + "-host.png" for name in required_images]
                          + [menu_image.name, duration_menu_image.name]),
     }, indent=2) + "\n", encoding="utf-8")
-    print("[ok ] actual native documents, context presets and independent Custom; SQLite clear10/history2/recent2")
+    print("[ok ] native documents/presets/Custom/source order/live refresh/current/Clear; SQLite status16/history4")
     return 0
 
 

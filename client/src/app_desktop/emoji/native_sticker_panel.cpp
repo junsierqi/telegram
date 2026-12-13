@@ -21,6 +21,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <set>
 #include <exception>
 #include <map>
 
@@ -103,8 +104,18 @@ public:
     media::StickerItem item;
     QImage frame;
     QString error;
+    int maximum_frame_side = 0;
     explicit StickerCell(QWidget* parent) : QPushButton(parent) {
         setFocusPolicy(Qt::StrongFocus);
+    }
+    QSize logical_frame_size() const {
+        auto target = size() - QSize(6, 6);
+        if (maximum_frame_side > 0) {
+            target = target.boundedTo(QSize(maximum_frame_side, maximum_frame_side));
+        }
+        auto result = QSize(item.document.width, item.document.height);
+        result.scale(target.expandedTo(QSize(1, 1)), Qt::KeepAspectRatio);
+        return result.expandedTo(QSize(1, 1));
     }
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
@@ -117,8 +128,7 @@ public:
             p.drawRoundedRect(rect().adjusted(3, 3, -3, -3), 3, 3);
         }
         if (!frame.isNull()) {
-            auto size = QSize(item.document.width, item.document.height);
-            size.scale(this->size() - QSize(6, 6), Qt::KeepAspectRatio);
+            const auto size = logical_frame_size();
             p.drawImage(QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size),
                 color_custom_emoji_frame(frame, item.document, palette().color(QPalette::WindowText)));
         } else {
@@ -146,7 +156,8 @@ struct NativeStickerPanel::Impl {
     std::string set_id;
     std::vector<QPointer<StickerCell>> cells;
     std::map<std::string, QPointer<StickerFooterButton>> covers;
-    std::vector<std::pair<QWidget*, std::vector<StickerCell*>>> sections;
+    std::vector<std::pair<QWidget*, std::vector<QWidget*>>> sections;
+    std::set<std::string> status_recent_ids;
     std::uint64_t generation = 0;
     std::uint64_t observed_change_sequence = 0;
     bool busy = false, active = false, action_busy = false;
@@ -217,7 +228,7 @@ struct NativeStickerPanel::Impl {
             } else if (now && !active) {
                 load(false);
             } else if (now && !busy && !action_busy && !delay.isActive() &&
-                       observed_change_sequence != provider.backend->sticker_catalog_change_sequence()) {
+                       observed_change_sequence != change_sequence()) {
                 load(false);
             } else if (now) {
                 sync();
@@ -264,9 +275,12 @@ struct NativeStickerPanel::Impl {
     bool valid() const {
         return owner->isVisible() && owner_valid() && (!provider.valid || provider.valid());
     }
+    std::uint64_t change_sequence() const {
+        return provider.status_catalog_mode ? provider.backend->emoji_status_catalog_change_sequence()
+                                            : provider.backend->sticker_catalog_change_sequence();
+    }
     QSize render_size(StickerCell* c) const {
-        auto size = QSize(c->item.document.width, c->item.document.height);
-        size.scale(c->size() - QSize(6, 6), Qt::KeepAspectRatio);
+        const auto size = c->logical_frame_size();
         return QSize(std::max(1, qRound(size.width() * owner->devicePixelRatioF())),
                      std::max(1, qRound(size.height() * owner->devicePixelRatioF())));
     }
@@ -292,6 +306,8 @@ struct NativeStickerPanel::Impl {
             catalog->invalidate();
         }
         clear();
+        status_recent_ids.clear();
+        owner->setProperty("emojiStatusCatalogRevision", QVariant());
     }
     // Retire covered work too: a dropped debounce/reply must be reloadable
     // when selection becomes valid again, without weakening actor ownership.
@@ -312,7 +328,7 @@ struct NativeStickerPanel::Impl {
         if (action_busy) {
             return;
         }
-        observed_change_sequence = provider.backend->sticker_catalog_change_sequence();
+        observed_change_sequence = change_sequence();
         auto request = append ? catalog->more() : std::optional(catalog->begin(query.toStdString(), set_id));
         if (!request) {
             return;
@@ -327,18 +343,60 @@ struct NativeStickerPanel::Impl {
         }
         const auto gen = generation;
         const auto backend = provider.backend;
+        const bool status_feed = provider.status_catalog_mode && set_id.empty() && !append;
+        const bool status_mode = provider.status_catalog_mode && set_id.empty();
         const QPointer<NativeStickerPanel> life(owner);
-        QThreadPool::globalInstance()->start([life, backend, request = *request, gen] {
+        QThreadPool::globalInstance()->start([life, backend, request = *request, gen, status_feed, status_mode] {
             media::StickerPage result;
             result.request = request;
+            std::set<std::string> owned_recent;
+            int status_revision = -1;
             try {
+                const auto statuses = status_feed ? backend->emoji_status_catalog(request.actor)
+                    : telegram_like::client::backend::EmojiStatusCatalog{};
                 result = backend->sticker_catalog_query(request);
+                if (status_mode && result.state == media::StickerCatalogState::Ready) {
+                    std::erase_if(result.groups, [](const auto& group) {
+                        return group.kind != media::StickerGroupKind::Pack;
+                    });
+                }
+                if (status_feed) {
+                    const auto composed = statuses.ok ? media::compose_emoji_status_items(statuses.lists) : std::nullopt;
+                    if (!composed || result.state != media::StickerCatalogState::Ready
+                            || statuses.scope != result.scope || statuses.revision != result.revision) {
+                        result.state = media::StickerCatalogState::Unavailable;
+                        result.groups.clear();
+                        result.next_offset.clear();
+                        result.error = "The emoji status catalogue could not be loaded. Open the panel again.";
+                    } else {
+                        status_revision = statuses.status.revision;
+                        for (const auto& item : statuses.lists.recent) {
+                            owned_recent.insert(item.id);
+                        }
+                        auto featured = *composed;
+                        const auto query = QString::fromStdString(request.query).trimmed();
+                        if (!query.isEmpty()) {
+                            std::erase_if(featured, [&](const auto& item) {
+                                const auto text = QString::fromStdString(item.filename + " " + item.document.sticker->alt);
+                                return !text.contains(query, Qt::CaseInsensitive);
+                            });
+                        }
+                        if (query.isEmpty() || !featured.empty()) {
+                            result.groups.insert(result.groups.begin(), {media::StickerGroupKind::Recent, {},
+                                "Recent emoji", false, std::move(featured)});
+                        }
+                    }
+                }
             } catch (const std::exception&) {
+                result.state = media::StickerCatalogState::Unavailable;
+                result.groups.clear();
+                result.next_offset.clear();
                 result.error = "Stickers could not be loaded.";
             }
             QMetaObject::invokeMethod(
                 qApp,
-                [life, gen, result = std::move(result)] {
+                [life, gen, status_feed, status_revision,
+                    owned_recent = std::move(owned_recent), result = std::move(result)] {
                     if (!life) {
                         return;
                     }
@@ -357,6 +415,10 @@ struct NativeStickerPanel::Impl {
                         s.state->setText(QObject::tr("Sticker results changed. Search again."));
                         s.state->show();
                         return;
+                    }
+                    if (status_feed) {
+                        s.status_recent_ids = std::move(owned_recent);
+                        s.owner->setProperty("emojiStatusCatalogRevision", status_revision);
                     }
                     s.render();
                 },
@@ -384,13 +446,34 @@ struct NativeStickerPanel::Impl {
             local->setContentsMargins(0, 0, 0, 0);
             local->setSpacing(0);
             grid->addWidget(section, row++, 0);
-            std::vector<StickerCell*> members;
+            std::vector<QWidget*> members;
+            const bool featured = provider.status_catalog_mode && set_id.empty()
+                && group.kind == media::StickerGroupKind::Recent;
+            if (featured && query.trimmed().isEmpty()) {
+                auto* clear = new QPushButton(section);
+                clear->setObjectName("emojiStatusCatalogClear");
+                clear->setAccessibleName(QObject::tr("Remove Status"));
+                clear->setToolTip(clear->accessibleName());
+                clear->setFlat(true);
+                clear->setIcon(desktop_assets::native_icon("settings_premium", 28,
+                    owner->palette().color(QPalette::WindowText)));
+                clear->setIconSize(QSize(28, 28));
+                members.push_back(clear);
+                QObject::connect(clear, &QPushButton::clicked, owner, [this] {
+                    if (valid() && !busy && !action_busy && provider.clear_status) {
+                        provider.clear_status();
+                    }
+                });
+            }
             for (const auto& item : group.items) {
                 auto* c = new StickerCell(section);
                 c->item = item;
                 c->setObjectName("stickerCatalogItem");
                 c->setProperty("stickerId", QString::fromStdString(item.id));
                 c->setProperty("stickerGroup", int(group.kind));
+                c->setProperty("statusFeatured", featured);
+                c->setProperty("statusRecent", featured && status_recent_ids.contains(item.id));
+                c->maximum_frame_side = provider.status_catalog_mode ? 28 : 0;
                 c->setAccessibleName(QString::fromStdString(
                     item.document.sticker->alt.empty() ? item.filename : item.document.sticker->alt));
                 c->setToolTip(c->accessibleName());
@@ -466,7 +549,8 @@ struct NativeStickerPanel::Impl {
                             QObject::connect(pack, &QAction::triggered, owner,
                                              [this, id = item.document.sticker->set_id] { open_set(id); });
                         }
-                        if (kind == media::StickerGroupKind::Recent) {
+                        if (kind == media::StickerGroupKind::Recent
+                                && (!provider.status_catalog_mode || status_recent_ids.contains(item.id))) {
                             auto* remove = menu->addAction(desktop_assets::native_icon("delete", 24, ink),
                                                            QObject::tr("Remove from Recent"));
                             remove->setObjectName("stickerCatalogRemoveRecent");
@@ -510,8 +594,10 @@ struct NativeStickerPanel::Impl {
         });
     }
     void relayout() {
-        const int columns = std::max(1, (scroll->viewport()->width() - 11) / 64),
-                  size = std::max(1, (scroll->viewport()->width() - 22) / columns);
+        const int columns = provider.status_catalog_mode
+            ? std::clamp((scroll->viewport()->width() - 22) / 37, 1, 8)
+            : std::max(1, (scroll->viewport()->width() - 11) / 64);
+        const int size = std::max(1, (scroll->viewport()->width() - 22) / columns);
         for (const auto& [section, members] : sections) {
             auto* layout = qobject_cast<QGridLayout*>(section->layout());
             for (int i = 0; i < int(members.size()); ++i) {

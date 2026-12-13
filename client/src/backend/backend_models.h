@@ -1402,6 +1402,13 @@ struct EmojiStatusUpdate {
     std::string document_id;
 };
 
+struct EmojiStatusCatalog : AckResult {
+    std::string user_id, scope;
+    std::uint64_t revision = 0;
+    EmojiStatus status;
+    media::EmojiStatusLists lists;
+};
+
 struct PollActionResult {
     bool ok {false};
     std::string conversation_id;

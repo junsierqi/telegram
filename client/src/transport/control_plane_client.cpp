@@ -5886,6 +5886,9 @@ backend::EmojiStatus ControlPlaneClient::emoji_status(const std::optional<backen
         return status;
     }
     status.ok = true;
+    if (update) {
+        ++emoji_status_change_sequence_;
+    }
     return status;
 }
 
@@ -6602,6 +6605,9 @@ void ControlPlaneClient::dispatcher_loop() {
         }
         if (type == "sticker_library_changed" || type == "sticker_catalog_changed") {
             ++sticker_catalog_change_sequence_;
+        }
+        if (type == "emoji_status_changed") {
+            ++emoji_status_change_sequence_;
         }
         PushHandler handler_copy;
         {
@@ -8336,6 +8342,95 @@ media::StickerPage ControlPlaneClient::sticker_catalog_query(const media::Sticke
     result.next_offset = extract_string(*body, "next_offset");
     result.groups = std::move(decoded);
     result.error.clear();
+    return result;
+}
+
+backend::EmojiStatusCatalog ControlPlaneClient::emoji_status_catalog(const std::string& actor) {
+    backend::EmojiStatusCatalog result;
+    result.user_id = actor;
+    if (actor.empty() || actor.size() > 512 || actor.find('\0') != std::string::npos) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto body = parse_domain_response(send_and_wait("emoji_status_catalog_request",
+        "{\"actor\":" + quote(actor) + '}'), "emoji_status_catalog_response", result);
+    if (!body) {
+        return result;
+    }
+    result.ok = false;
+    result.error_code = "bad_response";
+    result.error_message = "The emoji status catalogue could not be read.";
+    long long revision = 0, status_revision = 0, expiry = 0;
+    const auto* status_value = find_member(*body, "status");
+    const auto* status = status_value ? status_value->as_object() : nullptr;
+    const auto* current = find_member(*body, "current_item");
+    const auto scope = extract_string(*body, "scope");
+    if (extract_string(*body, "user_id") != actor || scope.empty() || scope.size() > 512
+            || !domain_nonnegative_integer(*body, "revision", revision) || !revision
+            || revision > 9007199254740991LL || !status || !current) {
+        return result;
+    }
+    const auto* text = find_member(*status, "text");
+    const auto* premium = find_member(*status, "premium");
+    if (!text || !std::holds_alternative<std::string>(text->storage)
+            || extract_string(*status, "text").size() > 128
+            || !premium || !std::holds_alternative<bool>(premium->storage)
+            || !domain_nonnegative_integer(*status, "revision", status_revision)
+            || status_revision > 2147483647LL
+            || !domain_nonnegative_integer(*status, "expires_at_ms", expiry)
+            || !read_status_document(*status, result.status.document)) {
+        return result;
+    }
+    const auto read_list = [&](const char* name, std::size_t limit, std::vector<media::StickerItem>& output) {
+        const auto* value = find_member(*body, name);
+        if (!value || !value->is_array() || value->as_array()->size() > limit) {
+            return false;
+        }
+        for (const auto& entry : *value->as_array()) {
+            const auto* object = entry.as_object();
+            const auto item = object ? read_sticker_item(*object, media::StickerSetKind::CustomEmoji) : std::nullopt;
+            if (!item) {
+                return false;
+            }
+            output.push_back(*item);
+        }
+        return true;
+    };
+    if (!read_list("colored", 120, result.lists.colored)
+            || !read_list("recent", 40, result.lists.recent)
+            || !read_list("default", 120, result.lists.defaults)) {
+        return result;
+    }
+    if (!std::holds_alternative<std::nullptr_t>(current->storage)) {
+        const auto* object = current->as_object();
+        result.lists.current = object ? read_sticker_item(*object, media::StickerSetKind::CustomEmoji) : std::nullopt;
+        if (!result.lists.current) {
+            return result;
+        }
+    }
+    if (result.lists.current.has_value() != result.status.document.has_value()) {
+        return result;
+    }
+    if (result.lists.current) {
+        auto canonical = *result.lists.current;
+        canonical.favorite = false;
+        if (canonical != *result.status.document) {
+            return result;
+        }
+    }
+    if (!media::valid_emoji_status_lists(result.lists)) {
+        return result;
+    }
+    result.scope = scope;
+    result.revision = static_cast<std::uint64_t>(revision);
+    result.status.text = extract_string(*status, "text");
+    result.status.premium = extract_bool(*status, "premium");
+    result.status.revision = static_cast<int>(status_revision);
+    result.status.expires_at_ms = expiry;
+    result.status.ok = true;
+    result.ok = true;
+    result.error_code.clear();
+    result.error_message.clear();
     return result;
 }
 

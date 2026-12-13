@@ -581,6 +581,14 @@ public:
         status.error_code = "unsupported_message_type";
         return status;
     }
+    virtual EmojiStatusCatalog emoji_status_catalog(const std::string&) {
+        EmojiStatusCatalog result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
+    [[nodiscard]] virtual std::uint64_t emoji_status_catalog_change_sequence() const noexcept {
+        return sticker_catalog_change_sequence();
+    }
     virtual VoicePrivacy voice_privacy(const std::optional<VoicePrivacyUpdate>& = {}) { return {}; }
     virtual PresencePrivacy presence_privacy(const std::optional<PeoplePrivacyRule>& = {}) { return {}; }
     virtual PrivateReadTime private_read_time(const std::string&, const std::string&) { return {}; }

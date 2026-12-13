@@ -36441,7 +36441,8 @@ protected:
 
     void show_emoji_status_catalog(QDialog* parent, std::function<bool()> current,
             std::function<void(telegram_like::client::media::StickerItem)> selected,
-            std::function<void(telegram_like::client::media::StickerItem, int)> timed_selected = {}) {
+            std::function<void(telegram_like::client::media::StickerItem, int)> timed_selected = {},
+            std::function<void()> clear_selected = {}) {
         const auto sheet = native_settings_sheet("Choose Emoji Status", "emojiStatusCatalogModal", 440);
         const QPointer<QDialog> page(sheet.dialog);
         const auto scope = emoji_status_media_scope();
@@ -36467,6 +36468,7 @@ protected:
         provider.actor = scope.actor;
         provider.set_kind = telegram_like::client::media::StickerSetKind::CustomEmoji;
         provider.status_context = bool(timed_selected);
+        provider.status_catalog_mode = bool(clear_selected);
         provider.silent_allowed = false;
         provider.schedule_allowed = false;
         provider.owner_valid = emoji_status_media_current(scope, owner_valid);
@@ -36478,19 +36480,30 @@ protected:
             connect(page, &QDialog::finished, nested, &QDialog::reject);
             present_dialog(nested);
         };
-        provider.selected = [this, page, parent = QPointer<QDialog>(parent), current,
-                owner_valid, selected, timed_selected](auto item, auto, auto, auto intent) {
+        const auto after_close = [this, page, parent = QPointer<QDialog>(parent), current](
+                std::function<void()> chosen) {
+            page->accept();
+            QTimer::singleShot(0, parent, [this, parent, current, chosen = std::move(chosen)] {
+                if (parent && current() && modal_host_ && modal_host_->activeDialog() == parent) {
+                    chosen();
+                }
+            });
+        };
+        if (clear_selected) {
+            provider.clear_status = [owner_valid, after_close, clear_selected] {
+                if (owner_valid()) {
+                    after_close(clear_selected);
+                }
+            };
+        }
+        provider.selected = [page, owner_valid, selected, timed_selected, after_close](
+                auto item, auto, auto, auto intent) {
             if (!owner_valid()) {
                 return;
             }
             if (intent.status_duration_seconds && timed_selected) {
                 const auto seconds = *intent.status_duration_seconds;
-                page->accept();
-                QTimer::singleShot(0, parent, [this, parent, current, timed_selected, item, seconds] {
-                    if (parent && current() && modal_host_ && modal_host_->activeDialog() == parent) {
-                        timed_selected(item, seconds);
-                    }
-                });
+                after_close([timed_selected, item, seconds] { timed_selected(item, seconds); });
                 return;
             }
             selected(std::move(item));
@@ -36698,7 +36711,8 @@ protected:
                 input->setText(qstr(selected->value().document.sticker->alt));
                 refresh_selected();
             };
-            show_emoji_status_catalog(page, valid, choose, [choose, duration, submit, open_custom](auto item, int seconds) {
+            show_emoji_status_catalog(page, valid, choose,
+                    [choose, duration, submit, open_custom](auto item, int seconds) {
                 choose(std::move(item));
                 if (seconds == -1) {
                     open_custom();
@@ -36709,7 +36723,7 @@ protected:
                         submit(false, seconds, {});
                     }
                 }
-            });
+            }, [submit] { submit(true, -1, {}); });
         });
         present_dialog(page);
         run_project_invite_task(page, [](auto& backend) { return backend.emoji_status(); },
