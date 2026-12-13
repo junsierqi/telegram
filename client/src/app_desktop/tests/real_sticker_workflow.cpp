@@ -10,6 +10,7 @@
 #include "app_desktop/media/native_photo_content.h"
 #include "app_desktop/media/native_attachment_content.h"
 #include "backend/chat_backend.h"
+#include <QAbstractAnimation>
 #include <QAction>
 #include <QApplication>
 #include <QCryptographicHash>
@@ -150,8 +151,14 @@ std::pair<NativeEmojiPanel*, QPushButton*> template_gif_choice(QDialog* page, co
     search->setPlainText(query);
     QPointer<QPushButton> cell;
     require(wait_for([&] {
+        for (const auto* name : {"emojiPanelReveal", "emojiPanelOpacity"}) {
+            const auto* animation = selector->findChild<QAbstractAnimation*>(QLatin1String(name));
+            if (animation && animation->state() != QAbstractAnimation::Stopped) {
+                return false;
+            }
+        }
         for (auto* candidate : selector->findChildren<QPushButton*>("gifCatalogItem")) {
-            if (candidate->property("gifId").toString().toStdString() == item.id
+            if (candidate->isVisible() && candidate->property("gifId").toString().toStdString() == item.id
                 && candidate->property("gifFrameNumber").toInt() >= (item.mime_type == "image/gif" ? 1 : 2)) {
                 cell = candidate;
                 return true;
@@ -1001,7 +1008,15 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
             }
             return true;
         }), "the actual saved GIF library did not render its visible entries");
-        require(selector->grab().save(QDir(actions.output_directory).filePath(prefix + "-library.png")),
+        const auto rendered_cell = cell->grab().toImage();
+        const int background_probe = qRound(5 * rendered_cell.devicePixelRatio());
+        const auto library_background = rendered_cell.pixelColor(background_probe, background_probe);
+        require(library_background == native_theme_color("emojiPanBg", Qt::white),
+            "the rendered GIF library letterbox does not match the source theme background");
+        const auto library_image = selector->grab().toImage();
+        const int surface_probe = qRound(20 * library_image.devicePixelRatio());
+        require(library_image.pixelColor(surface_probe, surface_probe).alpha() == 255
+                && library_image.save(QDir(actions.output_directory).filePath(prefix + "-library.png")),
             "the actual saved GIF library capture failed");
         const auto visible_id = cell->property("gifId").toString();
         const auto visible_frames = cell->property("gifFrameNumber").toInt();
@@ -1013,6 +1028,7 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         const QJsonObject evidence{{"source", QString::fromStdString(source.id)},
             {"saved", QString::fromStdString(copy.id)}, {"mime_type", QString::fromStdString(copy.mime_type)},
             {"library_id", visible_id}, {"library_frames", visible_frames},
+            {"library_background", library_background.name()},
             {"size", qint64(fetched.content.size())}, {"revision", qint64(saved.revision)},
             {"sha256", QString::fromLatin1(QCryptographicHash::hash(
                 QByteArray(fetched.content.data(), qsizetype(fetched.content.size())), QCryptographicHash::Sha256).toHex())}};

@@ -573,6 +573,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop added private GIFV and image GIF to the library without toggling or changing the template" in result.stdout
             gif_context_proofs = {}
             gif_context_bodies = {}
+            theme_map = json.loads(
+                (REPO / "client/src/app_desktop/assets/native/themes/theme-map.json").read_text(encoding="utf-8"),
+            )
+            theme_id = "tinted" if args.theme == "dark" else "classic"
+            gif_background = next(theme for theme in theme_map["themes"]
+                                  if theme["id"] == theme_id)["resolved_colors"]["emojiPanBg"].lower()
             for prefix, extension, mime in (("quick-reply-gif", "mp4", "video/mp4"),
                                              ("quick-reply-legacy-gif", "gif", "image/gif")):
                 proof = json.loads((Path(tmp) / f"{prefix}-context-save.json").read_text(encoding="utf-8"))
@@ -590,6 +596,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 assert add_proof["saved"].startswith("saved_gif_") and add_proof["saved"] != add_proof["source"]
                 assert add_proof["library_id"] == add_proof["saved"]
                 assert add_proof["library_frames"] >= (1 if mime == "image/gif" else 2)
+                assert add_proof["library_background"] == gif_background
                 assert add_proof["mime_type"] == mime and add_proof["size"] == len(gif_context_bodies[prefix])
                 assert add_proof["sha256"] == hashlib.sha256(gif_context_bodies[prefix]).hexdigest()
                 for filename in (f"{prefix}-add.json", f"{prefix}-add-menu.png", f"{prefix}-library.png"):

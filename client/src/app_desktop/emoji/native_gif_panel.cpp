@@ -39,7 +39,7 @@ public:
     }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
-        p.fillRect(rect(), palette().alternateBase());
+        p.fillRect(rect(), native_theme_color("emojiPanBg", palette().color(QPalette::Window)));
         if (!frame.isNull()) {
             auto size = frame.size();
             size.scale(this->size(), Qt::KeepAspectRatio);

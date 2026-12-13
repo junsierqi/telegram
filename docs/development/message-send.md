@@ -1136,7 +1136,40 @@ SHA256 为 `89b849c19f62c02fa70cc0aaf4bee8f547aec129fb6b76364277a66a134c7568`。
 两主题 22 张菜单、库、源页及受影响照片/查看器/文件原图逐张检查。菜单使用
 固定 7.4.4 的 `menu/gif` 三档原图，经哈希核对；源页无新加载占位。深色库媒体
 行仍有浅色底块，现有 `GifCell` 使用 `palette().alternateBase()`，该绘制模块
-本节点未改；作为下一项共享组件问题继续处理，未把功能成功称作面板视觉通过。
+本节点未改；随后由 TASK-277 单独验证修复，未把功能成功称作整个面板视觉通过。
 候选只编译两个改动 Qt 单元，最终仅重编译测试单元；完整优化桌面单独实际
 运行，当前与候选源码/暂存索引分别核对。该结果只接受添加功能，不代表完整
 页面、其他平台、服务生产运行或第一、第二阶段总体完成。
+
+## Shared GIF library background (TASK-277)
+
+TASK-276 原图显示的浅色底块来自共享 `GifCell::paintEvent`，与私有来源或 GIF
+字节无关。固定上游 `GifsListWidget::paintEvent` 填充 `st().bg`，默认选择器的
+`defaultEmojiPan.bg` 为 `emojiPanBg`。本节点用既有 `native_theme_color` 解析
+同一颜色，只替换单元格背景的 Qt `alternateBase` 读取；未修改全局调色板、
+布局、媒体帧、播放状态、选择发送、库数据或服务。
+
+旧两主题两种媒体的四个真实原图取样点均为 `#f7f7f7`；独立主题表期望浅色
+Classic 为 `#ffffff`、深色 Tinted 为 `#17212b`，负例保存在
+`artifacts/gif-library-palette-before-v1.json`。共用真实库测试抓取已加载单元格的
+设备像素比换算后的背景点，将实际颜色写入 `*-add.json` 的 `library_background`。
+父脚本独立读取主题表并核对该颜色，保留 ID、帧数、原字节、草稿和所有旧检查。
+透明 1×1 旧式 GIF 保留原件，不以替换媒体掩盖背景问题。
+
+最终优化程序在 `artifacts/gif-library-palette-desktop-bin-v2/app_desktop.exe`，
+SHA256 为 `e15c5e3fbad679cda3bacce11784330d5eccdd187beb4a5e25c4b3a4f52a426c`。
+`gif-library-palette-final-native-{light,dark}-v1.log` 各 130/130、退出 0；原 Qt
+6.11.3、原生音频、300 秒和旧断言保留。四张库原图的背景点与实际单元格证明
+一致，浅色为 `#ffffff`、深色为 `#17212b`，顶部 alpha 均为 255；对照与原件
+哈希在 `gif-library-palette-after-v1.json`。两主题 18 张菜单、库、源页及照片、
+查看器、文件原图逐张检查，关闭这个背景缺陷，不称完整面板几何验收。
+
+初轮 20dd 程序的两主题功能及像素通过，但旧式 GIF 单帧先于选择器的展开
+动画结束，原截图顶部/底部透明，未作稳定视觉接受。共用测试现在等待已有
+`emojiPanelReveal` / `emojiPanelOpacity` 自然停止、实际单元格可见，再检验
+抓图顶部不透明；未强制完成动画、重绘伪造截图或加长期限。中途图与程序保留。
+候选只编译两个小 Qt 单元，0 警告/0 错误，最终仅增量编译测试；当前优化桌面
+分别实际运行。212 个 Core/服务输入与 TASK-276 冻结快照相同，旧程序哈希
+保留，复用既有后端真实验证；本节点没有服务改动，不声称新 Core 构建或
+新服务进程运行。其他主题只有解析路径覆盖，没有本节点运行证据；完整页面、
+平台和第一、第二阶段总体继续开放。
