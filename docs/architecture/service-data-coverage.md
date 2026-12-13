@@ -1811,3 +1811,29 @@ TCP、三格式原始字节、重载和最后引用清理。实际程序完整�
 本项仅验收状态上下文时长链路。
 证据：`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-290/`。
 完整 Mode、默认/彩色列表、锚定首入口、直接永久选择/飞行动画、收藏品以及全阶段仍开放。
+
+### TASK-291: actual Python service entrypoint configuration
+
+核对真实启动入口发现 `server.main` 始终传入 `notification_audio_decoder`，
+而公开工厂 `create_app` 没有接收该已有构造器参数，导致实际 TCP 进程监听前 TypeError。
+修复仅为工厂追加两个关键字参数并透传已有解码器和通知音限制，不新增服务策略、协议、
+Core 或持久化结构。当前树和独立候选各 7 组实际入口/工厂验证通过，覆盖 JSON/SQLite
+上传/读取/隔离/真实 PID 重启/重载/删除、缺失解码器拒绝上传、无种子数据监听及旧默认/
+显式限制，原 6 组通知音服务回归也分别通过。
+
+附带桌面专项暴露旧夹具取第一个消息视图的问题，同一 `f9ecfb38` 程序配当前或修复前
+服务均在原语音菜单断言失败。只进行聊天激活/分页仍未定位正确模型；实际响应追踪确认
+同步已返回目标语音，最终改为正常聊天激活后寻找含目标消息的可见视图。原菜单资格、
+真实语音保存、字节/策略/重载断言及 15 秒等待均保留；生产 Main、Core 和协议未改。
+当前最终程序 `artifacts/service-entrypoint-desktop-bin-v1/app_desktop.exe` SHA256 为
+`3ea3df5944d9d0319f6faa7485c31b701ecd8d49bb03ae6d3079191e625b955c`。
+仅重建改变的测试单元并完整链接，独立候选编译该单元，不声称候选 Qt 链接运行。
+两主题正常、上传失败及保存失败共 6 轮专项通过，逐一查看 22 张原图；其中浅色保存失败
+后的语音目录截图为刷新中的部分画面，没有据此验收完整目录视觉。最终同一程序两主题
+整体回归各 130/130、Qt 6.11.3、原生音频和原 300 秒期限均通过，本项分项验收通过。
+完整选择器及第一第二阶段仍开放。
+
+新增永久入口验证：`python scripts/validate_server_entrypoint.py --evidence-dir <owned-output>`。
+实际树与独立候选分别核对全部 2618 个索引文件；其他 1870 个客户端文件保持前一基线。
+原程序 `f9ecfb38`、`dc7ec191`、`82e3c17c` 等均保留。证据位于
+`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-291/final-proof.json`。

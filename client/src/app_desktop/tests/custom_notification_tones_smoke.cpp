@@ -17,6 +17,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QListWidget>
 #include <QMenu>
 #include <QPointer>
 #include <QPushButton>
@@ -25,6 +26,7 @@
 #include <QThread>
 #include <QTimer>
 #include <algorithm>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 
@@ -322,8 +324,39 @@ void verify_custom_notification_tones(const NotificationTonesSmokeActions& actio
             "Peer custom tone override did not persist");
     actions.close_all();
     ended = false;
-    auto* history = actions.host->findChild<BubbleListView*>();
-    require(history && !config["voice_message_id"].toString().isEmpty(), "Owned actual chat voice missing");
+    auto* chats = actions.host->findChild<QListWidget*>("chatList");
+    require(chats, "Actual chat list missing before voice context");
+    bool activated_chat = false;
+    for (int row = 0; row < chats->count(); ++row) {
+        auto* item = chats->item(row);
+        if (item->data(Qt::UserRole).toString() == "conv_alice_bob") {
+            chats->setCurrentItem(item);
+            chats->itemClicked(item);
+            activated_chat = true;
+            break;
+        }
+    }
+    require(activated_chat, "Actual voice conversation row missing");
+    QPointer<BubbleListView> history;
+    require(!config["voice_message_id"].toString().isEmpty(), "Owned actual chat voice missing");
+    const auto loaded = wait_for([&] {
+        for (auto* candidate : actions.host->findChildren<BubbleListView*>()) {
+            if (candidate->isVisible() && !candidate->model()->match(candidate->model()->index(0, 0),
+                    BubbleMessageModel::MessageIdRole, config["voice_message_id"].toString(),
+                    1, Qt::MatchExactly).empty()) {
+                history = candidate;
+                return true;
+            }
+        }
+        return false;
+    });
+    if (!loaded) {
+        for (auto* candidate : actions.host->findChildren<BubbleListView*>()) {
+            std::cerr << "Voice fixture view " << candidate->objectName().toStdString()
+                      << " visible=" << candidate->isVisible() << " rows=" << candidate->model()->rowCount() << '\n';
+        }
+    }
+    require(loaded, "Normal chat activation did not load the actual voice message");
     bool saved_from_chat = false;
     QTimer::singleShot(0, actions.host, [&] {
         auto* menu = actions.host->findChild<QMenu*>("messageContextMenu");

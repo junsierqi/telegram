@@ -1,0 +1,187 @@
+"""Exercise the actual owned CLI process and public factory, not a replacement server."""
+from __future__ import annotations
+
+import argparse
+import base64
+from collections.abc import Iterator
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_notification_tones import audio_fixture, reject, upload
+from server.server.app import create_app
+from server.server.notification_tones import NotificationToneLimits
+from server.server.protocol import MessageType as T
+
+
+def catalog(peer: Peer) -> dict:
+    result = peer.request(T.NOTIFICATION_TONES_LIST_REQUEST, {})
+    assert result["type"] == "notification_tones_response", result["type"]
+    return result["payload"]
+
+
+def verify_factory(root: Path, decoder: str, content: bytes) -> None:
+    original = create_app()
+    assert original.notification_tones.list("u_alice")["limits"]["max_saved_count"] == 100
+    assert not original.notification_tones.upload_available
+    positional = create_app(str(root / "positional.json"), attachment_dir=str(root / "positional-blobs"))
+    assert positional.notification_tones.list("u_alice")["upload_available"]
+    print("[ok ] old default and positional factory behavior retained")
+
+    options = {"state_file": str(root / "factory.json"), "attachment_dir": str(root / "factory-blobs"),
+               "notification_audio_decoder": decoder,
+               "notification_tone_limits": NotificationToneLimits(max_saved_count=1)}
+    app = create_app(**options)
+    with local_server(app) as address, Peer(address) as alice:
+        alice.login("alice")
+        assert catalog(alice)["limits"]["max_saved_count"] == 1
+        first = upload(alice, content)
+        assert first["catalog"]["revision"] == 1
+        reject(alice, T.NOTIFICATION_TONE_UPLOAD_REQUEST, {
+            "file_name": "different.mp3", "mime_type": "audio/mpeg",
+            "content_b64": base64.b64encode(audio_fixture(440)).decode("ascii"),
+        }, "notification_tone_limit")
+        assert catalog(alice) == first["catalog"]
+    restored = create_app(**options)
+    assert restored.notification_tones.list("u_alice") == first["catalog"]
+    assert restored.notification_tones.get("u_alice", first["tone"]["tone_id"])["content_b64"] \
+        == base64.b64encode(content).decode("ascii")
+    try:
+        create_app(notification_tone_limits=NotificationToneLimits(max_saved_count=0))
+    except ValueError as error:
+        assert str(error) == "Invalid notification tone limits."
+    else:
+        raise AssertionError("Factory dropped invalid service limits")
+    print("[ok ] explicit factory decoder and count limit reach real service, quota/reload/invalid limit")
+
+    missing = create_app(attachment_dir=str(root / "missing-factory-blobs"),
+                         notification_audio_decoder="owned-entrypoint-decoder-does-not-exist")
+    assert not missing.notification_tones.list("u_alice")["upload_available"]
+    print("[ok ] factory preserves explicitly unavailable decoder capability")
+
+
+@contextmanager
+def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str | None,
+               *, no_seed: bool = False) -> Iterator[tuple[subprocess.Popen, tuple[str, int]]]:
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    command = [sys.executable, "-u", "-m", "server.main", "--tcp-server", "--host", "127.0.0.1",
+               "--port", str(port), "--state-file", str(root / "state.json"),
+               "--db-file", str(root / "state.sqlite3") if storage == "sqlite" else "",
+               "--pg-dsn", "", "--attachment-dir", str(root / "blobs"),
+               "--udp-port", "0", "--web-port", "0", "--metrics-port", "0",
+               "--redis-url", "", "--redis-token", "", "--tls-cert-file", "", "--tls-key-file", ""]
+    if decoder is not None:
+        command += ["--notification-audio-decoder", decoder]
+    if no_seed:
+        command.append("--no-seed-data")
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("TELEGRAM_")}
+    log_path = evidence / (name + ".log")
+    with log_path.open("wb") as log:
+        child = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                assert child.poll() is None, f"CLI exited before listening; see {log_path.name}"
+                assert time.monotonic() < deadline, f"CLI startup deadline exceeded; see {log_path.name}"
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=.2):
+                        pass
+                    assert f"[server] listening on 127.0.0.1:{port}" in log_path.read_text(encoding="utf-8")
+                    break
+                except OSError:
+                    time.sleep(.02)
+            yield child, ("127.0.0.1", port)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+
+
+def verify_cli_storage(root: Path, evidence: Path, storage: str, decoder: str, content: bytes) -> dict:
+    root.mkdir()
+    with cli_server(root, evidence, storage + "-first", storage, decoder) as (first_process, address):
+        with Peer(address) as alice, Peer(address) as bob:
+            alice.login("alice")
+            bob.login("bob")
+            before = catalog(alice)
+            assert before["upload_available"] and before["revision"] == 0 and not before["tones"]
+            first = upload(alice, content)
+            identifier = first["tone"]["tone_id"]
+            assert first["tone"]["sha256"] == hashlib.sha256(content).hexdigest()
+            result = alice.request(T.NOTIFICATION_TONE_GET_REQUEST, {"tone_id": identifier})
+            assert result["type"] == "notification_tone_response"
+            assert base64.b64decode(result["payload"]["content_b64"], validate=True) == content
+            reject(bob, T.NOTIFICATION_TONE_GET_REQUEST, {"tone_id": identifier}, "notification_tone_not_found")
+            assert not catalog(bob)["tones"]
+        first_pid = first_process.pid
+    with cli_server(root, evidence, storage + "-restart", storage, decoder) as (second_process, address):
+        assert second_process.pid != first_pid and first_process.poll() is not None
+        with Peer(address) as alice:
+            alice.login("alice")
+            assert catalog(alice) == first["catalog"]
+            fetched = alice.request(T.NOTIFICATION_TONE_GET_REQUEST, {"tone_id": identifier})
+            assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == content
+            deleted = alice.request(T.NOTIFICATION_TONE_DELETE_REQUEST, {"tone_id": identifier})
+            assert deleted["type"] == "notification_tones_response"
+            assert catalog(alice)["revision"] == 2 and not catalog(alice)["tones"]
+        second_pid = second_process.pid
+    print(f"[ok ] actual CLI {storage} upload/read/ACL/PID {first_pid}->{second_pid}/reload/delete")
+    return {"first_pid": first_pid, "second_pid": second_pid, "bytes_sha256": hashlib.sha256(content).hexdigest()}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence-dir", required=True, type=Path)
+    args = parser.parse_args()
+    evidence = args.evidence_dir.resolve()
+    evidence.mkdir(parents=True, exist_ok=True)
+    decoder = shutil.which("ffmpeg")
+    assert decoder, "Real entrypoint validation requires FFmpeg"
+    content = (ROOT / "scripts/fixtures/notification-tone-short.mp3").read_bytes()
+    with tempfile.TemporaryDirectory(prefix="owned-real-service-entrypoint-") as temporary:
+        root = Path(temporary)
+        verify_factory(root, decoder, content)
+        cases = {storage: verify_cli_storage(root / storage, evidence, storage, decoder, content)
+                 for storage in ("json", "sqlite")}
+        with cli_server(root / "missing", evidence, "missing-decoder", "json",
+                        "owned-entrypoint-decoder-does-not-exist") as (_, address), Peer(address) as alice:
+            alice.login("alice")
+            before = catalog(alice)
+            assert not before["upload_available"] and not before["tones"]
+            reject(alice, T.NOTIFICATION_TONE_UPLOAD_REQUEST, {
+                "file_name": "owned.mp3", "mime_type": "audio/mpeg",
+                "content_b64": base64.b64encode(content).decode("ascii"),
+            }, "notification_tone_unavailable")
+            assert catalog(alice) == before
+        print("[ok ] actual CLI explicitly missing decoder starts and denies upload without mutation")
+        with cli_server(root / "empty", evidence, "no-seed-default", "json", None, no_seed=True) as (_, address):
+            with Peer(address) as stranger:
+                denied = stranger.request(T.NOTIFICATION_TONES_LIST_REQUEST, {})
+                assert denied["type"] == "error"
+        print("[ok ] actual CLI default decoder and no-seed mode listen; unauthenticated request rejected")
+    (evidence / "proof.json").write_text(json.dumps({"passed": True, "cli_storage": cases,
+        "factory_defaults_and_explicit_limits": True, "missing_decoder": True,
+        "no_seed_default_decoder": True, "startup_deadline_seconds": 15,
+        "socket_deadline_seconds": 5, "owned_processes_only": True}, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -5836,6 +5836,8 @@ def create_app(
     email_update_sender: Callable[[str, str], None] | None = None,
     call_relay_endpoint: str = "",
     support_user_id: str = "",
+    notification_audio_decoder: str = "",
+    notification_tone_limits: NotificationToneLimits | None = None,
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -5851,4 +5853,6 @@ def create_app(
         email_update_sender=email_update_sender,
         call_relay_endpoint=call_relay_endpoint,
         support_user_id=support_user_id,
+        notification_audio_decoder=notification_audio_decoder,
+        notification_tone_limits=notification_tone_limits,
     )
