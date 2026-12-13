@@ -32756,8 +32756,13 @@ protected:
         auto* emoji=new NativeComposerActionButton("smile",editor);emoji->setAutoDefault(false);emoji->setDefault(false);emoji->setObjectName("businessTemplateEmoji");emoji->setAccessibleName("Emoji and stickers");emoji->setToolTip("Emoji and stickers");emoji->setContextMenuPolicy(Qt::PreventContextMenu);editor->composerBar()->addWidget(emoji,0,Qt::AlignBottom);
         auto selectionUi=std::make_shared<std::function<void()>>();
         auto selector=std::make_shared<QPointer<NativeEmojiPanel>>();
-        const auto emojiEligible=[active,input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)]{
-            return active()&&input&&anchor&&input->isVisible()&&input->isEnabled()&&anchor->isVisible()&&anchor->isEnabled();
+        const auto emoji_controls_eligible = [input = QPointer<ComposerField>(field),
+                                              anchor = QPointer<NativeComposerActionButton>(emoji)] {
+            return input && anchor && input->isVisible() && input->isEnabled()
+                && anchor->isVisible() && anchor->isEnabled();
+        };
+        const auto emojiEligible = [active, emoji_controls_eligible] {
+            return active() && emoji_controls_eligible();
         };
         auto* send=new NativeComposerActionButton("send",editor);send->setAutoDefault(false);send->setDefault(false);send->setObjectName("businessTemplateSend");send->setAccessibleName("Send");editor->composerBar()->addWidget(send,0,Qt::AlignBottom);
         const auto editing_media = [current]() -> std::optional<desktop_ui::PreviewBusinessTemplateMessage> {
@@ -32894,7 +32899,7 @@ protected:
             if(!current->editId.isEmpty()&&std::none_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==current->editId;}))cancelEdit();
             page->setProperty("businessTemplateLastError",QString());return true;
         };
-        const auto showEmoji=[this,state,current,id,mutate,valid,selector,emojiEligible,owner=QPointer<QDialog>(page),content=QPointer<desktop_ui::NativeBusinessTemplateEditor>(editor),input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)](bool toggle){
+        const auto showEmoji=[this,state,current,id,mutate,valid,selector,emojiEligible,emoji_controls_eligible,owner=QPointer<QDialog>(page),content=QPointer<desktop_ui::NativeBusinessTemplateEditor>(editor),input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)](bool toggle){
             if(!emojiEligible()||!content)return;
             if(*selector&&(*selector)->isVisible()&&!(*selector)->isHiding()){if(toggle)(*selector)->hideAnimated();return;}
             if(!*selector){
@@ -32911,11 +32916,14 @@ protected:
             }
             if (state->quick_reply_service && current->snapshot) {
                 const auto revision = current->snapshot->revision;
-                const auto selection_valid = [emojiEligible, current, revision] {
-                    return emojiEligible() && current->snapshot
+                const auto append_valid = [valid, current, revision] {
+                    return valid() && current->snapshot
                         && current->snapshot->revision == revision && current->snapshot->premium
                         && current->editId.isEmpty()
                         && current->snapshot->messages.size() < static_cast<std::size_t>(current->snapshot->message_limit);
+                };
+                const auto selection_valid = [emojiEligible, append_valid] {
+                    return emojiEligible() && append_valid();
                 };
                 desktop_ui::NativeStickerProvider provider;
                 provider.backend = state->provider;
@@ -32924,9 +32932,11 @@ protected:
                 provider.owner_valid = valid;
                 provider.silent_allowed = false;
                 provider.schedule_allowed = false;
-                provider.prepare_send = [selection_valid](desktop_ui::NativeStickerSendMode mode)
+                provider.prepare_send = [emoji_controls_eligible, append_valid](desktop_ui::NativeStickerSendMode mode)
                     -> std::optional<desktop_ui::NativeStickerSendIntent> {
-                    if (!selection_valid() || mode != desktop_ui::NativeStickerSendMode::Normal) {
+                    // An owned set dialog is active until its selection callback restores the template.
+                    if (!emoji_controls_eligible() || !append_valid()
+                        || mode != desktop_ui::NativeStickerSendMode::Normal) {
                         return {};
                     }
                     return desktop_ui::NativeStickerSendIntent{};

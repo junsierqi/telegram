@@ -982,6 +982,140 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         }), "the current template context menu did not open");
         return menu.data();
     };
+    const auto open_template_set = [&](const media::StickerItem& source) {
+        const auto [selector, cell] = template_sticker_choice(page, source);
+        QMetaObject::invokeMethod(cell, "customContextMenuRequested", Qt::DirectConnection,
+            Q_ARG(QPoint, QPoint(10, 10)));
+        const QPointer<QMenu> menu = cell->findChild<QMenu*>("stickerCatalogMenu");
+        require(menu, "the template selector sticker menu did not open");
+        auto* action = menu->findChild<QAction*>("stickerCatalogSet");
+        require(action && action->isEnabled(), "the existing View Sticker Set action is unavailable");
+        action->trigger();
+        if (menu) {
+            menu->close();
+        }
+        QPointer<QDialog> dialog;
+        require(wait_for([&] {
+            dialog = find_dialog("stickerSetModal");
+            return dialog && dialog->isVisible();
+        }), "the template selector did not open its existing set window");
+        return dialog;
+    };
+    const auto loaded_set_cell = [&](QDialog* dialog, const media::StickerItem& source) {
+        QPointer<QPushButton> cell;
+        require(wait_for([&] {
+            for (auto* candidate : dialog->findChildren<QPushButton*>("stickerCatalogItem")) {
+                if (candidate->isVisible() && candidate->property("stickerId").toString().toStdString() == source.id
+                    && candidate->property("stickerLoaded").toBool()) {
+                    cell = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }), "the actual set window did not decode its canonical source sticker");
+        return cell;
+    };
+    for (std::size_t source_index = 0; source_index < sources.size(); ++source_index) {
+        const auto& source = sources[source_index];
+        const auto draft = editor->composer()->richState();
+        const auto before = actions.service->quick_reply(id.toStdString());
+        const auto original = actions.service->fetch_attachment(source.attachment_id);
+        require(before.ok && original.ok, "the nested sticker-set choice baseline is unavailable");
+        const auto dialog = open_template_set(source);
+        auto* install = dialog->findChild<QPushButton*>("stickerSetInstall");
+        require(install && wait_for([&] { return install->isEnabled(); }), "the nested set installation state is unavailable");
+        const auto initial_install_label = install->text();
+        install->click();
+        require(wait_for([&] { return install->isEnabled() && install->text() != initial_install_label; }),
+            "the nested set installation did not change through the service");
+        install->click();
+        require(wait_for([&] { return install->isEnabled() && install->text() == initial_install_label; }),
+            "the nested set did not restore its original installation state");
+        const auto cell = loaded_set_cell(dialog, source);
+        const auto* host = dynamic_cast<DesktopModalHost*>(page->parentWidget());
+        const bool child_active = host && host->activeDialog() == dialog;
+        require(child_active, "the real set child does not own the active modal context");
+        const auto prefix = QString("quick-reply-sticker-set-%1").arg(source_index);
+        require(dialog->grab().save(QDir(actions.output_directory).filePath(prefix + "-window.png")),
+            "the actual nested set window capture failed");
+        cell->click();
+        const bool appended = wait_for([&] {
+            return history->messages().size() == qsizetype(before.messages.size()) + 1 && (!dialog || !dialog->isVisible());
+        });
+        const auto after = actions.service->quick_reply(id.toStdString());
+        QJsonObject evidence{{"actor", QString::fromStdString(actions.actor)},
+            {"id", QString::fromStdString(source.id)},
+            {"set_id", QString::fromStdString(source.document.sticker->set_id)},
+            {"mime_type", QString::fromStdString(source.mime_type)}, {"host_active_child", child_active},
+            {"append_observed", appended}, {"before_count", qint64(before.messages.size())},
+            {"after_count", qint64(after.messages.size())}, {"before_revision", qint64(before.revision)},
+            {"after_revision", qint64(after.revision)}, {"draft_kept", editor->composer()->richState() == draft},
+            {"size", qint64(original.content.size())}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray(original.content.data(), qsizetype(original.content.size())), QCryptographicHash::Sha256).toHex())}};
+        const auto write_probe = [&] {
+            QFile proof(QDir(actions.output_directory).filePath(prefix + "-probe.json"));
+            require(proof.open(QIODevice::WriteOnly) && proof.write(QJsonDocument(evidence).toJson()) > 0,
+                "the actual nested set choice proof could not save");
+        };
+        write_probe();
+        require(appended && after.ok && after.messages.size() == before.messages.size() + 1,
+            "sticker-set choice did not append to the template while nested modal is active");
+        require(after.revision == before.revision + 1 && after.messages.back().sticker
+                && after.messages.back().sticker->id == source.id
+                && after.messages.back().sticker->document == source.document && editor->composer()->richState() == draft,
+            "the nested set choice changed source identity or consumed the independent draft");
+        const auto selected_body = actions.service->fetch_attachment(after.messages.back().sticker->attachment_id);
+        require(selected_body.ok && selected_body.content == original.content && selected_body.mime_type == source.mime_type,
+            "the nested set selection lost its canonical original bytes");
+        const auto added_id = history->messages().back().id;
+        history->ensureWidgetVisible(bubble_for(added_id));
+        require(wait_for([&] { return !history->media_frame(added_id).isNull(); })
+                && page->grab().save(QDir(actions.output_directory).filePath(prefix + "-selected-page.png")),
+            "the appended set sticker did not render in the actual template");
+        trigger(context_menu(added_id), nativeBusinessLabel("lng_context_delete_msg"));
+        confirm("businessTemplateDeleteMessage");
+        const auto restored = actions.service->quick_reply(id.toStdString());
+        require(restored.ok && restored.messages.size() == before.messages.size()
+                && restored.revision == before.revision + 2 && editor->composer()->richState() == draft,
+            "the nested set test did not restore its original template and draft");
+        for (std::size_t index = 0; index < before.messages.size(); ++index) {
+            require(restored.messages[index].id == before.messages[index].id
+                    && restored.messages[index].text == before.messages[index].text
+                    && restored.messages[index].sticker == before.messages[index].sticker,
+                "the nested set choice changed an original stored message");
+        }
+        evidence.insert("restored_count", qint64(restored.messages.size()));
+        evidence.insert("restored_revision", qint64(restored.revision));
+        write_probe();
+    }
+    {
+        const auto before = actions.service->quick_reply(id.toStdString());
+        const auto draft = editor->composer()->richState();
+        const auto dialog = open_template_set(sources.front());
+        const auto cell = loaded_set_cell(dialog, sources.front());
+        page->reject();
+        const bool stale_cell_survived = bool(cell);
+        if (cell) {
+            cell->click();
+        }
+        require(wait_for([&] { return !dialog || !dialog->isVisible(); }),
+            "closing the template left an orphan sticker-set child");
+        const auto after = actions.service->quick_reply(id.toStdString());
+        require(after.ok && after.revision == before.revision && after.messages.size() == before.messages.size(),
+            "the closed template owner accepted a stale set choice");
+        QFile proof(QDir(actions.output_directory).filePath("quick-reply-sticker-set-owner-close.json"));
+        require(proof.open(QIODevice::WriteOnly), "the set owner-close proof could not open");
+        const QJsonObject evidence{{"stale_cell_survived", stale_cell_survived},
+            {"before_revision", qint64(before.revision)}, {"after_revision", qint64(after.revision)},
+            {"before_count", qint64(before.messages.size())}, {"after_count", qint64(after.messages.size())},
+            {"child_closed", !dialog || !dialog->isVisible()}};
+        require(proof.write(QJsonDocument(evidence).toJson()) > 0, "the set owner-close proof could not save");
+        open_existing();
+        history = editor->history();
+        require(editor->composer()->richState() == draft && history->messages().size() == qsizetype(before.messages.size()),
+            "reopening after the set owner-close probe lost source content or draft");
+    }
+    std::cout << "[ok ] desktop selected template WebP TGS and WebM from active nested set dialogs and rejected closed-owner choices\n";
     for (std::size_t source_index = 0; source_index < sources.size(); ++source_index) {
         const auto& source = sources[source_index];
         const auto message = std::find_if(history->messages().begin(), history->messages().end(),
