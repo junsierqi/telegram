@@ -674,69 +674,10 @@ struct NativeStickerPanel::Impl {
         if (!valid() || busy || action_busy || id.empty()) {
             return;
         }
-        auto* dialog = new QDialog(owner->window());
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowModality(Qt::WindowModal);
-        dialog->setObjectName("stickerSetModal");
-        dialog->setWindowTitle(QObject::tr("Sticker Set"));
-        auto* layout = new QVBoxLayout(dialog);
-        auto* panel = new NativeStickerPanel(dialog);
-        panel->impl_->set_id = id;
-        panel->impl_->footer_scroll->hide();
-        layout->addWidget(panel, 1);
-        const QPointer<NativeStickerPanel> parent(owner), child(panel);
-        const QPointer<QDialog> page(dialog);
-        const auto owner_check = provider.owner_valid ? provider.owner_valid : provider.valid;
-        auto nested = provider;
-        nested.valid = [parent, page, owner_check] {
-            return parent && page && page->isVisible() && (!owner_check || owner_check());
-        };
-        nested.owner_valid = nested.valid;
-        auto selected = nested.selected;
-        nested.selected = [page, selected](auto item, auto bytes, auto image, auto intent) {
-            if (page) {
-                page->accept();
-            }
-            if (selected) {
-                selected(std::move(item), std::move(bytes), std::move(image), std::move(intent));
-            }
-        };
-        panel->configure(std::move(nested));
-        auto* toggle = new QPushButton(QObject::tr("Add stickers"));
-        toggle->setObjectName("stickerSetInstall");
-        toggle->setEnabled(false);
-        layout->addWidget(toggle);
-        auto* close = new QPushButton(QObject::tr("Close"));
-        layout->addWidget(close);
-        QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
-        auto* guard = new QTimer(dialog);
-        guard->setInterval(100);
-        QObject::connect(guard, &QTimer::timeout, dialog, [parent, child, page, toggle, owner_check] {
-            if (!parent || (owner_check && !owner_check())) {
-                if (page) {
-                    page->reject();
-                }
-                return;
-            }
-            if (!child) {
-                return;
-            }
-            const auto& p = child->impl_->catalog->page();
-            toggle->setEnabled(p.state == media::StickerCatalogState::Ready && !p.groups.empty() &&
-                               !child->impl_->action_busy && !child->impl_->busy);
-            if (!p.groups.empty()) {
-                toggle->setText(p.groups.front().installed ? QObject::tr("Remove Stickers")
-                                                           : QObject::tr("Add stickers"));
-            }
-        });
-        guard->start();
-        QObject::connect(toggle, &QPushButton::clicked, panel, [child, id] {
-            if (!child || child->impl_->catalog->page().groups.empty()) {
-                return;
-            }
-            const bool installed = child->impl_->catalog->page().groups.front().installed;
-            child->impl_->act(media::StickerActionKind::SetInstalled, id, !installed);
-        });
+        auto* dialog = NativeStickerPanel::make_set_dialog(owner, id, provider);
+        if (!dialog) {
+            return;
+        }
         QObject::connect(dialog, &QDialog::finished, owner, [this] {
             QTimer::singleShot(0, owner, [this] {
                 if (valid()) {
@@ -744,7 +685,6 @@ struct NativeStickerPanel::Impl {
                 }
             });
         });
-        dialog->resize(360, 420);
         if (provider.present_dialog) {
             provider.present_dialog(dialog);
         } else {
@@ -752,6 +692,77 @@ struct NativeStickerPanel::Impl {
         }
     }
 };
+QDialog* NativeStickerPanel::make_set_dialog(QWidget* owner, const std::string& id, NativeStickerProvider provider) {
+    if (!owner || id.empty()) {
+        return nullptr;
+    }
+    auto* dialog = new QDialog(owner->window());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowModality(Qt::WindowModal);
+    dialog->setObjectName("stickerSetModal");
+    dialog->setWindowTitle(QObject::tr("Sticker Set"));
+    auto* layout = new QVBoxLayout(dialog);
+    auto* panel = new NativeStickerPanel(dialog);
+    panel->impl_->set_id = id;
+    panel->impl_->footer_scroll->hide();
+    layout->addWidget(panel, 1);
+    const QPointer<QWidget> parent(owner);
+    const QPointer<NativeStickerPanel> child(panel);
+    const QPointer<QDialog> page(dialog);
+    const auto owner_check = provider.owner_valid ? provider.owner_valid : provider.valid;
+    auto nested = provider;
+    nested.valid = [parent, page, owner_check] {
+        return parent && page && page->isVisible() && (!owner_check || owner_check());
+    };
+    nested.owner_valid = nested.valid;
+    auto selected = nested.selected;
+    nested.selected = [page, selected](auto item, auto bytes, auto image, auto intent) {
+        if (page) {
+            page->accept();
+        }
+        if (selected) {
+            selected(std::move(item), std::move(bytes), std::move(image), std::move(intent));
+        }
+    };
+    panel->configure(std::move(nested));
+    auto* toggle = new QPushButton(QObject::tr("Add stickers"));
+    toggle->setObjectName("stickerSetInstall");
+    toggle->setEnabled(false);
+    layout->addWidget(toggle);
+    auto* close = new QPushButton(QObject::tr("Close"));
+    layout->addWidget(close);
+    QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
+    auto* guard = new QTimer(dialog);
+    guard->setInterval(100);
+    QObject::connect(guard, &QTimer::timeout, dialog, [parent, child, page, toggle, owner_check] {
+        if (!parent || (owner_check && !owner_check())) {
+            if (page) {
+                page->reject();
+            }
+            return;
+        }
+        if (!child) {
+            return;
+        }
+        const auto& p = child->impl_->catalog->page();
+        toggle->setEnabled(p.state == media::StickerCatalogState::Ready && !p.groups.empty() &&
+                           !child->impl_->action_busy && !child->impl_->busy);
+        if (!p.groups.empty()) {
+            toggle->setText(p.groups.front().installed ? QObject::tr("Remove Stickers")
+                                                       : QObject::tr("Add stickers"));
+        }
+    });
+    guard->start();
+    QObject::connect(toggle, &QPushButton::clicked, panel, [child, id] {
+        if (!child || child->impl_->catalog->page().groups.empty()) {
+            return;
+        }
+        const bool installed = child->impl_->catalog->page().groups.front().installed;
+        child->impl_->act(media::StickerActionKind::SetInstalled, id, !installed);
+    });
+    dialog->resize(360, 420);
+    return dialog;
+}
 NativeStickerPanel::NativeStickerPanel(QWidget* parent) : QWidget(parent), impl_(std::make_unique<Impl>(this)) {}
 NativeStickerPanel::~NativeStickerPanel() {
     impl_->playback->clear();

@@ -30,6 +30,7 @@ class NativeStickerPanel final:public QWidget {
 public:
     explicit NativeStickerPanel(QWidget* parent=nullptr);
     ~NativeStickerPanel()override;
+    static QDialog* make_set_dialog(QWidget* owner, const std::string& id, NativeStickerProvider provider);
     void configure(NativeStickerProvider);
     void setQuery(QString);
     void reload();

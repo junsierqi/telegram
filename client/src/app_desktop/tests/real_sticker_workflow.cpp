@@ -963,7 +963,28 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         }
         return nullptr;
     };
+    QJsonArray context_lifecycle;
+    const auto closed_confirmations = [] {
+        int count = 0;
+        for (auto* widget : QApplication::allWidgets()) {
+            if (widget->objectName() == "businessTemplateDeleteMessage" && !widget->isVisible()) {
+                ++count;
+            }
+        }
+        return count;
+    };
     const auto context_menu = [&](const QString& message) {
+        const int pending_before = closed_confirmations();
+        // Complete the previous action's deferred widget cleanup before the next user event.
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        qApp->processEvents(QEventLoop::AllEvents, 20);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        context_lifecycle.append(QJsonObject{{"message", message},
+            {"closed_confirmations_before", pending_before},
+            {"closed_confirmations_after", closed_confirmations()}});
+        QFile lifecycle(QDir(actions.output_directory).filePath("quick-reply-sticker-context-set-lifecycle.json"));
+        require(lifecycle.open(QIODevice::WriteOnly) && lifecycle.write(QJsonDocument(context_lifecycle).toJson()) > 0,
+            "the actual context-menu lifecycle proof could not save");
         auto* bubble = bubble_for(message);
         require(bubble, "the actual sticker template bubble is missing");
         history->ensureWidgetVisible(bubble);
@@ -981,6 +1002,69 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
             return false;
         }), "the current template context menu did not open");
         return menu.data();
+    };
+    const auto template_sticker_message = [&](const media::StickerItem& source) {
+        const auto message = std::find_if(history->messages().begin(), history->messages().end(),
+            [&](const auto& item) { return item.sticker && item.sticker->id == source.id; });
+        require(message != history->messages().end(), "the current template sticker source is missing");
+        return message->id;
+    };
+    const auto open_context_set = [&](const media::StickerItem& source, const QString& capture = {},
+                                      const QString& expected = QStringLiteral("Add Stickers")) {
+        const auto selectors_before = page->findChildren<NativeEmojiPanel*>().size();
+        const QPointer<QMenu> menu = context_menu(template_sticker_message(source));
+        QPointer<QAction> action;
+        const bool ready = wait_for([&] {
+            action = menu ? menu->findChild<QAction*>("businessTemplateStickerSet") : nullptr;
+            return action && action->isEnabled() && action->text() == expected;
+        });
+        if (menu && !capture.isEmpty()) {
+            require(menu->grab().save(QDir(actions.output_directory).filePath(capture)),
+                "the actual template set context menu capture failed");
+        }
+        if (!ready) {
+            const auto pack = actions.service->sticker_catalog_query(
+                {actions.actor, {}, source.document.sticker->set_id, {}, 1});
+            const auto stored = actions.service->quick_reply(id.toStdString());
+            QJsonArray groups;
+            for (const auto& group : pack.groups) {
+                groups.append(QJsonObject{{"id", QString::fromStdString(group.id)}, {"installed", group.installed}});
+            }
+            QJsonArray labels;
+            if (menu) {
+                for (auto* item : menu->actions()) {
+                    labels.append(QJsonObject{{"text", item->text()}, {"enabled", item->isEnabled()}});
+                }
+            }
+            const auto* host = dynamic_cast<DesktopModalHost*>(page->parentWidget());
+            const auto* focus = QApplication::focusWidget();
+            const QJsonObject evidence{{"source", QString::fromStdString(source.id)},
+                {"set_id", QString::fromStdString(source.document.sticker->set_id)},
+                {"expected", expected}, {"actual", action ? action->text() : QString()},
+                {"enabled", action && action->isEnabled()}, {"menu_alive", bool(menu)},
+                {"menu_visible", menu && menu->isVisible()}, {"parent_active", host && host->activeDialog() == page},
+                {"focus", focus ? focus->objectName() : QString()},
+                {"selected_count", history->selectedMessageIds().size()},
+                {"template_revision", qint64(stored.revision)}, {"pack_revision", qint64(pack.revision)},
+                {"pack_state", int(pack.state)}, {"groups", groups}, {"menu_labels", labels}};
+            QFile proof(QDir(actions.output_directory).filePath(capture.isEmpty()
+                ? "quick-reply-sticker-context-set-menu-failed.json" : capture + ".json"));
+            require(proof.open(QIODevice::WriteOnly) && proof.write(QJsonDocument(evidence).toJson()) > 0,
+                "the failed current set menu diagnostic could not save");
+        }
+        require(ready, "the template context did not expose the current installed-state set action");
+        action->trigger();
+        if (menu) {
+            menu->close();
+        }
+        QPointer<QDialog> dialog;
+        require(wait_for([&] {
+            dialog = find_dialog("stickerSetModal");
+            return dialog && dialog->isVisible();
+        }), "the template context did not open its shared sticker-set window");
+        require(page->findChildren<NativeEmojiPanel*>().size() == selectors_before,
+            "opening a set from context constructed an extra emoji selector");
+        return dialog;
     };
     const auto open_template_set = [&](const media::StickerItem& source) {
         const auto [selector, cell] = template_sticker_choice(page, source);
@@ -1015,13 +1099,13 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         }), "the actual set window did not decode its canonical source sticker");
         return cell;
     };
-    for (std::size_t source_index = 0; source_index < sources.size(); ++source_index) {
-        const auto& source = sources[source_index];
+    const auto verify_set_choice = [&](const media::StickerItem& source, const QString& prefix, const auto& open) {
         const auto draft = editor->composer()->richState();
         const auto before = actions.service->quick_reply(id.toStdString());
         const auto original = actions.service->fetch_attachment(source.attachment_id);
         require(before.ok && original.ok, "the nested sticker-set choice baseline is unavailable");
-        const auto dialog = open_template_set(source);
+        const auto selectors_before = page->findChildren<NativeEmojiPanel*>().size();
+        const auto dialog = open(source);
         auto* install = dialog->findChild<QPushButton*>("stickerSetInstall");
         require(install && wait_for([&] { return install->isEnabled(); }), "the nested set installation state is unavailable");
         const auto initial_install_label = install->text();
@@ -1035,7 +1119,6 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         const auto* host = dynamic_cast<DesktopModalHost*>(page->parentWidget());
         const bool child_active = host && host->activeDialog() == dialog;
         require(child_active, "the real set child does not own the active modal context");
-        const auto prefix = QString("quick-reply-sticker-set-%1").arg(source_index);
         require(dialog->grab().save(QDir(actions.output_directory).filePath(prefix + "-window.png")),
             "the actual nested set window capture failed");
         cell->click();
@@ -1047,6 +1130,8 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
             {"id", QString::fromStdString(source.id)},
             {"set_id", QString::fromStdString(source.document.sticker->set_id)},
             {"mime_type", QString::fromStdString(source.mime_type)}, {"host_active_child", child_active},
+            {"selector_count_before", qint64(selectors_before)},
+            {"selector_count_after", qint64(page->findChildren<NativeEmojiPanel*>().size())},
             {"append_observed", appended}, {"before_count", qint64(before.messages.size())},
             {"after_count", qint64(after.messages.size())}, {"before_revision", qint64(before.revision)},
             {"after_revision", qint64(after.revision)}, {"draft_kept", editor->composer()->richState() == draft},
@@ -1087,11 +1172,14 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         evidence.insert("restored_count", qint64(restored.messages.size()));
         evidence.insert("restored_revision", qint64(restored.revision));
         write_probe();
+    };
+    for (std::size_t index = 0; index < sources.size(); ++index) {
+        verify_set_choice(sources[index], QString("quick-reply-sticker-set-%1").arg(index), open_template_set);
     }
-    {
+    const auto verify_set_owner_close = [&](const auto& open, const QString& proof_name) {
         const auto before = actions.service->quick_reply(id.toStdString());
         const auto draft = editor->composer()->richState();
-        const auto dialog = open_template_set(sources.front());
+        const auto dialog = open(sources.front());
         const auto cell = loaded_set_cell(dialog, sources.front());
         page->reject();
         const bool stale_cell_survived = bool(cell);
@@ -1103,7 +1191,7 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         const auto after = actions.service->quick_reply(id.toStdString());
         require(after.ok && after.revision == before.revision && after.messages.size() == before.messages.size(),
             "the closed template owner accepted a stale set choice");
-        QFile proof(QDir(actions.output_directory).filePath("quick-reply-sticker-set-owner-close.json"));
+        QFile proof(QDir(actions.output_directory).filePath(proof_name));
         require(proof.open(QIODevice::WriteOnly), "the set owner-close proof could not open");
         const QJsonObject evidence{{"stale_cell_survived", stale_cell_survived},
             {"before_revision", qint64(before.revision)}, {"after_revision", qint64(after.revision)},
@@ -1114,14 +1202,81 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         history = editor->history();
         require(editor->composer()->richState() == draft && history->messages().size() == qsizetype(before.messages.size()),
             "reopening after the set owner-close probe lost source content or draft");
-    }
+    };
+    verify_set_owner_close(open_template_set, "quick-reply-sticker-set-owner-close.json");
     std::cout << "[ok ] desktop selected template WebP TGS and WebM from active nested set dialogs and rejected closed-owner choices\n";
+    for (std::size_t index = 0; index < sources.size(); ++index) {
+        const auto prefix = QString("quick-reply-sticker-context-set-%1").arg(index);
+        verify_set_choice(sources[index], prefix, [&](const media::StickerItem& source) {
+            return open_context_set(source, prefix + "-menu.png");
+        });
+    }
+    {
+        const auto& source = sources.front();
+        const auto before = actions.service->quick_reply(id.toStdString());
+        const auto draft = editor->composer()->richState();
+        const auto query_pack = [&] {
+            const auto pack = actions.service->sticker_catalog_query(
+                {actions.actor, {}, source.document.sticker->set_id, {}, 1});
+            require(pack.state == media::StickerCatalogState::Ready && pack.groups.size() == 1
+                    && pack.groups.front().id == source.document.sticker->set_id,
+                "the context set installation baseline is unavailable");
+            return pack.groups.front().installed;
+        };
+        const bool initial_installed = query_pack();
+        require(!initial_installed, "the context fixture set did not restore its original installation state");
+        auto dialog = open_context_set(source, "quick-reply-sticker-context-set-uninstalled-menu.png");
+        const auto toggle_installation = [&](bool enabled) {
+            const QPointer<QPushButton> button = dialog->findChild<QPushButton*>("stickerSetInstall");
+            const QString label = enabled ? "Remove Stickers" : "Add stickers";
+            require(button && wait_for([&] { return button->isEnabled() && button->text() != label; }),
+                "the shared set window has no current installation action");
+            button->click();
+            require(wait_for([&] { return button && button->isEnabled() && button->text() == label; }),
+                "the shared set window did not change current installed state");
+        };
+        toggle_installation(true);
+        dialog->reject();
+        require(query_pack(), "the context set installation was not retained by the service");
+        dialog = open_context_set(source, "quick-reply-sticker-context-set-installed-menu.png", "View Sticker Set");
+        toggle_installation(false);
+        dialog->reject();
+        const bool restored_installed = query_pack();
+        const auto after = actions.service->quick_reply(id.toStdString());
+        require(!restored_installed && after.ok && after.revision == before.revision
+                && after.messages.size() == before.messages.size() && editor->composer()->richState() == draft,
+            "viewing and cancelling the installed-state set windows changed the template or draft");
+        QFile proof(QDir(actions.output_directory).filePath("quick-reply-sticker-context-set-install.json"));
+        require(proof.open(QIODevice::WriteOnly), "the context installation proof could not open");
+        const QJsonObject evidence{{"set_id", QString::fromStdString(source.document.sticker->set_id)},
+            {"initial_installed", initial_installed}, {"restored_installed", restored_installed},
+            {"before_revision", qint64(before.revision)}, {"after_revision", qint64(after.revision)},
+            {"before_count", qint64(before.messages.size())}, {"after_count", qint64(after.messages.size())},
+            {"draft_kept", editor->composer()->richState() == draft}};
+        require(proof.write(QJsonDocument(evidence).toJson()) > 0, "the context installation proof could not save");
+    }
+    verify_set_owner_close([&](const media::StickerItem& source) { return open_context_set(source); },
+        "quick-reply-sticker-context-set-owner-close.json");
+    {
+        const auto text = std::find_if(history->messages().begin(), history->messages().end(),
+            [](const auto& item) { return !item.sticker; });
+        require(text != history->messages().end(), "the non-sticker context fixture is missing");
+        QPointer<QMenu> menu = context_menu(text->id);
+        require(!menu->findChild<QAction*>("businessTemplateStickerSet"),
+            "a non-sticker template context exposed a sticker set");
+        menu->close();
+        const auto message_id = template_sticker_message(sources.front());
+        history->setMessageSelected(message_id, true);
+        menu = context_menu(message_id);
+        require(!menu->findChild<QAction*>("businessTemplateStickerSet"),
+            "a multiselection context exposed a single sticker set");
+        menu->close();
+        history->clearSelection();
+    }
+    std::cout << "[ok ] desktop opened current template sticker sets from context, chose three canonical formats without extra selectors and rejected stale owners\n";
     for (std::size_t source_index = 0; source_index < sources.size(); ++source_index) {
         const auto& source = sources[source_index];
-        const auto message = std::find_if(history->messages().begin(), history->messages().end(),
-            [&](const auto& item) { return item.sticker && item.sticker->id == source.id; });
-        require(message != history->messages().end(), "the current template sticker favorite source is missing");
-        const auto message_id = message->id;
+        const auto message_id = template_sticker_message(source);
         const auto draft = editor->composer()->richState();
         const auto before = actions.service->quick_reply(id.toStdString());
         const auto initial = actions.service->sticker_catalog_query({actions.actor, {}, {}, {}, 1});

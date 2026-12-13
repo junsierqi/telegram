@@ -500,9 +500,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 recovered = Path(tmp) / "personal-channel-remove-recovered.png"
                 if recovered.is_file():
                     shutil.copy2(recovered, args.evidence_dir / recovered.name)
-                for source in Path(tmp).glob("quick-reply-sticker-set-*"):
-                    if source.is_file() and source.suffix in (".png", ".json"):
-                        shutil.copy2(source, args.evidence_dir / source.name)
+                for pattern in ("quick-reply-sticker-set-*", "quick-reply-sticker-context-set-*"):
+                    for source in Path(tmp).glob(pattern):
+                        if source.is_file() and source.suffix in (".png", ".json"):
+                            shutil.copy2(source, args.evidence_dir / source.name)
                 for name in ("profile-avatar-cache-invalidated.png", "profile-avatar-cache-revalidated.png",
                              "real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png",
@@ -536,27 +537,41 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert [automatic_sticker_proof[key] for key in ("before_revision", "enabled_revision", "disabled_revision")] == [2, 3, 4]
             assert "desktop configured, delivered and animated real automatic sticker templates" in result.stdout
             assert "desktop selected template WebP TGS and WebM from active nested set dialogs and rejected closed-owner choices" in result.stdout
-            for index, mime in enumerate(("image/webp", "application/x-tgsticker", "video/webm")):
-                prefix = f"quick-reply-sticker-set-{index}"
-                proof = json.loads((Path(tmp) / f"{prefix}-probe.json").read_text(encoding="utf-8"))
-                assert proof["actor"] == "u_alice" and proof["mime_type"] == mime
-                assert proof["host_active_child"] and proof["append_observed"] and proof["draft_kept"]
-                assert proof["after_count"] == proof["before_count"] + 1
-                assert proof["restored_count"] == proof["before_count"]
-                assert proof["after_revision"] == proof["before_revision"] + 1
-                assert proof["restored_revision"] == proof["before_revision"] + 2
-                source = app.state.sticker_catalog.assets[proof["id"]]
-                assert source.mime_type == mime and source.size_bytes == proof["size"]
-                assert source.sha256 == proof["sha256"]
-                assert source.document_media["sticker"]["set_id"] == proof["set_id"]
-                for suffix in ("-window.png", "-selected-page.png", "-probe.json"):
-                    assert (Path(tmp) / f"{prefix}{suffix}").is_file()
-            closed_owner = json.loads(
-                (Path(tmp) / "quick-reply-sticker-set-owner-close.json").read_text(encoding="utf-8"),
+            assert "desktop opened current template sticker sets from context, chose three canonical formats without extra selectors and rejected stale owners" in result.stdout
+            for entry in ("sticker-set", "sticker-context-set"):
+                for index, mime in enumerate(("image/webp", "application/x-tgsticker", "video/webm")):
+                    prefix = f"quick-reply-{entry}-{index}"
+                    proof = json.loads((Path(tmp) / f"{prefix}-probe.json").read_text(encoding="utf-8"))
+                    assert proof["actor"] == "u_alice" and proof["mime_type"] == mime
+                    assert proof["host_active_child"] and proof["append_observed"] and proof["draft_kept"]
+                    assert proof["after_count"] == proof["before_count"] + 1
+                    assert proof["restored_count"] == proof["before_count"]
+                    assert proof["after_revision"] == proof["before_revision"] + 1
+                    assert proof["restored_revision"] == proof["before_revision"] + 2
+                    source = app.state.sticker_catalog.assets[proof["id"]]
+                    assert source.mime_type == mime and source.size_bytes == proof["size"]
+                    assert source.sha256 == proof["sha256"]
+                    assert source.document_media["sticker"]["set_id"] == proof["set_id"]
+                    if entry == "sticker-context-set":
+                        assert proof["selector_count_before"] == proof["selector_count_after"]
+                        assert (Path(tmp) / f"{prefix}-menu.png").is_file()
+                    for suffix in ("-window.png", "-selected-page.png", "-probe.json"):
+                        assert (Path(tmp) / f"{prefix}{suffix}").is_file()
+                closed_owner = json.loads(
+                    (Path(tmp) / f"quick-reply-{entry}-owner-close.json").read_text(encoding="utf-8"),
+                )
+                assert closed_owner["child_closed"]
+                assert closed_owner["before_revision"] == closed_owner["after_revision"]
+                assert closed_owner["before_count"] == closed_owner["after_count"]
+            install = json.loads(
+                (Path(tmp) / "quick-reply-sticker-context-set-install.json").read_text(encoding="utf-8"),
             )
-            assert closed_owner["child_closed"]
-            assert closed_owner["before_revision"] == closed_owner["after_revision"]
-            assert closed_owner["before_count"] == closed_owner["after_count"]
+            assert install["initial_installed"] is False and install["restored_installed"] is False
+            assert install["set_id"] not in app.state.sticker_libraries["u_alice"].installed_set_ids
+            assert install["before_revision"] == install["after_revision"]
+            assert install["before_count"] == install["after_count"] and install["draft_kept"]
+            for state in ("installed", "uninstalled"):
+                assert (Path(tmp) / f"quick-reply-sticker-context-set-{state}-menu.png").is_file()
             assert "desktop toggled template WebP TGS and WebM Favorites from fresh menus and decoded their actual Favorites cells" in result.stdout
             for index, mime in enumerate(("image/webp", "application/x-tgsticker", "video/webm")):
                 prefix = f"quick-reply-sticker-favorite-{index}"

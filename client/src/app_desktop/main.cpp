@@ -32899,7 +32899,69 @@ protected:
             if(!current->editId.isEmpty()&&std::none_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==current->editId;}))cancelEdit();
             page->setProperty("businessTemplateLastError",QString());return true;
         };
-        const auto showEmoji=[this,state,current,id,mutate,valid,selector,emojiEligible,emoji_controls_eligible,owner=QPointer<QDialog>(page),content=QPointer<desktop_ui::NativeBusinessTemplateEditor>(editor),input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)](bool toggle){
+        const auto append_valid = [valid, current](std::uint64_t revision) {
+            return valid() && current->snapshot
+                && current->snapshot->revision == revision && current->snapshot->premium
+                && current->editId.isEmpty()
+                && current->snapshot->messages.size() < static_cast<std::size_t>(current->snapshot->message_limit);
+        };
+        const auto selection_valid = [emojiEligible, append_valid](std::uint64_t revision) {
+            return emojiEligible() && append_valid(revision);
+        };
+        const auto make_sticker_provider = [this, state, current, selector, emoji_controls_eligible,
+                                              emojiEligible, append_valid, selection_valid, mutate,
+                                              input = QPointer<ComposerField>(field), owner = QPointer<QDialog>(page)](
+                std::function<bool()> source_valid) {
+            const auto revision = current->snapshot->revision;
+            desktop_ui::NativeStickerProvider provider;
+            provider.backend = state->provider;
+            provider.actor = state->actor;
+            provider.valid = [source_valid, selection_valid, revision] {
+                return source_valid() && selection_valid(revision);
+            };
+            provider.owner_valid = source_valid;
+            provider.silent_allowed = false;
+            provider.schedule_allowed = false;
+            provider.prepare_send = [emoji_controls_eligible, append_valid, revision, source_valid](desktop_ui::NativeStickerSendMode mode)
+                -> std::optional<desktop_ui::NativeStickerSendIntent> {
+                // An owned set dialog is active until its selection callback restores the template.
+                if (!emoji_controls_eligible() || !source_valid() || !append_valid(revision)
+                    || mode != desktop_ui::NativeStickerSendMode::Normal) {
+                    return {};
+                }
+                return desktop_ui::NativeStickerSendIntent{};
+            };
+            provider.selected = [selection_valid, revision, source_valid, mutate, selector, input](
+                client_media::StickerItem item, QByteArray, QImage, desktop_ui::NativeStickerSendIntent intent) {
+                if (!source_valid() || !selection_valid(revision)) {
+                    return;
+                }
+                Mutation request;
+                request.operation = Operation::Append;
+                request.sticker_id = item.id;
+                if (!mutate(std::move(request))) {
+                    return;
+                }
+                if (intent.queued) {
+                    intent.queued();
+                }
+                if (*selector) {
+                    (*selector)->hideAnimated();
+                }
+                if (input) {
+                    input->setFocus();
+                }
+            };
+            provider.present_dialog = [this, owner, emojiEligible](QDialog* dialog) {
+                if (owner && emojiEligible()) {
+                    present_dialog(dialog);
+                } else {
+                    dialog->deleteLater();
+                }
+            };
+            return provider;
+        };
+        const auto showEmoji=[this,state,current,id,mutate,valid,selector,emojiEligible,selection_valid,make_sticker_provider,owner=QPointer<QDialog>(page),content=QPointer<desktop_ui::NativeBusinessTemplateEditor>(editor),input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)](bool toggle){
             if(!emojiEligible()||!content)return;
             if(*selector&&(*selector)->isVisible()&&!(*selector)->isHiding()){if(toggle)(*selector)->hideAnimated();return;}
             if(!*selector){
@@ -32916,67 +32978,15 @@ protected:
             }
             if (state->quick_reply_service && current->snapshot) {
                 const auto revision = current->snapshot->revision;
-                const auto append_valid = [valid, current, revision] {
-                    return valid() && current->snapshot
-                        && current->snapshot->revision == revision && current->snapshot->premium
-                        && current->editId.isEmpty()
-                        && current->snapshot->messages.size() < static_cast<std::size_t>(current->snapshot->message_limit);
-                };
-                const auto selection_valid = [emojiEligible, append_valid] {
-                    return emojiEligible() && append_valid();
-                };
-                desktop_ui::NativeStickerProvider provider;
-                provider.backend = state->provider;
-                provider.actor = state->actor;
-                provider.valid = selection_valid;
-                provider.owner_valid = valid;
-                provider.silent_allowed = false;
-                provider.schedule_allowed = false;
-                provider.prepare_send = [emoji_controls_eligible, append_valid](desktop_ui::NativeStickerSendMode mode)
-                    -> std::optional<desktop_ui::NativeStickerSendIntent> {
-                    // An owned set dialog is active until its selection callback restores the template.
-                    if (!emoji_controls_eligible() || !append_valid()
-                        || mode != desktop_ui::NativeStickerSendMode::Normal) {
-                        return {};
-                    }
-                    return desktop_ui::NativeStickerSendIntent{};
-                };
-                provider.selected = [selection_valid, mutate, selector, input](
-                    client_media::StickerItem item, QByteArray, QImage, desktop_ui::NativeStickerSendIntent intent) {
-                    if (!selection_valid()) {
-                        return;
-                    }
-                    Mutation request;
-                    request.operation = Operation::Append;
-                    request.sticker_id = item.id;
-                    if (!mutate(std::move(request))) {
-                        return;
-                    }
-                    if (intent.queued) {
-                        intent.queued();
-                    }
-                    if (*selector) {
-                        (*selector)->hideAnimated();
-                    }
-                    if (input) {
-                        input->setFocus();
-                    }
-                };
-                provider.present_dialog = [this, owner, emojiEligible](QDialog* dialog) {
-                    if (owner && emojiEligible()) {
-                        present_dialog(dialog);
-                    } else {
-                        dialog->deleteLater();
-                    }
-                };
-                (*selector)->setStickerProvider(std::move(provider));
+                const auto gif_selection_valid = [selection_valid, revision] { return selection_valid(revision); };
+                (*selector)->setStickerProvider(make_sticker_provider(valid));
                 desktop_ui::NativeGifProvider gifs;
                 gifs.backend = state->provider;
                 gifs.actor = state->actor;
-                gifs.valid = selection_valid;
-                gifs.selected = [state, id, input, selector, selection_valid, mutate](
+                gifs.valid = gif_selection_valid;
+                gifs.selected = [state, id, input, selector, gif_selection_valid, mutate](
                         client_media::GifItem item, QByteArray, QImage, bool caption) {
-                    if (!selection_valid() || !input || !*selector || !(*selector)->selectionContextValid()
+                    if (!gif_selection_valid() || !input || !*selector || !(*selector)->selectionContextValid()
                         || !client_media::valid_gif_item(item)) {
                         return;
                     }
@@ -33121,7 +33131,7 @@ protected:
                 }
             });
         };
-        editor->history()->messageContextMenuRequested=[this,current,valid,active,state,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync,editor,saveMedia](QString messageId,QPoint point){
+        editor->history()->messageContextMenuRequested=[this,current,valid,active,state,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync,editor,saveMedia,make_sticker_provider](QString messageId,QPoint point){
             if(!active()||!current->snapshot)return;const auto revision=current->snapshot->revision;
             const auto menuValid=[current,valid,revision,messageId]{return valid()&&current->snapshot&&current->snapshot->revision==revision&&std::any_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});};
             auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMessageMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
@@ -33129,6 +33139,25 @@ protected:
             const auto body=message->body;
             if (message->sticker && editor->history()->selectedMessageIds().isEmpty()) {
                 const auto sticker = *message->sticker;
+                struct TemplateStickerMenuState {
+                    client_media::StickerAction favorite;
+                    std::optional<bool> installed;
+                };
+                QPointer<QAction> set_action;
+                if (sticker.document.sticker && !sticker.document.sticker->set_id.empty()) {
+                    set_action = add_peer_menu_action(menu, "Loading sticker set...", "power_stickers",
+                        [this, page, active, menuValid, sticker, make_sticker_provider] {
+                            if (!active() || !menuValid()) {
+                                return;
+                            }
+                            if (auto* dialog = desktop_ui::NativeStickerPanel::make_set_dialog(page,
+                                    sticker.document.sticker->set_id, make_sticker_provider(menuValid))) {
+                                present_dialog(dialog);
+                            }
+                        });
+                    set_action->setObjectName("businessTemplateStickerSet");
+                    set_action->setEnabled(false);
+                }
                 const auto request = std::make_shared<std::optional<client_media::StickerAction>>();
                 const QPointer<QAction> favorite = add_peer_menu_action(menu, "Loading Favorites...", "menu_favorite",
                     [this, page, menuValid, request] {
@@ -33152,9 +33181,9 @@ protected:
                         }, false);
                     });
                 favorite->setEnabled(false);
-                if (!page->property("templateStickerFavoriteBusy").toBool()) {
+                if (!page->property("templateStickerFavoriteBusy").toBool() || set_action) {
                     run_project_invite_task(page, [actor = state->actor, sticker](auto& provider)
-                            -> std::optional<client_media::StickerAction> {
+                            -> std::optional<TemplateStickerMenuState> {
                         const auto library = provider.sticker_catalog_query({actor, {}, {}, {}, 1});
                         if (library.state != client_media::StickerCatalogState::Ready) {
                             return {};
@@ -33168,20 +33197,42 @@ protected:
                         if (*item != expected) {
                             return {};
                         }
-                        return client_media::StickerAction{actor, library.scope, sticker.id, library.revision,
-                            client_media::StickerActionKind::SetFavorite, !item->favorite};
-                    }, [page, menuValid, favorite, request](const auto& loaded) {
+                        TemplateStickerMenuState result{{actor, library.scope, sticker.id, library.revision,
+                            client_media::StickerActionKind::SetFavorite, !item->favorite}, {}};
+                        if (sticker.document.sticker && !sticker.document.sticker->set_id.empty()) {
+                            const auto pack = provider.sticker_catalog_query(
+                                {actor, {}, sticker.document.sticker->set_id, {}, 1});
+                            if (pack.state == client_media::StickerCatalogState::Ready && pack.groups.size() == 1
+                                && pack.groups.front().kind == client_media::StickerGroupKind::Pack
+                                && pack.groups.front().id == sticker.document.sticker->set_id) {
+                                result.installed = pack.groups.front().installed;
+                            }
+                        }
+                        return result;
+                    }, [page, menuValid, favorite, request, set_action](const auto& loaded) {
                         if (!favorite || !menuValid()) {
                             return;
                         }
                         if (!loaded) {
                             favorite->setText("Favorites unavailable");
                             favorite->setToolTip("Open the menu again to retry.");
+                            if (set_action) {
+                                set_action->setText("Sticker set unavailable");
+                                set_action->setToolTip("Open the menu again to retry.");
+                            }
                             return;
                         }
-                        *request = loaded;
-                        const QString icon = loaded->enabled ? "menu_favorite" : "menu_unfavorite";
-                        favorite->setText(loaded->enabled ? "Add to Favorites" : "Remove from Favorites");
+                        if (set_action) {
+                            set_action->setText(loaded->installed
+                                ? (*loaded->installed ? "View Sticker Set" : "Add Stickers") : "Sticker set unavailable");
+                            set_action->setEnabled(loaded->installed.has_value());
+                            if (!loaded->installed) {
+                                set_action->setToolTip("Open the menu again to retry.");
+                            }
+                        }
+                        *request = loaded->favorite;
+                        const QString icon = loaded->favorite.enabled ? "menu_favorite" : "menu_unfavorite";
+                        favorite->setText(loaded->favorite.enabled ? "Add to Favorites" : "Remove from Favorites");
                         favorite->setIcon(desktop_assets::native_icon(icon, 24, native_settings_muted_ink()));
                         favorite->setProperty("nativeMenuIconKey", icon);
                         favorite->setEnabled(!page->property("templateStickerFavoriteBusy").toBool());
