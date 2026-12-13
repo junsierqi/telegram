@@ -475,6 +475,114 @@ def scenario_inactivity_preference():
     print("[ok ] account inactivity preferences validate actor, scope and revision and survive JSON/SQLite reload")
 
 
+def check_inactivity_snapshot(storage: dict[str, str], operation: str) -> None:
+    now = 1_800_000_000
+
+    def clock() -> float:
+        return now
+
+    app = ServerApplication(clock=clock, **storage)
+    if operation != "first-set":
+        app.state.account_settings["u_alice"] = {"message_preview_enabled": False}
+    staged = Event()
+    release = Event()
+    snapshot_started = Event()
+    snapshot_finished = Event()
+    original_save = app.state.save_runtime_state
+    policy = MessageType.ACCOUNT_INACTIVITY_REQUEST
+    marker = "Independent committed inactivity snapshot"
+
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        if operation != "first-set":
+            assert alice.request(policy, {"days": 90, "revision": 1})["type"] == "account_inactivity_response"
+        initial = alice.request(policy, {})["payload"]
+        before = deepcopy(app.state.account_settings.get(alice.actor))
+        foreign_before = deepcopy(app.state.account_settings.get(bob.actor))
+        if operation == "activity":
+            now += 3600
+        payload = {} if operation == "activity" else {"days": 30, "revision": initial["revision"]}
+
+        def failed_save() -> None:
+            assert app.state.account_settings.get(alice.actor) != before, "The policy write was not staged"
+            staged.set()
+            assert release.wait(5), "The failed inactivity transaction was not released"
+            raise OSError("Owned inactivity persistence failure")
+
+        def snapshot() -> None:
+            snapshot_started.set()
+            try:
+                with app.state.persistence_guard():
+                    app.state.users[bob.actor].bio = marker
+                    original_save()
+            finally:
+                snapshot_finished.set()
+
+        with (
+            ThreadPoolExecutor(1, thread_name_prefix="inactivity-request") as requests,
+            ThreadPoolExecutor(1, thread_name_prefix="inactivity-snapshot") as snapshots,
+            patch.object(app.state, "save_runtime_state", side_effect=failed_save),
+        ):
+            failing = requests.submit(alice.request, policy, payload)
+            saved = None
+            try:
+                assert staged.wait(5), "The actual inactivity API did not reach its staged save"
+                saved = snapshots.submit(snapshot)
+                assert snapshot_started.wait(5), "The independent snapshot did not start"
+                snapshot_early = snapshot_finished.wait(.2)
+            finally:
+                release.set()
+                failed = failing.result(timeout=8)
+                if saved is not None:
+                    saved.result(timeout=8)
+            assert failed["type"] == "error" and failed["payload"]["code"] == "unknown"
+
+        # Inspect durable data before another authenticated request can record activity.
+        restored = ServerApplication(clock=clock, **storage)
+        live = deepcopy(app.state.account_settings.get(alice.actor))
+        durable = deepcopy(restored.state.account_settings.get(alice.actor))
+        print("[inactivity snapshot] " + json.dumps({
+            "operation": operation, "snapshot_early": snapshot_early,
+            "before": before, "live": live, "durable": durable,
+        }, sort_keys=True))
+        assert live == before, "Failed inactivity write changed the live owner settings"
+        assert durable == before, "Failed inactivity state survived an independent durable snapshot"
+        assert not snapshot_early, "Independent snapshot bypassed the pending inactivity transaction"
+        assert restored.state.users[bob.actor].bio == marker
+        assert restored.state.account_settings.get(bob.actor) == foreign_before
+
+    with local_server(restored) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        retried = alice.request(policy, payload)
+        assert retried["type"] == "account_inactivity_response", "The actual inactivity retry failed"
+        result = retried["payload"]
+        assert result["days"] == (90 if operation == "activity" else 30)
+        assert result["revision"] == initial["revision"] + (operation != "activity")
+        assert result["configured"] and result["expiration_enforced"]
+        committed = deepcopy(restored.state.account_settings[alice.actor])
+        expected_activity = (now * 1000 // 3_600_000 + 1) * 3_600_000
+        assert committed["account_inactivity"]["active_through_ms"] == expected_activity
+        if operation != "first-set":
+            assert committed["message_preview_enabled"] is False
+        assert alice.request(policy, {"days": result["days"], "revision": result["revision"]})["payload"] == result
+        assert bob.request(policy, {})["payload"]["configured"] is False
+        assert restored.state.account_settings.get(bob.actor) == foreign_before
+        reloaded = ServerApplication(clock=clock, **storage)
+        assert reloaded.state.account_settings[alice.actor] == committed
+        assert reloaded.state.users[bob.actor].bio == marker
+
+
+def scenario_inactivity_snapshot() -> None:
+    with TemporaryDirectory(prefix="account-inactivity-snapshot-") as directory:
+        root = Path(directory)
+        for operation in ("first-set", "replace", "activity"):
+            check_inactivity_snapshot({"db_file": str(root / f"{operation}.sqlite")}, operation)
+            check_inactivity_snapshot({"state_file": str(root / f"{operation}.json")}, operation)
+    print("[ok ] six actual inactivity API failures isolate independent JSON/SQLite snapshots, reload and retry")
+
+
 def check_inactivity_expiry(**storage):
     now = 1_800_000_000
 
@@ -545,6 +653,7 @@ def main() -> int:
         scenario_delete_failure_then_retry,
         scenario_delete_media_and_remote_sessions,
         scenario_inactivity_preference,
+        scenario_inactivity_snapshot,
         scenario_inactivity_expiry,
     ]
     for s in scenarios:

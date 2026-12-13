@@ -119,17 +119,18 @@ class AccountLifecycleService:
         return (int(self._clock() * 1000) // _HOUR_MS + 1) * _HOUR_MS
 
     def _save_inactivity(self, user_id: str, current_settings: dict | None, policy: dict) -> dict:
-        updated = {**(current_settings or {}), "account_inactivity": policy}
-        self._state.account_settings[user_id] = updated
-        try:
-            self._state.save_runtime_state()
-        except Exception:
-            if current_settings is None:
-                self._state.account_settings.pop(user_id, None)
-            else:
-                self._state.account_settings[user_id] = current_settings
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not save your account inactivity settings.") from None
-        return updated
+        with self._state.persistence_guard():
+            updated = {**(current_settings or {}), "account_inactivity": policy}
+            self._state.account_settings[user_id] = updated
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                if current_settings is None:
+                    self._state.account_settings.pop(user_id, None)
+                else:
+                    self._state.account_settings[user_id] = current_settings
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save your account inactivity settings.") from None
+            return updated
 
     def record_activity(self, user_id: str) -> None:
         with self._state.account_settings_lock:
