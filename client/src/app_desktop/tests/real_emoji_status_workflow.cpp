@@ -279,23 +279,71 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
         }
         return recent.size() == 3;
     }), "Reopened status recent does not contain exactly three saved documents");
-    QPushButton* recent_cell = nullptr;
-    for (auto* cell : picker->findChildren<QPushButton*>()) {
-        if (!cell->property("stickerId").toString().isEmpty()) {
-            recent_cell = cell;
-            break;
+    const auto removed_id = QString::fromStdString(items.back().id);
+    const auto recent_ids = [&](bool require_loaded = false) {
+        std::set<QString> result;
+        if (picker) {
+            for (auto* cell : picker->findChildren<QPushButton*>()) {
+                const auto id = cell->property("stickerId").toString();
+                if (!id.isEmpty() && cell->isVisible()
+                        && cell->property("stickerGroup").toInt() == int(media::StickerGroupKind::Recent)
+                        && (!require_loaded || cell->property("stickerLoaded").toBool())) {
+                    result.insert(id);
+                }
+            }
         }
-    }
-    require(recent_cell && QMetaObject::invokeMethod(recent_cell, "customContextMenuRequested",
-        Qt::DirectConnection, Q_ARG(QPoint, QPoint(10, 10))), "Actual custom context menu did not open");
-    auto* menu = recent_cell->findChild<QMenu*>("stickerCatalogMenu");
-    const auto* favorite = menu ? menu->findChild<QAction*>("stickerCatalogFavorite") : nullptr;
-    const auto* pack = menu ? menu->findChild<QAction*>("stickerCatalogSet") : nullptr;
-    require(menu && favorite && pack && pack->text() == "View Emoji Set"
-        && !menu->findChild<QAction*>("stickerCatalogRemoveRecent"),
-        "Status recent exposed the unrelated library history removal");
-    menu->close();
+        return result;
+    };
+    require(wait_for([&] { return recent_ids(true).size() == 3; }), "Recent capture lacks decoded media");
     capture(actions, "document-status-recent");
+    const auto remove_recent = [&](bool capture_menu) {
+        QPushButton* cell = nullptr;
+        for (auto* candidate : picker->findChildren<QPushButton*>()) {
+            if (candidate->property("stickerId").toString() == removed_id && candidate->isVisible()) {
+                cell = candidate;
+                break;
+            }
+        }
+        require(cell && QMetaObject::invokeMethod(cell, "customContextMenuRequested",
+            Qt::DirectConnection, Q_ARG(QPoint, QPoint(10, 10))), "Actual custom recent menu did not open");
+        auto* menu = cell->findChild<QMenu*>("stickerCatalogMenu");
+        auto* remove = menu ? menu->findChild<QAction*>("stickerCatalogRemoveRecent") : nullptr;
+        const auto* favorite = menu ? menu->findChild<QAction*>("stickerCatalogFavorite") : nullptr;
+        const auto* pack = menu ? menu->findChild<QAction*>("stickerCatalogSet") : nullptr;
+        require(menu && favorite && pack && pack->text() == "View Emoji Set" && remove,
+            "Actual supported status recent removal control missing");
+        if (capture_menu) {
+            require(menu->grab().save(QDir(actions.output_directory).filePath("document-status-recent-menu.png")),
+                "Actual recent context menu capture failed");
+        }
+        remove->trigger();
+        menu->close();
+    };
+    remove_recent(true);
+    require(wait_for([&] {
+        const auto* message = picker ? picker->findChild<QLabel*>("stickerCatalogState") : nullptr;
+        return message && message->isVisible() && message->text().contains("Could not save");
+    }), "Real failed history removal did not expose its error");
+    require(recent_ids().size() == 3 && recent_ids().contains(removed_id),
+        "Failed history removal dropped a row before commit");
+    capture(actions, "document-status-recent-error");
+    remove_recent(false);
+    require(wait_for([&] { return recent_ids(true).size() == 2 && recent_ids().size() == 2
+            && !recent_ids().contains(removed_id); }),
+        "Actual history removal retry did not remove exactly one row");
+    const auto cleared_status = actions.service->emoji_status();
+    require(cleared_status.ok && cleared_status.revision == 4 && !cleared_status.document,
+        "History removal modified the canonical current status");
+    capture(actions, "document-status-recent-removed");
+    picker->reject();
+    page->reject();
+    page = open_ready(actions);
+    button(page, "liveEmojiStatusChooseDocument")->click();
+    picker = visible_dialog("emojiStatusCatalogModal");
+    require(wait_for([&] { return recent_ids(true).size() == 2 && recent_ids().size() == 2
+            && !recent_ids().contains(removed_id); }),
+        "Reopened history restored the removed document");
+    capture(actions, "document-status-recent-reopened");
     picker->reject();
     page->reject();
     peer.disconnect();

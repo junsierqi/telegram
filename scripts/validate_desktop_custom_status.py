@@ -46,9 +46,12 @@ def main() -> int:
             items = publish_status_documents(publisher, reader, "native_document_status")
             app.state.save_runtime_state()
             original_update = app.emoji_status.update
+            original_history_update = app.sticker_library.update
             original_save = app.state.save_runtime_state
             attempts: list[dict] = []
+            history_attempts: list[dict] = []
             failed = False
+            history_failed = False
 
             def update(viewer: str, text: str, duration_seconds: int, revision: int, now_ms: int,
                        document_id: str = "") -> dict:
@@ -63,15 +66,37 @@ def main() -> int:
                 finally:
                     entry["after"] = deepcopy(app.state.account_features[viewer])
 
+            def history_update(actor: str, scope: str, revision: int, identifier: str,
+                               operation: str, enabled: bool) -> dict:
+                if actor != "u_alice" or operation != "remove_recent":
+                    return original_history_update(actor, scope, revision, identifier, operation, enabled)
+                entry = {"id": identifier, "scope": scope, "revision": revision,
+                         "before": deepcopy(app.state.account_features[actor])}
+                history_attempts.append(entry)
+                try:
+                    result = original_history_update(actor, scope, revision, identifier, operation, enabled)
+                    entry["result"] = result
+                    return result
+                finally:
+                    entry["after"] = deepcopy(app.state.account_features[actor])
+                    library = app.state.sticker_libraries.get(actor)
+                    entry["after_library_revision"] = library.revision if library else 1
+
             def save() -> None:
-                nonlocal failed
-                status = app.state.account_features["u_alice"].get("emoji_status_v2", {})
+                nonlocal failed, history_failed
+                features = app.state.account_features["u_alice"]
+                status = features.get("emoji_status_v2", {})
                 if status.get("document_id") and not failed:
                     failed = True
                     raise OSError("Owned native document persistence interruption")
+                if (not status.get("document_id") and status.get("revision") == 4
+                        and len(features.get("emoji_status_recent", [])) == 2 and not history_failed):
+                    history_failed = True
+                    raise OSError("Owned native recent removal persistence interruption")
                 original_save()
 
             app.emoji_status.update = update
+            app.sticker_library.update = history_update
             app.state.save_runtime_state = save
             preferences = output / "Telegram-like"
             preferences.mkdir(exist_ok=True)
@@ -107,22 +132,28 @@ def main() -> int:
                     transcript = transcript.decode("utf-8", errors="replace")
                 (output / "native-timeout.log").write_text(transcript, encoding="utf-8")
                 (output / "attempts.json").write_text(json.dumps(attempts, indent=2), encoding="utf-8")
+                (output / "history-attempts.json").write_text(json.dumps(history_attempts, indent=2), encoding="utf-8")
                 print(transcript, end="")
                 raise
             transcript = result.stdout + result.stderr
             elapsed = time.monotonic() - started
             (output / "native.log").write_text(transcript, encoding="utf-8")
             (output / "attempts.json").write_text(json.dumps(attempts, indent=2), encoding="utf-8")
+            (output / "history-attempts.json").write_text(json.dumps(history_attempts, indent=2), encoding="utf-8")
             print(transcript, end="")
             assert result.returncode == 0, "Actual native document workflow failed"
             required_images = ["document-status-picker", "document-status-draft", "document-status-save-error",
                                "document-status-recent", "document-status-peer-clear",
-                               "document-status-peer-expired", "document-status-self-clear"]
+                               "document-status-peer-expired", "document-status-self-clear",
+                               "document-status-recent-error", "document-status-recent-removed",
+                               "document-status-recent-reopened"]
             required_images += [f"document-status-{owner}-{index}"
                                 for owner in ("self", "peer") for index in range(3)]
             for name in required_images:
                 image = output / (name + "-host.png")
                 assert image.is_file() and image.stat().st_mtime_ns >= started_ns, image
+            menu_image = output / "document-status-recent-menu.png"
+            assert menu_image.is_file() and menu_image.stat().st_mtime_ns >= started_ns
             version = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", transcript)
             assert version and version.group(1) == version.group(2) == "6.11.3"
             own = [entry for entry in attempts if entry["actor"] == "u_alice"]
@@ -133,13 +164,21 @@ def main() -> int:
             assert own[0]["duration"] == own[1]["duration"] == 7200
             assert [entry["result"]["revision"] for entry in own[1:]] == [1, 2, 3, 4]
             assert [entry["document_id"] for entry in own[1:4]] == [item["id"] for item in items]
+            assert history_failed and len(history_attempts) == 2
+            failed_history, retried_history = history_attempts
+            assert failed_history["before"] == failed_history["after"] and "result" not in failed_history
+            assert failed_history["id"] == retried_history["id"] == items[-1]["id"]
+            assert failed_history["revision"] == retried_history["revision"] == 1
+            assert failed_history["after_library_revision"] == 1
+            assert retried_history["result"]["changed"] and retried_history["result"]["revision"] == 2
+            assert retried_history["before"]["emoji_status_v2"] == retried_history["after"]["emoji_status_v2"]
         restored = ServerApplication(**storage)
         features = restored.state.account_features["u_alice"]
         assert features["emoji_status_v2"]["revision"] == 4
         assert not features["emoji_status_v2"].get("document_id")
-        assert features["emoji_status_recent"] == [item["id"] for item in reversed(items)]
+        assert features["emoji_status_recent"] == [item["id"] for item in reversed(items[:-1])]
         library = restored.state.sticker_libraries.get("u_alice")
-        assert library is None or not library.recent_ids
+        assert library is not None and not library.recent_ids and library.revision == 2
         assert features["preserved"] == "Owner preference"
         assert restored.state.account_features["u_bob"]["foreign"] == "Peer preference"
     assert hashlib.sha256(args.binary.read_bytes()).hexdigest() == binary_hash
@@ -148,11 +187,12 @@ def main() -> int:
         "compiled_qt": version.group(1), "runtime_qt": version.group(2),
         "process_timeout_seconds": 60, "process_elapsed_seconds": elapsed,
         "owner_failed_revision": 0, "owner_retry_revision": 1, "owner_clear_revision": 4,
-        "recent_documents": 3, "storage": "SQLite", "surface": "Windows offscreen",
+        "recent_documents": 2, "history_failed_revision": 1, "history_retry_revision": 2,
+        "storage": "SQLite", "surface": "Windows offscreen",
         "peer_real_expiry_seconds": 3,
-        "images": sorted(name + "-host.png" for name in required_images),
+        "images": sorted([name + "-host.png" for name in required_images] + [menu_image.name]),
     }, indent=2) + "\n", encoding="utf-8")
-    print("[ok ] actual native documents and SQLite reload; failed0/retry1/clear4, independent recent and preferences")
+    print("[ok ] actual native documents and SQLite reload; status failed0/retry1/clear4, history failed1/retry2, recent2")
     return 0
 
 

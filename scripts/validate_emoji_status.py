@@ -204,6 +204,209 @@ def verify_documents(**storage: str) -> None:
     print("[ok ] real document status WebP/TGS/WebM, identity/permissions/peer media/expiry/clear/legacy/MRU/export/delete")
 
 
+def verify_document_recent_removal(**storage: str) -> None:
+    now = 1_800_000_000
+    app = ServerApplication(clock=lambda: now, **storage)
+    app.state.account_features["u_alice"] = {"premium": True, "preserved": "Recent owner"}
+    app.state.account_features["u_bob"] = {"premium": True, "foreign": "Recent peer"}
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        items = publish_status_documents(bob, alice, "recent_remove_documents")
+        for revision, item in enumerate(items):
+            assert alice.request(MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST, {
+                "document_id": item["id"], "revision": revision,
+            })["type"] == "emoji_status_response"
+        assert bob.request(MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST, {
+            "document_id": items[1]["id"], "revision": 0,
+        })["type"] == "emoji_status_response"
+        pack = items[0]["document_media"]["sticker"]["set_id"]
+        assert bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
+            "actor": bob.actor, "set_id": pack, "revision": 1,
+        })["type"] == "sticker_set_withdraw_response"
+
+        def page(peer: Peer = alice, kind: str = "custom_emoji") -> dict:
+            return peer.request(MessageType.STICKER_CATALOG_REQUEST, {
+                "actor": peer.actor, "set_kind": kind,
+            })["payload"]
+
+        def act(identifier: str, operation: str = "remove_recent", enabled: bool = False,
+                peer: Peer = alice, kind: str = "custom_emoji") -> dict:
+            current = page(peer, kind)
+            response = peer.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST, {
+                "actor": peer.actor, "scope": current["scope"], "revision": current["revision"],
+                "id": identifier, "operation": operation, "enabled": enabled,
+            })
+            assert response["type"] == "sticker_library_update_response", response
+            return response["payload"]
+
+        first, second, current_id = [item["id"] for item in items]
+        original = deepcopy(app.state.account_features)
+        assert not act(first, kind="regular")["changed"]
+        assert app.state.account_features == original, "Regular scope erased status history"
+        stale = page()
+        error(alice, MessageType.STICKER_LIBRARY_UPDATE_REQUEST, {
+            "actor": bob.actor, "scope": stale["scope"], "revision": stale["revision"],
+            "id": first, "operation": "remove_recent", "enabled": False,
+        }, "session_actor_mismatch")
+        assert alice.request(MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST, {
+            "document_id": current_id, "duration_seconds": 900, "revision": 3,
+        })["type"] == "emoji_status_response"
+        error(alice, MessageType.STICKER_LIBRARY_UPDATE_REQUEST, {
+            "actor": alice.actor, "scope": stale["scope"], "revision": stale["revision"],
+            "id": first, "operation": "remove_recent", "enabled": False,
+        }, "sticker_library_conflict")
+        assert act(first, "favorite", True)["changed"]
+        assert act(first, "record_recent", True)["changed"]
+        canonical = alice.request(MessageType.EMOJI_STATUS_GET_REQUEST, {})["payload"]
+        previous = page()
+        original_save = app.state.save_runtime_state
+        with patch.object(app.state, "save_runtime_state", wraps=original_save) as saved:
+            result = act(first)
+            assert saved.call_count == 1, "Two histories and references must share one save"
+        assert result["changed"] and result["revision"] == previous["revision"] + 1
+        assert app.state.account_features[alice.actor]["emoji_status_recent"] == [current_id, second]
+        assert first not in app.state.sticker_libraries[alice.actor].recent_ids
+        assert alice.request(MessageType.EMOJI_STATUS_GET_REQUEST, {})["payload"] == canonical
+        assert app.sticker_library.fetch(alice.actor, first), "Favorite reference lost its bytes"
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("No-op must not save")):
+            assert not act(first)["changed"]
+        first_asset = deepcopy(app.state.sticker_catalog.assets[first])
+        assert act(first, "favorite", False)["changed"]
+        assert first not in app.state.sticker_catalog.assets
+        if first_asset.storage_key:
+            assert not (Path(storage["attachment_dir"]) / first_asset.storage_key).exists()
+        assert act(second)["changed"]
+        assert second in app.state.sticker_catalog.assets, "Other owner's status reference was pruned"
+        app.state.account_features[alice.actor]["premium"] = False
+        before_current = deepcopy(app.state.account_features[alice.actor]["emoji_status_v2"])
+        assert act(current_id)["changed"], "Owned history removal must remain available without Premium"
+        assert app.state.account_features[alice.actor]["emoji_status_v2"] == before_current
+        assert app.state.account_features[alice.actor]["emoji_status_recent"] == []
+        assert app.sticker_library.fetch(alice.actor, current_id), "Active status lost its independent reference"
+        exported = app.account_lifecycle_service.archive_metadata(alice.actor)
+        assert exported["profile"]["emoji_status"]["current"]["document_id"] == current_id
+        assert exported["profile"]["emoji_status"]["recent_document_ids"] == []
+        assert app.state.account_features[alice.actor]["preserved"] == "Recent owner"
+        assert app.state.account_features[bob.actor]["foreign"] == "Recent peer"
+    restored = ServerApplication(clock=lambda: now, **storage)
+    assert restored.state.account_features == app.state.account_features
+    assert restored.state.sticker_libraries == app.state.sticker_libraries
+    assert restored.state.sticker_catalog == app.state.sticker_catalog
+    restored.account_lifecycle_service.delete("u_alice", password="alice_pw")
+    assert current_id not in restored.state.sticker_catalog.assets
+    assert second in restored.state.sticker_catalog.assets
+    last_asset = deepcopy(restored.state.sticker_catalog.assets[second])
+    with local_server(restored) as endpoint, Peer(endpoint) as bob:
+        bob.login("bob")
+        current = bob.request(MessageType.EMOJI_STATUS_GET_REQUEST, {})["payload"]
+        assert bob.request(MessageType.EMOJI_STATUS_SET_REQUEST, {
+            "revision": current["revision"],
+        })["type"] == "emoji_status_response"
+        page = restored.sticker_library.query(bob.actor, set_kind="custom_emoji")
+        original_save = restored.state.save_runtime_state
+        with patch.object(restored.state, "save_runtime_state", wraps=original_save) as saved:
+            removed = bob.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST, {
+                "actor": bob.actor, "scope": page["scope"], "revision": page["revision"],
+                "id": second, "operation": "remove_recent", "enabled": False,
+            })
+            assert removed["type"] == "sticker_library_update_response", removed
+            assert removed["payload"]["changed"] and saved.call_count == 1
+        empty = restored.sticker_library.query(bob.actor, set_kind="custom_emoji")
+        assert not empty["groups"] and empty["scope"] != page["scope"]
+        error(bob, MessageType.STICKER_LIBRARY_UPDATE_REQUEST, {
+            "actor": bob.actor, "scope": page["scope"], "revision": empty["revision"],
+            "id": second, "operation": "remove_recent", "enabled": False,
+        }, "sticker_library_conflict")
+    assert second not in restored.state.sticker_catalog.assets
+    if last_asset.storage_key:
+        assert not (Path(storage["attachment_dir"]) / last_asset.storage_key).exists()
+    assert "emoji_status" not in restored.account_lifecycle_service.archive_metadata("u_bob")["profile"]
+    restored.account_lifecycle_service.delete("u_bob", password="bob_pw")
+    assert not restored.state.sticker_catalog.assets
+    assert not ServerApplication(clock=lambda: now, **storage).state.sticker_catalog.assets
+    print("[ok ] merged recent removal, exact one save/no-op/scopes/current/favorite/other owner/export/delete")
+
+
+def verify_document_recent_snapshot(**storage: str) -> None:
+    now = 1_800_000_000
+    app = ServerApplication(clock=lambda: now, **storage)
+    app.state.account_features["u_alice"] = {"premium": True, "preserved": "Snapshot recent"}
+    staged, release, snapshot_started, snapshot_finished = Event(), Event(), Event(), Event()
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        items = publish_status_documents(bob, alice, "recent_snapshot_documents")
+        for revision, item in enumerate(items):
+            assert alice.request(MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST, {
+                "document_id": item["id"], "revision": revision,
+            })["type"] == "emoji_status_response"
+        assert bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
+            "actor": bob.actor, "set_id": items[0]["document_media"]["sticker"]["set_id"], "revision": 1,
+        })["type"] == "sticker_set_withdraw_response"
+        page = app.sticker_library.query(alice.actor, set_kind="custom_emoji")
+        identifier = items[0]["id"]
+        request = {"actor": alice.actor, "scope": page["scope"], "revision": page["revision"],
+                   "id": identifier, "operation": "remove_recent", "enabled": False}
+        before_features = deepcopy(app.state.account_features)
+        before_libraries = deepcopy(app.state.sticker_libraries)
+        before_catalog = deepcopy(app.state.sticker_catalog)
+        asset = before_catalog.assets[identifier]
+        original_save = app.state.save_runtime_state
+
+        def failed_save() -> None:
+            assert identifier not in app.state.account_features[alice.actor]["emoji_status_recent"]
+            assert identifier not in app.state.sticker_catalog.assets
+            assert app.state.sticker_libraries[alice.actor].revision == page["revision"] + 1
+            staged.set()
+            assert release.wait(5), "Recent removal save fault was not released"
+            raise OSError("Owned status recent removal persistence interruption")
+
+        def independent_snapshot() -> None:
+            snapshot_started.set()
+            try:
+                with app.state.persistence_guard():
+                    app.state.users[bob.actor].bio = "Committed beside failed recent removal"
+                    original_save()
+            finally:
+                snapshot_finished.set()
+
+        with (ThreadPoolExecutor(1) as writers, ThreadPoolExecutor(1) as snapshots,
+              patch.object(app.state, "save_runtime_state", side_effect=failed_save)):
+            failing = writers.submit(alice.request, MessageType.STICKER_LIBRARY_UPDATE_REQUEST, request)
+            saved = None
+            try:
+                assert staged.wait(5)
+                saved = snapshots.submit(independent_snapshot)
+                assert snapshot_started.wait(5)
+                snapshot_early = snapshot_finished.wait(.2)
+            finally:
+                release.set()
+            assert failing.result(5)["payload"]["code"] == "unknown"
+            assert saved is not None
+            saved.result(5)
+        assert not snapshot_early
+        for actual in (app, ServerApplication(clock=lambda: now, **storage)):
+            assert actual.state.account_features == before_features
+            assert actual.state.sticker_libraries == before_libraries
+            assert actual.state.sticker_catalog == before_catalog
+            assert actual.state.users[bob.actor].bio == "Committed beside failed recent removal"
+            assert actual.sticker_library.fetch(alice.actor, identifier)
+        with patch.object(app.state, "save_runtime_state", wraps=original_save) as saved:
+            result = alice.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST, request)
+            assert result["type"] == "sticker_library_update_response", result
+            assert result["payload"]["changed"] and saved.call_count == 1
+        assert identifier not in app.state.sticker_catalog.assets
+        if asset.storage_key:
+            assert not (Path(storage["attachment_dir"]) / asset.storage_key).exists()
+        restored = ServerApplication(clock=lambda: now, **storage)
+        assert restored.state.account_features == app.state.account_features
+        assert restored.state.sticker_libraries == app.state.sticker_libraries
+        assert restored.state.sticker_catalog == app.state.sticker_catalog
+        assert app.state.account_features[alice.actor]["emoji_status_v2"] == before_features[alice.actor]["emoji_status_v2"]
+    print("[ok ] recent feature/library/catalogue rollback, blocked independent snapshot and one-save durable retry")
+
+
 def verify_document_eviction(**storage: str) -> None:
     now = 1_800_000_000
     app = ServerApplication(clock=lambda: now, **storage)
@@ -840,6 +1043,7 @@ if __name__ == "__main__":
             verify_legacy_fallback({"db_file": str(Path(directory) / f"fallback-{kind}.sqlite")}, raw)
             verify_legacy_fallback({"state_file": str(Path(directory) / f"fallback-{kind}.json")}, raw)
         verify_documents(state_file=str(Path(directory) / "documents-inline.json"))
+        verify_document_recent_removal(state_file=str(Path(directory) / "recent-inline.json"))
         for kind in ("sqlite", "json"):
             suffix = "sqlite" if kind == "sqlite" else "json"
             key = "db_file" if kind == "sqlite" else "state_file"
@@ -847,5 +1051,9 @@ if __name__ == "__main__":
                                 "attachment_dir": str(Path(directory) / f"documents-{kind}-media")})
             verify_document_eviction(**{key: str(Path(directory) / f"eviction.{suffix}"),
                                        "attachment_dir": str(Path(directory) / f"eviction-{kind}-media")})
+            verify_document_recent_removal(**{key: str(Path(directory) / f"recent-remove.{suffix}"),
+                                             "attachment_dir": str(Path(directory) / f"recent-remove-{kind}-media")})
+            verify_document_recent_snapshot(**{key: str(Path(directory) / f"recent-snapshot.{suffix}"),
+                                              "attachment_dir": str(Path(directory) / f"recent-snapshot-{kind}-media")})
             for operation in ("set", "replace", "clear"):
                 verify_snapshot({key: str(Path(directory) / f"document-{operation}.{suffix}")}, operation, True)

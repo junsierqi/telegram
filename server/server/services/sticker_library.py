@@ -162,18 +162,28 @@ class StickerLibraryService:
                 logging.getLogger(__name__).warning("Could not remove a detached sticker blob.")
 
     def _commit(self, catalog: StickerCatalogRecord, libraries: dict[str, StickerLibraryRecord],
-                added: list[str] | None = None) -> None:
+                added: list[str] | None = None, *,
+                feature_updates: dict[str, dict] | None = None) -> None:
         with self._state.account_settings_lock, self._state.persistence_guard():
             old_catalog = self._state.sticker_catalog
             old_libraries = self._state.sticker_libraries
-            detached = prune_sticker_assets(catalog, libraries, self._state.account_features.values())
+            feature_updates = feature_updates or {}
+            old_features = {actor: self._state.account_features.get(actor) for actor in feature_updates}
+            prospective_features = self._state.account_features | feature_updates
+            detached = prune_sticker_assets(catalog, libraries, prospective_features.values())
             self._state.sticker_catalog = catalog
             self._state.sticker_libraries = libraries
+            self._state.account_features.update(feature_updates)
             try:
                 self._state.save_runtime_state()
             except Exception:
                 self._state.sticker_catalog = old_catalog
                 self._state.sticker_libraries = old_libraries
+                for actor, features in old_features.items():
+                    if features is None:
+                        del self._state.account_features[actor]
+                    else:
+                        self._state.account_features[actor] = features
                 self._discard(added or [])
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save your stickers. Try again.") from None
         self._discard(detached)
@@ -274,16 +284,19 @@ class StickerLibraryService:
         self._token(identifier)
         if type(enabled) is not bool or operation not in ("favorite", "remove_recent", "install", "record_recent"):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        with self._state.sticker_libraries_lock:
+        with self._state.sticker_libraries_lock, (
+            self._state.account_settings_lock if operation == "remove_recent" else nullcontext()
+        ):
             current = self._check_revision(actor, scope, revision)
             library = deepcopy(current)
+            asset = None
             if operation == "install":
                 if enabled and identifier not in self._state.sticker_catalog.sets:
                     raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
                 selected = library.installed_set_ids
                 limit = MAX_INSTALLED
             else:
-                self._asset(identifier, current, actor)
+                asset = self._asset(identifier, current, actor)
                 selected = library.favorite_ids if operation == "favorite" else library.recent_ids
                 limit = MAX_FAVORITES if operation == "favorite" else MAX_RECENT
             if operation == "record_recent":
@@ -300,14 +313,25 @@ class StickerLibraryService:
                     selected.insert(0, identifier)
                 elif not enabled and identifier in selected:
                     selected.remove(identifier)
-            changed = library != current
+            feature_updates = {}
+            if (operation == "remove_recent" and asset is not None
+                    and asset.document_media["sticker"]["set_kind"] == "custom_emoji"
+                    and scope == self._scope(actor, "custom_emoji")):
+                previous = self._state.account_features.get(actor, {})
+                recent = status_recent_sticker_ids(previous)
+                if identifier in recent:
+                    features = dict(previous)
+                    features["emoji_status_recent"] = [item for item in recent if item != identifier]
+                    feature_updates[actor] = features
+            changed = library != current or bool(feature_updates)
             if changed:
                 if revision == MAX_REVISION:
                     raise ServiceError(ErrorCode.STICKER_LIBRARY_CONFLICT)
                 library.revision += 1
                 libraries = dict(self._state.sticker_libraries)
                 libraries[actor] = library
-                self._commit(deepcopy(self._state.sticker_catalog), libraries)
+                self._commit(deepcopy(self._state.sticker_catalog), libraries,
+                             feature_updates=feature_updates)
             return {"user_id": actor, "scope": scope, "revision": library.revision, "changed": changed}
 
     def query(

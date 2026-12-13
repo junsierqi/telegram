@@ -408,6 +408,7 @@ struct NativeStickerPanel::Impl {
                         menu->setObjectName("stickerCatalogMenu");
                         menu->setAttribute(Qt::WA_DeleteOnClose);
                         const auto item = c->item;
+                        menu->ensurePolished();
                         const auto ink = menu->palette().color(QPalette::Text);
                         if (provider.prepare_send && provider.selected) {
                             if (provider.silent_allowed) {
@@ -451,10 +452,7 @@ struct NativeStickerPanel::Impl {
                             QObject::connect(pack, &QAction::triggered, owner,
                                              [this, id = item.document.sticker->set_id] { open_set(id); });
                         }
-                        // Custom status history belongs to the canonical status
-                        // service, not the library's ordinary recent action.
-                        if (kind == media::StickerGroupKind::Recent
-                                && provider.set_kind == media::StickerSetKind::Regular) {
+                        if (kind == media::StickerGroupKind::Recent) {
                             auto* remove = menu->addAction(desktop_assets::native_icon("delete", 24, ink),
                                                            QObject::tr("Remove from Recent"));
                             remove->setObjectName("stickerCatalogRemoveRecent");
