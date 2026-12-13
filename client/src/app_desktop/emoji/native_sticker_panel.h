@@ -4,6 +4,7 @@
 #include <optional>
 #include <QWidget>
 #include <QImage>
+#include <QRect>
 #include <functional>
 #include <memory>
 #include <string>
@@ -18,6 +19,7 @@ struct NativeStickerSendIntent {
     bool schedule=false;
     std::function<void()> queued;
     std::optional<int> status_duration_seconds;
+    std::optional<QRect> status_origin_global;
 };
 struct NativeStickerProvider {
     std::shared_ptr<backend::ChatBackend> backend;

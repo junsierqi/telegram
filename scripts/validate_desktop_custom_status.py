@@ -163,6 +163,8 @@ def main() -> int:
                 "binary_sha256": binary_hash, "theme": args.theme, "scale": args.scale,
             }, indent=2) + "\n", encoding="utf-8")
             assert result.returncode == 0, "Actual native document workflow failed"
+            assert ("[status-flight] actual-origin source300ms parabolic-midpoint "
+                    "target-retirement policy-no-motion-save passed") in transcript
             required_images = ["document-status-picker", "document-status-draft", "document-status-save-error",
                                "document-status-recent", "document-status-peer-clear",
                                "document-status-peer-expired", "document-status-self-clear",
@@ -179,6 +181,7 @@ def main() -> int:
             required_images += ["document-status-primary-" + name for name in (
                 "open", "set", "error", "saved", "clear-18", "preset", "custom-cancel",
                 "custom", "custom-saved", "clear-21", "retired")]
+            required_images += ["document-status-flight-start", "document-status-flight-midpoint"]
             for name in required_images:
                 image = output / (name + "-host.png")
                 assert image.is_file() and image.stat().st_mtime_ns >= started_ns, image
@@ -256,6 +259,7 @@ def main() -> int:
         "primary_failed_revision": 16, "primary_direct_revision": 17,
         "primary_clear_revisions": [18, 21], "primary_preset_revision": 19,
         "primary_custom_revision": 20, "primary_final_revision": 21, "primary_recent_documents": 5,
+        "status_flight": "actual rendered origin; source300ms parabola; target retirement; disabled policy save",
         "primary_custom_survives_actual_selector_destruction": True,
         "primary_actual_drawer_events_and_badge_geometry": True,
         "primary_retired_scope_writes": 0,

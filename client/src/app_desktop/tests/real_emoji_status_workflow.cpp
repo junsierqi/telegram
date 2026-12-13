@@ -1,5 +1,7 @@
 #include "app_desktop/tests/real_emoji_status_workflow.h"
 
+#include "app_desktop/desktop_animation_policy.h"
+#include "app_desktop/emoji/native_emoji_status_media.h"
 #include "transport/control_plane_client.h"
 
 #include <QApplication>
@@ -16,6 +18,7 @@
 #include <QKeyEvent>
 #include <QPointer>
 #include <QPushButton>
+#include <QSettings>
 #include <QThread>
 #include <QVariant>
 #include <QVariantAnimation>
@@ -746,7 +749,71 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
         require(actions.service->emoji_status().revision == 16, "Set child cancel wrote a status");
     }
     open_primary();
-    primary_cell(colored[1].id)->click();
+    const auto flight = [&]() -> QWidget* {
+        for (auto* widget : actions.host->findChildren<QWidget*>("nativeEmojiStatusFlight")) {
+            if (widget->isVisible()) {
+                return widget;
+            }
+        }
+        return nullptr;
+    };
+    auto* chosen_cell = primary_cell(colored[1].id);
+    auto chosen_size = QSize(colored[1].document.width, colored[1].document.height);
+    chosen_size.scale((chosen_cell->size() - QSize(6, 6)).boundedTo(QSize(28, 28)), Qt::KeepAspectRatio);
+    const QRect chosen_origin(chosen_cell->mapToGlobal(QPoint(
+        (chosen_cell->width() - chosen_size.width()) / 2,
+        (chosen_cell->height() - chosen_size.height()) / 2)), chosen_size);
+    chosen_cell->click();
+    require(wait_for([&] { return flight(); }), "Actual selected status frame did not start flying");
+    const QPointer<QWidget> moving(flight());
+    const QPointer<QVariantAnimation> motion(moving->findChild<QVariantAnimation*>("emojiStatusFlightMotion"));
+    require(motion && motion->duration() == 300 && moving->testAttribute(Qt::WA_TransparentForMouseEvents)
+        && moving->property("emojiStatusFlightOriginGlobal").toRect() == chosen_origin,
+        "Flight lost actual rendered cell origin, input transparency or source300ms duration");
+    const auto chosen_frame = qvariant_cast<QImage>(moving->property("emojiStatusFlightImage"));
+    require(!chosen_frame.isNull(), "Flight does not use a real decoded image");
+    motion->pause();
+    motion->setCurrentTime(0);
+    require(moving->property("emojiStatusFlightFrameRect").toRect()
+        == QRect(actions.host->mapFromGlobal(chosen_origin.topLeft()), chosen_origin.size()),
+        "Flight initial frame differs from its actual rendered source");
+    capture(actions, "document-status-flight-start");
+    motion->setCurrentTime(150);
+    const auto halfway = moving->property("emojiStatusFlightFrameRect").toRect();
+    const auto target = moving->property("emojiStatusFlightTargetRect").toRect();
+    auto* live_badge = primary_drawer->findChild<QWidget*>("drawerEmojiStatusDocument");
+    require(live_badge, "Actual flight badge is missing");
+    const QRect expected_target(moving->mapFromGlobal(live_badge->mapToGlobal(live_badge->rect().center()))
+        - QPoint(7, 7), QSize(16, 16));
+    std::cout << "[status-flight-target] actual=" << target.x() << ',' << target.y()
+        << " expected=" << expected_target.x() << ',' << expected_target.y()
+        << " badge=" << live_badge->width() << 'x' << live_badge->height() << std::endl;
+    require(target == expected_target, "Flight target is not the actual name-side badge");
+    const auto from = actions.host->mapFromGlobal(chosen_origin.topLeft());
+    require(halfway.x() == qRound((from.x() + target.x()) / 2.)
+        && halfway.width() == qRound((chosen_size.width() + 16) / 2.)
+        && halfway.y() < std::min(from.y(), target.y()),
+        "Flight midpoint is not the source parabolic position and interpolated size");
+    capture(actions, "document-status-flight-midpoint");
+    motion->resume();
+    require(wait_for([&] { return !flight(); }), "Completed status flight left a visible overlay");
+    start_emoji_status_flight(actions.host, live_badge, chosen_frame, chosen_origin, [] { return false; });
+    require(!flight(), "Retired status context started decorative motion");
+    start_emoji_status_flight(actions.host, live_badge, {}, chosen_origin, [] { return true; });
+    require(!flight(), "Empty status frame started decorative motion");
+    auto* transient_badge = new QWidget(actions.host);
+    transient_badge->setGeometry(live_badge->geometry());
+    transient_badge->show();
+    start_emoji_status_flight(actions.host, transient_badge, chosen_frame, chosen_origin, [] { return true; });
+    require(flight(), "Real-frame lifetime probe did not start");
+    delete transient_badge;
+    require(wait_for([&] { return !flight(); }), "Destroyed flight target left private motion visible");
+    bool flight_current = true;
+    start_emoji_status_flight(actions.host, live_badge, chosen_frame, chosen_origin,
+        [&] { return flight_current; });
+    require(flight(), "Current real-frame scope probe did not start");
+    flight_current = false;
+    require(wait_for([&] { return !flight(); }), "Retired in-flight account context left private motion visible");
     require(wait_for([&] {
         const auto* message = primary ? primary->findChild<QLabel*>("stickerCatalogState") : nullptr;
         return message && message->isVisible() && message->text().contains("could not");
@@ -760,15 +827,21 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     require(direct.ok && direct.revision == 17 && direct.document && direct.document->id == colored[1].id
         && direct.expires_at_ms == 0, "Ordinary primary choice did not directly save permanent status");
     verify_badge(primary_drawer->findChild<QWidget*>("drawerEmojiStatusDocument"), colored[1]);
+    require(wait_for([&] { return !flight(); }), "Successful retry flight did not retire");
     capture(actions, "document-status-primary-saved");
     const auto primary_clear = [&](int revision) {
         open_primary();
         capture_primary("document-status-primary-clear-" + QString::number(revision));
+        start_emoji_status_flight(actions.host, primary_drawer->findChild<QWidget*>("drawerEmojiStatusDocument"),
+            chosen_frame, chosen_origin, [] { return true; });
+        require(flight(), "Clear retirement probe did not start from the real decoded frame");
         button(primary, "emojiStatusCatalogClear")->click();
+        require(!flight(), "Actual Clear did not immediately dismiss a preceding document flight");
         require(wait_for([&] { return !primary || !primary->isVisible(); }), "Primary Clear did not close source");
         const auto cleared = actions.service->emoji_status();
         require(cleared.ok && cleared.revision == revision && !cleared.document && cleared.text.empty(),
             "Primary Clear did not commit the exact canonical state");
+        require(!flight(), "Clear revived a previous document flight");
     };
     primary_clear(18);
     open_primary();
@@ -781,6 +854,11 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     require(primary_drawer && primary_drawer->isVisible() && actions.service->emoji_status().revision == 18,
         "Primary dismissal closed the drawer or wrote a status");
     open_primary();
+    QSettings motion_settings;
+    const auto motion_key = native_animation_settings_prefix() + "emoji_status";
+    const auto original_motion = motion_settings.value(motion_key);
+    motion_settings.setValue(motion_key, false);
+    native_animation_reload();
     primary_duration(colored[2].id, 3600);
     require(wait_for([&] { return !primary || !primary->isVisible(); }), "Primary preset did not save directly");
     const auto primary_preset = actions.service->emoji_status();
@@ -788,6 +866,13 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     require(primary_preset.revision == 19 && primary_preset.document
         && primary_preset.document->id == colored[2].id && preset_remaining > 3590000
         && preset_remaining <= 3600000, "Primary preset identity/duration differs");
+    require(!flight(), "Disabled EmojiStatus policy still created flight motion");
+    if (original_motion.isValid()) {
+        motion_settings.setValue(motion_key, original_motion);
+    } else {
+        motion_settings.remove(motion_key);
+    }
+    native_animation_reload();
     verify_badge(primary_drawer->findChild<QWidget*>("drawerEmojiStatusDocument"), colored[2]);
     capture(actions, "document-status-primary-preset");
     const auto open_primary_custom = [&] {
@@ -825,6 +910,7 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     }
     verify_badge(primary_drawer->findChild<QWidget*>("drawerEmojiStatusDocument"), colored.front());
     capture(actions, "document-status-primary-custom-saved");
+    require(!flight(), "Custom after selector destruction revived its obsolete flight");
     primary_clear(21);
     open_primary();
     require(bool(actions.retire_primary_scope), "Actual primary scope-retirement hook missing");
@@ -832,6 +918,9 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     actions.retire_primary_scope();
     require(wait_for([&] { return !primary || !primary->isVisible(); }), "Retired scope left a private primary visible");
     require(actions.service->emoji_status().revision == 21, "Late retired-scope source choice wrote status");
+    require(!flight(), "Retired scope left private status flight visible");
+    std::cout << "[status-flight] actual-origin source300ms parabolic-midpoint target-retirement policy-no-motion-save passed"
+              << std::endl;
     capture(actions, "document-status-primary-retired");
     actions.close_drawer();
     owner_device.disconnect();

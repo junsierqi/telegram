@@ -1918,3 +1918,35 @@ presentation. Fixture artwork is not production visual acceptance. Final proof:
 `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-293/final-proof.json`.
 Genuine fly animation, collectible inventory/ownership, production artwork/full
 pages, platform/provider/PostgreSQL and complete desktop1/Python2 remain open.
+
+### TASK-294: selected-frame status flight (bounded verification passed)
+
+Actual primary selection carries its decoded chosen-cell frame and rendered global
+origin into the existing media helper. The transparent body overlay reuses the
+EmojiStatus policy and source300ms/parabolic geometry toward the live name badge.
+No decoder, transport, status writer or durable data was added. Failure/retry keeps
+the original durable revisions; motion is decorative before ACK. Clear immediately
+closes preceding flight; target destruction, current-scope retirement and disabled
+motion are covered. Custom after actual selector destruction saves without obsolete
+source motion. Existing Python/Core contracts remain authoritative and unchanged.
+
+Current/candidate each passed38 status/2 storage/14 quick reply/11 lifecycle/6 tone/
+9 actual entrypoint groups and SDK original bytes/reload/eleven malformed plus old
+unsupported cases. Prior complete no-Qt builds are reused with unchanged source;
+no fresh no-Qt build is claimed. Actual optimized full Qt link and frozen-source
+three-unit rebuild passed separately from five candidate UI objects (compile only).
+The final `b6625183` program passed native light/dark/2x within original60 seconds,
+actual/expected target60,86, final21/history4/Recent5, and both130/130 Qt6.11.3/native
+audio/original300 seconds. Native cases rerender44 raw images each; directly viewed21
+final affected images, including six actual animation frames paused at0/150ms then
+resumed and automatically retired. Failedv1/v2 stale compiled helper is preserved;
+source edits during a compiler batch required explicit three-unit invalidation and
+source freeze before finalv3. Original assertions/deadlines were retained.
+
+Source canonical center crossfade, live-Custom flight, generic burst/production
+artwork and collectible inventory/ownership remain open. Pinned Reactions uses
+actual available around-animation or trusted special generic-animation documents;
+future Python service coverage must provide real authorized metadata/bytes/config,
+not invented particles or a client-owned durable feed. Full pages/platform/provider/
+PostgreSQL and complete desktop1/Python2 remain unaccepted. Evidence:
+`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-294/final-proof.json`.

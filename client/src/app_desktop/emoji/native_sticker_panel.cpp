@@ -468,6 +468,9 @@ struct NativeStickerPanel::Impl {
                 members.push_back(clear);
                 QObject::connect(clear, &QPushButton::clicked, owner, [this] {
                     if (valid() && !busy && !action_busy && !status_pending && provider.clear_status) {
+                        for (auto* flight : owner->window()->findChildren<QWidget*>("nativeEmojiStatusFlight")) {
+                            flight->close();
+                        }
                         provider.clear_status();
                     }
                 });
@@ -486,7 +489,11 @@ struct NativeStickerPanel::Impl {
                 c->setToolTip(c->accessibleName());
                 cells.push_back(c);
                 members.push_back(c);
-                QObject::connect(c, &QPushButton::clicked, owner, [this, id = item.id] { select(id); });
+                QObject::connect(c, &QPushButton::clicked, owner, [this, c = QPointer<StickerCell>(c)] {
+                    if (c) {
+                        select(c->item.id, NativeStickerSendMode::Normal, std::nullopt, c);
+                    }
+                });
                 c->setContextMenuPolicy(Qt::CustomContextMenu);
                 QObject::connect(
                     c, &QWidget::customContextMenuRequested, owner,
@@ -508,8 +515,8 @@ struct NativeStickerPanel::Impl {
                                 auto* action = menu->addAction(QObject::tr(label));
                                 action->setObjectName("stickerStatusDuration" + QString::number(seconds));
                                 QObject::connect(action, &QAction::triggered, owner,
-                                    [this, id = item.id, seconds] {
-                                        select(id, NativeStickerSendMode::Normal, seconds);
+                                    [this, c, id = item.id, seconds] {
+                                        select(id, NativeStickerSendMode::Normal, seconds, c);
                                     });
                             }
                             menu->addSeparator();
@@ -710,7 +717,7 @@ struct NativeStickerPanel::Impl {
         });
     }
     void select(const std::string& id, NativeStickerSendMode mode = NativeStickerSendMode::Normal,
-            std::optional<int> status_duration_seconds = std::nullopt) {
+            std::optional<int> status_duration_seconds = std::nullopt, StickerCell* source = nullptr) {
         if (!valid() || busy || action_busy || status_pending || !catalog->find(id)) {
             return;
         }
@@ -734,10 +741,20 @@ struct NativeStickerPanel::Impl {
         const auto revision = p.revision, gen = generation;
         const auto backend = provider.backend;
         QImage poster;
-        for (const auto& c : cells) {
-            if (c && c->item.id == id) {
-                poster = c->frame;
-                break;
+        if (source && source->item.id == id && source->isVisible() && !source->frame.isNull()) {
+            poster = source->frame;
+            if (provider.status_context) {
+                const auto size = source->logical_frame_size();
+                const auto offset = QPoint((source->width() - size.width()) / 2,
+                    (source->height() - size.height()) / 2);
+                intent->status_origin_global = QRect(source->mapToGlobal(offset), size);
+            }
+        } else {
+            for (const auto& c : cells) {
+                if (c && c->item.id == id) {
+                    poster = c->frame;
+                    break;
+                }
             }
         }
         if (poster.isNull()) {

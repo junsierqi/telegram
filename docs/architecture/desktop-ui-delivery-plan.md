@@ -3268,3 +3268,29 @@ final raw images, with short disabled-refresh and pre-repaint clear frames expli
 partial. Fixture artwork does not establish production parity. Fly, collectible authority, full-page/production
 artwork/platform/provider and overall stages remain mandatory open. Evidence:
 `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-293/`.
+
+### TASK-294: actual selected status frame flight (bounded verification passed)
+
+Real selected frame/global rendered geometry now drives an input-transparent
+source300ms parabolic flight into the live name badge under existing animation
+policy and account/target lifetime guards. Reuse the existing Qt media helper and
+original durable writer; failure retains visible retry and unchanged revision.
+Actual Clear immediately retires preceding flight. Disabled motion still commits
+preset19; independent Custom20 after source destruction has no obsolete flight.
+
+Nine UI/test/script/doc files changed. Actual optimized full Qt plus frozen-source
+three-unit rebuild and independent five candidate UI objects passed separately;
+candidate Qt runtime is not claimed. Unchanged Core/service use prior verified
+complete no-Qt builds; both38/2/14/11/6/9 service groups and SDK original bytes/
+reload/eleven malformed plus old unsupported cases passed. Final `b6625183` native
+light/dark/2x passed original60 seconds, matching actual/expected target60,86 and
+final21/history4/Recent5. Both themes passed130/130 Qt6.11.3/native audio/original300
+seconds. Inspected21 final affected raw images from44 rerendered per case; paused
+real0/150ms frames show source/midpoint, with resumed automatic removal tested.
+Failedv1/v2 compiled-helper mismatch and forced three-unit rebuild are retained.
+No old assertion/deadline was relaxed.
+
+Source center crossfade/live-Custom flight/generic burst, production artwork,
+collectibles and full pages/platform/provider/PostgreSQL/stages remain mandatory
+open. Required generic effect metadata/bytes belong under Python authority.
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-294/`.

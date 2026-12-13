@@ -12,6 +12,7 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace telegram_like::client::app_desktop {
@@ -28,6 +29,119 @@ QImage color_custom_emoji_frame(QImage image, const media::DocumentMedia& docume
 }
 
 namespace {
+
+class EmojiStatusFlight final : public QWidget {
+public:
+    EmojiStatusFlight(QWidget* body, QWidget* badge, QImage frame, QRect origin_global,
+            std::function<bool()> current)
+        : QWidget(body), badge_(badge), frame_(std::move(frame)),
+          origin_(body->mapFromGlobal(origin_global.topLeft()), origin_global.size()),
+          current_(std::move(current)), motion_(this) {
+        setObjectName("nativeEmojiStatusFlight");
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_DeleteOnClose);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setFocusPolicy(Qt::NoFocus);
+        setGeometry(body->rect());
+        body->installEventFilter(this);
+        badge->installEventFilter(this);
+        setProperty("emojiStatusFlightOriginGlobal", origin_global);
+        setProperty("emojiStatusFlightImage", frame_);
+        motion_.setObjectName("emojiStatusFlightMotion");
+        motion_.setNativeCategory(NativeAnimationCategory::EmojiStatus);
+        motion_.setDuration(300);
+        motion_.setStartValue(0.);
+        motion_.setEndValue(1.);
+        connect(&motion_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+            progress_ = value.toReal();
+            if (!active()) {
+                retire();
+            } else {
+                update_frame();
+                update();
+            }
+        });
+        connect(&motion_, &QVariantAnimation::finished, this, [this] { retire(); });
+        update_frame();
+        show();
+        raise();
+        motion_.start();
+    }
+
+    void cancel() {
+        retire();
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if ((watched == parentWidget() || watched == badge_)
+                && (event->type() == QEvent::Hide || event->type() == QEvent::Destroy
+                    || event->type() == QEvent::Resize)) {
+            retire();
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    void paintEvent(QPaintEvent*) override {
+        if (!active()) {
+            retire();
+            return;
+        }
+        update_frame();
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(frame_rect_, frame_);
+    }
+
+private:
+    bool active() const {
+        return !retired_ && parentWidget() && parentWidget()->isVisible()
+            && !window()->isMinimized() && badge_ && badge_->isVisible()
+            && current_ && current_();
+    }
+
+    void retire() {
+        if (!retired_) {
+            retired_ = true;
+            motion_.stop();
+            hide();
+            deleteLater();
+        }
+    }
+
+    void update_frame() {
+        if (!badge_) {
+            return;
+        }
+        // The source centers a32px image, then removes8px from each flight edge.
+        const auto corner = mapFromGlobal(badge_->mapToGlobal(QPoint()));
+        const QRect target(corner + QPoint((badge_->width() - 32) / 2 + 8,
+            (badge_->height() - 32) / 2 + 8), QSize(16, 16));
+        const double shift = target.y() - origin_.y();
+        const double top = std::min(0., shift) - 50.;
+        const double ratio = shift ? top / shift : 0.;
+        const double root = shift ? std::sqrt(ratio * (ratio - 1.)) : 0.;
+        const double apex = !shift ? .5 : shift > 0. ? ratio + root : ratio - root;
+        const double a = shift ? shift / (1. - 2. * apex) : -4. * top;
+        const double b = shift - a;
+        const auto interpolate = [this](int from, int to) {
+            return qRound(from + (to - from) * progress_);
+        };
+        frame_rect_ = QRect(interpolate(origin_.x(), target.x()),
+            qRound(a * progress_ * progress_ + b * progress_ + origin_.y()),
+            interpolate(origin_.width(), target.width()), interpolate(origin_.height(), target.height()));
+        setProperty("emojiStatusFlightFrameRect", frame_rect_);
+        setProperty("emojiStatusFlightTargetRect", target);
+    }
+
+    QPointer<QWidget> badge_;
+    QImage frame_;
+    QRect origin_, frame_rect_;
+    std::function<bool()> current_;
+    NativeVariantAnimation motion_;
+    qreal progress_ = 0.;
+    bool retired_ = false;
+};
 
 class EmojiStatusMedia final : public QObject {
 public:
@@ -188,6 +302,22 @@ private:
 };
 
 } // namespace
+
+void start_emoji_status_flight(QWidget* body, QWidget* badge, QImage frame, QRect origin_global,
+        std::function<bool()> current) {
+    if (!body || !badge || !body->isVisible() || !badge->isVisible() || body->window()->isMinimized()
+            || badge->window() != body->window() || frame.isNull() || origin_global.isEmpty()
+            || !current || !current() || !native_animation_allowed(NativeAnimationCategory::Interface)
+            || !native_animation_allowed(NativeAnimationCategory::EmojiStatus)) {
+        return;
+    }
+    for (auto* widget : body->findChildren<QWidget*>("nativeEmojiStatusFlight", Qt::FindDirectChildrenOnly)) {
+        if (auto* old = dynamic_cast<EmojiStatusFlight*>(widget)) {
+            old->cancel();
+        }
+    }
+    new EmojiStatusFlight(body, badge, std::move(frame), origin_global, std::move(current));
+}
 
 void set_emoji_status_media(QWidget* owner, animation::StickerPlaybackScope scope,
     std::optional<media::StickerItem> document, long long expires_at_ms,
