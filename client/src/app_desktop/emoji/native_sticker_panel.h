@@ -17,6 +17,7 @@ struct NativeStickerSendIntent {
     backend::MessageSendOptions options;
     bool schedule=false;
     std::function<void()> queued;
+    std::optional<int> status_duration_seconds;
 };
 struct NativeStickerProvider {
     std::shared_ptr<backend::ChatBackend> backend;
@@ -27,6 +28,7 @@ struct NativeStickerProvider {
     bool silent_allowed=true,schedule_allowed=true,reminder=false;
     std::function<void(QDialog*)> present_dialog;
     media::StickerSetKind set_kind = media::StickerSetKind::Regular;
+    bool status_context = false;
 };
 class NativeStickerPanel final:public QWidget {
 public:

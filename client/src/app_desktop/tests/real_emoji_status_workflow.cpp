@@ -346,6 +346,118 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     capture(actions, "document-status-recent-reopened");
     picker->reject();
     page->reject();
+    const auto choose_duration = [&](QDialog* editor, int seconds, bool capture_menu) {
+        button(editor, "liveEmojiStatusChooseDocument")->click();
+        QPointer<QDialog> catalog(visible_dialog("emojiStatusCatalogModal"));
+        require(catalog, "Status context catalogue missing");
+        QPointer<QPushButton> cell;
+        require(wait_for([&] {
+            if (!catalog) {
+                return false;
+            }
+            for (auto* candidate : catalog->findChildren<QPushButton*>()) {
+                if (candidate->isVisible() && candidate->property("stickerLoaded").toBool()
+                        && candidate->property("stickerId").toString() == QString::fromStdString(items.front().id)) {
+                    cell = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }), "Status context target is not decoded");
+        require(QMetaObject::invokeMethod(cell, "customContextMenuRequested",
+            Qt::DirectConnection, Q_ARG(QPoint, QPoint(10, 10))), "Status duration menu did not open");
+        auto* menu = cell->findChild<QMenu*>("stickerCatalogMenu");
+        require(menu, "Status duration menu missing");
+        for (const auto preset : {3600, 28800, 86400, 604800, -1}) {
+            require(menu->findChild<QAction*>("stickerStatusDuration" + QString::number(preset)),
+                "Source duration action missing");
+        }
+        if (capture_menu) {
+            require(menu->grab().save(QDir(actions.output_directory).filePath("document-status-duration-menu.png")),
+                "Duration menu raw capture failed");
+        }
+        menu->findChild<QAction*>("stickerStatusDuration" + QString::number(seconds))->trigger();
+        menu->close();
+        require(wait_for([&] {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            return !catalog;
+        }), "Timed continuation depends on surviving selector");
+    };
+    int expected_revision = 4;
+    for (const auto seconds : {3600, 28800, 86400, 604800}) {
+        page = open_ready(actions);
+        choose_duration(page, seconds, seconds == 3600);
+        if (seconds == 3600) {
+            require(wait_for([&] {
+                const auto* message = page ? page->findChild<QLabel*>("liveEmojiStatusMessage") : nullptr;
+                return message && message->text().contains("could not be saved");
+            }), "Timed preset failure was not exposed");
+            require(actions.service->emoji_status().revision == expected_revision,
+                "Failed preset mutated canonical revision");
+            capture(actions, "document-status-preset-error");
+            button(page, "liveEmojiStatusSave")->click();
+        }
+        require(wait_for([&] { return !page || !page->isVisible(); }), "Timed preset did not save");
+        const auto saved = actions.service->emoji_status();
+        const auto remaining = saved.expires_at_ms - QDateTime::currentMSecsSinceEpoch();
+        require(saved.ok && saved.document && saved.document->id == items.front().id
+            && saved.revision == ++expected_revision && remaining > qint64(seconds) * 1000 - 10000
+            && remaining <= qint64(seconds) * 1000, "Preset identity, revision or exact duration differs");
+        auto* current_drawer = actions.open_drawer();
+        verify_badge(current_drawer->findChild<QWidget*>("drawerEmojiStatusDocument"), items.front());
+        capture(actions, "document-status-preset-" + QString::number(seconds));
+        actions.close_drawer();
+    }
+    page = open_ready(actions);
+    choose_duration(page, -1, false);
+    QPointer<QDialog> custom_duration;
+    require(wait_for([&] {
+        custom_duration = visible_dialog("emojiStatusDurationModal");
+        return bool(custom_duration);
+    }), "Custom context did not open independent duration window");
+    capture(actions, "document-status-context-custom");
+    button(custom_duration, "emojiStatusDurationCancel")->click();
+    require(actions.service->emoji_status().revision == expected_revision, "Custom cancel wrote a status");
+    page->reject();
+    page = open_ready(actions);
+    choose_duration(page, -1, false);
+    require(wait_for([&] {
+        custom_duration = visible_dialog("emojiStatusDurationModal");
+        return bool(custom_duration);
+    }), "Custom context retry window missing");
+    actions.select_two_hours(custom_duration);
+    button(custom_duration, "emojiStatusDurationSave")->click();
+    require(wait_for([&] {
+        const auto* message = custom_duration ? custom_duration->findChild<QLabel*>("emojiStatusDurationMessage") : nullptr;
+        return message && message->text().contains("could not be saved");
+    }), "Context Custom failure did not retain retry control");
+    require(actions.service->emoji_status().revision == expected_revision, "Failed context Custom wrote a status");
+    capture(actions, "document-status-context-custom-error");
+    button(custom_duration, "emojiStatusDurationSave")->click();
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Context Custom retry did not complete");
+    const auto custom_saved = actions.service->emoji_status();
+    const auto custom_remaining = custom_saved.expires_at_ms - QDateTime::currentMSecsSinceEpoch();
+    require(custom_saved.ok && custom_saved.document && custom_saved.document->id == items.front().id
+        && custom_saved.revision == ++expected_revision && custom_remaining > 7190000
+        && custom_remaining <= 7200000, "Context Custom retry changed duration or identity");
+    auto* final_drawer = actions.open_drawer();
+    verify_badge(final_drawer->findChild<QWidget*>("drawerEmojiStatusDocument"), items.front());
+    capture(actions, "document-status-context-custom-saved");
+    actions.close_drawer();
+    page = open_ready(actions);
+    choose_duration(page, -1, false);
+    require(wait_for([&] { return visible_dialog("emojiStatusDurationModal") != nullptr; }),
+        "Closed parent guard duration window missing");
+    page->reject();
+    require(wait_for([&] { return !visible_dialog("emojiStatusDurationModal"); }),
+        "Closed parent left active duration window");
+    require(actions.service->emoji_status().revision == expected_revision, "Closed parent wrote status");
+    page = open_ready(actions);
+    button(page, "liveEmojiStatusClear")->click();
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Final timed status clear failed");
+    const auto final_status = actions.service->emoji_status();
+    require(final_status.ok && final_status.revision == 10 && !final_status.document,
+        "Final timed status state differs");
     peer.disconnect();
 }
 

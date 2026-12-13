@@ -36440,7 +36440,8 @@ protected:
     }
 
     void show_emoji_status_catalog(QDialog* parent, std::function<bool()> current,
-            std::function<void(telegram_like::client::media::StickerItem)> selected) {
+            std::function<void(telegram_like::client::media::StickerItem)> selected,
+            std::function<void(telegram_like::client::media::StickerItem, int)> timed_selected = {}) {
         const auto sheet = native_settings_sheet("Choose Emoji Status", "emojiStatusCatalogModal", 440);
         const QPointer<QDialog> page(sheet.dialog);
         const auto scope = emoji_status_media_scope();
@@ -36465,6 +36466,7 @@ protected:
         provider.backend = scope.backend;
         provider.actor = scope.actor;
         provider.set_kind = telegram_like::client::media::StickerSetKind::CustomEmoji;
+        provider.status_context = bool(timed_selected);
         provider.silent_allowed = false;
         provider.schedule_allowed = false;
         provider.owner_valid = emoji_status_media_current(scope, owner_valid);
@@ -36476,8 +36478,19 @@ protected:
             connect(page, &QDialog::finished, nested, &QDialog::reject);
             present_dialog(nested);
         };
-        provider.selected = [page, owner_valid, selected](auto item, auto, auto, auto) {
+        provider.selected = [this, page, parent = QPointer<QDialog>(parent), current,
+                owner_valid, selected, timed_selected](auto item, auto, auto, auto intent) {
             if (!owner_valid()) {
+                return;
+            }
+            if (intent.status_duration_seconds && timed_selected) {
+                const auto seconds = *intent.status_duration_seconds;
+                page->accept();
+                QTimer::singleShot(0, parent, [this, parent, current, timed_selected, item, seconds] {
+                    if (parent && current() && modal_host_ && modal_host_->activeDialog() == parent) {
+                        timed_selected(item, seconds);
+                    }
+                });
                 return;
             }
             selected(std::move(item));
@@ -36551,16 +36564,6 @@ protected:
         auto* choose_document = new NativeBoxButton("Choose Custom Emoji");
         choose_document->setObjectName("liveEmojiStatusChooseDocument");
         fields->addWidget(choose_document);
-        connect(choose_document, &QPushButton::clicked, page, [this, page, valid, selected, input, refresh_selected] {
-            if (!valid() || !modal_host_ || modal_host_->activeDialog() != page) {
-                return;
-            }
-            show_emoji_status_catalog(page, valid, [selected, input, refresh_selected](auto item) {
-                *selected = std::move(item);
-                input->setText(qstr(selected->value().document.sticker->alt));
-                refresh_selected();
-            });
-        });
         auto* choices = new QHBoxLayout();
         for (const auto& [symbol, label] : std::array<std::pair<QString, QString>, 5>{
                 std::pair{QString("🙂"), QString("Available")}, {QString("💼"), QString("Working")},
@@ -36670,7 +36673,7 @@ protected:
         };
         connect(clear, &QPushButton::clicked, page, [submit] { submit(true, -1, {}); });
         connect(confirm, &QPushButton::clicked, page, [submit] { submit(false, -1, {}); });
-        connect(custom, &QPushButton::clicked, page, [this, page, valid, pending, input, status, submit, selected] {
+        const auto open_custom = [this, page, valid, pending, input, status, submit, selected] {
             if (!valid() || *pending || !modal_host_ || modal_host_->activeDialog() != page) {
                 return;
             }
@@ -36683,6 +36686,30 @@ protected:
                 submit(false, emoji_status_durations()[controls.drum->index()], controls);
             });
             present_dialog(controls.page);
+        };
+        connect(custom, &QPushButton::clicked, page, open_custom);
+        connect(choose_document, &QPushButton::clicked, page,
+                [this, page, valid, selected, input, duration, refresh_selected, submit, open_custom] {
+            if (!valid() || !modal_host_ || modal_host_->activeDialog() != page) {
+                return;
+            }
+            const auto choose = [selected, input, refresh_selected](auto item) {
+                *selected = std::move(item);
+                input->setText(qstr(selected->value().document.sticker->alt));
+                refresh_selected();
+            };
+            show_emoji_status_catalog(page, valid, choose, [choose, duration, submit, open_custom](auto item, int seconds) {
+                choose(std::move(item));
+                if (seconds == -1) {
+                    open_custom();
+                } else {
+                    const auto index = duration->findData(seconds);
+                    if (index >= 0) {
+                        duration->setCurrentIndex(index);
+                        submit(false, seconds, {});
+                    }
+                }
+            });
         });
         present_dialog(page);
         run_project_invite_task(page, [](auto& backend) { return backend.emoji_status(); },

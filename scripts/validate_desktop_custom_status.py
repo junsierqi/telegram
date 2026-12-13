@@ -52,6 +52,8 @@ def main() -> int:
             history_attempts: list[dict] = []
             failed = False
             history_failed = False
+            preset_failed = False
+            context_custom_failed = False
 
             def update(viewer: str, text: str, duration_seconds: int, revision: int, now_ms: int,
                        document_id: str = "") -> dict:
@@ -83,7 +85,7 @@ def main() -> int:
                     entry["after_library_revision"] = library.revision if library else 1
 
             def save() -> None:
-                nonlocal failed, history_failed
+                nonlocal failed, history_failed, preset_failed, context_custom_failed
                 features = app.state.account_features["u_alice"]
                 status = features.get("emoji_status_v2", {})
                 if status.get("document_id") and not failed:
@@ -93,6 +95,12 @@ def main() -> int:
                         and len(features.get("emoji_status_recent", [])) == 2 and not history_failed):
                     history_failed = True
                     raise OSError("Owned native recent removal persistence interruption")
+                if status.get("document_id") and status.get("revision") == 5 and not preset_failed:
+                    preset_failed = True
+                    raise OSError("Owned native context preset persistence interruption")
+                if status.get("document_id") and status.get("revision") == 9 and not context_custom_failed:
+                    context_custom_failed = True
+                    raise OSError("Owned native context Custom persistence interruption")
                 original_save()
 
             app.emoji_status.update = update
@@ -147,6 +155,9 @@ def main() -> int:
                                "document-status-peer-expired", "document-status-self-clear",
                                "document-status-recent-error", "document-status-recent-removed",
                                "document-status-recent-reopened"]
+            required_images += ["document-status-preset-error", "document-status-context-custom",
+                                "document-status-context-custom-error", "document-status-context-custom-saved"]
+            required_images += [f"document-status-preset-{seconds}" for seconds in (3600, 28800, 86400, 604800)]
             required_images += [f"document-status-{owner}-{index}"
                                 for owner in ("self", "peer") for index in range(3)]
             for name in required_images:
@@ -154,16 +165,31 @@ def main() -> int:
                 assert image.is_file() and image.stat().st_mtime_ns >= started_ns, image
             menu_image = output / "document-status-recent-menu.png"
             assert menu_image.is_file() and menu_image.stat().st_mtime_ns >= started_ns
+            duration_menu_image = output / "document-status-duration-menu.png"
+            assert duration_menu_image.is_file() and duration_menu_image.stat().st_mtime_ns >= started_ns
             version = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", transcript)
             assert version and version.group(1) == version.group(2) == "6.11.3"
             own = [entry for entry in attempts if entry["actor"] == "u_alice"]
-            assert len(own) == 5 and failed, own
-            assert own[0]["before"] == own[0]["after"] and "result" not in own[0]
-            assert own[0]["document_id"] == own[1]["document_id"] == items[0]["id"]
-            assert own[0]["revision"] == own[1]["revision"] == 0
-            assert own[0]["duration"] == own[1]["duration"] == 7200
-            assert [entry["result"]["revision"] for entry in own[1:]] == [1, 2, 3, 4]
-            assert [entry["document_id"] for entry in own[1:4]] == [item["id"] for item in items]
+            assert len(own) == 13 and failed and preset_failed and context_custom_failed, own
+            original = own[:5]
+            assert original[0]["before"] == original[0]["after"] and "result" not in original[0]
+            assert original[0]["document_id"] == original[1]["document_id"] == items[0]["id"]
+            assert original[0]["revision"] == original[1]["revision"] == 0
+            assert original[0]["duration"] == original[1]["duration"] == 7200
+            assert [entry["result"]["revision"] for entry in original[1:]] == [1, 2, 3, 4]
+            assert [entry["document_id"] for entry in original[1:4]] == [item["id"] for item in items]
+            for index, revision in ((5, 4), (10, 8)):
+                rejected, retried = own[index:index + 2]
+                assert rejected["before"] == rejected["after"] and "result" not in rejected
+                assert rejected["revision"] == retried["revision"] == revision
+                assert rejected["document_id"] == retried["document_id"] == items[0]["id"]
+                assert retried["result"]["revision"] == revision + 1
+            presets = own[6:10]
+            assert [entry["duration"] for entry in presets] == [3600, 28800, 86400, 604800]
+            assert [entry["result"]["revision"] for entry in presets] == [5, 6, 7, 8]
+            assert all(entry["document_id"] == items[0]["id"] for entry in presets)
+            assert own[10]["duration"] == own[11]["duration"] == 7200
+            assert own[12]["result"]["revision"] == 10 and own[12]["document_id"] == ""
             assert history_failed and len(history_attempts) == 2
             failed_history, retried_history = history_attempts
             assert failed_history["before"] == failed_history["after"] and "result" not in failed_history
@@ -174,9 +200,9 @@ def main() -> int:
             assert retried_history["before"]["emoji_status_v2"] == retried_history["after"]["emoji_status_v2"]
         restored = ServerApplication(**storage)
         features = restored.state.account_features["u_alice"]
-        assert features["emoji_status_v2"]["revision"] == 4
+        assert features["emoji_status_v2"]["revision"] == 10
         assert not features["emoji_status_v2"].get("document_id")
-        assert features["emoji_status_recent"] == [item["id"] for item in reversed(items[:-1])]
+        assert features["emoji_status_recent"] == [item["id"] for item in items[:-1]]
         library = restored.state.sticker_libraries.get("u_alice")
         assert library is not None and not library.recent_ids and library.revision == 2
         assert features["preserved"] == "Owner preference"
@@ -188,11 +214,14 @@ def main() -> int:
         "process_timeout_seconds": 60, "process_elapsed_seconds": elapsed,
         "owner_failed_revision": 0, "owner_retry_revision": 1, "owner_clear_revision": 4,
         "recent_documents": 2, "history_failed_revision": 1, "history_retry_revision": 2,
+        "preset_seconds": [3600, 28800, 86400, 604800], "preset_failed_revision": 4,
+        "context_custom_failed_revision": 8, "context_custom_retry_revision": 9, "final_clear_revision": 10,
         "storage": "SQLite", "surface": "Windows offscreen",
         "peer_real_expiry_seconds": 3,
-        "images": sorted([name + "-host.png" for name in required_images] + [menu_image.name]),
+        "images": sorted([name + "-host.png" for name in required_images]
+                         + [menu_image.name, duration_menu_image.name]),
     }, indent=2) + "\n", encoding="utf-8")
-    print("[ok ] actual native documents and SQLite reload; status failed0/retry1/clear4, history failed1/retry2, recent2")
+    print("[ok ] actual native documents, context presets and independent Custom; SQLite clear10/history2/recent2")
     return 0
 
 

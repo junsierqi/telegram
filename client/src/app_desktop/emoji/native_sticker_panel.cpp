@@ -410,6 +410,20 @@ struct NativeStickerPanel::Impl {
                         const auto item = c->item;
                         menu->ensurePolished();
                         const auto ink = menu->palette().color(QPalette::Text);
+                        if (provider.status_context
+                                && provider.set_kind == media::StickerSetKind::CustomEmoji) {
+                            for (const auto& [seconds, label] : {
+                                    std::pair{3600, "Set Status for 1 hour"}, {28800, "Set Status for 8 hours"},
+                                    {86400, "Set Status for 1 day"}, {604800, "Set Status for 1 week"}, {-1, "Custom"}}) {
+                                auto* action = menu->addAction(QObject::tr(label));
+                                action->setObjectName("stickerStatusDuration" + QString::number(seconds));
+                                QObject::connect(action, &QAction::triggered, owner,
+                                    [this, id = item.id, seconds] {
+                                        select(id, NativeStickerSendMode::Normal, seconds);
+                                    });
+                            }
+                            menu->addSeparator();
+                        }
                         if (provider.prepare_send && provider.selected) {
                             if (provider.silent_allowed) {
                                 auto* quiet = menu->addAction(desktop_assets::native_icon("mute", 24, ink),
@@ -602,7 +616,8 @@ struct NativeStickerPanel::Impl {
                 Qt::QueuedConnection);
         });
     }
-    void select(const std::string& id, NativeStickerSendMode mode = NativeStickerSendMode::Normal) {
+    void select(const std::string& id, NativeStickerSendMode mode = NativeStickerSendMode::Normal,
+            std::optional<int> status_duration_seconds = std::nullopt) {
         if (!valid() || busy || action_busy || !catalog->find(id)) {
             return;
         }
@@ -611,6 +626,7 @@ struct NativeStickerPanel::Impl {
         if (!intent) {
             return;
         }
+        intent->status_duration_seconds = status_duration_seconds;
         const auto queued = std::move(intent->queued);
         intent->queued = [queued, backend = provider.backend, actor = provider.actor, id,
                             set_kind = provider.set_kind] {
