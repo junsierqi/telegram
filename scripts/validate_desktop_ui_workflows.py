@@ -305,6 +305,42 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     app.auth_service.register = register_fixture_account
 
     contact_context = threading.local()
+    status_attempts: list[dict[str, object]] = []
+    update_status = app.emoji_status.update
+    save_status_state = app.state.save_runtime_state
+
+    def fail_custom_status_once(
+        viewer: str, text: str, duration_seconds: int, revision: int, now_ms: int,
+    ) -> dict:
+        selected = (viewer == "u_alice" and text == "\U0001f319"
+                    and duration_seconds == 7200 and revision == 0)
+        if not selected:
+            return update_status(viewer, text, duration_seconds, revision, now_ms)
+        attempt = {"duration_seconds": duration_seconds, "revision": revision,
+                   "before": app.emoji_status.get(viewer, now_ms)}
+        status_attempts.append(attempt)
+        owner_thread = threading.get_ident()
+
+        def fail_owned_save() -> None:
+            if threading.get_ident() == owner_thread:
+                raise OSError("Custom status duration storage interruption")
+            save_status_state()
+
+        try:
+            if len(status_attempts) == 1:
+                with patch.object(app.state, "save_runtime_state", side_effect=fail_owned_save):
+                    result = update_status(viewer, text, duration_seconds, revision, now_ms)
+            else:
+                result = update_status(viewer, text, duration_seconds, revision, now_ms)
+            attempt["result"] = result
+            return result
+        except ServiceError as error:
+            attempt["error"] = str(error)
+            raise
+        finally:
+            attempt["after"] = app.emoji_status.get(viewer, now_ms)
+
+    app.emoji_status.update = fail_custom_status_once
     contact_frames: list[tuple[str, str, str, tuple[str, ...]]] = []
     profile_frames: list[dict[str, object]] = []
     unscoped_contact_reads: list[str] = []
@@ -494,13 +530,17 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 (args.evidence_dir / "peer-profile-responses.json").write_text(
                     json.dumps(profile_frames, indent=2) + "\n", encoding="utf-8"
                 )
+                (args.evidence_dir / "emoji-status-custom-attempts.json").write_text(
+                    json.dumps(status_attempts, indent=2) + "\n", encoding="utf-8"
+                )
                 (args.evidence_dir / "personal-channel-faults.json").write_text(
                     json.dumps(personal_clear_faults, indent=2) + "\n", encoding="utf-8"
                 )
                 recovered = Path(tmp) / "personal-channel-remove-recovered.png"
                 if recovered.is_file():
                     shutil.copy2(recovered, args.evidence_dir / recovered.name)
-                for pattern in ("quick-reply-sticker-set-*", "quick-reply-sticker-context-set-*"):
+                for pattern in ("quick-reply-sticker-set-*", "quick-reply-sticker-context-set-*",
+                                "emoji-status-custom-*"):
                     for source in Path(tmp).glob(pattern):
                         if source.is_file() and source.suffix in (".png", ".json"):
                             shutil.copy2(source, args.evidence_dir / source.name)
@@ -861,6 +901,21 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop Messages privacy protected new conversations and allowed replies to the owner" in result.stdout
             assert "desktop picked a real group privacy exception and revoked visibility after membership ended" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
+            assert "real Custom status canceled, refused closed owner, rolled back failure and retried two hours once" in result.stdout
+            assert len(status_attempts) == 2, status_attempts
+            failed_status, retried_status = status_attempts
+            assert "error" in failed_status and "result" not in failed_status
+            assert failed_status["before"] == failed_status["after"]
+            assert failed_status["after"]["revision"] == 0
+            assert retried_status["before"]["revision"] == 0
+            assert retried_status["result"]["revision"] == 1
+            assert retried_status["after"] == retried_status["result"]
+            for attempt in status_attempts:
+                assert attempt["duration_seconds"] == 7200 and attempt["revision"] == 0
+            for page in ("parent", "picker", "error"):
+                for suffix in ("", "-host"):
+                    capture = Path(tmp) / f"emoji-status-custom-{page}{suffix}.png"
+                    assert capture.is_file(), f"Missing Custom status render: {capture.name}"
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
             assert "desktop saved and reloaded Business Hours with a real IANA time zone" in result.stdout

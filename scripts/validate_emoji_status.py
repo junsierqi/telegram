@@ -200,6 +200,49 @@ def verify_snapshot(storage: dict[str, str], operation: str) -> None:
     print(f"[ok ] {operation}: status snapshot rollback, durable retry and scoped owner/peer pushes")
 
 
+def verify_duration_contract(storage: dict[str, str]) -> None:
+    now = 1_800_000_000
+    app = ServerApplication(clock=lambda: now, **storage)
+    app.state.account_features["u_alice"] = {"premium": True}
+    get = MessageType.EMOJI_STATUS_GET_REQUEST
+    set_status = MessageType.EMOJI_STATUS_SET_REQUEST
+    durations = (900, 1800, 3600, 7200, 10800, 14400, 28800, 43200,
+                 86400, 172800, 259200, 604800, 1209600, 2678400, 5356800, 8035200)
+    with local_server(app) as endpoint, Peer(endpoint) as alice:
+        alice.login("alice")
+        for revision, seconds in enumerate(durations):
+            response = alice.request(set_status, {
+                "text": "\U0001f319", "duration_seconds": seconds, "revision": revision,
+            })
+            assert response["type"] == "emoji_status_response"
+            assert response["payload"] == {
+                "text": "\U0001f319", "expires_at_ms": (now + seconds) * 1000,
+                "premium": True, "revision": revision + 1,
+            }
+            restored = ServerApplication(clock=lambda: now, **storage)
+            assert restored.emoji_status.get(alice.actor, now * 1000) == response["payload"]
+        committed = deepcopy(app.state.account_features)
+        canonical = alice.request(get, {})["payload"]
+        for seconds in (-1, True, 1.5, "7200", 8035201):
+            invalid = alice.request(set_status, {
+                "text": "\U0001f319", "duration_seconds": seconds, "revision": 16,
+            })
+            assert invalid["type"] == "error"
+            assert invalid["payload"]["code"] == "invalid_input_payload"
+            assert alice.request(get, {})["payload"] == canonical
+            assert app.state.account_features == committed
+            restored = ServerApplication(clock=lambda: now, **storage)
+            assert restored.state.account_features == committed
+        assert alice.request(set_status, {
+            "text": "", "duration_seconds": 7200, "revision": 16,
+        })["payload"]["code"] == "invalid_input_payload"
+        assert app.state.account_features == committed
+        restored = ServerApplication(clock=lambda: now, **storage)
+        assert restored.state.account_features == committed
+        assert alice.request(get, {})["payload"] == canonical
+    print("[ok ] all16 source durations, exact expiry/reload and atomic invalid duration refusal")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="telegram-emoji-status-") as directory:
         verify(db_file=str(Path(directory) / "status.sqlite"))
@@ -209,3 +252,5 @@ if __name__ == "__main__":
         for operation in ("set", "replace", "clear"):
             verify_snapshot({"db_file": str(Path(directory) / f"{operation}.sqlite")}, operation)
             verify_snapshot({"state_file": str(Path(directory) / f"{operation}.json")}, operation)
+        verify_duration_contract({"db_file": str(Path(directory) / "durations.sqlite")})
+        verify_duration_contract({"state_file": str(Path(directory) / "durations.json")})
