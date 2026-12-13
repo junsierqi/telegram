@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from copy import deepcopy
 import json
 from pathlib import Path
 import sys
@@ -276,11 +277,198 @@ def check_inline_storage() -> None:
             assert base64.b64decode(response["payload"]["content_b64"]) == WEBP
 
 
+def verify_custom_documents(attachment_dir: str = "", **storage: str) -> None:
+    app = ServerApplication(attachment_dir=attachment_dir, **storage)
+    app.auth_service.register(username="custom_outsider", password="custom_outsider_pw",
+                              display_name="Custom outsider", device_id="custom-outsider")
+    custom_document = deepcopy(DOCUMENT)
+    custom_document["sticker"].update(set_kind="custom_emoji", text_color=True)
+    with (local_server(app) as endpoint, Peer(endpoint) as bob, Peer(endpoint) as alice,
+          Peer(endpoint) as outsider):
+        bob.login("bob")
+        alice.login("alice")
+        outsider.login("custom_outsider")
+
+        def query(kind: object = "custom_emoji", **fields: str) -> dict:
+            response = alice.request(MessageType.STICKER_CATALOG_REQUEST, {
+                "actor": alice.actor, "set_kind": kind, **fields,
+            })
+            assert response["type"] == "sticker_catalog_response", response
+            return response["payload"]
+
+        def publish(title: str, short_name: str, identifiers: list[str]) -> dict:
+            return bob.request(MessageType.STICKER_SET_PUBLISH_REQUEST, {
+                "actor": bob.actor, "title": title, "short_name": short_name,
+                "attachment_ids": identifiers,
+            })
+
+        def action(identifier: str, operation: str, enabled: bool) -> dict:
+            page = query()
+            response = alice.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST, {
+                "actor": alice.actor, "scope": page["scope"], "revision": page["revision"],
+                "id": identifier, "operation": operation, "enabled": enabled,
+            })
+            assert response["type"] == "sticker_library_update_response", response
+            return response["payload"]
+
+        def identifiers(page: dict) -> set[str]:
+            return {item["id"] for group in page["groups"] for item in group["items"]}
+
+        regular_source = upload_sticker(bob)
+        custom_source = upload_sticker(bob, document=custom_document)
+        custom_sources = [custom_source["attachment_id"]]
+        for filename, mime_type, sticker_format in (
+            ("moving_square.tgs", "application/x-tgsticker", "tgs"),
+            ("transparent.webm", "video/webm", "webm"),
+        ):
+            document = deepcopy(custom_document)
+            document["duration_ms"] = 1000
+            document["sticker"]["format"] = sticker_format
+            uploaded = upload_sticker(
+                bob, filename=filename, mime_type=mime_type, document=document,
+                contents=(Path(__file__).resolve().parent.parent
+                          / "client/src/animation/tests/fixtures" / filename).read_bytes(),
+            )
+            custom_sources.append(uploaded["attachment_id"])
+        masks_document = deepcopy(DOCUMENT)
+        masks_document["sticker"]["set_kind"] = "masks"
+        masks_source = upload_sticker(bob, document=masks_document)
+        for value in (None, True, [], {}, "masks", "CUSTOM_EMOJI", ""):
+            error(alice, MessageType.STICKER_CATALOG_REQUEST, {
+                "actor": alice.actor, "set_kind": value,
+            }, "invalid_input_payload")
+        error(outsider, MessageType.STICKER_CATALOG_REQUEST, {
+            "actor": alice.actor, "set_kind": "custom_emoji",
+        }, "session_actor_mismatch")
+        error(outsider, MessageType.STICKER_SET_PUBLISH_REQUEST, {
+            "actor": outsider.actor, "title": "Forbidden", "short_name": "custom_forbidden",
+            "attachment_ids": [custom_source["attachment_id"]],
+        }, "unknown_attachment")
+        before = deepcopy(app.state.sticker_catalog)
+        for title, sources in (("Mixed", [custom_source, regular_source]),
+                               ("Masks", [masks_source])):
+            rejected_publish = publish(title, "custom_" + title.lower(),
+                                       [source["attachment_id"] for source in sources])
+            assert rejected_publish["type"] == "error", rejected_publish
+            assert rejected_publish["payload"]["code"] == "invalid_attachment_payload"
+            assert app.state.sticker_catalog == before
+            if attachment_dir:
+                assert not list(Path(attachment_dir).glob("sticker_asset_*.bin"))
+        bob.pending.clear()
+        alice.pending.clear()
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("custom publish failure")):
+            failed = publish("Failed", "custom_failed", [custom_source["attachment_id"]])
+        assert failed["type"] == "error" and failed["payload"]["code"] == "unknown"
+        assert app.state.sticker_catalog == before
+        assert not query()["groups"], "drain the observing socket before checking failure notices"
+        assert not any(frame["type"] == "sticker_catalog_changed" for frame in alice.pending)
+        if attachment_dir:
+            assert not list(Path(attachment_dir).glob("sticker_asset_*.bin"))
+        regular = publish("Same lookup regular", "custom_regular", [regular_source["attachment_id"]])
+        assert regular["type"] == "sticker_set_publish_response", regular
+        custom = publish("Same lookup custom", "custom_documents", custom_sources)
+        assert custom["type"] == "sticker_set_publish_response", custom
+        custom_set = custom["payload"]["set_id"]
+        custom_page = query(query="Same lookup")
+        custom_items = [item for group in custom_page["groups"] for item in group["items"]]
+        assert {item["document_media"]["sticker"]["format"] for item in custom_items} == {"webp", "tgs", "webm"}
+        custom_item = next(item for item in custom_items if item["mime_type"] == "image/webp")
+        custom_id = custom_item["id"]
+        assert custom_item["document_media"]["sticker"]["text_color"]
+        assert custom_item["document_media"]["sticker"]["set_id"] == custom_set
+        app.state.account_features[alice.actor] = {"premium": True, "other": "Preserved"}
+        error(alice, MessageType.QUICK_REPLY_UPDATE_REQUEST, {
+            "id": "local:a0000000-0000-4000-a000-000000000287", "operation": "create", "revision": 1,
+            "name": "custom_rejected", "sticker_id": custom_id,
+        }, "invalid_input_payload")
+        assert app.state.account_features[alice.actor] == {"premium": True, "other": "Preserved"}
+        regular_page = query("regular", query="Same lookup")
+        assert custom_id not in identifiers(regular_page) and identifiers(regular_page)
+        omitted = alice.request(MessageType.STICKER_CATALOG_REQUEST, {
+            "actor": alice.actor, "query": "Same lookup",
+        })
+        assert omitted["payload"] == regular_page
+        assert custom_page["scope"] == regular_page["scope"] + ":custom_emoji"
+        assert query("regular", set_id=custom_set)["groups"] == []
+        fetched = outsider.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": custom_id})
+        assert base64.b64decode(fetched["payload"]["content_b64"]) == WEBP
+        for item in custom_items:
+            response = outsider.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": item["id"]})
+            original = WEBP if item["mime_type"] == "image/webp" else (
+                Path(__file__).resolve().parent.parent / "client/src/animation/tests/fixtures"
+                / ("moving_square.tgs" if item["mime_type"] == "application/x-tgsticker" else "transparent.webm")
+            ).read_bytes()
+            assert base64.b64decode(response["payload"]["content_b64"]) == original
+        for operation in ("favorite", "record_recent"):
+            action(custom_id, operation, True)
+        action(custom_set, "install", True)
+        custom_page = query()
+        assert {group["kind"] for group in custom_page["groups"]} == {"favorites", "recent", "pack"}
+        assert custom_id not in identifiers(query("regular"))
+        item = alice.request(MessageType.STICKER_CATALOG_ITEM_REQUEST, {
+            "actor": alice.actor, "scope": custom_page["scope"], "revision": custom_page["revision"],
+            "id": custom_id,
+        })
+        assert item["type"] == "sticker_catalog_item_response"
+        assert item["payload"]["item"] == (custom_item | {"favorite": True})
+        saved_library = deepcopy(app.state.sticker_libraries)
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("custom favorite failure")):
+            error(alice, MessageType.STICKER_LIBRARY_UPDATE_REQUEST, {
+                "actor": alice.actor, "scope": custom_page["scope"], "revision": custom_page["revision"],
+                "id": custom_id, "operation": "favorite", "enabled": False,
+            }, "unknown")
+        assert app.state.sticker_libraries == saved_library
+        created = []
+        for position in range(21):
+            published = publish(f"Custom page {position}", f"custom_page_{position}",
+                                [custom_source["attachment_id"]])
+            assert published["type"] == "sticker_set_publish_response", published
+            created.append(published["payload"]["set_id"])
+        first = query(query="Custom page")
+        assert len(first["groups"]) == 20 and first["next_offset"]
+        second = query(query="Custom page", offset=first["next_offset"])
+        assert len(second["groups"]) == 1 and not second["next_offset"]
+        assert not identifiers(first) & identifiers(second)
+        error(alice, MessageType.STICKER_CATALOG_REQUEST, {
+            "actor": alice.actor, "query": "Custom page", "offset": first["next_offset"],
+        }, "sticker_library_conflict")
+        error(outsider, MessageType.STICKER_CATALOG_REQUEST, {
+            "actor": outsider.actor, "set_kind": "custom_emoji", "query": "Custom page",
+            "offset": first["next_offset"],
+        }, "sticker_library_conflict")
+        for set_id in created:
+            assert bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
+                "actor": bob.actor, "set_id": set_id, "revision": 1,
+            })["type"] == "sticker_set_withdraw_response"
+        exported = app.account_lifecycle_service.archive_metadata(alice.actor)["sticker_library"]
+        assert any(asset["id"] == custom_id for asset in exported["assets"])
+    restored = ServerApplication(attachment_dir=attachment_dir, **storage)
+    custom_page = restored.sticker_library.query("u_alice", set_kind="custom_emoji")
+    assert custom_id in identifiers(custom_page)
+    assert custom_id not in identifiers(restored.sticker_library.query("u_alice"))
+    restored.sticker_library.withdraw_set("u_bob", custom_set, 1)
+    rejected(lambda: restored.sticker_library.fetch(outsider.actor, custom_id), ErrorCode.UNKNOWN_ATTACHMENT)
+    assert base64.b64decode(restored.sticker_library.fetch("u_alice", custom_id).content_b64) == WEBP
+    for operation in ("favorite", "remove_recent"):
+        page = restored.sticker_library.query("u_alice", set_kind="custom_emoji")
+        restored.sticker_library.update("u_alice", page["scope"], page["revision"], custom_id, operation, False)
+    rejected(lambda: restored.sticker_library.fetch("u_alice", custom_id), ErrorCode.UNKNOWN_ATTACHMENT)
+    assert custom_id not in ServerApplication(attachment_dir=attachment_dir, **storage).state.sticker_catalog.assets
+
+
 if __name__ == "__main__":
     check_inline_storage()
+    with tempfile.TemporaryDirectory(prefix="custom-emoji-inline-") as temporary:
+        verify_custom_documents(state_file=str(Path(temporary) / "state.json"))
+        print("[ok ] inline custom documents and immutable verified fetch/reload")
     for mode in ("sqlite", "json"):
         with tempfile.TemporaryDirectory(prefix=f"sticker-service-{mode}-") as temporary:
             root = Path(temporary)
             storage = {"db_file": str(root / "state.sqlite")} if mode == "sqlite" else {"state_file": str(root / "state.json")}
             verify(attachment_dir=str(root / "blobs"), **storage)
             print(f"[ok ] {mode} sticker publication, permissions, library rollback, withdrawal and restart")
+        with tempfile.TemporaryDirectory(prefix=f"custom-emoji-{mode}-") as temporary:
+            root = Path(temporary)
+            storage = {"db_file": str(root / "state.sqlite")} if mode == "sqlite" else {"state_file": str(root / "state.json")}
+            verify_custom_documents(attachment_dir=str(root / "blobs"), **storage)
+            print(f"[ok ] {mode} custom documents, isolated regular defaults/cursors, ACL/rollback/reload/withdraw")

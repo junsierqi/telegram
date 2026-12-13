@@ -11,15 +11,23 @@ bool valid_catalog_token(const std::string& value, std::size_t maximum = 512) {
 auto group_key(const StickerGroup& group) { return std::pair(group.kind, group.id); }
 } // namespace
 bool valid_sticker_item(const StickerItem& item) {
+    return valid_sticker_item(item, StickerSetKind::Regular);
+}
+bool valid_sticker_item(const StickerItem& item, StickerSetKind set_kind) {
     return valid_catalog_token(item.id) && valid_catalog_token(item.attachment_id) &&
            valid_catalog_token(item.filename, 1024) && is_sticker(item.document, item.mime_type) &&
-           item.document.sticker->set_kind == StickerSetKind::Regular &&
+           (set_kind == StickerSetKind::Regular || set_kind == StickerSetKind::CustomEmoji) &&
+           item.document.sticker->set_kind == set_kind &&
            item.document.sticker->alt.size() <= 4096 &&
            item.document.sticker->set_id.size() <= 512 && item.size_bytes > 0 &&
            item.size_bytes <= maximum_sticker_bytes;
 }
 bool valid_sticker_groups(const std::vector<StickerGroup>& groups) {
-    if (groups.size() > 512) {
+    return valid_sticker_groups(groups, StickerSetKind::Regular);
+}
+bool valid_sticker_groups(const std::vector<StickerGroup>& groups, StickerSetKind set_kind) {
+    if (groups.size() > 512 || (set_kind != StickerSetKind::Regular
+        && set_kind != StickerSetKind::CustomEmoji)) {
         return false;
     }
     std::set<std::pair<StickerGroupKind, std::string>> keys;
@@ -40,7 +48,7 @@ bool valid_sticker_groups(const std::vector<StickerGroup>& groups) {
         }
         std::set<std::string> ids;
         for (const auto& item : group.items) {
-            if (!valid_sticker_item(item) || !ids.insert(item.id).second ||
+            if (!valid_sticker_item(item, set_kind) || !ids.insert(item.id).second ||
                 (group.kind == StickerGroupKind::Favorites && !item.favorite) ||
                 (group.kind == StickerGroupKind::Pack &&
                  item.document.sticker->set_id != group.id)) {
@@ -55,7 +63,7 @@ bool valid_sticker_groups(const std::vector<StickerGroup>& groups) {
     return true;
 }
 StickerRequest StickerCatalog::begin(std::string query, std::string set_id) {
-    pending_ = {actor_, std::move(query), std::move(set_id), {}, ++serial_};
+    pending_ = {actor_, std::move(query), std::move(set_id), {}, ++serial_, set_kind_};
     waiting_ = true;
     append_ = false;
     used_offsets_.clear();
@@ -68,7 +76,7 @@ std::optional<StickerRequest> StickerCatalog::more() {
     if (waiting_ || page_.state != StickerCatalogState::Ready || page_.next_offset.empty()) {
         return {};
     }
-    pending_ = {actor_, page_.request.query, page_.request.set_id, page_.next_offset, ++serial_};
+    pending_ = {actor_, page_.request.query, page_.request.set_id, page_.next_offset, ++serial_, set_kind_};
     waiting_ = true;
     append_ = true;
     return pending_;
@@ -82,6 +90,7 @@ void StickerCatalog::invalidate() {
 }
 bool StickerCatalog::accept(const StickerPage& incoming) {
     if (!waiting_ || incoming.request != pending_ || !valid_catalog_token(actor_) ||
+        (set_kind_ != StickerSetKind::Regular && set_kind_ != StickerSetKind::CustomEmoji) ||
         pending_.query.size() > 4096 || pending_.set_id.size() > 512 ||
         (!pending_.query.empty() && !pending_.set_id.empty()) || pending_.offset.size() > 4096) {
         return false;
@@ -103,7 +112,7 @@ bool StickerCatalog::accept(const StickerPage& incoming) {
         return true;
     }
     if (!valid_catalog_token(incoming.scope) || !incoming.revision ||
-        !valid_sticker_groups(incoming.groups)) {
+        !valid_sticker_groups(incoming.groups, set_kind_)) {
         return false;
     }
     if (append_ && (incoming.scope != page_.scope || incoming.revision != page_.revision)) {
@@ -142,7 +151,7 @@ bool StickerCatalog::accept(const StickerPage& incoming) {
             }
         }
     }
-    if (!valid_sticker_groups(combined)) {
+    if (!valid_sticker_groups(combined, set_kind_)) {
         return false;
     }
     auto next = incoming;

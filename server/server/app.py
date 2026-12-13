@@ -2600,7 +2600,9 @@ class ServerApplication:
                 if payload.actor != session.user_id:
                     raise ServiceError(ErrorCode.SESSION_ACTOR_MISMATCH)
                 if message_type == MessageType.STICKER_CATALOG_REQUEST:
-                    result = self.sticker_library.query(session.user_id, payload.query, payload.set_id, payload.offset)
+                    result = self.sticker_library.query(
+                        session.user_id, payload.query, payload.set_id, payload.offset, payload.set_kind,
+                    )
                     response_type = MessageType.STICKER_CATALOG_RESPONSE
                 elif message_type == MessageType.STICKER_CATALOG_ITEM_REQUEST:
                     item = self.sticker_library.item(session.user_id, payload.scope, payload.revision, payload.id)

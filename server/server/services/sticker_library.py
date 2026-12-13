@@ -43,13 +43,15 @@ class StickerLibraryService:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
         return self._state.sticker_libraries.get(actor, StickerLibraryRecord())
 
-    def _scope(self, actor: str) -> str:
-        return f"sticker-library:{actor}:{self._state.sticker_catalog.revision}"
+    def _scope(self, actor: str, set_kind: str = "regular") -> str:
+        scope = f"sticker-library:{actor}:{self._state.sticker_catalog.revision}"
+        return scope if set_kind == "regular" else scope + ":custom_emoji"
 
     def _check_revision(self, actor: str, scope: str, revision: int) -> StickerLibraryRecord:
         library = self._library(actor)
         if (type(revision) is not int or not 0 < revision <= MAX_REVISION
-                or revision != library.revision or scope != self._scope(actor)):
+                or revision != library.revision
+                or scope not in (self._scope(actor), self._scope(actor, "custom_emoji"))):
             raise ServiceError(ErrorCode.STICKER_LIBRARY_CONFLICT)
         return library
 
@@ -141,6 +143,7 @@ class StickerLibraryService:
             identifier = "sticker_set_" + uuid4().hex
             pack = StickerSetRecord(identifier, title.strip(), short_name.casefold(), actor, [])
             added = []
+            set_kind = None
             try:
                 for source_id in attachment_ids:
                     source = candidates.get(source_id)
@@ -148,8 +151,11 @@ class StickerLibraryService:
                         raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
                     fetched = self._chat.fetch_attachment(attachment_id=source_id, requester_user_id=actor)
                     document = validate_document_media(source.get("document_media"), fetched.mime_type)
-                    if document["kind"] != "sticker" or document["sticker"]["set_kind"] != "regular":
+                    kind = document.get("sticker", {}).get("set_kind")
+                    if (document["kind"] != "sticker" or kind not in ("regular", "custom_emoji")
+                            or (set_kind is not None and kind != set_kind)):
                         raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+                    set_kind = kind
                     contents = base64.b64decode(fetched.content_b64, validate=True)
                     if not contents or len(contents) > MAX_STICKER_BYTES:
                         raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
@@ -244,15 +250,19 @@ class StickerLibraryService:
                 self._commit(deepcopy(self._state.sticker_catalog), libraries)
             return {"user_id": actor, "scope": scope, "revision": library.revision, "changed": changed}
 
-    def query(self, actor: str, query: str = "", set_id: str = "", offset: str = "") -> dict:
+    def query(
+        self, actor: str, query: str = "", set_id: str = "", offset: str = "",
+        set_kind: str = "regular",
+    ) -> dict:
         if (not self._valid_text(query, 4096) or not self._valid_text(set_id, 512)
-                or not isinstance(offset, str) or len(offset) > 4096 or (query and set_id)):
+                or not isinstance(offset, str) or len(offset) > 4096 or (query and set_id)
+                or set_kind not in ("regular", "custom_emoji")):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         query = query.strip().casefold()
         with self._state.sticker_libraries_lock:
             library = self._library(actor)
             catalog = self._state.sticker_catalog
-            scope = self._scope(actor)
+            scope = self._scope(actor, set_kind)
             after = ""
             if offset:
                 try:
@@ -267,7 +277,9 @@ class StickerLibraryService:
                     raise ServiceError(ErrorCode.STICKER_LIBRARY_CONFLICT) from None
             def items(identifiers: list[str], all_items: bool = False) -> list[dict]:
                 return [self._item(catalog.assets[identifier], library) for identifier in identifiers
-                        if identifier in catalog.assets and (all_items or not query or query in (
+                        if identifier in catalog.assets
+                        and catalog.assets[identifier].document_media["sticker"]["set_kind"] == set_kind
+                        and (all_items or not query or query in (
                             catalog.assets[identifier].filename + " "
                             + catalog.assets[identifier].document_media["sticker"]["alt"]).casefold())]
             groups = []
@@ -287,7 +299,7 @@ class StickerLibraryService:
                 if not query and not set_id and identifier not in library.installed_set_ids:
                     continue
                 matches = items(pack.sticker_ids, not query or query in pack.title.casefold())
-                if query and not matches:
+                if not matches:
                     continue
                 packs.append({"kind": "pack", "id": identifier, "title": pack.title,
                               "installed": identifier in library.installed_set_ids, "items": matches})

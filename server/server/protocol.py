@@ -2990,6 +2990,7 @@ class StickerCatalogRequestPayload:
     query: str = ""
     set_id: str = ""
     offset: str = ""
+    set_kind: str = "regular"
 
 
 @dataclass(slots=True)
@@ -4124,6 +4125,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return StickerCatalogRequestPayload(
             actor=payload.get("actor", ""), query=payload.get("query", ""),
             set_id=payload.get("set_id", ""), offset=payload.get("offset", ""),
+            set_kind=payload.get("set_kind", "regular"),
         )
     if message_type in (MessageType.STICKER_CATALOG_ITEM_REQUEST, MessageType.STICKER_LIBRARY_UPDATE_REQUEST):
         return StickerLibraryRequestPayload(

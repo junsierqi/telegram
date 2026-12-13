@@ -8192,7 +8192,8 @@ bool ControlPlaneClient::gif_catalog_set_saved(const std::string& actor, const s
     return true;
 }
 
-static std::optional<media::StickerItem> read_sticker_item(const JsonObject& body) {
+static std::optional<media::StickerItem> read_sticker_item(const JsonObject& body,
+    std::optional<media::StickerSetKind> set_kind) {
     const auto* favorite = find_member(body, "favorite");
     const auto document = read_document_media(body);
     long long size_bytes = 0;
@@ -8208,7 +8209,13 @@ static std::optional<media::StickerItem> read_sticker_item(const JsonObject& bod
     item.document = *document;
     item.size_bytes = static_cast<std::uint64_t>(size_bytes);
     item.favorite = extract_bool(body, "favorite");
-    return media::valid_sticker_item(item) ? std::optional(item) : std::nullopt;
+    const auto expected_kind = set_kind.value_or(document->sticker
+        ? document->sticker->set_kind : media::StickerSetKind::Regular);
+    return media::valid_sticker_item(item, expected_kind) ? std::optional(item) : std::nullopt;
+}
+
+static std::optional<media::StickerItem> read_sticker_item(const JsonObject& body) {
+    return read_sticker_item(body, media::StickerSetKind::Regular);
 }
 
 media::StickerPage ControlPlaneClient::sticker_catalog_query(const media::StickerRequest& request) {
@@ -8217,11 +8224,17 @@ media::StickerPage ControlPlaneClient::sticker_catalog_query(const media::Sticke
     result.error = "The sticker catalogue could not be loaded.";
     if (request.actor.empty() || request.actor.size() > 512 || request.query.size() > 4096
         || request.set_id.size() > 512 || request.offset.size() > 4096
-        || (!request.query.empty() && !request.set_id.empty())) {
+        || (!request.query.empty() && !request.set_id.empty())
+        || (request.set_kind != media::StickerSetKind::Regular
+            && request.set_kind != media::StickerSetKind::CustomEmoji)) {
         return result;
     }
-    const auto payload = "{\"actor\":" + quote(request.actor) + ",\"query\":" + quote(request.query)
-        + ",\"set_id\":" + quote(request.set_id) + ",\"offset\":" + quote(request.offset) + '}';
+    auto payload = "{\"actor\":" + quote(request.actor) + ",\"query\":" + quote(request.query)
+        + ",\"set_id\":" + quote(request.set_id) + ",\"offset\":" + quote(request.offset);
+    if (request.set_kind == media::StickerSetKind::CustomEmoji) {
+        payload += ",\"set_kind\":\"custom_emoji\"";
+    }
+    payload += '}';
     AckResult status;
     const auto body = parse_domain_response(send_and_wait("sticker_catalog_request", payload),
         "sticker_catalog_response", status);
@@ -8263,7 +8276,7 @@ media::StickerPage ControlPlaneClient::sticker_catalog_query(const media::Sticke
         group.installed = extract_bool(*row, "installed");
         for (const auto& entry : *items->as_array()) {
             const auto* object = entry.as_object();
-            const auto item = object ? read_sticker_item(*object) : std::nullopt;
+            const auto item = object ? read_sticker_item(*object, request.set_kind) : std::nullopt;
             if (!item) {
                 return result;
             }
@@ -8271,7 +8284,7 @@ media::StickerPage ControlPlaneClient::sticker_catalog_query(const media::Sticke
         }
         decoded.push_back(std::move(group));
     }
-    if (!media::valid_sticker_groups(decoded)) {
+    if (!media::valid_sticker_groups(decoded, request.set_kind)) {
         return result;
     }
     result.state = media::StickerCatalogState::Ready;
@@ -8302,7 +8315,7 @@ std::optional<media::StickerItem> ControlPlaneClient::sticker_catalog_item(const
     }
     const auto* value = find_member(*body, "item");
     const auto* object = value ? value->as_object() : nullptr;
-    const auto item = object ? read_sticker_item(*object) : std::nullopt;
+    const auto item = object ? read_sticker_item(*object, std::nullopt) : std::nullopt;
     return item && item->id == id ? item : std::nullopt;
 }
 

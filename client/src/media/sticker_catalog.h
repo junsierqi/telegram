@@ -26,6 +26,7 @@ enum class StickerCatalogState { Loading, Ready, Unavailable };
 struct StickerRequest {
     std::string actor, query, set_id, offset;
     std::uint64_t serial = 0;
+    StickerSetKind set_kind = StickerSetKind::Regular;
     bool operator==(const StickerRequest&) const = default;
 };
 struct StickerPage {
@@ -48,12 +49,15 @@ struct StickerActionResult {
     std::string error;
 };
 [[nodiscard]] bool valid_sticker_item(const StickerItem&);
+[[nodiscard]] bool valid_sticker_item(const StickerItem&, StickerSetKind);
 [[nodiscard]] bool valid_sticker_groups(const std::vector<StickerGroup>&);
+[[nodiscard]] bool valid_sticker_groups(const std::vector<StickerGroup>&, StickerSetKind);
 
 // One selector's request state; neither widget ownership nor decoded bytes.
 class StickerCatalog {
   public:
-    explicit StickerCatalog(std::string actor) : actor_(std::move(actor)) {}
+    explicit StickerCatalog(std::string actor, StickerSetKind set_kind = StickerSetKind::Regular)
+        : actor_(std::move(actor)), set_kind_(set_kind) {}
     StickerRequest begin(std::string query = {}, std::string set_id = {});
     std::optional<StickerRequest> more();
     bool accept(const StickerPage&);
@@ -63,6 +67,7 @@ class StickerCatalog {
 
   private:
     std::string actor_;
+    StickerSetKind set_kind_;
     StickerRequest pending_;
     StickerPage page_;
     std::vector<std::string> used_offsets_;

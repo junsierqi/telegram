@@ -98,6 +98,46 @@ int main() {
     StickerCatalog anonymous("");
     p = {anonymous.begin(), StickerCatalogState::Ready, "scope", {}, {}, 1, {pack}};
     check(!anonymous.accept(p));
+    auto custom = a;
+    custom.document.sticker->set_kind = StickerSetKind::CustomEmoji;
+    custom.document.sticker->text_color = true;
+    check(!valid_sticker_item(custom));
+    check(valid_sticker_item(custom, StickerSetKind::CustomEmoji));
+    for (const auto format : {StickerFormat::Tgs, StickerFormat::Webm}) {
+        auto animated = custom;
+        animated.document.sticker->format = format;
+        animated.mime_type = format == StickerFormat::Tgs ? "application/x-tgsticker" : "video/webm";
+        check(valid_sticker_item(animated, StickerSetKind::CustomEmoji));
+        check(!valid_sticker_item(animated));
+    }
+    check(!valid_sticker_item(a, StickerSetKind::CustomEmoji));
+    auto masks = custom;
+    masks.document.sticker->set_kind = StickerSetKind::Masks;
+    masks.document.sticker->text_color = false;
+    check(!valid_sticker_item(masks, StickerSetKind::Masks));
+    check(!valid_sticker_groups({}, StickerSetKind::Masks));
+    StickerGroup custom_pack{StickerGroupKind::Pack, "set", "Custom documents", true, {custom}};
+    StickerCatalog custom_catalog("alice", StickerSetKind::CustomEmoji);
+    const auto custom_request = custom_catalog.begin("custom");
+    check(custom_request.set_kind == StickerSetKind::CustomEmoji);
+    p = {custom_request, StickerCatalogState::Ready, "custom-scope", "custom-next", {}, 1, {pack}};
+    check(!custom_catalog.accept(p));
+    p.groups = {custom_pack};
+    auto wrong_kind = p;
+    wrong_kind.request.set_kind = StickerSetKind::Regular;
+    check(!custom_catalog.accept(wrong_kind));
+    check(custom_catalog.accept(p) && custom_catalog.find(custom.id));
+    const auto custom_more = custom_catalog.more();
+    check(custom_more && custom_more->set_kind == StickerSetKind::CustomEmoji);
+    p.request = *custom_more;
+    p.groups = {pack};
+    check(!custom_catalog.accept(p));
+    p.groups.clear();
+    p.next_offset.clear();
+    check(custom_catalog.accept(p) && !custom_catalog.more());
+    StickerCatalog invalid_kind("alice", StickerSetKind::Masks);
+    p = {invalid_kind.begin(), StickerCatalogState::Unavailable, {}, {}, "Unavailable", 0, {}};
+    check(!invalid_kind.accept(p));
     std::cout << "portable sticker catalogue "
                  "atomic/stale/canonical/scope/revision/opaque-cycle/set tests passed\n";
 }
