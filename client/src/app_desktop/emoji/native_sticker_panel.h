@@ -1,5 +1,6 @@
 #pragma once
 #include "backend/message_send_options.h"
+#include "media/sticker_document.h"
 #include <optional>
 #include <QWidget>
 #include <QImage>
@@ -25,6 +26,7 @@ struct NativeStickerProvider {
     std::function<void(media::StickerItem,QByteArray,QImage,NativeStickerSendIntent)> selected;
     bool silent_allowed=true,schedule_allowed=true,reminder=false;
     std::function<void(QDialog*)> present_dialog;
+    media::StickerSetKind set_kind = media::StickerSetKind::Regular;
 };
 class NativeStickerPanel final:public QWidget {
 public:

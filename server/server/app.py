@@ -324,7 +324,6 @@ class ServerApplication:
         self.notification_rules = NotificationRulesService(self.state)
         self.reaction_notification_settings = ReactionNotificationSettingsService(self.state)
         self.notification_activity = NotificationActivityService(self.state, clock=self.clock)
-        self.emoji_status = EmojiStatusService(self.state)
         self.voice_privacy = VoicePrivacyService(self.state)
         self.business_hours = BusinessHoursService(self.state)
         self.business_automation = BusinessAutomationService(
@@ -359,7 +358,10 @@ class ServerApplication:
             template_item=lambda actor, identifier: self.quick_reply_media.gif_item(actor, identifier),
             template_fetch=lambda actor, identifier: self.quick_reply_media.fetch(actor, identifier),
         )
-        self.sticker_library = StickerLibraryService(self.state, attachments, self.chat_service)
+        self.sticker_library = StickerLibraryService(
+            self.state, attachments, self.chat_service, clock=self.clock,
+        )
+        self.emoji_status = EmojiStatusService(self.state, self.sticker_library)
         self.quick_reply_media = QuickReplyMediaService(
             self.state, attachments, source_reader=self.gif_library.source_for_template,
         )
@@ -2068,13 +2070,20 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
-        if message_type in (MessageType.EMOJI_STATUS_GET_REQUEST, MessageType.EMOJI_STATUS_SET_REQUEST):
+        if message_type in (MessageType.EMOJI_STATUS_GET_REQUEST, MessageType.EMOJI_STATUS_SET_REQUEST,
+                            MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST):
             try:
                 now = int(self.clock() * 1000)
-                if message_type == MessageType.EMOJI_STATUS_SET_REQUEST:
+                if message_type != MessageType.EMOJI_STATUS_GET_REQUEST:
                     assert isinstance(payload, EmojiStatusSetRequestPayload)
+                    if message_type == MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST:
+                        if not isinstance(payload.document_id, str) or not payload.document_id:
+                            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a custom emoji.")
+                    elif payload.document_id != "":
+                        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a custom emoji status operation.")
+                    options = {} if payload.document_id == "" else {"document_id": payload.document_id}
                     result = self.emoji_status.update(session.user_id, payload.text, payload.duration_seconds,
-                                                     payload.revision, now)
+                                                     payload.revision, now, **options)
                     self._publish_emoji_status(session.user_id, session_id, result)
                 else:
                     result = self.emoji_status.get(session.user_id, now)

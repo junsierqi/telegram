@@ -30,7 +30,9 @@ from ..pin_actions import pin_action_payload
 from ..message_pins import erase_private_pin_owner, is_private_pin_peer, pinned_for_viewer
 from ..protocol import AccountInactivityResponsePayload, CallStatePayload, ErrorCode, ServiceError
 from ..state import InMemoryState, TOMBSTONE_USER_ID
-from ..sticker_library import prune_sticker_assets, quick_reply_sticker_ids
+from ..sticker_library import (
+    account_sticker_ids, prune_sticker_assets, status_recent_sticker_ids, status_sticker_ids,
+)
 from .attachment_store import message_attachment_ids
 from .quick_reply_media import MEDIA_FEATURE, quick_reply_media_metadata
 from .conference_invitation import ConferenceInvitationService
@@ -289,6 +291,12 @@ class AccountLifecycleService:
         with self._state.sticker_libraries_lock, self._state.account_settings_lock:
             library = self._state.sticker_libraries.get(user_id)
             catalog = self._state.sticker_catalog
+            features = self._state.account_features.get(user_id, {})
+            if status_sticker_ids(features):
+                profile["emoji_status"] = {
+                    "current": deepcopy(features.get("emoji_status_v2", {})),
+                    "recent_document_ids": status_recent_sticker_ids(features),
+                }
             installed_ids = list(library.installed_set_ids) if library else []
             published_ids = [key for key, pack in catalog.sets.items() if pack.owner_user_id == user_id]
             set_ids = list(dict.fromkeys([*installed_ids, *published_ids]))
@@ -298,7 +306,7 @@ class AccountLifecycleService:
             asset_ids = list(dict.fromkeys([
                 *favorite_ids, *recent_ids,
                 *(identifier for pack in packs for identifier in pack.sticker_ids),
-                *sorted(quick_reply_sticker_ids(self._state.account_features.get(user_id, {}))),
+                *sorted(account_sticker_ids(features)),
             ]))
             sticker_library = {
                 "revision": library.revision if library else 1,

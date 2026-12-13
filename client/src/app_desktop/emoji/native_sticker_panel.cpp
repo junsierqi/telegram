@@ -1,4 +1,5 @@
 #include "app_desktop/emoji/native_sticker_panel.h"
+#include "app_desktop/emoji/native_emoji_status_media.h"
 #include "animation/sticker_playback.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_widgets.h"
@@ -25,12 +26,13 @@
 
 namespace telegram_like::client::app_desktop {
 namespace {
-void record_recent_selection(std::shared_ptr<backend::ChatBackend> backend, std::string actor, std::string identifier) {
+void record_recent_selection(std::shared_ptr<backend::ChatBackend> backend, std::string actor,
+                             std::string identifier, media::StickerSetKind set_kind) {
     QThreadPool::globalInstance()->start(
-        [backend = std::move(backend), actor = std::move(actor), identifier = std::move(identifier)] {
+        [backend = std::move(backend), actor = std::move(actor), identifier = std::move(identifier), set_kind] {
             try {
                 for (int attempt = 0; attempt < 2; ++attempt) {
-                    const auto page = backend->sticker_catalog_query({actor, {}, {}, {}, 1});
+                    const auto page = backend->sticker_catalog_query({actor, {}, {}, {}, 1, set_kind});
                     if (page.state != media::StickerCatalogState::Ready ||
                         !backend->sticker_catalog_item(actor, page.scope, page.revision, identifier)) {
                         return;
@@ -117,11 +119,14 @@ public:
         if (!frame.isNull()) {
             auto size = QSize(item.document.width, item.document.height);
             size.scale(this->size() - QSize(6, 6), Qt::KeepAspectRatio);
-            p.drawImage(QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size), frame);
+            p.drawImage(QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size),
+                color_custom_emoji_frame(frame, item.document, palette().color(QPalette::WindowText)));
         } else {
             p.setPen(palette().color(QPalette::PlaceholderText));
+            const auto pending = item.document.sticker->set_kind == media::StickerSetKind::CustomEmoji
+                ? QStringLiteral("…") : QString::fromStdString(item.document.sticker->alt);
             p.drawText(rect().adjusted(4, 4, -4, -4), Qt::AlignCenter | Qt::TextWordWrap,
-                       error.isEmpty() ? QString::fromStdString(item.document.sticker->alt) : QStringLiteral("!"));
+                       error.isEmpty() ? pending : QStringLiteral("!"));
         }
     }
 };
@@ -440,12 +445,16 @@ struct NativeStickerPanel::Impl {
                         });
                         if (!item.document.sticker->set_id.empty()) {
                             auto* pack = menu->addAction(desktop_assets::native_icon("power_stickers", 24, ink),
-                                                         QObject::tr("View Sticker Set"));
+                                provider.set_kind == media::StickerSetKind::CustomEmoji
+                                    ? QObject::tr("View Emoji Set") : QObject::tr("View Sticker Set"));
                             pack->setObjectName("stickerCatalogSet");
                             QObject::connect(pack, &QAction::triggered, owner,
                                              [this, id = item.document.sticker->set_id] { open_set(id); });
                         }
-                        if (kind == media::StickerGroupKind::Recent) {
+                        // Custom status history belongs to the canonical status
+                        // service, not the library's ordinary recent action.
+                        if (kind == media::StickerGroupKind::Recent
+                                && provider.set_kind == media::StickerSetKind::Regular) {
                             auto* remove = menu->addAction(desktop_assets::native_icon("delete", 24, ink),
                                                            QObject::tr("Remove from Recent"));
                             remove->setObjectName("stickerCatalogRemoveRecent");
@@ -531,7 +540,8 @@ struct NativeStickerPanel::Impl {
         const bool modal = QApplication::activeModalWidget() && QApplication::activeModalWidget() != owner->window();
         playback->synchronize({provider.backend, "sticker-selector", provider.actor, set_id, generation},
                               std::move(visible), valid() && !modal,
-                              native_animation_allowed(NativeAnimationCategory::StickersPanel), true);
+                              native_animation_allowed(provider.set_kind == media::StickerSetKind::CustomEmoji
+                                  ? NativeAnimationCategory::EmojiPanel : NativeAnimationCategory::StickersPanel), true);
     }
     void paginate() {
         if (!valid() || busy || delay.isActive() || catalog->page().next_offset.empty()) {
@@ -604,11 +614,12 @@ struct NativeStickerPanel::Impl {
             return;
         }
         const auto queued = std::move(intent->queued);
-        intent->queued = [queued, backend = provider.backend, actor = provider.actor, id] {
+        intent->queued = [queued, backend = provider.backend, actor = provider.actor, id,
+                            set_kind = provider.set_kind] {
             if (queued) {
                 queued();
             }
-            record_recent_selection(backend, actor, id);
+            record_recent_selection(backend, actor, id, set_kind);
         };
         const auto item = *catalog->find(id);
         const auto& p = catalog->page();
@@ -700,7 +711,8 @@ QDialog* NativeStickerPanel::make_set_dialog(QWidget* owner, const std::string& 
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowModality(Qt::WindowModal);
     dialog->setObjectName("stickerSetModal");
-    dialog->setWindowTitle(QObject::tr("Sticker Set"));
+    const bool custom = provider.set_kind == media::StickerSetKind::CustomEmoji;
+    dialog->setWindowTitle(custom ? QObject::tr("Emoji Set") : QObject::tr("Sticker Set"));
     auto* layout = new QVBoxLayout(dialog);
     auto* panel = new NativeStickerPanel(dialog);
     panel->impl_->set_id = id;
@@ -725,7 +737,7 @@ QDialog* NativeStickerPanel::make_set_dialog(QWidget* owner, const std::string& 
         }
     };
     panel->configure(std::move(nested));
-    auto* toggle = new QPushButton(QObject::tr("Add stickers"));
+    auto* toggle = new QPushButton(custom ? QObject::tr("Add emoji") : QObject::tr("Add stickers"));
     toggle->setObjectName("stickerSetInstall");
     toggle->setEnabled(false);
     layout->addWidget(toggle);
@@ -734,7 +746,7 @@ QDialog* NativeStickerPanel::make_set_dialog(QWidget* owner, const std::string& 
     QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
     auto* guard = new QTimer(dialog);
     guard->setInterval(100);
-    QObject::connect(guard, &QTimer::timeout, dialog, [parent, child, page, toggle, owner_check] {
+    QObject::connect(guard, &QTimer::timeout, dialog, [parent, child, page, toggle, owner_check, custom] {
         if (!parent || (owner_check && !owner_check())) {
             if (page) {
                 page->reject();
@@ -748,8 +760,9 @@ QDialog* NativeStickerPanel::make_set_dialog(QWidget* owner, const std::string& 
         toggle->setEnabled(p.state == media::StickerCatalogState::Ready && !p.groups.empty() &&
                            !child->impl_->action_busy && !child->impl_->busy);
         if (!p.groups.empty()) {
-            toggle->setText(p.groups.front().installed ? QObject::tr("Remove Stickers")
-                                                       : QObject::tr("Add stickers"));
+            toggle->setText(p.groups.front().installed
+                ? (custom ? QObject::tr("Remove emoji") : QObject::tr("Remove Stickers"))
+                : (custom ? QObject::tr("Add emoji") : QObject::tr("Add stickers")));
         }
     });
     guard->start();
@@ -770,7 +783,7 @@ NativeStickerPanel::~NativeStickerPanel() {
 void NativeStickerPanel::configure(NativeStickerProvider p) {
     impl_->stop();
     impl_->provider = std::move(p);
-    impl_->catalog = std::make_unique<media::StickerCatalog>(impl_->provider.actor);
+    impl_->catalog = std::make_unique<media::StickerCatalog>(impl_->provider.actor, impl_->provider.set_kind);
     impl_->active = false;
     if (isVisible()) {
         impl_->load(false);

@@ -5528,6 +5528,7 @@ backend::PeerBusinessHours ControlPlaneClient::peer_business_hours(const std::st
 }
 
 static std::optional<backend::PersonalChannel> read_personal_channel(const JsonObject& body);
+static bool read_status_document(const JsonObject& body, std::optional<media::StickerItem>& document);
 
 backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::string& conversation_id) {
     backend::PeerProfileDetails result;
@@ -5541,6 +5542,12 @@ backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::
     read_peer_business_hours(*hours->as_object(), result.business_hours);
     result.emoji_status = extract_string(*emoji->as_object(), "text");
     result.emoji_expires_at_ms = extract_number(*emoji->as_object(), "expires_at_ms");
+    if (!read_status_document(*emoji->as_object(), result.emoji_document)) {
+        result.ok = false;
+        result.error_code = "bad_response";
+        result.error_message = "The emoji status could not be read.";
+        return result;
+    }
     if (const auto* entry = find_member(*body, "business_intro"); entry && entry->is_object())
         result.business_intro = read_business_intro(*entry->as_object());
     if (const auto* entry = find_member(*body, "business_location"); entry && entry->is_object())
@@ -5846,16 +5853,38 @@ backend::QuickReplySendResult ControlPlaneClient::send_quick_reply(const std::st
 }
 
 backend::EmojiStatus ControlPlaneClient::emoji_status(const std::optional<backend::EmojiStatusUpdate>& update) {
-    const auto payload = update ? "{\"text\":" + quote(update->text) + ",\"duration_seconds\":" + std::to_string(update->duration_seconds)
-        + ",\"revision\":" + std::to_string(update->revision) + '}' : "{}";
+    auto payload = update ? "{\"text\":" + quote(update->text) + ",\"duration_seconds\":" + std::to_string(update->duration_seconds)
+        + ",\"revision\":" + std::to_string(update->revision) : "{";
+    if (update && !update->document_id.empty()) {
+        payload += ",\"document_id\":" + quote(update->document_id);
+    }
+    payload += '}';
     backend::EmojiStatus status;
-    const auto response = send_and_wait(update ? "emoji_status_set_request" : "emoji_status_get_request", payload);
+    const auto request_type = !update ? "emoji_status_get_request"
+        : update->document_id.empty() ? "emoji_status_set_request" : "emoji_status_document_set_request";
+    const auto response = send_and_wait(request_type, payload);
     const auto body = parse_domain_response(response, "emoji_status_response", status);
     if (!body) return status;
     status.text = extract_string(*body, "text");
     status.revision = int(std::clamp(extract_number(*body, "revision"), 0LL, 2147483647LL));
     status.expires_at_ms = extract_number(*body, "expires_at_ms");
     status.premium = extract_bool(*body, "premium");
+    if (!read_status_document(*body, status.document)) {
+        status.ok = false;
+        status.error_code = "bad_response";
+        status.error_message = "The emoji status could not be read.";
+        return status;
+    }
+    if (update && !update->document_id.empty()
+            && (!status.document || status.document->id != update->document_id || !status.premium
+                || status.revision < update->revision
+                || status.revision > static_cast<long long>(update->revision) + 1
+                || (update->duration_seconds == 0 ? status.expires_at_ms != 0 : status.expires_at_ms <= 0))) {
+        status.ok = false;
+        status.error_code = "bad_response";
+        status.error_message = "The service did not confirm the selected emoji.";
+        return status;
+    }
     status.ok = true;
     return status;
 }
@@ -8216,6 +8245,20 @@ static std::optional<media::StickerItem> read_sticker_item(const JsonObject& bod
 
 static std::optional<media::StickerItem> read_sticker_item(const JsonObject& body) {
     return read_sticker_item(body, media::StickerSetKind::Regular);
+}
+
+static bool read_status_document(const JsonObject& body, std::optional<media::StickerItem>& document) {
+    document.reset();
+    const auto* entry = find_member(body, "document");
+    if (!entry || std::holds_alternative<std::nullptr_t>(entry->storage)) {
+        return true;
+    }
+    const auto* object = entry->as_object();
+    if (!object) {
+        return false;
+    }
+    document = read_sticker_item(*object, media::StickerSetKind::CustomEmoji);
+    return document.has_value();
 }
 
 media::StickerPage ControlPlaneClient::sticker_catalog_query(const media::StickerRequest& request) {

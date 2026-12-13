@@ -4,6 +4,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 
+MAX_STATUS_RECENT = 40
+
+
 @dataclass(slots=True)
 class StickerAssetRecord:
     sticker_id: str
@@ -49,6 +52,38 @@ def quick_reply_sticker_ids(features: dict) -> set[str]:
     }
 
 
+def status_recent_sticker_ids(features: dict) -> list[str]:
+    recent = features.get("emoji_status_recent", [])
+    if not isinstance(recent, list):
+        return []
+    return list(dict.fromkeys(
+        identifier for identifier in recent if isinstance(identifier, str) and identifier
+    ))[:MAX_STATUS_RECENT]
+
+
+def status_sticker_ids(features: dict) -> set[str]:
+    referenced = set(status_recent_sticker_ids(features))
+    status = features.get("emoji_status_v2", {})
+    identifier = status.get("document_id") if isinstance(status, dict) else None
+    if isinstance(identifier, str) and identifier:
+        referenced.add(identifier)
+    return referenced
+
+
+def active_status_document_id(features: dict, now_ms: int) -> str:
+    status = features.get("emoji_status_v2", {})
+    if not isinstance(status, dict):
+        return ""
+    identifier = status.get("document_id", "")
+    expiry = status.get("expires_at_ms", 0)
+    return identifier if (isinstance(identifier, str) and type(expiry) is int
+                          and (expiry == 0 or expiry > now_ms)) else ""
+
+
+def account_sticker_ids(features: dict) -> set[str]:
+    return quick_reply_sticker_ids(features) | status_sticker_ids(features)
+
+
 def prune_sticker_assets(
     catalog: StickerCatalogRecord, libraries: dict[str, StickerLibraryRecord],
     template_features: Iterable[dict] = (),
@@ -59,7 +94,7 @@ def prune_sticker_assets(
         referenced.update(library.favorite_ids)
         referenced.update(library.recent_ids)
     for features in template_features:
-        referenced.update(quick_reply_sticker_ids(features))
+        referenced.update(account_sticker_ids(features))
     discarded = []
     for identifier in list(catalog.assets):
         if identifier not in referenced:

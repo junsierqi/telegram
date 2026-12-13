@@ -218,6 +218,8 @@ target_sources(app_desktop PRIVATE
     app_desktop/media/native_attachment_content.cpp app_desktop/media/native_attachment_content.h
     app_desktop/media/native_photo_content.cpp app_desktop/media/native_photo_content.h
     app_desktop/emoji/native_sticker_panel.cpp app_desktop/emoji/native_sticker_panel.h
+    app_desktop/emoji/native_emoji_status_media.cpp app_desktop/emoji/native_emoji_status_media.h
+    app_desktop/tests/real_emoji_status_workflow.cpp app_desktop/tests/real_emoji_status_workflow.h
     app_desktop/settings/native_download_path_pane.cpp app_desktop/settings/native_download_path_pane.h
     app_desktop/tests/download_path_smoke.cpp app_desktop/tests/download_path_smoke.h
     app_desktop/tests/download_storage_smoke.cpp app_desktop/tests/download_storage_smoke.h

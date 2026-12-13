@@ -119,8 +119,11 @@
 #include "app_desktop/preview_backend.h"
 #include "app_desktop/tests/fixtures/animation_mp4.h"
 #include "app_desktop/tests/real_sticker_workflow.h"
+#include "app_desktop/tests/real_emoji_status_workflow.h"
 #include "app_desktop/tests/real_media_workflow.h"
 #include "animation/sticker_playback.h"
+#include "app_desktop/emoji/native_emoji_status_media.h"
+#include "app_desktop/emoji/native_sticker_panel.h"
 #include "app_desktop/tests/sticker_playback_smoke.h"
 #include "app_desktop/tests/sticker_catalog_smoke.h"
 #include "files/prepared_file_content.h"
@@ -489,6 +492,7 @@ struct Args {
     bool preview_notifications = false;
     bool ui_workflow_smoke = false;
     bool ui_call_history_smoke = false;
+    bool ui_emoji_status_documents_smoke = false;
     bool ui_conversation_calls_smoke = false;
     bool ui_message_anchor_smoke = false;
     bool ui_session_end_smoke = false;
@@ -558,9 +562,24 @@ public:
     explicit NativePeerTitle(const QString& text,QWidget* parent=nullptr):QLabel(text,parent) { setTextFormat(Qt::PlainText); setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred); }
     void setVerified(bool verified) { if(verified_==verified) return; verified_=verified; refreshBadges(); }
     void setStatusEmoji(const QString& emoji) {
-        if (status_emoji_ == emoji) return;
+        if (status_emoji_ == emoji && !status_document_active_) {
+            return;
+        }
+        status_document_active_ = false;
+        status_image_ = {};
         status_emoji_ = emoji;
         refreshBadges();
+    }
+    void set_status_image(QImage image, const QString& error, bool active) {
+        const bool changed = status_document_active_ != active || status_error_ != error;
+        status_document_active_ = active;
+        status_image_ = std::move(image);
+        status_error_ = error;
+        if (changed) {
+            refreshBadges();
+        } else {
+            update();
+        }
     }
     const QString& statusEmoji() const { return status_emoji_; }
     bool verified() const { return verified_; }
@@ -576,7 +595,11 @@ protected:
         QPainter painter(this); painter.setFont(font()); painter.setPen(palette().color(QPalette::WindowText)); if(objectName()=="chatHeaderTitle" && !property("nativeSingleTitle").toBool()) painter.drawText(QPoint(left,area.top()+metrics.ascent()),shown);
         else painter.drawText(QRect(left,area.top(),text_width,area.height()),Qt::AlignLeft|Qt::AlignVCenter|Qt::TextSingleLine,shown);
         if(verified_) painter.drawPixmap(left+text_width+4,area.top()+(area.height()-18)/2,native_verified_badge(false,false,false,devicePixelRatioF()));
-        if (!status_emoji_.isEmpty()) {
+        if (status_document_active_) {
+            const int status_left = left + text_width + (verified_ ? 22 : 0) + 4;
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.drawImage(QRect(status_left, area.top() + (area.height() - 18) / 2, 18, 18), status_image_);
+        } else if (!status_emoji_.isEmpty()) {
             const int status_left = left + text_width + (verified_ ? 22 : 0) + 4;
             painter.drawText(QRect(status_left, area.top(), metrics.horizontalAdvance(status_emoji_), area.height()),
                 Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, status_emoji_);
@@ -584,18 +607,24 @@ protected:
     }
 private:
     int badgeWidth() const {
-        return (verified_ ? 22 : 0) + (status_emoji_.isEmpty() ? 0 : 4 + fontMetrics().horizontalAdvance(status_emoji_));
+        return (verified_ ? 22 : 0) + (status_document_active_ ? 22
+            : status_emoji_.isEmpty() ? 0 : 4 + fontMetrics().horizontalAdvance(status_emoji_));
     }
     void refreshBadges() {
         QStringList badges;
         if (verified_) badges.push_back("Verified account");
         if (!status_emoji_.isEmpty()) badges.push_back("Emoji status " + status_emoji_);
+        if (status_document_active_) badges.push_back(status_error_.isEmpty()
+            ? "Custom emoji status" : "Custom emoji status unavailable: " + status_error_);
         setAccessibleDescription(badges.join(". "));
         updateGeometry();
         update();
     }
     bool verified_=false;
     QString status_emoji_;
+    QImage status_image_;
+    QString status_error_;
+    bool status_document_active_ = false;
 };
 
 using NativePhotoTextMenu = desktop_ui::NativePhotoMenu;
@@ -3918,6 +3947,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-call-history-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_call_history_smoke = true;
+        } else if (arg == "--ui-emoji-status-documents-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_emoji_status_documents_smoke = true;
         } else if (arg == "--smoke-attachment") {
             out.smoke = true;
             out.smoke_attachment = true;
@@ -10701,6 +10733,8 @@ public:
                         run_conversation_calls_workflow_smoke();
                     } else if (args_.ui_call_history_smoke) {
                         run_call_history_workflow_smoke();
+                    } else if (args_.ui_emoji_status_documents_smoke) {
+                        run_emoji_status_documents_workflow();
                     } else {
                         run_ui_workflow_smoke();
                     }
@@ -36226,12 +36260,73 @@ protected:
         }).detach();
     }
 
+    client_animation::StickerPlaybackScope emoji_status_media_scope(const std::string& peer = {}) const {
+        return {client_, store_.account_scope(), store_.current_user_id(), peer, session_generation_};
+    }
+
+    std::function<bool()> emoji_status_media_current(const client_animation::StickerPlaybackScope& scope,
+            std::function<bool()> extra = {}) {
+        const QPointer<DesktopWindow> owner(this);
+        return [owner, scope, extra = std::move(extra)] {
+            return owner && !owner->shutting_down_ && owner->client_ == scope.backend
+                && owner->store_.account_scope() == scope.account && owner->store_.current_user_id() == scope.actor
+                && owner->session_generation_ == scope.generation && (!extra || extra());
+        };
+    }
+
+    void set_title_emoji_status(NativePeerTitle* label, const QString& text,
+            std::optional<telegram_like::client::media::StickerItem> document = {}, long long expiry = 0,
+            const std::string& peer = {}, std::function<bool()> current = {}) {
+        label->setStatusEmoji(document ? QString() : text);
+        const auto scope = emoji_status_media_scope(peer);
+        const QPointer<NativePeerTitle> target(label);
+        desktop_ui::set_emoji_status_media(label, scope, std::move(document), expiry,
+            emoji_status_media_current(scope, std::move(current)), [target](QImage image, QString error, bool active) {
+                if (target) {
+                    target->set_status_image(std::move(image), error, active);
+                }
+            });
+    }
+
     void refresh_drawer_emoji_status() {
         if(!account_drawer_) return;
         auto* label=account_drawer_->findChild<QLabel*>("drawerStatus"); if(!label) return;
         QString text="Set Emoji Status";
         if (uses_project_backend()) {
             const auto* status = stored_emoji_status();
+            auto* icon = label->findChild<QLabel*>("drawerEmojiStatusDocument", Qt::FindDirectChildrenOnly);
+            if (!icon) {
+                icon = new QLabel(label);
+                icon->setObjectName("drawerEmojiStatusDocument");
+                icon->setFixedSize(18, 18);
+                icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+            }
+            const bool active = status && status->document
+                && (!status->expires_at_ms || status->expires_at_ms > QDateTime::currentMSecsSinceEpoch());
+            const auto scope = emoji_status_media_scope();
+            const QPointer<QLabel> target(icon);
+            icon->setVisible(active);
+            icon->move(0, std::max(0, (label->height() - 18) / 2));
+            label->setContentsMargins(active ? 24 : 0, 0, 0, 0);
+            desktop_ui::set_emoji_status_media(icon, scope, active ? status->document : std::nullopt,
+                active ? status->expires_at_ms : 0, emoji_status_media_current(scope),
+                [target](QImage image, QString error, bool visible) {
+                    if (target) {
+                        target->setPixmap(QPixmap::fromImage(image));
+                        target->setAccessibleDescription(error);
+                        target->setVisible(visible);
+                    }
+                });
+            if (active) {
+                text = "Change Emoji Status";
+                if (status->expires_at_ms) {
+                    text += " · " + QLocale().toString(
+                        QDateTime::fromMSecsSinceEpoch(status->expires_at_ms), QLocale::ShortFormat);
+                }
+                label->setText("Change Emoji Status");
+                label->setToolTip(text);
+                return;
+            }
             if (status && !status->text.empty() &&
                     (status->expires_at_ms == 0 || status->expires_at_ms > QDateTime::currentMSecsSinceEpoch())) {
                 text = qstr(status->text) + " Change Emoji Status";
@@ -36344,15 +36439,74 @@ protected:
         present_dialog(controls.page);
     }
 
+    void show_emoji_status_catalog(QDialog* parent, std::function<bool()> current,
+            std::function<void(telegram_like::client::media::StickerItem)> selected) {
+        const auto sheet = native_settings_sheet("Choose Emoji Status", "emojiStatusCatalogModal", 440);
+        const QPointer<QDialog> page(sheet.dialog);
+        const auto scope = emoji_status_media_scope();
+        const auto owner_valid = [this, page, current] {
+            if (!page || page->property("emojiStatusClosed").toBool() || !current() || !modal_host_) {
+                return false;
+            }
+            const auto* active = modal_host_->activeDialog();
+            return active == page || (active
+                && active->property("emojiStatusCatalogOwner").value<QObject*>() == page.data());
+        };
+        auto* search = new QLineEdit();
+        search->setObjectName("emojiStatusCatalogSearch");
+        search->setPlaceholderText("Search Emoji");
+        search->setClearButtonEnabled(true);
+        sheet.body->addWidget(search);
+        auto* panel = new desktop_ui::NativeStickerPanel();
+        panel->setObjectName("emojiStatusCatalogPanel");
+        panel->setMinimumHeight(320);
+        sheet.body->addWidget(panel, 1);
+        desktop_ui::NativeStickerProvider provider;
+        provider.backend = scope.backend;
+        provider.actor = scope.actor;
+        provider.set_kind = telegram_like::client::media::StickerSetKind::CustomEmoji;
+        provider.silent_allowed = false;
+        provider.schedule_allowed = false;
+        provider.owner_valid = emoji_status_media_current(scope, owner_valid);
+        provider.valid = [this, page, owner_valid] {
+            return owner_valid() && modal_host_->activeDialog() == page;
+        };
+        provider.present_dialog = [this, page](QDialog* nested) {
+            nested->setProperty("emojiStatusCatalogOwner", QVariant::fromValue<QObject*>(page.data()));
+            connect(page, &QDialog::finished, nested, &QDialog::reject);
+            present_dialog(nested);
+        };
+        provider.selected = [page, owner_valid, selected](auto item, auto, auto, auto) {
+            if (!owner_valid()) {
+                return;
+            }
+            selected(std::move(item));
+            if (page) {
+                page->accept();
+            }
+        };
+        panel->configure(std::move(provider));
+        connect(search, &QLineEdit::textChanged, panel, &desktop_ui::NativeStickerPanel::setQuery);
+        connect(page, &QDialog::finished, page, [page] {
+            if (page) {
+                page->setProperty("emojiStatusClosed", true);
+            }
+        });
+        connect(parent, &QDialog::finished, page, &QDialog::reject);
+        present_dialog(page);
+    }
+
     void show_project_emoji_status() {
         const auto sheet = native_settings_sheet("Emoji Status", "projectEmojiStatus", 440);
         const auto page = QPointer<QDialog>(sheet.dialog);
         const auto provider = client_;
         const auto actor = store_.current_user_id();
         const auto generation = session_generation_;
-        const auto valid = [this, page, provider, actor, generation] {
+        const auto account = store_.account_scope();
+        const auto valid = [this, page, provider, actor, generation, account] {
             return page && !page->property("emojiStatusClosed").toBool() && !shutting_down_
-                && client_ == provider && store_.current_user_id() == actor && session_generation_ == generation;
+                && client_ == provider && store_.current_user_id() == actor && session_generation_ == generation
+                && store_.account_scope() == account;
         };
         connect(page, &QDialog::finished, page, [page] {
             if (page) {
@@ -36368,6 +36522,45 @@ protected:
         input->setPlaceholderText("Choose or enter an emoji");
         input->setMaxLength(16);
         fields->addWidget(input);
+        const auto selected = std::make_shared<std::optional<telegram_like::client::media::StickerItem>>();
+        auto* preview = new QLabel();
+        preview->setObjectName("liveEmojiStatusDocumentPreview");
+        preview->setFixedSize(32, 32);
+        preview->hide();
+        fields->addWidget(preview);
+        auto* preview_error = new QLabel();
+        preview_error->setObjectName("liveEmojiStatusDocumentError");
+        preview_error->setTextFormat(Qt::PlainText);
+        preview_error->setWordWrap(true);
+        fields->addWidget(preview_error);
+        const auto refresh_selected = [this, selected, preview, preview_error, input, valid] {
+            input->setReadOnly(selected->has_value());
+            preview->setVisible(selected->has_value());
+            const auto scope = emoji_status_media_scope();
+            const QPointer<QLabel> target(preview), error(preview_error);
+            desktop_ui::set_emoji_status_media(preview, scope, *selected, 0,
+                emoji_status_media_current(scope, valid), [target, error](QImage image, QString message, bool) {
+                    if (target) {
+                        target->setPixmap(QPixmap::fromImage(image));
+                    }
+                    if (error) {
+                        error->setText(message);
+                    }
+                }, QSize(32, 32));
+        };
+        auto* choose_document = new NativeBoxButton("Choose Custom Emoji");
+        choose_document->setObjectName("liveEmojiStatusChooseDocument");
+        fields->addWidget(choose_document);
+        connect(choose_document, &QPushButton::clicked, page, [this, page, valid, selected, input, refresh_selected] {
+            if (!valid() || !modal_host_ || modal_host_->activeDialog() != page) {
+                return;
+            }
+            show_emoji_status_catalog(page, valid, [selected, input, refresh_selected](auto item) {
+                *selected = std::move(item);
+                input->setText(qstr(selected->value().document.sticker->alt));
+                refresh_selected();
+            });
+        });
         auto* choices = new QHBoxLayout();
         for (const auto& [symbol, label] : std::array<std::pair<QString, QString>, 5>{
                 std::pair{QString("🙂"), QString("Available")}, {QString("💼"), QString("Working")},
@@ -36377,7 +36570,11 @@ protected:
             choice->setAccessibleName(label);
             choice->setObjectName("liveEmojiStatus" + label);
             choices->addWidget(choice);
-            connect(choice, &QPushButton::clicked, page, [input, symbol] { input->setText(symbol); });
+            connect(choice, &QPushButton::clicked, page, [input, symbol, selected, refresh_selected] {
+                selected->reset();
+                input->setText(symbol);
+                refresh_selected();
+            });
         }
         fields->addLayout(choices);
         auto* duration = new QComboBox();
@@ -36412,11 +36609,11 @@ protected:
         const auto set_enabled = [form, clear, confirm](const backend::EmojiStatus& current) {
             form->setEnabled(current.ok && current.premium);
             confirm->setEnabled(current.ok && current.premium);
-            clear->setEnabled(current.ok && !current.text.empty());
+            clear->setEnabled(current.ok && (!current.text.empty() || current.document.has_value()));
         };
         set_enabled({});
         const auto pending = std::make_shared<bool>(false);
-        const auto submit = [this, page, valid, input, duration, status, set_enabled, pending](
+        const auto submit = [this, page, valid, input, duration, status, set_enabled, pending, selected](
                 bool remove, int custom_seconds, const EmojiStatusDurationControls& child) {
             const auto* current = stored_emoji_status();
             const auto origin = child.page ? child.page : page;
@@ -36424,11 +36621,15 @@ protected:
                     || modal_host_->activeDialog() != origin || origin->property("emojiStatusClosed").toBool()) {
                 return;
             }
-            const auto text = remove ? QString() : input->text().trimmed();
-            if (!remove && text.isEmpty()) { status->setText("Choose an emoji first."); return; }
+            const auto document_id = !remove && *selected ? selected->value().id : std::string();
+            const auto text = remove || !document_id.empty() ? QString() : input->text().trimmed();
+            if (!remove && text.isEmpty() && document_id.empty()) {
+                status->setText("Choose an emoji first.");
+                return;
+            }
             const auto seconds = remove ? 0 : custom_seconds >= 0
                 ? custom_seconds : duration->currentData().toInt();
-            const backend::EmojiStatusUpdate update{str(text), seconds, current->revision};
+            const backend::EmojiStatusUpdate update{str(text), seconds, current->revision, document_id};
             *pending = true;
             set_enabled({});
             if (child.page) {
@@ -36469,11 +36670,11 @@ protected:
         };
         connect(clear, &QPushButton::clicked, page, [submit] { submit(true, -1, {}); });
         connect(confirm, &QPushButton::clicked, page, [submit] { submit(false, -1, {}); });
-        connect(custom, &QPushButton::clicked, page, [this, page, valid, pending, input, status, submit] {
+        connect(custom, &QPushButton::clicked, page, [this, page, valid, pending, input, status, submit, selected] {
             if (!valid() || *pending || !modal_host_ || modal_host_->activeDialog() != page) {
                 return;
             }
-            if (input->text().trimmed().isEmpty()) {
+            if (input->text().trimmed().isEmpty() && !*selected) {
                 status->setText("Choose an emoji first.");
                 return;
             }
@@ -36485,10 +36686,12 @@ protected:
         });
         present_dialog(page);
         run_project_invite_task(page, [](auto& backend) { return backend.emoji_status(); },
-            [this, valid, input, status, set_enabled](const auto& result) {
+            [this, valid, input, status, set_enabled, selected, refresh_selected](const auto& result) {
                 if (!valid()) return;
                 accept_emoji_status(result);
                 input->setText(qstr(result.text));
+                *selected = result.document;
+                refresh_selected();
                 set_enabled(result);
                 status->setText(!result.ok ? "Emoji status is unavailable." : result.premium
                     ? QString() : QString("Setting a status requires Premium."));
@@ -51255,6 +51458,53 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_emoji_status_documents_workflow() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::RealEmojiStatusWorkflow actions;
+            actions.service = client_;
+            actions.host = this;
+            actions.port = args_.port;
+            actions.output_directory = qstr(args_.smoke_save_dir);
+            actions.open = [this] {
+                show_project_emoji_status();
+                return qobject_cast<QDialog*>(first_top_level("projectEmojiStatus"));
+            };
+            actions.open_drawer = [this]() -> QWidget* {
+                show_account_drawer();
+                refresh_drawer_emoji_status();
+                return account_drawer_;
+            };
+            actions.close_drawer = [this] {
+                if (account_drawer_layer_) {
+                    static_cast<AccountDrawerLayer*>(account_drawer_layer_.data())->animateTo(false);
+                }
+            };
+            actions.show_peer = [this] {
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                set_details_panel_visible(true);
+                peer_business_hours_checked_ = 0;
+                refresh_project_peer_profile_sections();
+                refresh_chat_header_emoji(true);
+            };
+            actions.select_two_hours = [](QDialog* page) {
+                auto* drum = dynamic_cast<NativeBirthdayDrum*>(page->findChild<QWidget*>("emojiStatusDurationDrum"));
+                if (!drum || drum->count() != 16) {
+                    throw std::runtime_error("Actual source duration drum missing");
+                }
+                drum->selectIndex(3);
+            };
+            desktop_ui::run_real_emoji_status_workflow(actions);
+            std::cout << "[ok] actual document status three formats, draft/cancel, atomic retry, owner/peer media and recent\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Document status workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
+        }
+    }
+
     void run_call_history_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -58783,7 +59033,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         detail_project_bio_->hide();
         detail_project_personal_channel_->clear_channel();
         detail_project_stories_->hide();
-        detail_title_label_->setStatusEmoji({});
+        set_title_emoji_status(detail_title_label_, {});
     }
 
     void refresh_project_peer_profile_sections() {
@@ -58827,7 +59077,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             QMetaObject::invokeMethod(qApp, [this, owner, provider, generation, scope, conversation, request, result,
                                           has_visible_stories, profile_stories_only,
-                                          status = qstr(details.emoji_status), expiry = details.emoji_expires_at_ms,
+                                          status = details.ok ? qstr(details.emoji_status) : QString(),
+                                          document = details.ok ? details.emoji_document : std::nullopt,
+                                          expiry = details.emoji_expires_at_ms,
                                           address = qstr(details.business_location.address), birthday = details.birthday,
                                           bio = qstr(details.bio),
                                           personal_channel = details.personal_channel, channel_photo,
@@ -58845,7 +59097,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 detail_project_stories_->setVisible(has_visible_stories);
                 detail_project_stories_->setProperty("profileStoriesOnly", profile_stories_only);
                 const auto status_now = QDateTime::currentMSecsSinceEpoch();
-                detail_title_label_->setStatusEmoji(!expiry || expiry > status_now ? status : QString());
+                set_title_emoji_status(detail_title_label_, !expiry || expiry > status_now ? status : QString(),
+                    document, expiry, conversation, [this, request, conversation] {
+                        return request == peer_business_hours_request_ && info_context_valid()
+                            && peer_business_hours_conversation_ == conversation;
+                    });
                 detail_business_location_address_->setText(address);
                 detail_business_location_section_->setVisible(!address.isEmpty());
                 const auto birthday_text = self_profile_birthday_text(birthday_object(birthday), QDate::currentDate());
@@ -58889,7 +59145,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto next_check = expiry > status_now ? std::min<qint64>(60000, expiry - status_now) : 60000;
                 QTimer::singleShot(int(next_check), this, [this, request, expiry] {
                     if (request != peer_business_hours_request_) return;
-                    if (expiry && expiry <= QDateTime::currentMSecsSinceEpoch()) detail_title_label_->setStatusEmoji({});
+                    if (expiry && expiry <= QDateTime::currentMSecsSinceEpoch()) {
+                        set_title_emoji_status(detail_title_label_, {});
+                    }
                     peer_business_hours_checked_ = 0;
                     refresh_project_peer_profile_sections();
                 });
@@ -60766,7 +61024,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (!changed && !force) return;
         if (changed) {
             header_emoji_expiry_ = 0;
-            chat_header_title_->setStatusEmoji({});
+            set_title_emoji_status(chat_header_title_, {});
         }
         header_emoji_conversation_ = id;
         header_emoji_generation_ = generation;
@@ -60791,12 +61049,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto expiry = details.emoji_expires_at_ms;
                 const auto now = QDateTime::currentMSecsSinceEpoch();
                 owner->header_emoji_expiry_ = expiry;
-                owner->chat_header_title_->setStatusEmoji(!expiry || expiry > now
-                    ? qstr(details.emoji_status) : QString());
+                owner->set_title_emoji_status(owner->chat_header_title_, !expiry || expiry > now
+                    ? qstr(details.emoji_status) : QString(), details.emoji_document, expiry,
+                    owner->header_emoji_conversation_, [owner, request] {
+                        return owner && request == owner->header_emoji_request_;
+                    });
                 if (expiry <= now) return;
                 QTimer::singleShot(std::chrono::milliseconds(expiry - now), Qt::PreciseTimer, owner.data(), [owner, expiry] {
-                    if (owner && expiry == owner->header_emoji_expiry_)
-                        owner->chat_header_title_->setStatusEmoji({});
+                    if (owner && expiry == owner->header_emoji_expiry_) {
+                        owner->set_title_emoji_status(owner->chat_header_title_, {});
+                    }
                 });
             }, Qt::QueuedConnection);
         }).detach();

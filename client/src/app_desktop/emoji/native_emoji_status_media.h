@@ -1,0 +1,27 @@
+#pragma once
+
+#include "animation/sticker_playback.h"
+
+#include <QColor>
+#include <QImage>
+#include <QSize>
+#include <QString>
+
+#include <functional>
+#include <optional>
+
+class QWidget;
+
+namespace telegram_like::client::app_desktop {
+
+using EmojiStatusFrame = std::function<void(QImage, QString, bool)>;
+
+// One widget owns one scoped player. Presentation never grants media access.
+void set_emoji_status_media(QWidget* owner, animation::StickerPlaybackScope scope,
+    std::optional<media::StickerItem> document, long long expires_at_ms,
+    std::function<bool()> current, EmojiStatusFrame present, QSize logical_size = QSize(18, 18));
+
+[[nodiscard]] QImage color_custom_emoji_frame(QImage image, const media::DocumentMedia& document,
+    QColor foreground);
+
+} // namespace telegram_like::client::app_desktop

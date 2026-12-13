@@ -1,6 +1,7 @@
 """Exercise private account status writes, expiry and recovery through TCP."""
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import tempfile
@@ -13,8 +14,298 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_channel_service import error
+from scripts.validate_sticker_library import DOCUMENT, WEBP, rejected, upload_sticker
 from server.server.app import ServerApplication
-from server.server.protocol import MessageType
+from server.server.protocol import ErrorCode, MessageType
+from server.server.state import ConversationRecord
+
+
+def publish_status_documents(publisher: Peer, reader: Peer,
+                             short_name: str = "status_documents") -> list[dict]:
+    sources = []
+    for filename, mime, sticker_format, alt in (
+        ("smile.webp", "image/webp", "webp", "\U0001f319"),
+        ("moving_square.tgs", "application/x-tgsticker", "tgs", "\u2615"),
+        ("transparent.webm", "video/webm", "webm", "\U0001f4bc"),
+    ):
+        document = deepcopy(DOCUMENT)
+        document["sticker"].update(set_kind="custom_emoji", format=sticker_format,
+                                   alt=alt, text_color=sticker_format == "tgs")
+        contents = WEBP if sticker_format == "webp" else (
+            Path(__file__).resolve().parents[1] / "client/src/animation/tests/fixtures" / filename
+        ).read_bytes()
+        uploaded = upload_sticker(publisher, filename=filename, mime_type=mime,
+                                   contents=contents, document=document)
+        sources.append(uploaded["attachment_id"])
+    published = publisher.request(MessageType.STICKER_SET_PUBLISH_REQUEST, {
+        "actor": publisher.actor, "title": "Status documents", "short_name": short_name,
+        "attachment_ids": sources,
+    })
+    assert published["type"] == "sticker_set_publish_response", published
+    page = reader.request(MessageType.STICKER_CATALOG_REQUEST, {
+        "actor": reader.actor, "set_kind": "custom_emoji", "set_id": published["payload"]["set_id"],
+    })
+    assert page["type"] == "sticker_catalog_response", page
+    items = page["payload"]["groups"][0]["items"]
+    assert [item["document_media"]["sticker"]["format"] for item in items] == ["webp", "tgs", "webm"]
+    return items
+
+
+def verify_documents(**storage: str) -> None:
+    now = 1_800_000_000
+    app = ServerApplication(clock=lambda: now, **storage)
+    app.state.account_features["u_alice"] = {"premium": True, "preserved": "Owner setting"}
+    app.state.account_features["u_bob"] = {"premium": False, "foreign": "Peer setting"}
+    outsider_id = app.auth_service.register(
+        username="status_outsider", password="status_outsider_pw", display_name="Status outsider",
+        device_id="status-outsider",
+    )["user_id"]
+    # A group-only relationship must not become the private-profile grant.
+    app.state.conversations["status-only-group"] = ConversationRecord(
+        "status-only-group", ["u_alice", outsider_id], peer_kind="group",
+    )
+    get, set_status = MessageType.EMOJI_STATUS_GET_REQUEST, MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST
+    details = MessageType.PEER_PROFILE_DETAILS_REQUEST
+    private_peer = {"conversation_id": "conv_alice_bob"}
+    with (local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob,
+          Peer(endpoint) as observer, Peer(endpoint) as outsider):
+        alice.login("alice")
+        bob.login("bob")
+        outsider.login("status_outsider")
+        logged_in = observer.request(MessageType.LOGIN_REQUEST, {
+            "username": "alice", "password": "alice_pw", "device_id": "document-status-observer",
+        })["payload"]
+        observer.credential, observer.actor = logged_in["session_id"], logged_in["user_id"]
+        items = publish_status_documents(bob, alice)
+        identifiers = [item["id"] for item in items]
+        pack_id = items[0]["document_media"]["sticker"]["set_id"]
+        regular_source = upload_sticker(bob)
+        regular = app.sticker_library.publish_set("u_bob", "Regular status refusal", "status_regular",
+                                                   [regular_source["attachment_id"]])
+        regular_id = app.sticker_library.query("u_alice", set_id=regular["set_id"])["groups"][0]["items"][0]["id"]
+        before = deepcopy(app.state.account_features)
+        error(alice, MessageType.EMOJI_STATUS_SET_REQUEST,
+              {"document_id": identifiers[0], "revision": 0}, "invalid_input_payload")
+        for invalid in (None, True, [], {}, 1, "\0", "x" * 513):
+            error(alice, set_status, {"document_id": invalid, "revision": 0}, "invalid_input_payload")
+        for request, code in (
+            ({"document_id": "sticker_asset_missing", "revision": 0}, "unknown_attachment"),
+            ({"document_id": regular_id, "revision": 0}, "invalid_input_payload"),
+            ({"document_id": identifiers[0], "text": "\U0001f319", "revision": 0}, "invalid_input_payload"),
+            ({"document_id": identifiers[0], "duration_seconds": True, "revision": 0}, "invalid_input_payload"),
+        ):
+            error(alice, set_status, request, code)
+        error(bob, set_status, {"document_id": identifiers[0], "revision": 0}, "conversation_permission_denied")
+        forged = alice.request(set_status, {"document_id": identifiers[0], "revision": 0}, actor=bob.actor)
+        assert forged["type"] == "error" and forged["payload"]["code"] == "session_actor_mismatch"
+        assert app.state.account_features == before
+
+        def choose(identifier: str, seconds: int = 0) -> dict:
+            current = alice.request(get, {})["payload"]
+            response = alice.request(set_status, {
+                "document_id": identifier, "duration_seconds": seconds, "revision": current["revision"],
+            })
+            assert response["type"] == "emoji_status_response", response
+            return response["payload"]
+
+        regular_scope = app.sticker_library.query("u_alice")["scope"]
+        old_custom = app.sticker_library.query("u_alice", set_kind="custom_emoji")
+        for position, item in enumerate(items):
+            status = choose(item["id"], 900)
+            assert status["revision"] == position + 1 and status["document"] == item
+            assert status["text"] == item["document_media"]["sticker"]["alt"]
+            assert status["expires_at_ms"] == (now + 900) * 1000
+            assert observer.request(get, {})["payload"] == status
+            public = bob.request(details, private_peer)["payload"]["emoji_status"]
+            assert public == {key: value for key, value in status.items() if key not in ("revision", "premium")}
+        assert app.sticker_library.query("u_alice")["scope"] == regular_scope
+        error(alice, MessageType.STICKER_CATALOG_ITEM_REQUEST, {
+            "actor": alice.actor, "scope": old_custom["scope"], "revision": old_custom["revision"],
+            "id": identifiers[0],
+        }, "sticker_library_conflict")
+        status = choose(identifiers[0])
+        assert app.state.account_features[alice.actor]["emoji_status_recent"] == [
+            identifiers[0], identifiers[2], identifiers[1],
+        ]
+        page = app.sticker_library.query(alice.actor, set_kind="custom_emoji")
+        favorite = alice.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST, {
+            "actor": alice.actor, "scope": page["scope"], "revision": page["revision"],
+            "id": identifiers[0], "operation": "favorite", "enabled": True,
+        })
+        assert favorite["type"] == "sticker_library_update_response"
+        assert not alice.request(get, {})["payload"]["document"]["favorite"]
+        assert not bob.request(details, private_peer)["payload"]["emoji_status"]["document"]["favorite"]
+        assert bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
+            "actor": bob.actor, "set_id": pack_id, "revision": 1,
+        })["type"] == "sticker_set_withdraw_response"
+        for item in items:
+            fetched = alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": item["id"]})
+            assert fetched["type"] == "attachment_fetch_response"
+            assert len(base64.b64decode(fetched["payload"]["content_b64"])) == item["size_bytes"]
+            rejected(lambda: app.sticker_library.fetch_template(alice.actor, item["id"]), ErrorCode.UNKNOWN_ATTACHMENT)
+        assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": identifiers[0]})["type"] == "attachment_fetch_response"
+        for peer, identifier in ((bob, identifiers[1]), (outsider, identifiers[0])):
+            error(peer, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": identifier}, "unknown_attachment")
+        for operation in (MessageType.BLOCK_USER_REQUEST, MessageType.UNBLOCK_USER_REQUEST):
+            blocked = operation == MessageType.BLOCK_USER_REQUEST
+            assert alice.request(operation, {"target_user_id": bob.actor})["type"] != "error"
+            if blocked:
+                error(bob, details, private_peer, "blocked_by_recipient")
+                error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": identifiers[0]}, "unknown_attachment")
+            else:
+                assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": identifiers[0]})["type"] == "attachment_fetch_response"
+        with app.state.account_settings_lock:
+            app.state.account_features[alice.actor] = {**app.state.account_features[alice.actor], "premium": False}
+        assert bob.request(details, private_peer)["payload"]["emoji_status"] == {"text": "", "expires_at_ms": 0}
+        error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": identifiers[0]}, "unknown_attachment")
+        current = alice.request(get, {})["payload"]
+        cleared = alice.request(MessageType.EMOJI_STATUS_SET_REQUEST,
+                                {"text": "", "revision": current["revision"]})
+        assert cleared["type"] == "emoji_status_response" and "document" not in cleared["payload"]
+        with app.state.account_settings_lock:
+            app.state.account_features[alice.actor] = {**app.state.account_features[alice.actor], "premium": True}
+        timed = choose(identifiers[0], 5)
+        now += 6
+        expired = alice.request(get, {})["payload"]
+        assert expired == {"text": "", "expires_at_ms": 0, "revision": timed["revision"], "premium": True}
+        assert bob.request(details, private_peer)["payload"]["emoji_status"] == {"text": "", "expires_at_ms": 0}
+        error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": identifiers[0]}, "unknown_attachment")
+        permanent = choose(identifiers[0])
+        committed = deepcopy(app.state.account_features)
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("No-op must not save")):
+            assert choose(identifiers[0]) == permanent
+        assert app.state.account_features == committed
+        legacy = alice.request(MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST, {"emoji_status": "\U0001f319"})
+        assert legacy["type"] == "account_features_response"
+        unicode = alice.request(get, {})["payload"]
+        assert "document" not in unicode and unicode["revision"] == permanent["revision"] + 1
+        assert unicode["text"] == permanent["text"], "same-alt Unicode must still replace document identity"
+        error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": identifiers[0]}, "unknown_attachment")
+        assert alice.request(MessageType.EMOJI_STATUS_SET_REQUEST,
+                             {"text": "", "revision": unicode["revision"]})["type"] == "emoji_status_response"
+        assert not alice.request(MessageType.ACCOUNT_FEATURES_GET_REQUEST, {})["payload"]["emoji_status"]
+        recent = app.sticker_library.query(alice.actor, set_kind="custom_emoji")
+        assert {item["id"] for group in recent["groups"] if group["kind"] == "recent" for item in group["items"]} == set(identifiers)
+        exported = app.account_lifecycle_service.archive_metadata(alice.actor)
+        assert exported["profile"]["emoji_status"]["recent_document_ids"] == [identifiers[0], identifiers[2], identifiers[1]]
+        assert set(identifiers) <= {asset["id"] for asset in exported["sticker_library"]["assets"]}
+        foreign = app.account_lifecycle_service.archive_metadata(bob.actor)
+        assert not set(identifiers) & {asset["id"] for asset in foreign["sticker_library"]["assets"]}
+        assert app.state.account_features[bob.actor] == before[bob.actor]
+        assert app.state.account_features[alice.actor]["preserved"] == "Owner setting"
+    restored = ServerApplication(clock=lambda: now, **storage)
+    assert restored.state.account_features == app.state.account_features
+    for identifier in identifiers:
+        assert restored.sticker_library.fetch("u_alice", identifier)
+    restored.account_lifecycle_service.delete("u_alice", password="alice_pw")
+    assert not set(identifiers) & restored.state.sticker_catalog.assets.keys()
+    assert not set(identifiers) & ServerApplication(clock=lambda: now, **storage).state.sticker_catalog.assets.keys()
+    print("[ok ] real document status WebP/TGS/WebM, identity/permissions/peer media/expiry/clear/legacy/MRU/export/delete")
+
+
+def verify_document_eviction(**storage: str) -> None:
+    now = 1_800_000_000
+    app = ServerApplication(clock=lambda: now, **storage)
+    app.state.account_features["u_alice"] = {"premium": True, "preserved": "Eviction owner"}
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        get, set_status = MessageType.EMOJI_STATUS_GET_REQUEST, MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST
+
+        def choose(identifier: str) -> dict:
+            revision = alice.request(get, {})["payload"]["revision"]
+            return alice.request(set_status, {"document_id": identifier, "revision": revision})
+
+        initial = publish_status_documents(bob, alice)
+        for item in initial:
+            assert choose(item["id"])["type"] == "emoji_status_response"
+        assert bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
+            "actor": bob.actor, "set_id": initial[0]["document_media"]["sticker"]["set_id"], "revision": 1,
+        })["type"] == "sticker_set_withdraw_response"
+        document = deepcopy(DOCUMENT)
+        document["sticker"].update(set_kind="custom_emoji", alt="\U0001f319")
+        source = upload_sticker(bob, document=document)
+        created = []
+        for number in range(38):
+            response = bob.request(MessageType.STICKER_SET_PUBLISH_REQUEST, {
+                "actor": bob.actor, "title": f"Status history {number}",
+                "short_name": f"status_history_{number}", "attachment_ids": [source["attachment_id"]],
+            })
+            assert response["type"] == "sticker_set_publish_response", response
+            set_id = response["payload"]["set_id"]
+            page = app.sticker_library.query(alice.actor, set_id=set_id, set_kind="custom_emoji")
+            created.append((set_id, page["groups"][0]["items"][0]["id"]))
+        for _, identifier in created[:-1]:
+            assert choose(identifier)["type"] == "emoji_status_response"
+        assert len(app.state.account_features[alice.actor]["emoji_status_recent"]) == 40
+        oldest = initial[0]["id"]
+        old_asset = app.state.sticker_catalog.assets[oldest]
+        before_features = deepcopy(app.state.account_features)
+        before_catalog = deepcopy(app.state.sticker_catalog)
+        original_save = app.state.save_runtime_state
+        revision = alice.request(get, {})["payload"]["revision"]
+        request = {"document_id": created[-1][1], "revision": revision}
+        staged, release, snapshot_started, snapshot_finished = Event(), Event(), Event(), Event()
+
+        def failed_save() -> None:
+            assert oldest not in app.state.sticker_catalog.assets
+            staged.set()
+            assert release.wait(5), "Status eviction fault was not released"
+            raise OSError("Status reference eviction save failure")
+
+        def independent_snapshot() -> None:
+            snapshot_started.set()
+            try:
+                with app.state.persistence_guard():
+                    app.state.users[bob.actor].bio = "Committed beside a failed status eviction"
+                    original_save()
+            finally:
+                snapshot_finished.set()
+
+        with (ThreadPoolExecutor(1) as writers, ThreadPoolExecutor(1) as snapshots,
+              patch.object(app.state, "save_runtime_state", side_effect=failed_save)):
+            failing = writers.submit(alice.request, set_status, request)
+            saved = None
+            try:
+                assert staged.wait(5)
+                saved = snapshots.submit(independent_snapshot)
+                assert snapshot_started.wait(5)
+                snapshot_early = snapshot_finished.wait(.2)
+            finally:
+                release.set()
+                failed = failing.result(timeout=8)
+                if saved is not None:
+                    saved.result(timeout=8)
+        assert failed["type"] == "error" and failed["payload"]["code"] == "unknown"
+        assert not snapshot_early
+        assert app.state.account_features == before_features and app.state.sticker_catalog == before_catalog
+        if old_asset.storage_key:
+            assert (Path(storage["attachment_dir"]) / old_asset.storage_key).is_file()
+        restored = ServerApplication(clock=lambda: now, **storage)
+        assert restored.state.account_features == before_features
+        assert restored.state.sticker_catalog == before_catalog
+        assert restored.state.users[bob.actor].bio == "Committed beside a failed status eviction"
+        with patch.object(app.state, "save_runtime_state", wraps=original_save) as committed_save:
+            assert alice.request(set_status, request)["type"] == "emoji_status_response"
+            assert committed_save.call_count == 1, "Status and reference pruning must use one save"
+        assert oldest not in app.state.sticker_catalog.assets
+        if old_asset.storage_key:
+            assert not (Path(storage["attachment_dir"]) / old_asset.storage_key).exists()
+        error(alice, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": oldest}, "unknown_attachment")
+        for set_id, _ in created:
+            assert bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
+                "actor": bob.actor, "set_id": set_id, "revision": 1,
+            })["type"] == "sticker_set_withdraw_response"
+        recent = app.state.account_features[alice.actor]["emoji_status_recent"]
+        assert len(recent) == 40 and set(recent) == app.state.sticker_catalog.assets.keys()
+        assert recent[0] == created[-1][1] and oldest not in recent
+    restored = ServerApplication(clock=lambda: now, **storage)
+    assert len(restored.state.account_features["u_alice"]["emoji_status_recent"]) == 40
+    restored.account_lifecycle_service.delete("u_alice", password="alice_pw")
+    assert not restored.state.sticker_catalog.assets
+    assert not ServerApplication(clock=lambda: now, **storage).state.sticker_catalog.assets
+    print("[ok ] bounded40 document recent eviction, one-save reference/catalogue rollback, blocked snapshot, retry and file cleanup")
 
 
 def verify(**storage):
@@ -68,11 +359,13 @@ def verify(**storage):
         assert bob.request(peer_details, peer)["payload"]["emoji_status"] == {"text": "", "expires_at_ms": 0}
 
 
-def verify_snapshot(storage: dict[str, str], operation: str) -> None:
+def verify_snapshot(storage: dict[str, str], operation: str, documents: bool = False) -> None:
     now = 1_800_000_000
     app = ServerApplication(clock=lambda: now, **storage)
     app.state.account_features["u_alice"] = {"premium": True, "last_story_title": "Preserved status preference"}
-    get, set_status = MessageType.EMOJI_STATUS_GET_REQUEST, MessageType.EMOJI_STATUS_SET_REQUEST
+    get = MessageType.EMOJI_STATUS_GET_REQUEST
+    set_status = (MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST if documents and operation != "clear"
+                  else MessageType.EMOJI_STATUS_SET_REQUEST)
     details = MessageType.PEER_PROFILE_DETAILS_REQUEST
     peer = {"conversation_id": "conv_alice_bob"}
     staged, release, snapshot_started, snapshot_finished = Event(), Event(), Event(), Event()
@@ -97,10 +390,15 @@ def verify_snapshot(storage: dict[str, str], operation: str) -> None:
         alice.login("alice")
         bob.login("bob")
         sign_in_second(observer)
+        choices = publish_status_documents(bob, alice) if documents else []
         if operation != "set":
-            assert alice.request(set_status, {
+            initial_request = {
                 "text": "🌙", "duration_seconds": 900, "revision": 0,
-            })["type"] == "emoji_status_response"
+            }
+            if documents:
+                initial_request.update(text="", document_id=choices[0]["id"])
+            initial_type = MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST if documents else set_status
+            assert alice.request(initial_type, initial_request)["type"] == "emoji_status_response"
         initial = observer.request(get, {})["payload"]
         public = bob.request(details, peer)["payload"]["emoji_status"]
         status_events(observer)
@@ -110,6 +408,9 @@ def verify_snapshot(storage: dict[str, str], operation: str) -> None:
         request = {"text": "" if operation == "clear" else "☕",
                    "duration_seconds": 0 if operation == "clear" else 3600,
                    "revision": initial["revision"]}
+        selected = choices[0 if operation == "set" else 1] if documents and operation != "clear" else None
+        if selected:
+            request.update(text="", document_id=selected["id"])
 
         def failed_save() -> None:
             assert app.state.account_features[alice.actor] != before, "The status write was not staged"
@@ -175,12 +476,18 @@ def verify_snapshot(storage: dict[str, str], operation: str) -> None:
         assert retried["type"] == "emoji_status_response", "The actual status retry failed"
         result = retried["payload"]
         expires = (now + request["duration_seconds"]) * 1000 if request["duration_seconds"] else 0
-        assert result == {"text": request["text"], "expires_at_ms": expires,
-                          "revision": initial["revision"] + 1, "premium": True}
+        expected = {"text": selected["document_media"]["sticker"]["alt"] if selected else request["text"],
+                    "expires_at_ms": expires, "revision": initial["revision"] + 1, "premium": True}
+        if selected:
+            expected["document"] = selected
+        assert result == expected
         assert observer.request(get, {})["payload"] == result
-        assert bob.request(details, peer)["payload"]["emoji_status"] == {
+        expected_public = {
             "text": result["text"], "expires_at_ms": result["expires_at_ms"],
         }
+        if selected:
+            expected_public["document"] = selected
+        assert bob.request(details, peer)["payload"]["emoji_status"] == expected_public
         own_event, = status_events(observer)
         peer_event, = status_events(bob)
         assert own_event["type"] == "emoji_status_changed" and own_event["payload"] == result
@@ -197,7 +504,7 @@ def verify_snapshot(storage: dict[str, str], operation: str) -> None:
         assert reloaded.state.account_features[alice.actor] == committed
         assert reloaded.state.account_features.get(bob.actor) == foreign_before
         assert reloaded.state.users[bob.actor].bio == marker
-    print(f"[ok ] {operation}: status snapshot rollback, durable retry and scoped owner/peer pushes")
+    print(f"[ok ] {'document ' if documents else ''}{operation}: status snapshot rollback, durable retry and scoped owner/peer pushes")
 
 
 def status_events(peer: Peer) -> list[dict]:
@@ -532,3 +839,13 @@ if __name__ == "__main__":
         for kind, raw in (("valid", "\U0001f319"), ("invalid", "plain status")):
             verify_legacy_fallback({"db_file": str(Path(directory) / f"fallback-{kind}.sqlite")}, raw)
             verify_legacy_fallback({"state_file": str(Path(directory) / f"fallback-{kind}.json")}, raw)
+        verify_documents(state_file=str(Path(directory) / "documents-inline.json"))
+        for kind in ("sqlite", "json"):
+            suffix = "sqlite" if kind == "sqlite" else "json"
+            key = "db_file" if kind == "sqlite" else "state_file"
+            verify_documents(**{key: str(Path(directory) / f"documents.{suffix}"),
+                                "attachment_dir": str(Path(directory) / f"documents-{kind}-media")})
+            verify_document_eviction(**{key: str(Path(directory) / f"eviction.{suffix}"),
+                                       "attachment_dir": str(Path(directory) / f"eviction-{kind}-media")})
+            for operation in ("set", "replace", "clear"):
+                verify_snapshot({key: str(Path(directory) / f"document-{operation}.{suffix}")}, operation, True)

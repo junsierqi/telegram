@@ -1311,6 +1311,7 @@ struct PeerProfileDetails : AckResult {
     std::string avatar_attachment_id;
     std::string bio;
     std::optional<PersonalChannel> personal_channel;
+    std::optional<media::StickerItem> emoji_document;
 };
 
 struct BusinessTimezone {
@@ -1391,12 +1392,14 @@ struct EmojiStatus : AckResult {
     long long expires_at_ms {0};
     int revision {0};
     bool premium {false};
+    std::optional<media::StickerItem> document;
 };
 
 struct EmojiStatusUpdate {
     std::string text;
     int duration_seconds {0};
     int revision {0};
+    std::string document_id;
 };
 
 struct PollActionResult {

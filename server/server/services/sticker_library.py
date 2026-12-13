@@ -1,18 +1,22 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
+from contextlib import nullcontext
 from copy import deepcopy
 import hashlib
 import json
 import logging
 import re
+import time
 from uuid import uuid4
 
 from ..protocol import AttachmentFetchResponsePayload, ErrorCode, ServiceError
 from ..state import InMemoryState
 from ..sticker_library import (
     StickerAssetRecord, StickerCatalogRecord, StickerLibraryRecord, StickerSetRecord,
-    prune_sticker_assets, quick_reply_sticker_ids,
+    account_sticker_ids, active_status_document_id, prune_sticker_assets,
+    quick_reply_sticker_ids, status_recent_sticker_ids, status_sticker_ids,
 )
 from .attachment_store import AttachmentBlobStore
 from .chat import ChatService
@@ -33,10 +37,12 @@ _SHORT_NAME = re.compile(r"[a-z][a-z0-9_]{2,63}\Z")
 class StickerLibraryService:
     """Service-owned public packs and private account selection state."""
 
-    def __init__(self, state: InMemoryState, blobs: AttachmentBlobStore, chat: ChatService) -> None:
+    def __init__(self, state: InMemoryState, blobs: AttachmentBlobStore, chat: ChatService,
+                 *, clock: Callable[[], float] = time.time) -> None:
         self._state = state
         self._blobs = blobs
         self._chat = chat
+        self._clock = clock
 
     def _library(self, actor: str) -> StickerLibraryRecord:
         if actor not in self._state.users:
@@ -45,7 +51,16 @@ class StickerLibraryService:
 
     def _scope(self, actor: str, set_kind: str = "regular") -> str:
         scope = f"sticker-library:{actor}:{self._state.sticker_catalog.revision}"
-        return scope if set_kind == "regular" else scope + ":custom_emoji"
+        if set_kind == "regular":
+            return scope
+        scope += ":custom_emoji"
+        with self._state.account_settings_lock:
+            features = self._state.account_features.get(actor, {})
+            if status_sticker_ids(features):
+                status = features.get("emoji_status_v2", {})
+                revision = status.get("revision", 0) if isinstance(status, dict) else 0
+                scope += f":status:{revision}"
+        return scope
 
     def _check_revision(self, actor: str, scope: str, revision: int) -> StickerLibraryRecord:
         library = self._library(actor)
@@ -82,12 +97,57 @@ class StickerLibraryService:
 
     def _asset(self, identifier: str, library: StickerLibraryRecord, actor: str) -> StickerAssetRecord:
         self._token(identifier)
-        asset = self._state.sticker_catalog.assets.get(identifier)
         with self._state.account_settings_lock:
-            owned = identifier in quick_reply_sticker_ids(self._state.account_features.get(actor, {}))
-        if asset is None or not (self._can_read(identifier, library) or owned):
-            raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+            asset = self._state.sticker_catalog.assets.get(identifier)
+            if asset is None:
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+            owned = identifier in account_sticker_ids(self._state.account_features.get(actor, {}))
+            if not (owned or self._can_read(identifier, library)
+                    or self._visible_status_document(actor, identifier)):
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
         return asset
+
+    def _visible_status_document(self, actor: str, identifier: str) -> bool:
+        """Additional status grant; caller holds account_settings_lock."""
+        now_ms = int(self._clock() * 1000)
+        for owner, features in self._state.account_features.copy().items():
+            if (owner == actor or owner not in self._state.users or not features.get("premium")
+                    or active_status_document_id(features, now_ms) != identifier):
+                continue
+            for conversation in self._state.conversations.copy().values():
+                if (conversation.effective_peer_kind != "user"
+                        or actor not in conversation.participant_user_ids
+                        or owner not in conversation.participant_user_ids):
+                    continue
+                try:
+                    current = self._chat.require_message_delivery(conversation.conversation_id, actor)
+                except ServiceError:
+                    continue
+                if (current.effective_peer_kind == "user"
+                        and len(current.participant_user_ids) == 2
+                        and owner in current.participant_user_ids):
+                    return True
+        return False
+
+    def resolve_status_document(self, actor: str, identifier: str,
+                                *, verify_bytes: bool = False) -> dict:
+        """Read under account lock only, including when called by mixed legacy writes.
+
+        Catalogue replacement/pruning also owns this lock. Never acquire the
+        library lock here after a status caller has acquired the account lock.
+        """
+        with self._state.account_settings_lock:
+            asset = self._asset(identifier, self._library(actor), actor)
+            if asset.document_media.get("sticker", {}).get("set_kind") != "custom_emoji":
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a custom emoji.")
+            if verify_bytes:
+                self._fetch_asset(asset)
+            # Status publication carries media, never the owner's favorite flag.
+            return self._item(asset, StickerLibraryRecord())
+
+    def discard_status_assets(self, keys: list[str]) -> None:
+        """Status owns its commit; detached blobs may be discarded only afterward."""
+        self._discard(keys)
 
     def resolve_item(self, actor: str, identifier: str) -> dict:
         with self._state.sticker_libraries_lock:
@@ -259,7 +319,9 @@ class StickerLibraryService:
                 or set_kind not in ("regular", "custom_emoji")):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         query = query.strip().casefold()
-        with self._state.sticker_libraries_lock:
+        with self._state.sticker_libraries_lock, (
+            self._state.account_settings_lock if set_kind == "custom_emoji" else nullcontext()
+        ):
             library = self._library(actor)
             catalog = self._state.sticker_catalog
             scope = self._scope(actor, set_kind)
@@ -284,9 +346,17 @@ class StickerLibraryService:
                             + catalog.assets[identifier].document_media["sticker"]["alt"]).casefold())]
             groups = []
             if not set_id and not after:
+                recent = library.recent_ids
+                if set_kind == "custom_emoji":
+                    recent = list(dict.fromkeys([
+                        *status_recent_sticker_ids(self._state.account_features.get(actor, {})),
+                        *recent,
+                    ]))
                 for kind, title, identifiers in (
-                    ("favorites", "Favorite stickers", library.favorite_ids),
-                    ("recent", "Recent stickers", library.recent_ids),
+                    ("favorites", "Favorite emoji" if set_kind == "custom_emoji"
+                     else "Favorite stickers", library.favorite_ids),
+                    ("recent", "Recent emoji" if set_kind == "custom_emoji"
+                     else "Recent stickers", recent),
                 ):
                     selected = items(identifiers)
                     if selected:
