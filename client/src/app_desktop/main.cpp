@@ -43799,36 +43799,75 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto settle=[](int ms=30) { QElapsedTimer timer; timer.start(); while(timer.elapsed()<ms) { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); } };
         const auto closeDrawer=[&] { if(account_drawer_layer_) { delete account_drawer_layer_.data(); settle(); } };
         const auto originalStore=store_; const auto originalProvider=client_; const auto originalGeneration=session_generation_;
+        const auto original_session = presented_session_;
+        const auto runtime_key = QStringLiteral("preview/archive-read-contract");
+        std::shared_ptr<desktop_ui::AccountRuntime> read_runtime;
+        require(!account_runtimes().find(runtime_key), "Archive fixture runtime was already retained");
         const auto originalFolder=sidebar_folder_; const auto originalNativeFolder=selected_native_folder_; const auto originalFilter=chat_filter_->text();
         closeDrawer(); if(modal_host_) modal_host_->dismissAll();
+        const auto restore_context = qScopeGuard([&] {
+            closeDrawer();
+            if (modal_host_) {
+                modal_host_->dismissAll();
+            }
+            presented_session_ = original_session;
+            if (read_runtime) {
+                account_runtimes().erase(runtime_key, desktop_ui::AccountRetirement::Shutdown);
+            }
+            client_ = originalProvider;
+            session_generation_ = originalGeneration;
+            store_ = originalStore;
+            sidebar_folder_ = originalFolder;
+            selected_native_folder_ = originalNativeFolder;
+            chat_filter_->setText(originalFilter);
+            render_store();
+        });
         backend::SyncResult fixture; fixture.ok=true; fixture.full_snapshot=true;
         for(const auto& id:std::array<const char*,3>{"archive_flow_target","archive_flow_other","archive_flow_current"}) {
             backend::SyncedConversation chat; chat.conversation_id=id; chat.title=id; chat.peer_kind="group"; chat.participant_user_ids={"alice","blake"}; chat.full_snapshot=true; chat.archived=chat.conversation_id=="archive_flow_target";
-            if(chat.conversation_id!="archive_flow_current") for(int i=1;i<=3;++i) {
-                backend::SyncedMessage message; message.message_id=chat.conversation_id+std::to_string(i); message.sender_user_id="blake"; message.text="Archive flow fixture"; message.created_at_ms=1700000000000LL+i;
-                chat.messages.push_back(message);
-            }
             fixture.conversations.push_back(std::move(chat));
         }
         client_=desktop_ui::make_preview_backend(fixture,"alice"); ++session_generation_;
+        require(!desktop_ui::preview_seed_read_fixture(*client_, "different-account", fixture),
+                "Archive read fixture accepted a foreign actor");
+        require(desktop_ui::preview_seed_read_fixture(*client_, "alice", fixture),
+                "Archive read fixture could not seed authoritative state");
         store_.clear(); store_.set_account_scope("archive-flow-fixture"); store_.set_current_user("alice");
-        auto local=fixture; for(auto& chat:local.conversations) chat.messages.clear(); store_.apply_sync(local); store_.set_selected_conversation("archive_flow_current"); store_.set_selected_read_active(false);
+        auto local=client_->conversation_sync(); store_.apply_sync(local); store_.set_selected_conversation("archive_flow_current"); store_.set_selected_read_active(false);
         const QString prefix=archive_preference_prefix(); QSettings prefs;
         const auto previousMenu=prefs.value(prefix+"in_main_menu"),previousCollapsed=prefs.value(prefix+"collapsed");
         prefs.remove(prefix+"in_main_menu"); prefs.remove(prefix+"collapsed");
         const auto restore=qScopeGuard([&] {
-            closeDrawer(); if(modal_host_) modal_host_->dismissAll();
             for(const auto& value:std::array<std::pair<QString,QVariant>,2>{{{prefix+"in_main_menu",previousMenu},{prefix+"collapsed",previousCollapsed}}}) {
                 if(value.second.isValid()) prefs.setValue(value.first,value.second); else prefs.remove(value.first);
             }
-            client_=originalProvider; session_generation_=originalGeneration; store_=originalStore; sidebar_folder_=originalFolder; selected_native_folder_=originalNativeFolder; chat_filter_->setText(originalFilter); render_store();
         });
         sidebar_folder_=SidebarFolder::All; selected_native_folder_.clear(); chat_filter_->clear();
-        const auto deliver=[&](const std::string& id,int number) {
-            const QJsonObject payload{{"conversation_id",qstr(id)},{"message_id",qstr(id+std::to_string(number))},{"sender_user_id","blake"},{"text","Archive flow fixture"},{"created_at_ms",1700000000000LL+number}};
-            store_.apply_push("message_deliver",QJsonDocument(QJsonObject{{"payload",payload}}).toJson(QJsonDocument::Compact).toStdString());
+        const auto deliver = [&](const std::string& id, int number) {
+            backend::SyncedMessage message;
+            message.message_id = id + std::to_string(number);
+            message.sender_user_id = "blake";
+            message.text = "Archive flow fixture";
+            message.created_at_ms = 1700000000000LL + number;
+            const auto snapshot = desktop_ui::preview_deliver_read_fixture(*client_, "alice", id, message);
+            require(snapshot.has_value(), "Archive read fixture rejected an incoming message");
+            std::string last_read;
+            for (const auto& marker : snapshot->read_markers) {
+                if (marker.user_id == "alice") {
+                    last_read = marker.last_read_message_id;
+                }
+            }
+            const QJsonObject payload{{"conversation_id", qstr(id)}, {"message_id", qstr(message.message_id)},
+                {"sender_user_id", "blake"}, {"text", qstr(message.text)},
+                {"created_at_ms", message.created_at_ms}};
+            const QJsonObject unread{{"conversation_id", qstr(id)}, {"user_id", "alice"},
+                {"unread_count", *snapshot->unread_count}, {"version", snapshot->version},
+                {"last_read_message_id", qstr(last_read)}};
+            store_.apply_push("message_deliver", QJsonDocument(QJsonObject{
+                {"payload", payload}, {"unread_state", unread}}).toJson(QJsonDocument::Compact).toStdString());
         };
         deliver("archive_flow_target",1); deliver("archive_flow_other",1); const auto initial=store_;
+        const auto initial_backend = client_->conversation_sync();
         const auto peer=[&](const std::string& id)->const desktop_ui::DesktopConversation* {
             for(const auto& chat:store_.conversation_view()) if(chat.conversation_id==id) return &chat; return nullptr;
         };
@@ -43907,20 +43946,110 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto* link=hint->findChild<QLabel*>("archiveHintSettingsLink"); require(link,"Archive hint settings link missing"); QMetaObject::invokeMethod(link,"linkActivated",Qt::DirectConnection,Q_ARG(QString,QString("settings")));
         auto* settings=qobject_cast<QDialog*>(first_top_level("archiveSettingsModal")); require(settings,"Archive hint did not open settings"); settings->findChild<QPushButton*>("archiveSettingsDone")->click(); settle();
         require(hint->isVisible(),"Archive settings Done lost parent hint"); hint->findChild<QPushButton*>("archiveHintDone")->click(); settle(); require(!first_top_level("archiveHintModal"),"Got it did not close archive hint");
+        desktop_ui::AccountActivation activation;
+        activation.provider = client_;
+        activation.authentication = client_->login("alice", "", "archive-read-fixture");
+        activation.identifier = "archive-read-fixture";
+        activation.connection.provider = "project";
+        require(activation.authentication.ok, "Archive read fixture authentication failed");
+        std::unique_ptr<desktop_ui::PreparedAccountSession> prepared;
+        const auto reset_read_case = [&] {
+            store_ = initial;
+            require(desktop_ui::preview_seed_read_fixture(*client_, "alice", initial_backend),
+                    "Archive read fixture reset failed");
+            read_runtime = account_runtimes().adopt(runtime_key, activation, store_.fork_view(), prepared);
+            require(read_runtime && read_runtime->session()->valid(), "Archive read fixture runtime adoption failed");
+            presented_session_ = read_runtime->session();
+            read_runtime->view_owner = this;
+            require(&store_.conversation_view() == &read_runtime->session()->store().conversation_view(),
+                    "Archive read fixture lost shared canonical ownership");
+        };
+        reset_read_case();
+        const auto wait_pending = [&] {
+            QElapsedTimer timer;
+            timer.start();
+            while (read_runtime->property("allReadPending").toBool() && timer.elapsed() < 4000) {
+                settle();
+            }
+            require(!read_runtime->property("allReadPending").toBool(), "Archive read worker did not finish");
+        };
+        const auto held_read = [&](const std::function<void()>& during_reply, bool valid_scope) {
+            auto entered = std::make_shared<std::atomic<bool>>(false);
+            auto release = std::make_shared<std::promise<void>>();
+            const auto released = release->get_future().share();
+            bool opened = false;
+            const auto open_gate = [&] {
+                if (!opened) {
+                    opened = true;
+                    release->set_value();
+                }
+            };
+            const auto restore_gate = qScopeGuard([&] {
+                open_gate();
+                (void)desktop_ui::preview_set_read_reply_hook(*client_, {});
+            });
+            require(desktop_ui::preview_set_read_reply_hook(*client_, [entered, released] {
+                entered->store(true);
+                if (released.wait_for(std::chrono::seconds(4)) != std::future_status::ready) {
+                    throw std::runtime_error("Archive read fixture reply was not released");
+                }
+            }), "Archive read fixture hook was unavailable");
+            const int before = property("archiveReadFinished").toInt();
+            mark_archive_read();
+            QElapsedTimer timer;
+            timer.start();
+            while (!entered->load() && timer.elapsed() < 4000) {
+                settle();
+            }
+            require(entered->load(), "Archive read fixture did not reach its frozen receipt");
+            during_reply();
+            open_gate();
+            wait_pending();
+            require(property("archiveReadFinished").toInt() == before + (valid_scope ? 1 : 0),
+                    "Archive read completion did not respect account scope");
+        };
         const auto waitRead=[&](int before) { QElapsedTimer timer; timer.start(); while(property("archiveReadFinished").toInt()==before && timer.elapsed()<4000) settle(); require(property("archiveReadFinished").toInt()>before,"Archive read ACK timed out"); };
         int finished=property("archiveReadFinished").toInt(); action(archive_folder_row_,false,"archiveMarkRead"); waitRead(finished);
         require(peer("archive_flow_target")->unread_count==0 && peer("archive_flow_other")->unread_count==1,"Archive read changed ordinary chats or lost ACK");
-        store_=initial; finished=property("archiveReadFinished").toInt(); mark_archive_read(); deliver("archive_flow_target",2); waitRead(finished);
-        require(peer("archive_flow_target")->unread_count==2,"Late archive ACK erased new incoming unread");
-        store_=initial; finished=property("archiveReadFinished").toInt(); mark_archive_read(); backend::SyncResult removal; removal.ok=true; removal.removed_conversation_ids={"archive_flow_target"}; store_.apply_incremental_sync(removal); waitRead(finished); require(!peer("archive_flow_target"),"Archive read ACK recreated removed chat");
-        store_=initial; finished=property("archiveReadFinished").toInt(); mark_archive_read(); ++session_generation_; waitRead(finished); require(peer("archive_flow_target")->unread_count==1,"Old account archive ACK changed current store"); --session_generation_;
-        store_=initial; deliver("archive_flow_target",99); finished=property("archiveReadFinished").toInt(); mark_archive_read(); waitRead(finished); require(peer("archive_flow_target")->unread_count==2 && native_toast_ && !native_toast_->isHidden() && native_toast_->text().contains("could not"),"Failed archive read lost persistent native error or changed unread");
-        store_=initial; for(int i=2;i<=1001;++i) deliver("archive_flow_target",i);
+        reset_read_case();
+        held_read([&] { deliver("archive_flow_target", 2); }, true);
+        // The service read the first message before the second arrived: its newer
+        // authoritative count is one. The older zero-count receipt cannot erase it.
+        require(peer("archive_flow_target")->unread_count == 1,
+                "Late archive ACK erased new incoming unread");
+
+        reset_read_case();
+        held_read([&] {
+            backend::SyncResult removal;
+            removal.ok = true;
+            removal.removed_conversation_ids = {"archive_flow_target"};
+            store_.apply_incremental_sync(removal);
+        }, true);
+        require(!peer("archive_flow_target"), "Archive read ACK recreated removed chat");
+
+        reset_read_case();
+        held_read([&] {
+            ++session_generation_;
+            store_.set_account_scope("archive-flow-replaced-scope");
+            store_.set_current_user("alice");
+            store_.apply_sync(initial_backend);
+            require(read_runtime->session()->store().account_scope() == store_.account_scope(),
+                    "Archive fixture did not replace the retained account scope");
+        }, false);
+        require(peer("archive_flow_target")->unread_count == 1,
+                "Old account archive ACK changed current store");
+        --session_generation_;
+
+        reset_read_case();
+        require(desktop_ui::preview_plan_read_error(*client_, "fixture_read_failure"),
+                "Archive read fixture error plan was unavailable");
+        deliver("archive_flow_target",99); finished=property("archiveReadFinished").toInt(); mark_archive_read(); waitRead(finished); require(peer("archive_flow_target")->unread_count==2 && native_toast_ && !native_toast_->isHidden() && native_toast_->text().contains("could not"),"Failed archive read lost persistent native error or changed unread");
+        reset_read_case(); for(int i=2;i<=1001;++i) deliver("archive_flow_target",i);
         QTimer::singleShot(0,this,[this] { if(auto* box=qobject_cast<QDialog*>(first_top_level("nativeMessageModal"))) box->reject(); }); finished=property("archiveReadFinished").toInt(); mark_archive_read();
         require(peer("archive_flow_target")->unread_count==1001 && property("archiveReadFinished").toInt()==finished,"Dismissing large archive confirmation still sent read request");
-        store_=initial; action(archive_folder_row_,false,"archiveMoveLocation",true); require(!prefs.value(prefix+"in_main_menu",false).toBool(),"Stale archive menu wrote prior account preferences");
-        store_=initial; store_.apply_conversation_flags("archive_flow_target",false,false,0); render_store(); require(archive_folder_row_->isHidden(),"Empty archive still displayed list entry");
-        store_=initial; render_store(); settle(); if(!args_.smoke_save_dir.empty()) archive_folder_row_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("archive-folder-functional-runtime.png"));
+        reset_read_case(); action(archive_folder_row_,false,"archiveMoveLocation",true); require(!prefs.value(prefix+"in_main_menu",false).toBool(),"Stale archive menu wrote prior account preferences");
+        reset_read_case(); store_.apply_conversation_flags("archive_flow_target",false,false,0); render_store(); require(archive_folder_row_->isHidden(),"Empty archive still displayed list entry");
+        reset_read_case(); render_store(); settle(); if(!args_.smoke_save_dir.empty()) archive_folder_row_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("archive-folder-functional-runtime.png"));
         std::cout<<"[ok] actual archive list/default placement/37px collapse/expand/search/route/shared menus/move both ways/hint-settings-GotIt/read ACK/new unread/removed/stale/error/large-confirm dismissal/scoped prefs/empty; separate-window architecture still open\n";
     }
 

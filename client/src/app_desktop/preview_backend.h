@@ -19,6 +19,15 @@ namespace telegram_like::client::app_desktop {
 // Deterministic isolated fetch timing fixture; no formal provider or transport API.
 [[nodiscard]] bool preview_set_attachment_fetch_hook(backend::ChatBackend&,std::function<void(const std::string&)>);
 
+// Explicit owned read fixtures only; formal providers cannot accept these helpers.
+[[nodiscard]] bool preview_seed_read_fixture(
+    backend::ChatBackend&, const std::string& actor, const backend::SyncResult& snapshot);
+[[nodiscard]] std::optional<backend::SyncedConversation> preview_deliver_read_fixture(
+    backend::ChatBackend&, const std::string& actor, const std::string& conversation_id,
+    backend::SyncedMessage message);
+[[nodiscard]] bool preview_set_read_reply_hook(backend::ChatBackend&, std::function<void()> hook);
+[[nodiscard]] bool preview_plan_read_error(backend::ChatBackend&, std::string error);
+
 // Explicit isolated account inactivity availability; never touches a real account.
 [[nodiscard]] bool preview_set_account_inactivity_available(backend::ChatBackend&,bool);
 

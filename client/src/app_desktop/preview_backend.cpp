@@ -755,6 +755,10 @@ public:
         result.conversations.front().full_snapshot = false;
         result.conversations.front().has_more = false;
         result.conversations.front().next_before_message_id.clear();
+        if (read_fixture_ids_.contains(id) && result.conversations.front().messages.size() > 1) {
+            auto& messages = result.conversations.front().messages;
+            messages.erase(messages.begin(), messages.end() - 1);
+        }
         return result;
     }
 
@@ -1066,6 +1070,127 @@ public:
         if (marker == conversation->read_markers.end()) conversation->read_markers.push_back({user_id_, message_id});
         else marker->last_read_message_id = message_id;
         return accepted();
+    }
+
+    bool seed_read_fixture(const std::string& actor, const SyncResult& snapshot) {
+        std::lock_guard lock(mutex_);
+        if (actor != user_id_ || !snapshot.ok || snapshot.conversations.empty()) {
+            return false;
+        }
+        std::set<std::string> ids;
+        for (const auto& chat : snapshot.conversations) {
+            if (chat.conversation_id.empty() || !ids.insert(chat.conversation_id).second
+                    || !find_conversation(chat.conversation_id) || chat.version < 0
+                    || chat.unread_count.value_or(0) < 0
+                    || (chat.preferences_state && (chat.preferences_state->user_id != actor
+                        || chat.preferences_state->conversation_id != chat.conversation_id
+                        || chat.preferences_state->version < 0 || !chat.preferences_state->unread_mark.has_value()))) {
+                return false;
+            }
+        }
+        for (auto chat : snapshot.conversations) {
+            chat.unread_count = chat.unread_count.value_or(0);
+            if (!chat.preferences_state) {
+                chat.preferences_state = ConversationPreferencesState{
+                    chat.conversation_id, actor, chat.pinned, chat.archived, chat.muted_until_ms, 0, false};
+            }
+            *find_conversation(chat.conversation_id) = std::move(chat);
+        }
+        read_fixture_ids_ = std::move(ids);
+        next_read_error_.clear();
+        read_reply_hook_ = {};
+        return true;
+    }
+
+    std::optional<SyncedConversation> deliver_read_fixture(
+            const std::string& actor, const std::string& id, SyncedMessage message) {
+        std::lock_guard lock(mutex_);
+        auto* chat = find_conversation(id);
+        if (actor != user_id_ || !chat || !read_fixture_ids_.contains(id)
+                || message.message_id.empty() || message.sender_user_id.empty()) {
+            return std::nullopt;
+        }
+        if (!find_message(id, message.message_id)) {
+            if (chat->version == (std::numeric_limits<int>::max)()
+                    || chat->unread_count.value_or(0) == (std::numeric_limits<long long>::max)()) {
+                return std::nullopt;
+            }
+            if (message.sender_user_id != actor) {
+                chat->unread_count = chat->unread_count.value_or(0) + 1;
+            }
+            chat->messages.push_back(std::move(message));
+            ++chat->version;
+        }
+        return *chat;
+    }
+
+    void set_read_reply_hook(std::function<void()> hook) {
+        std::lock_guard lock(mutex_);
+        read_reply_hook_ = std::move(hook);
+    }
+
+    void plan_read_error(std::string error) {
+        std::lock_guard lock(mutex_);
+        next_read_error_ = std::move(error);
+    }
+
+    ConversationReadResult mark_read_with_state(
+            const std::string& id, const std::string& message_id) override {
+        std::unique_lock lock(mutex_);
+        if (!read_fixture_ids_.contains(id)) {
+            lock.unlock();
+            return PreviewDefaults::mark_read_with_state(id, message_id);
+        }
+        auto* chat = find_conversation(id);
+        if (!chat || !connected_ || !find_message(id, message_id)) {
+            return preview_error<ConversationReadResult>("unknown_message", "The message is not available.");
+        }
+        if (!next_read_error_.empty()) {
+            return preview_error<ConversationReadResult>(
+                std::exchange(next_read_error_, std::string{}), "Fixture read interruption.");
+        }
+        if (chat->version == (std::numeric_limits<int>::max)()
+                || (chat->preferences_state->unread_mark.value_or(false)
+                    && chat->preferences_state->version == (std::numeric_limits<int>::max)())) {
+            return preview_error<ConversationReadResult>("fixture_version_overflow", "Fixture read version overflow.");
+        }
+        const auto position = [&](const std::string& target) {
+            return std::find_if(chat->messages.begin(), chat->messages.end(),
+                [&](const auto& message) { return message.message_id == target; });
+        };
+        auto through = position(message_id);
+        auto marker = std::find_if(chat->read_markers.begin(), chat->read_markers.end(),
+            [&](const auto& value) { return value.user_id == user_id_; });
+        if (marker != chat->read_markers.end()) {
+            const auto previous = position(marker->last_read_message_id);
+            if (previous != chat->messages.end() && previous > through) {
+                through = previous;
+            }
+            marker->last_read_message_id = through->message_id;
+        } else {
+            chat->read_markers.push_back({user_id_, through->message_id});
+        }
+        chat->unread_count = std::count_if(through + 1, chat->messages.end(),
+            [&](const auto& message) { return message.sender_user_id != user_id_; });
+        ++chat->version;
+        auto& preferences = *chat->preferences_state;
+        if (preferences.unread_mark.value_or(false)) {
+            preferences.unread_mark = false;
+            ++preferences.version;
+        }
+        ConversationReadResult result;
+        static_cast<AckResult&>(result) = accepted();
+        result.conversation_id = id;
+        result.last_read_message_id = through->message_id;
+        result.preferences_state = preferences;
+        result.unread_state = ConversationUnreadState{
+            id, user_id_, *chat->unread_count, chat->version, through->message_id};
+        const auto hook = read_reply_hook_;
+        lock.unlock();
+        if (hook) {
+            hook();
+        }
+        return result;
     }
 
     AckResult send_typing_pulse(const std::string& id, bool) override {
@@ -2464,6 +2589,9 @@ private:
     std::vector<ContactEntry> contacts_;
     std::vector<DeviceEntry> devices_;
     std::vector<SyncedConversation> conversations_;
+    std::set<std::string> read_fixture_ids_;
+    std::function<void()> read_reply_hook_;
+    std::string next_read_error_;
     std::map<std::string, std::set<std::string>> reactions_;
     std::map<std::string, AttachmentFetchResult> attachments_;
     std::map<std::string, std::string> drafts_;
@@ -2489,6 +2617,35 @@ private:
 }
 
 bool preview_set_attachment_fetch_hook(backend::ChatBackend& backend,std::function<void(const std::string&)> hook){auto* preview=dynamic_cast<PreviewBackend*>(&backend);if(!preview)return false;preview->set_attachment_fetch_hook(std::move(hook));return true;}
+
+bool preview_seed_read_fixture(
+        backend::ChatBackend& backend, const std::string& actor, const backend::SyncResult& snapshot) {
+    auto* preview = dynamic_cast<PreviewBackend*>(&backend);
+    return preview && preview->seed_read_fixture(actor, snapshot);
+}
+
+std::optional<backend::SyncedConversation> preview_deliver_read_fixture(
+        backend::ChatBackend& backend, const std::string& actor, const std::string& id,
+        backend::SyncedMessage message) {
+    auto* preview = dynamic_cast<PreviewBackend*>(&backend);
+    return preview ? preview->deliver_read_fixture(actor, id, std::move(message)) : std::nullopt;
+}
+
+bool preview_set_read_reply_hook(backend::ChatBackend& backend, std::function<void()> hook) {
+    if (auto* preview = dynamic_cast<PreviewBackend*>(&backend)) {
+        preview->set_read_reply_hook(std::move(hook));
+        return true;
+    }
+    return false;
+}
+
+bool preview_plan_read_error(backend::ChatBackend& backend, std::string error) {
+    if (auto* preview = dynamic_cast<PreviewBackend*>(&backend)) {
+        preview->plan_read_error(std::move(error));
+        return true;
+    }
+    return false;
+}
 
 bool preview_set_account_inactivity_available(backend::ChatBackend& backend,bool available){if(auto* p=dynamic_cast<PreviewBackend*>(&backend)){p->set_account_inactivity_available(available);return true;}return false;}
 bool preview_set_attachment_send_options(backend::ChatBackend& backend,bool enabled){if(auto* p=dynamic_cast<PreviewBackend*>(&backend)){p->set_attachment_send_options(enabled);return true;}return false;}
