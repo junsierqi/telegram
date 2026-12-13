@@ -48,21 +48,31 @@ class EmojiStatusService:
         legacy = features.get("emoji_status")
         return {"text": legacy} if isinstance(legacy, str) and self._emoji(legacy) else {}
 
-    def update(self, viewer: str, text: str, duration_seconds: int, revision: int, now_ms: int) -> dict:
-        if (not isinstance(text, str) or type(duration_seconds) is not int or not 0 <= duration_seconds <= 8_035_200
-                or type(revision) is not int or (text and not self._emoji(text)) or (not text and duration_seconds)):
+    def prepare_update(
+        self, previous: dict | None, text: str, duration_seconds: int, revision: int, now_ms: int,
+    ) -> tuple[dict, bool]:
+        """Prepare a feature copy without saving; the caller owns account_settings_lock."""
+        if (not isinstance(text, str) or type(duration_seconds) is not int
+                or not 0 <= duration_seconds <= 8_035_200 or type(revision) is not int
+                or (text and not self._emoji(text)) or (not text and duration_seconds)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose an emoji and a valid duration.")
+        features = dict(previous or {})
+        status = self._stored(features)
+        if status.get("revision", 0) != revision:
+            raise ServiceError(ErrorCode.EMOJI_STATUS_CONFLICT)
+        if text and not features.get("premium", False):
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Setting an emoji status requires Premium.")
+        expires = now_ms + duration_seconds * 1000 if duration_seconds else 0
+        changed = (text, expires) != (status.get("text", ""), status.get("expires_at_ms", 0))
+        if changed:
+            features["emoji_status_v2"] = {"text": text, "expires_at_ms": expires, "revision": revision + 1}
+        return features, changed
+
+    def update(self, viewer: str, text: str, duration_seconds: int, revision: int, now_ms: int) -> dict:
         with self._state.account_settings_lock:
             before = self._state.account_features.get(viewer)
-            features = dict(before or {})
-            status = self._stored(features)
-            if status.get("revision", 0) != revision:
-                raise ServiceError(ErrorCode.EMOJI_STATUS_CONFLICT)
-            if text and not features.get("premium", False):
-                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Setting an emoji status requires Premium.")
-            expires = now_ms + duration_seconds * 1000 if duration_seconds else 0
-            if (text, expires) != (status.get("text", ""), status.get("expires_at_ms", 0)):
-                features["emoji_status_v2"] = {"text": text, "expires_at_ms": expires, "revision": revision + 1}
+            features, changed = self.prepare_update(before, text, duration_seconds, revision, now_ms)
+            if changed:
                 with self._state.persistence_guard():
                     self._state.account_features[viewer] = features
                     try:

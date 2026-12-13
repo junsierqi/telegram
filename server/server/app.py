@@ -2075,15 +2075,7 @@ class ServerApplication:
                     assert isinstance(payload, EmojiStatusSetRequestPayload)
                     result = self.emoji_status.update(session.user_id, payload.text, payload.duration_seconds,
                                                      payload.revision, now)
-                    self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
-                        actor_user_id=session.user_id, message_type=MessageType.EMOJI_STATUS_CHANGED,
-                        payload=result, correlation_id="push_emoji_status")
-                    peers = {
-                        viewer for conversation in self.state.conversations.copy().values()
-                        if conversation.effective_peer_kind == "user" and session.user_id in conversation.participant_user_ids
-                        for viewer in conversation.participant_user_ids if viewer != session.user_id
-                    }
-                    self._notify_peer_profile_change(session.user_id, peers, MessageType.PEER_EMOJI_STATUS_CHANGED)
+                    self._publish_emoji_status(session.user_id, session_id, result)
                 else:
                     result = self.emoji_status.get(session.user_id, now)
                 return make_response(MessageType.EMOJI_STATUS_RESPONSE, correlation_id=correlation_id,
@@ -2103,44 +2095,65 @@ class ServerApplication:
 
         if message_type == MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST:
             assert isinstance(payload, AccountFeaturesUpdateRequestPayload)
-            with self.state.account_settings_lock, self.state.persistence_guard():
-                previous = self.state.account_features.get(session.user_id)
-                features = dict(previous or {})
-                emoji_status = payload.emoji_status.strip()
-                if emoji_status:
-                    features["emoji_status"] = emoji_status[:32]
-                if payload.story_title.strip() or payload.story_text.strip():
-                    features["stories_count"] = int(features.get("stories_count", 0)) + 1
-                    features["last_story_title"] = payload.story_title.strip()[:80] or "Story"
-                    features["last_story_text"] = payload.story_text.strip()[:280]
-                if payload.gift_title.strip():
-                    features["gifts_available"] = max(0, int(features.get("gifts_available", 1)) - 1)
-                    features["last_gift_title"] = payload.gift_title.strip()[:80]
-                    features["last_gift_recipient_user_id"] = payload.gift_recipient_user_id.strip()[:64]
-                features.setdefault("premium", False)
-                features.setdefault("stars_balance", 0)
-                features.setdefault("wallet_balance", 0)
-                features.setdefault("gifts_available", 0)
-                self.state.account_features[session.user_id] = features
-                try:
-                    self.state.save_runtime_state()
-                except Exception:
-                    if previous is None:
-                        self.state.account_features.pop(session.user_id, None)
+            try:
+                status_result = None
+                with self.state.account_settings_lock, self.state.persistence_guard():
+                    previous = self.state.account_features.get(session.user_id)
+                    emoji_status = payload.emoji_status
+                    if isinstance(emoji_status, str):
+                        emoji_status = emoji_status.strip()
+                    now = int(self.clock() * 1000)
+                    if emoji_status or not isinstance(emoji_status, str):
+                        current = self.emoji_status.get(session.user_id, now)
+                        features, status_changed = self.emoji_status.prepare_update(
+                            previous, emoji_status, 0, current["revision"], now,
+                        )
+                        features["emoji_status"] = emoji_status
                     else:
-                        self.state.account_features[session.user_id] = previous
-                    return self._error_response(
-                        correlation_id=correlation_id, session_id=session_id,
-                        actor_user_id=session.user_id,
-                        message=ServiceError(ErrorCode.UNKNOWN, "Could not save account changes. Try again."),
-                    )
+                        features = dict(previous or {})
+                        status_changed = False
+                    if payload.story_title.strip() or payload.story_text.strip():
+                        features["stories_count"] = int(features.get("stories_count", 0)) + 1
+                        features["last_story_title"] = payload.story_title.strip()[:80] or "Story"
+                        features["last_story_text"] = payload.story_text.strip()[:280]
+                    if payload.gift_title.strip():
+                        features["gifts_available"] = max(0, int(features.get("gifts_available", 1)) - 1)
+                        features["last_gift_title"] = payload.gift_title.strip()[:80]
+                        features["last_gift_recipient_user_id"] = payload.gift_recipient_user_id.strip()[:64]
+                    features.setdefault("premium", False)
+                    features.setdefault("stars_balance", 0)
+                    features.setdefault("wallet_balance", 0)
+                    features.setdefault("gifts_available", 0)
+                    self.state.account_features[session.user_id] = features
+                    try:
+                        self.state.save_runtime_state()
+                    except Exception:
+                        if previous is None:
+                            self.state.account_features.pop(session.user_id, None)
+                        else:
+                            self.state.account_features[session.user_id] = previous
+                        return self._error_response(
+                            correlation_id=correlation_id, session_id=session_id,
+                            actor_user_id=session.user_id,
+                            message=ServiceError(ErrorCode.UNKNOWN, "Could not save account changes. Try again."),
+                        )
+                    response = self._account_features_payload(session.user_id)
+                    if status_changed:
+                        status_result = self.emoji_status.get(session.user_id, now)
+                if status_result is not None:
+                    self._publish_emoji_status(session.user_id, session_id, status_result)
                 return make_response(
                     MessageType.ACCOUNT_FEATURES_RESPONSE,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
-                    payload=self._account_features_payload(session.user_id),
+                    payload=response,
                 ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
 
         if message_type == MessageType.DEVICE_LIST_REQUEST:
             devices = self.presence_service.list_devices(session.user_id)
@@ -5619,23 +5632,38 @@ class ServerApplication:
             group_invite_never_allow_user_ids=list(settings.get("group_invite_never_allow_user_ids", ())),
         )
 
-    def _account_features_payload(self, user_id: str) -> AccountFeaturesResponsePayload:
-        features = self.state.account_features.get(user_id, {})
-        return AccountFeaturesResponsePayload(
-            user_id=user_id,
-            premium=features.get("premium") is True,
-            stars_balance=int(features.get("stars_balance", 0) or 0),
-            wallet_balance=int(features.get("wallet_balance", 0) or 0),
-            gifts_available=int(features.get("gifts_available", 0) or 0),
-            stories_count=int(features.get("stories_count", 0) or 0),
-            emoji_status=str(features.get("emoji_status", "")),
-            last_story_title=str(features.get("last_story_title", "")),
-            last_gift_title=str(features.get("last_gift_title", "")),
-            scheduled_repeats_supported=True,
-            text_send_clear_draft_supported=True,
-            media_send_clear_draft_supported=True,
-            media_send_once_supported=True,
+    def _publish_emoji_status(self, user_id: str, origin_session_id: str, status: dict) -> None:
+        self._fanout_to_users(
+            user_ids=[user_id], origin_session_id=origin_session_id, actor_user_id=user_id,
+            message_type=MessageType.EMOJI_STATUS_CHANGED, payload=status,
+            correlation_id="push_emoji_status",
         )
+        peers = {
+            viewer for conversation in self.state.conversations.copy().values()
+            if conversation.effective_peer_kind == "user" and user_id in conversation.participant_user_ids
+            for viewer in conversation.participant_user_ids if viewer != user_id
+        }
+        self._notify_peer_profile_change(user_id, peers, MessageType.PEER_EMOJI_STATUS_CHANGED)
+
+    def _account_features_payload(self, user_id: str) -> AccountFeaturesResponsePayload:
+        with self.state.account_settings_lock:
+            features = self.state.account_features.get(user_id, {})
+            status = self.emoji_status.get(user_id, int(self.clock() * 1000))
+            return AccountFeaturesResponsePayload(
+                user_id=user_id,
+                premium=features.get("premium") is True,
+                stars_balance=int(features.get("stars_balance", 0) or 0),
+                wallet_balance=int(features.get("wallet_balance", 0) or 0),
+                gifts_available=int(features.get("gifts_available", 0) or 0),
+                stories_count=int(features.get("stories_count", 0) or 0),
+                emoji_status=status["text"],
+                last_story_title=str(features.get("last_story_title", "")),
+                last_gift_title=str(features.get("last_gift_title", "")),
+                scheduled_repeats_supported=True,
+                text_send_clear_draft_supported=True,
+                media_send_clear_draft_supported=True,
+                media_send_once_supported=True,
+            )
 
     def _error_response(
         self,

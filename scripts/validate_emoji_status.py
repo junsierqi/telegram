@@ -200,6 +200,277 @@ def verify_snapshot(storage: dict[str, str], operation: str) -> None:
     print(f"[ok ] {operation}: status snapshot rollback, durable retry and scoped owner/peer pushes")
 
 
+def status_events(peer: Peer) -> list[dict]:
+    events = [frame for frame in peer.pending
+              if frame["type"] in ("emoji_status_changed", "peer_emoji_status_changed")]
+    peer.pending.clear()
+    return events
+
+
+def login_status_observer(peer: Peer) -> None:
+    response = peer.request(MessageType.LOGIN_REQUEST, {
+        "username": "alice", "password": "alice_pw", "device_id": "legacy-status-observer",
+    })
+    assert response["type"] == "login_response"
+    peer.credential = response["payload"]["session_id"]
+    peer.actor = response["payload"]["user_id"]
+
+
+def verify_status_notices(observer: Peer, bob: Peer, alice: Peer, expected: dict) -> None:
+    assert observer.request(MessageType.EMOJI_STATUS_GET_REQUEST, {})["payload"] == expected
+    public = bob.request(MessageType.PEER_PROFILE_DETAILS_REQUEST, {
+        "conversation_id": "conv_alice_bob",
+    })["payload"]["emoji_status"]
+    assert public == {"text": expected["text"], "expires_at_ms": expected["expires_at_ms"]}
+    own, = status_events(observer)
+    peer, = status_events(bob)
+    assert own["type"] == "emoji_status_changed" and own["payload"] == expected
+    assert own["session_id"] == observer.credential and own["actor_user_id"] == alice.actor
+    assert peer["type"] == "peer_emoji_status_changed"
+    assert peer["payload"] == {"user_id": alice.actor}
+    assert peer["session_id"] == bob.credential and peer["actor_user_id"] == alice.actor
+
+
+def verify_legacy_api(storage: dict[str, str]) -> None:
+    now = 1_800_000_000
+    app = ServerApplication(clock=lambda: now, **storage)
+    app.state.account_features["u_alice"] = {
+        "premium": True, "gifts_available": 2, "last_story_title": "Preserved legacy preference",
+    }
+    app.state.account_features["u_bob"] = {"premium": False, "foreign_preference": "Preserved"}
+    get = MessageType.EMOJI_STATUS_GET_REQUEST
+    update = MessageType.EMOJI_STATUS_SET_REQUEST
+    old_get = MessageType.ACCOUNT_FEATURES_GET_REQUEST
+    old_update = MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST
+    peer_details = MessageType.PEER_PROFILE_DETAILS_REQUEST
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as observer:
+        alice.login("alice")
+        bob.login("bob")
+        login_status_observer(observer)
+        foreign = deepcopy(app.state.account_features[bob.actor])
+        denied = bob.request(old_update, {"emoji_status": "\U0001f319", "story_title": "Must not save"})
+        print("[legacy permission] " + json.dumps({"type": denied["type"], "payload": denied["payload"]}))
+        assert denied["type"] == "error" and denied["payload"]["code"] == "conversation_permission_denied"
+        assert app.state.account_features[bob.actor] == foreign
+        assert not bob.request(get, {})["payload"]["text"]
+        observer.request(get, {})
+        bob.request(peer_details, {"conversation_id": "conv_alice_bob"})
+        status_events(observer)
+        status_events(bob)
+
+        saved = alice.request(old_update, {"emoji_status": "  \U0001f319  "})
+        assert saved["type"] == "account_features_response"
+        result = alice.request(get, {})["payload"]
+        assert result == {"text": "\U0001f319", "expires_at_ms": 0, "premium": True, "revision": 1}
+        assert saved["payload"]["emoji_status"] == result["text"]
+        assert alice.request(old_get, {})["payload"]["emoji_status"] == result["text"]
+        verify_status_notices(observer, bob, alice, result)
+
+        assert alice.request(old_update, {"emoji_status": "\U0001f319"})["payload"] == saved["payload"]
+        assert observer.request(get, {})["payload"] == result
+        bob.request(peer_details, {"conversation_id": "conv_alice_bob"})
+        assert not status_events(observer) and not status_events(bob), "Legacy no-op sent status notices"
+        timed = alice.request(update, {"text": "\u2615", "duration_seconds": 900, "revision": 1})["payload"]
+        assert timed["revision"] == 2 and timed["expires_at_ms"] == (now + 900) * 1000
+        assert alice.request(old_get, {})["payload"]["emoji_status"] == "\u2615"
+        verify_status_notices(observer, bob, alice, timed)
+
+        now += 901
+        expired = alice.request(get, {})["payload"]
+        assert expired == {"text": "", "expires_at_ms": 0, "premium": True, "revision": 2}
+        assert alice.request(old_get, {})["payload"]["emoji_status"] == ""
+        stored = deepcopy(app.state.account_features[alice.actor]["emoji_status_v2"])
+        metadata = alice.request(old_update, {
+            "emoji_status": "   ", "story_title": "Legacy metadata", "story_text": "Kept status",
+            "gift_title": "Fixture metadata", "gift_recipient_user_id": bob.actor,
+        })["payload"]
+        assert metadata["stories_count"] == 1 and metadata["gifts_available"] == 1
+        assert metadata["last_story_title"] == "Legacy metadata" and metadata["emoji_status"] == ""
+        assert app.state.account_features[alice.actor]["emoji_status_v2"] == stored
+        assert observer.request(get, {})["payload"] == expired
+        bob.request(peer_details, {"conversation_id": "conv_alice_bob"})
+        assert not status_events(observer) and not status_events(bob)
+
+        canonical_before = deepcopy(app.state.account_features)
+        for text in ("plain status", "\U0001f319" * 17, None, False, 42, [], {}):
+            invalid = alice.request(old_update, {
+                "emoji_status": text, "story_title": "Must not save", "gift_title": "Must not consume",
+            })
+            assert invalid["type"] == "error" and invalid["payload"]["code"] == "invalid_input_payload"
+            assert app.state.account_features == canonical_before
+        forged = alice.request(old_update, {"emoji_status": "\U0001f525"}, actor=bob.actor)
+        assert forged["type"] == "error" and app.state.account_features == canonical_before
+        observer.request(get, {})
+        bob.request(peer_details, {"conversation_id": "conv_alice_bob"})
+        assert not status_events(observer) and not status_events(bob)
+
+        assert alice.request(old_update, {"emoji_status": "\U0001f525"})["payload"]["emoji_status"] == "\U0001f525"
+        permanent = alice.request(get, {})["payload"]
+        assert permanent == {"text": "\U0001f525", "expires_at_ms": 0, "premium": True, "revision": 3}
+        verify_status_notices(observer, bob, alice, permanent)
+        cleared = alice.request(update, {"text": "", "revision": 3})["payload"]
+        assert not cleared["text"] and cleared["revision"] == 4
+        assert app.state.account_features[alice.actor]["emoji_status"] == "\U0001f525"
+        assert alice.request(old_get, {})["payload"]["emoji_status"] == ""
+        verify_status_notices(observer, bob, alice, cleared)
+        assert alice.request(old_update, {"emoji_status": "\u2615"})["payload"]["emoji_status"] == "\u2615"
+        final = alice.request(get, {})["payload"]
+        assert final == {"text": "\u2615", "expires_at_ms": 0, "premium": True, "revision": 5}
+        verify_status_notices(observer, bob, alice, final)
+        committed = deepcopy(app.state.account_features)
+
+    restored = ServerApplication(clock=lambda: now, **storage)
+    assert restored.state.account_features == committed
+    assert restored.state.account_features[bob.actor] == foreign
+    with local_server(restored) as endpoint, Peer(endpoint) as alice:
+        alice.login("alice")
+        assert alice.request(get, {})["payload"] == final
+        response = alice.request(old_get, {})["payload"]
+        assert response["emoji_status"] == final["text"] and response["stories_count"] == 1
+    print("[ok ] legacy/new authority, permission, wire fields, empty/no-op, expiry/clear, reload and scoped notices")
+
+
+def verify_legacy_fallback(storage: dict[str, str], raw: str) -> None:
+    now = 1_800_000_000
+    app = ServerApplication(clock=lambda: now, **storage)
+    app.state.account_features["u_alice"] = {"premium": True, "emoji_status": raw, "other": "Preserved"}
+    get = MessageType.EMOJI_STATUS_GET_REQUEST
+    old_get = MessageType.ACCOUNT_FEATURES_GET_REQUEST
+    with local_server(app) as endpoint, Peer(endpoint) as alice:
+        alice.login("alice")
+        expected = raw if raw == "\U0001f319" else ""
+        initial = alice.request(get, {})["payload"]
+        assert initial["text"] == expected and initial["revision"] == 0
+        assert alice.request(old_get, {})["payload"]["emoji_status"] == expected
+        cleared = alice.request(MessageType.EMOJI_STATUS_SET_REQUEST, {"text": "", "revision": 0})["payload"]
+        assert not cleared["text"] and cleared["revision"] == (1 if expected else 0)
+        assert alice.request(old_get, {})["payload"]["emoji_status"] == ""
+        assert app.state.account_features[alice.actor]["emoji_status"] == raw
+        assert app.state.account_features[alice.actor]["other"] == "Preserved"
+        committed = deepcopy(app.state.account_features)
+    restored = ServerApplication(clock=lambda: now, **storage)
+    assert restored.state.account_features == committed
+    assert restored.emoji_status.get("u_alice", now * 1000) == cleared
+    assert restored._account_features_payload("u_alice").emoji_status == ""
+    print("[ok ] valid/invalid historical legacy fallback and canonical clear without destructive migration")
+
+
+def verify_legacy_atomic(storage: dict[str, str]) -> None:
+    now = 1_800_000_000
+    app = ServerApplication(clock=lambda: now, **storage)
+    app.state.account_features["u_alice"] = {"premium": True, "gifts_available": 2, "other": "Preserved"}
+    app.state.account_features["u_bob"] = {"premium": False, "foreign": "Preserved"}
+    get = MessageType.EMOJI_STATUS_GET_REQUEST
+    old_get = MessageType.ACCOUNT_FEATURES_GET_REQUEST
+    old_update = MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST
+    details = MessageType.PEER_PROFILE_DETAILS_REQUEST
+    peer = {"conversation_id": "conv_alice_bob"}
+    marker = "Legacy mixed atomic snapshot"
+    request = {"emoji_status": "\u2615", "story_title": marker, "story_text": "One transaction",
+               "gift_title": "Fixture metadata", "gift_recipient_user_id": "u_bob"}
+    staged, release, snapshot_started, snapshot_finished, reader_started = (Event() for _ in range(5))
+    original_save = app.state.save_runtime_state
+    business_saves: list[dict] = []
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as observer:
+        alice.login("alice")
+        bob.login("bob")
+        login_status_observer(observer)
+        initial = alice.request(MessageType.EMOJI_STATUS_SET_REQUEST, {
+            "text": "\U0001f319", "duration_seconds": 900, "revision": 0,
+        })["payload"]
+        observer.request(get, {})
+        bob.request(details, peer)
+        status_events(observer)
+        status_events(bob)
+        original_projection = observer.request(old_get, {})["payload"]
+        before = deepcopy(app.state.account_features[alice.actor])
+        foreign = deepcopy(app.state.account_features[bob.actor])
+
+        def failed_save() -> None:
+            features = app.state.account_features[alice.actor]
+            if (features.get("last_story_title") == marker
+                    or features.get("emoji_status_v2", {}).get("text") == "\u2615"):
+                business_saves.append(deepcopy(features))
+            if features.get("last_story_title") == marker:
+                staged.set()
+                assert release.wait(5), "Mixed legacy save was not released"
+                raise OSError("Owned mixed legacy persistence failure")
+            original_save()
+
+        def snapshot() -> None:
+            snapshot_started.set()
+            with app.state.persistence_guard():
+                app.state.users[bob.actor].bio = marker
+                original_save()
+            snapshot_finished.set()
+
+        def read_projection() -> dict:
+            reader_started.set()
+            return observer.request(old_get, {})
+
+        with ThreadPoolExecutor(3) as pool, patch.object(app.state, "save_runtime_state", side_effect=failed_save):
+            writing = pool.submit(alice.request, old_update, request)
+            reading = saved = None
+            try:
+                assert staged.wait(5), "Mixed legacy API did not reach its staged save"
+                reading = pool.submit(read_projection)
+                saved = pool.submit(snapshot)
+                assert reader_started.wait(5) and snapshot_started.wait(5)
+                snapshot_early = snapshot_finished.wait(.2)
+                reader_early = reading.done()
+            finally:
+                release.set()
+                failed = writing.result(timeout=8)
+                projection = reading.result(timeout=8) if reading else None
+                if saved:
+                    saved.result(timeout=8)
+            assert failed["type"] == "error" and failed["payload"]["code"] == "unknown"
+        assert len(business_saves) == 1, "Legacy mixed update committed status separately"
+        assert not snapshot_early and not reader_early
+        assert projection and projection["payload"] == original_projection
+        assert app.state.account_features[alice.actor] == before
+        assert app.state.account_features[bob.actor] == foreign
+        assert observer.request(get, {})["payload"] == initial
+        bob.request(details, peer)
+        assert not status_events(observer) and not status_events(bob)
+
+    restored = ServerApplication(clock=lambda: now, **storage)
+    assert restored.state.account_features["u_alice"] == before
+    assert restored.state.account_features["u_bob"] == foreign
+    assert restored.state.users["u_bob"].bio == marker
+    assert restored.emoji_status.get("u_alice", now * 1000) == initial
+    committed_save = restored.state.save_runtime_state
+    retry_saves: list[dict] = []
+
+    def count_save() -> None:
+        if restored.state.account_features["u_alice"].get("last_story_title") == marker:
+            retry_saves.append(deepcopy(restored.state.account_features["u_alice"]))
+        committed_save()
+
+    with local_server(restored) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as observer:
+        alice.login("alice")
+        bob.login("bob")
+        login_status_observer(observer)
+        observer.request(get, {})
+        bob.request(details, peer)
+        status_events(observer)
+        status_events(bob)
+        with patch.object(restored.state, "save_runtime_state", side_effect=count_save):
+            retried = alice.request(old_update, request)
+        assert retried["type"] == "account_features_response" and len(retry_saves) == 1
+        assert retried["payload"]["stories_count"] == 1 and retried["payload"]["gifts_available"] == 1
+        result = alice.request(get, {})["payload"]
+        assert result == {"text": "\u2615", "expires_at_ms": 0, "premium": True, "revision": 2}
+        assert retried["payload"]["emoji_status"] == result["text"]
+        verify_status_notices(observer, bob, alice, result)
+        committed = deepcopy(restored.state.account_features)
+    reloaded = ServerApplication(clock=lambda: now, **storage)
+    assert reloaded.state.account_features == committed
+    assert reloaded.state.account_features["u_bob"] == foreign
+    assert reloaded.state.users["u_bob"].bio == marker
+    print("[ok ] legacy single mixed save, blocked reader/snapshot, exact rollback/reload and atomic retry notices")
+
+
 def verify_duration_contract(storage: dict[str, str]) -> None:
     now = 1_800_000_000
     app = ServerApplication(clock=lambda: now, **storage)
@@ -254,3 +525,10 @@ if __name__ == "__main__":
             verify_snapshot({"state_file": str(Path(directory) / f"{operation}.json")}, operation)
         verify_duration_contract({"db_file": str(Path(directory) / "durations.sqlite")})
         verify_duration_contract({"state_file": str(Path(directory) / "durations.json")})
+        verify_legacy_api({"db_file": str(Path(directory) / "legacy.sqlite")})
+        verify_legacy_api({"state_file": str(Path(directory) / "legacy.json")})
+        verify_legacy_atomic({"db_file": str(Path(directory) / "legacy-atomic.sqlite")})
+        verify_legacy_atomic({"state_file": str(Path(directory) / "legacy-atomic.json")})
+        for kind, raw in (("valid", "\U0001f319"), ("invalid", "plain status")):
+            verify_legacy_fallback({"db_file": str(Path(directory) / f"fallback-{kind}.sqlite")}, raw)
+            verify_legacy_fallback({"state_file": str(Path(directory) / f"fallback-{kind}.json")}, raw)
