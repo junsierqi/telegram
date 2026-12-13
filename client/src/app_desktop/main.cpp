@@ -33070,21 +33070,23 @@ protected:
             }
             const auto found = std::find_if(current->snapshot->messages.begin(), current->snapshot->messages.end(),
                 [&](const auto& message) { return qstr(message.id) == message_id; });
-            if (found == current->snapshot->messages.end() || (!found->file && !found->photo && !found->gif)) {
+            if (found == current->snapshot->messages.end()
+                || (!found->file && !found->photo && !found->gif && !found->sticker)) {
                 return;
             }
             const auto file = found->file;
             const auto photo = found->photo;
             const auto gif = found->gif;
+            const auto sticker = found->sticker;
             const auto revision = current->snapshot->revision;
-            const auto source_valid = [current, valid, message_id, file, photo, gif, revision] {
+            const auto source_valid = [current, valid, message_id, file, photo, gif, sticker, revision] {
                 if (!valid() || !current->snapshot || current->snapshot->revision != revision) {
                     return false;
                 }
                 return std::any_of(current->snapshot->messages.begin(), current->snapshot->messages.end(),
                     [&](const auto& message) {
                         return qstr(message.id) == message_id && message.file == file
-                            && message.photo == photo && message.gif == gif;
+                            && message.photo == photo && message.gif == gif && message.sticker == sticker;
                     });
             };
             const auto save = [this, state, source_valid](const client_media::AttachmentItem& attachment) {
@@ -33094,18 +33096,22 @@ protected:
                         attachment, source_valid);
                 }
             };
-            if (gif) {
-                run_project_invite_task(page, [gif = *gif](auto& provider) {
-                    return provider.fetch_attachment(gif.attachment_id);
-                }, [this, page, source_valid, gif = *gif, save](const auto& fetched) {
+            if (gif || sticker) {
+                const auto attachment_id = sticker ? sticker->attachment_id : gif->attachment_id;
+                const auto filename = sticker ? sticker->filename : gif->filename;
+                const auto mime_type = sticker ? sticker->mime_type : gif->mime_type;
+                run_project_invite_task(page, [attachment_id](auto& provider) {
+                    return provider.fetch_attachment(attachment_id);
+                }, [this, page, source_valid, attachment_id, filename, mime_type, sticker, save](const auto& fetched) {
                     if (!page || !source_valid()) {
                         return;
                     }
-                    constexpr std::int64_t private_gif_max_bytes = 8LL * 1024 * 1024;
-                    const auto metadata = desktop_ui::checked_attachment_metadata(fetched, gif.attachment_id,
-                        gif.filename, gif.mime_type, private_gif_max_bytes);
-                    if (!metadata) {
-                        show_native_toast("The GIF original could not be loaded. Try again.", page);
+                    const std::int64_t max_bytes = (sticker ? 2LL : 8LL) * 1024 * 1024;
+                    const auto metadata = desktop_ui::checked_attachment_metadata(fetched, attachment_id,
+                        filename, mime_type, max_bytes);
+                    if (!metadata || (sticker && std::uint64_t(metadata->size_bytes) != sticker->size_bytes)) {
+                        show_native_toast(sticker ? "The sticker original could not be loaded. Try again."
+                            : "The GIF original could not be loaded. Try again.", page);
                         return;
                     }
                     save(*metadata);
@@ -33260,13 +33266,15 @@ protected:
                     });
                 action->setEnabled(!page->property("templateGifSaveBusy").toBool());
             }
-            if (message->file || message->photo || message->gif) {
-                add_peer_menu_action(menu, "Save As...", message->photo ? "menu_save_image" : "menu_download",
+            if (message->file || message->photo || message->gif || message->sticker) {
+                auto* save_action = add_peer_menu_action(menu, "Save As...",
+                    message->photo ? "menu_save_image" : "menu_download",
                     [saveMedia, messageId, menuValid] {
                         if (menuValid()) {
                             saveMedia(messageId);
                         }
                     });
+                save_action->setEnabled(bool(state->quick_reply_service));
             }
             if (message->photo) {
                 const auto photo = *message->photo;

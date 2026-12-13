@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO))
 
 from scripts.validate_connection_resume import Peer
 from scripts.personal_channel_faults import personal_channel_faults
-from scripts.validate_sticker_library import DOCUMENT, upload_sticker
+from scripts.validate_sticker_library import DOCUMENT, WEBP, upload_sticker
 from scripts.validation_media import upload_document
 from scripts.call_transport_fixture import (
     drop_first_call_reply, defer_first_conference_reply, drop_first_conference_departure_reply,
@@ -625,6 +625,31 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 if args.evidence_dir:
                     shutil.copy2(capture, args.evidence_dir / filename)
             downloads = json.loads((Path(tmp) / "local-download-index.json").read_text(encoding="utf-8"))["files"]
+            assert "desktop cancelled and saved original template WebP TGS and WebM with unchanged library and rejected closed-owner save" in result.stdout
+            for index, (filename, mime, original) in enumerate((
+                ("original.webp", "image/webp", WEBP),
+                ("moving_square.tgs", "application/x-tgsticker",
+                 (REPO / "client/src/animation/tests/fixtures/moving_square.tgs").read_bytes()),
+                ("transparent.webm", "video/webm",
+                 (REPO / "client/src/animation/tests/fixtures/transparent.webm").read_bytes()),
+            )):
+                prefix = f"quick-reply-sticker-original-{index}"
+                extension = Path(filename).suffix
+                proof = json.loads((Path(tmp) / f"{prefix}-context-save.json").read_text(encoding="utf-8"))
+                assert [row for row in downloads if row["attachment"] == proof["attachment"]] == [proof]
+                assert proof["origin"] == "private-template" and proof["peer"] == "u_alice"
+                assert proof["account"] and proof["message_id"] == "" and proof["mime_type"] == mime
+                assert int(proof["size"]) == len(original)
+                saved_name = f"{prefix}-context-saved{extension}"
+                assert Path(proof["path"]).name == saved_name
+                assert (Path(tmp) / saved_name).read_bytes() == original
+                assert not (Path(tmp) / f"{prefix}-context-cancel{extension}").exists()
+                for name in (saved_name, f"{prefix}-context-save.json", f"{prefix}-context-menu.png",
+                             f"{prefix}-context-saved-page.png"):
+                    assert (Path(tmp) / name).is_file(), f"Missing actual sticker original-save evidence: {name}"
+                    if args.evidence_dir:
+                        shutil.copy2(Path(tmp) / name, args.evidence_dir / name)
+            assert not (Path(tmp) / "quick-reply-sticker-stale.webp").exists()
             assert "desktop cancelled and saved original private GIFV and image GIF from context menus without a viewer" in result.stdout
             assert "desktop added private GIFV and image GIF to the library without toggling or changing the template" in result.stdout
             gif_context_proofs = {}

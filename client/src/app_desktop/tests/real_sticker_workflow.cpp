@@ -1435,6 +1435,36 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
     const auto context_save = [&](const QString& message_id, const media::AttachmentItem& attachment,
             const backend::AttachmentFetchResult& original, const QString& prefix, bool gif = false) {
         require(bool(actions.photo_viewer), "the private media viewer observation callback is missing");
+        const auto source = actions.service->quick_reply(id.toStdString());
+        const auto source_message = std::find_if(source.messages.begin(), source.messages.end(),
+            [&](const auto& message) { return message.id == message_id.toStdString(); });
+        require(source.ok && source_message != source.messages.end(), "the context-save source is missing");
+        const bool sticker = bool(source_message->sticker);
+        const auto source_unchanged = [&] {
+            const auto after = actions.service->quick_reply(id.toStdString());
+            if (!after.ok || after.revision != source.revision || after.messages.size() != source.messages.size()) {
+                return false;
+            }
+            for (std::size_t index = 0; index < source.messages.size(); ++index) {
+                const auto& before = source.messages[index];
+                const auto& actual = after.messages[index];
+                const bool same_spans = std::equal(actual.formatting.spans.begin(), actual.formatting.spans.end(),
+                    before.formatting.spans.begin(), before.formatting.spans.end(), [](const auto& a, const auto& b) {
+                        return a.offset == b.offset && a.length == b.length && a.tags == b.tags;
+                    });
+                const bool same_blocks = std::equal(actual.formatting.blocks.begin(), actual.formatting.blocks.end(),
+                    before.formatting.blocks.begin(), before.formatting.blocks.end(), [](const auto& a, const auto& b) {
+                        return a.position == b.position && a.length == b.length && a.tag == b.tag
+                            && a.quote_id == b.quote_id;
+                    });
+                if (actual.id != before.id || actual.text != before.text || !same_spans || !same_blocks
+                    || actual.sticker != before.sticker || actual.gif != before.gif || actual.photo != before.photo
+                    || actual.file != before.file) {
+                    return false;
+                }
+            }
+            return true;
+        };
         constexpr std::int64_t source_limit = 8LL * 1024 * 1024;
         const auto checked = checked_attachment_metadata(original, attachment.attachment_id,
             attachment.filename, attachment.mime_type, source_limit);
@@ -1480,18 +1510,30 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         const auto extension = QFileInfo(QString::fromStdString(attachment.filename)).suffix();
         const auto cancelled_path = QDir(actions.output_directory).filePath(prefix + "-context-cancel." + extension);
         auto* menu = context_menu(message_id);
-        const int save_index = gif ? 1 : 0;
+        const int save_index = sticker ? 2 : gif ? 1 : 0;
+        if (sticker) {
+            require(wait_for([&] {
+                return menu->actions().size() > 1 && menu->actions()[0]->isEnabled()
+                    && menu->actions()[1]->isEnabled();
+            }), "the sticker context metadata did not finish loading before Save As");
+        }
         require(menu->actions().size() >= save_index + 2
                     && (!gif || menu->actions()[0]->text() == "Add to GIFs")
                     && menu->actions()[save_index]->text() == "Save As..."
                     && menu->actions()[save_index + 1]->text() == "Copy Image",
             "the private media menu lost its Save As/Copy Image order");
+        require(menu->actions()[save_index]->isEnabled()
+                && !menu->actions()[save_index]->icon().isNull()
+                && menu->actions()[save_index]->property("nativeMenuIconKey").toString()
+                    == (sticker || gif ? "menu_download" : "menu_save_image"),
+            "the media original Save As action is unavailable or lost its source icon");
         require(menu->grab().save(QDir(actions.output_directory).filePath(prefix + "-context-menu.png")),
             "the actual private media context menu capture failed");
         require(choose_template_path(page, cancelled_path, {}, [&] { trigger(menu, "Save As..."); }, false),
             "the actual private media context cancel dialog did not open");
         require(!QFileInfo::exists(cancelled_path) && downloads() == downloads_before
-                    && editor->composer()->richState() == draft_before && !actions.photo_viewer(),
+                    && editor->composer()->richState() == draft_before && !actions.photo_viewer()
+                    && source_unchanged(),
             "cancelled media context save changed bytes, history, draft or viewer");
         const auto saved_path = QDir(actions.output_directory).filePath(prefix + "-context-saved." + extension);
         require(choose_template_path(page, saved_path, {}, [&] {
@@ -1500,7 +1542,8 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
             "the actual private media context Save As did not finish");
         QFile saved(saved_path);
         require(saved.open(QIODevice::ReadOnly) && saved.readAll().toStdString() == original.content
-                    && !actions.photo_viewer() && editor->composer()->richState() == draft_before,
+                    && !actions.photo_viewer() && editor->composer()->richState() == draft_before
+                    && source_unchanged(),
             "media context Save As changed original bytes/draft or opened a viewer");
         saved.close();
         const auto rows = downloads();
@@ -1543,6 +1586,54 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         require(page->grab().save(QDir(actions.output_directory).filePath(prefix + "-context-saved-page.png")),
             "the actual media context save source capture failed");
     };
+    const auto library_before_save = actions.service->sticker_catalog_query({actions.actor, {}, {}, {}, 1});
+    require(library_before_save.state == media::StickerCatalogState::Ready,
+        "the actual sticker library baseline is unavailable");
+    for (std::size_t index = 0; index < sources.size(); ++index) {
+        const auto& source = sources[index];
+        const auto original = actions.service->fetch_attachment(source.attachment_id);
+        const auto metadata = checked_attachment_metadata(original, source.attachment_id,
+            source.filename, source.mime_type, 2LL * 1024 * 1024);
+        require(metadata && std::uint64_t(metadata->size_bytes) == source.size_bytes,
+            "the canonical sticker original metadata is inconsistent");
+        context_save(template_sticker_message(source), *metadata, original,
+            QString("quick-reply-sticker-original-%1").arg(index));
+    }
+    const auto library_after_save = actions.service->sticker_catalog_query({actions.actor, {}, {}, {}, 1});
+    require(library_after_save.state == media::StickerCatalogState::Ready
+            && library_after_save.scope == library_before_save.scope
+            && library_after_save.revision == library_before_save.revision
+            && library_after_save.groups == library_before_save.groups,
+        "saving original stickers changed the actual account library");
+    {
+        const auto source = actions.service->quick_reply(id.toStdString());
+        const auto draft = editor->composer()->richState();
+        const QPointer<QMenu> menu = context_menu(template_sticker_message(sources.front()));
+        QPointer<QAction> save;
+        for (auto* action : menu->actions()) {
+            if (action->text() == "Save As...") {
+                save = action;
+            }
+        }
+        require(save && save->isEnabled(), "the stale-owner Save As fixture is unavailable");
+        const QPointer<QWidget> owner = page->parentWidget();
+        page->reject();
+        const bool survived = bool(save);
+        const auto stale_path = QDir(actions.output_directory).filePath("quick-reply-sticker-stale.webp");
+        require(owner && !choose_template_path(owner, stale_path, {}, [&] {
+            if (save) {
+                save->trigger();
+            }
+        }), "the closed template owner opened a new original-save picker");
+        const auto after = actions.service->quick_reply(id.toStdString());
+        require(survived && !QFileInfo::exists(stale_path) && after.ok
+                && after.revision == source.revision && after.messages.size() == source.messages.size(),
+            "the stale template save action did not survive or changed its source");
+        open_existing();
+        history = editor->history();
+        require(editor->composer()->richState() == draft, "the stale save action changed the template draft");
+    }
+    std::cout << "[ok ] desktop cancelled and saved original template WebP TGS and WebM with unchanged library and rejected closed-owner save\n";
     trigger(context_menu(extra), nativeBusinessLabel("lng_context_delete_msg"));
     confirm("businessTemplateDeleteMessage");
     require(history->messages().size() == 4, "the native sticker deletion did not remove exactly one message");
