@@ -1,6 +1,7 @@
 #pragma once
 #include "backend/message_send_options.h"
 #include "media/sticker_document.h"
+#include "media/sticker_catalog.h"
 #include <optional>
 #include <QWidget>
 #include <QImage>
@@ -20,6 +21,7 @@ struct NativeStickerSendIntent {
     std::function<void()> queued;
     std::optional<int> status_duration_seconds;
     std::optional<QRect> status_origin_global;
+    std::optional<media::StickerItem> status_generic_effect;
 };
 struct NativeStickerProvider {
     std::shared_ptr<backend::ChatBackend> backend;
@@ -34,6 +36,7 @@ struct NativeStickerProvider {
     bool status_catalog_mode = false;
     std::function<void()> clear_status;
     bool keep_status_set_open = false;
+    std::vector<media::StickerItem> status_generic_effects;
 };
 class NativeStickerPanel final:public QWidget {
 public:

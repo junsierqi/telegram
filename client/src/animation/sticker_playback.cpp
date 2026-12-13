@@ -373,4 +373,9 @@ void StickerPlayback::synchronize(StickerPlaybackScope scope, std::vector<Sticke
         self.timer.stop();
     }
 }
+bool StickerPlayback::terminal(const StickerPlaybackItem& item) const {
+    const auto entry = impl_->entries.value(QString::fromStdString(item.message));
+    return entry && entry->item == item
+        && (entry->failed || entry->finished || (entry->loaded && !entry->animated));
+}
 } // namespace telegram_like::client::animation

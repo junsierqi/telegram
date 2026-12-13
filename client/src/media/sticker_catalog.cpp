@@ -63,12 +63,13 @@ bool valid_sticker_groups(const std::vector<StickerGroup>& groups, StickerSetKin
     return true;
 }
 bool valid_emoji_status_lists(const EmojiStatusLists& lists) {
-    if (lists.colored.size() > 120 || lists.defaults.size() > 120 || lists.recent.size() > 40) {
+    if (lists.colored.size() > 120 || lists.defaults.size() > 120 || lists.recent.size() > 40
+            || lists.generic_effects.size() > 120) {
         return false;
     }
     std::map<std::string, StickerItem> canonical;
-    const auto accept = [&](const StickerItem& item) {
-        if (!valid_sticker_item(item, StickerSetKind::CustomEmoji)) {
+    const auto accept = [&](const StickerItem& item, StickerSetKind kind = StickerSetKind::CustomEmoji) {
+        if (!valid_sticker_item(item, kind)) {
             return false;
         }
         const auto [position, inserted] = canonical.emplace(item.id, item);
@@ -82,7 +83,23 @@ bool valid_emoji_status_lists(const EmojiStatusLists& lists) {
             }
         }
     }
-    return !lists.current || accept(*lists.current);
+    if (lists.current && !accept(*lists.current)) {
+        return false;
+    }
+    std::set<std::string> effects;
+    std::string effect_set;
+    for (const auto& item : lists.generic_effects) {
+        if (!accept(item, StickerSetKind::Regular) || item.document.sticker->set_id.empty()
+                || !effects.insert(item.id).second) {
+            return false;
+        }
+        if (effect_set.empty()) {
+            effect_set = item.document.sticker->set_id;
+        } else if (item.document.sticker->set_id != effect_set) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::optional<std::vector<StickerItem>> compose_emoji_status_items(const EmojiStatusLists& lists) {

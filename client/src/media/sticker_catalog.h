@@ -17,6 +17,7 @@ struct StickerItem {
 struct EmojiStatusLists {
     std::vector<StickerItem> colored, recent, defaults;
     std::optional<StickerItem> current;
+    std::vector<StickerItem> generic_effects;
 };
 [[nodiscard]] bool valid_emoji_status_lists(const EmojiStatusLists&);
 [[nodiscard]] std::optional<std::vector<StickerItem>> compose_emoji_status_items(const EmojiStatusLists&);

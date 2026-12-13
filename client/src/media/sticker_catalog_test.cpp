@@ -180,6 +180,31 @@ int main() {
     check(!valid_emoji_status_lists(invalid_lists));
     const auto empty_status = compose_emoji_status_items({});
     check(empty_status && empty_status->empty());
+    auto effect = a;
+    effect.id = "generic-effect";
+    effect.attachment_id = "generic-attachment";
+    lists.generic_effects = {effect};
+    check(valid_emoji_status_lists(lists) && compose_emoji_status_items(lists)->size() == 10);
+    invalid_lists = lists;
+    invalid_lists.generic_effects.push_back(effect);
+    check(!valid_emoji_status_lists(invalid_lists));
+    invalid_lists = lists;
+    invalid_lists.generic_effects.front() = custom;
+    check(!valid_emoji_status_lists(invalid_lists));
+    invalid_lists = lists;
+    invalid_lists.generic_effects.front().id = lists.colored.front().id;
+    check(!valid_emoji_status_lists(invalid_lists));
+    invalid_lists = lists;
+    invalid_lists.generic_effects.front().document.sticker->set_id.clear();
+    check(!valid_emoji_status_lists(invalid_lists));
+    invalid_lists = lists;
+    effect.id = "second-generic";
+    effect.document.sticker->set_id = "other-pack";
+    invalid_lists.generic_effects.push_back(effect);
+    check(!valid_emoji_status_lists(invalid_lists));
+    invalid_lists = lists;
+    invalid_lists.generic_effects.resize(121, effect);
+    check(!valid_emoji_status_lists(invalid_lists));
     std::cout << "portable sticker catalogue "
-                 "atomic/stale/canonical/scope/revision/opaque-cycle/set/status-source-order tests passed\n";
+                 "atomic/stale/canonical/scope/revision/opaque-cycle/set/status-source-order/generic-role tests passed\n";
 }

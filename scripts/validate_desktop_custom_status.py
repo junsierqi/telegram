@@ -18,6 +18,7 @@ sys.path.insert(0, str(REPO))
 
 from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_emoji_status import publish_status_documents
+from scripts.validate_emoji_status_effects import publish_effect_documents
 from server.server.app import ServerApplication
 from server.server.services.emoji_status import EmojiStatusCatalogConfig
 
@@ -29,6 +30,7 @@ def main() -> int:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), required=True)
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--generic-effects", choices=("configured", "none"), default="configured")
     args = parser.parse_args()
     assert args.binary.is_file() and (args.qt_bin / "Qt6Core.dll").is_file()
     output = args.evidence_dir.resolve()
@@ -37,9 +39,11 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="native-document-status-", dir=REPO / "artifacts") as directory:
         root = Path(directory)
         storage = {"db_file": str(root / "service.sqlite"), "attachment_dir": str(root / "blobs")}
-        app = ServerApplication(**storage, emoji_status_catalog=EmojiStatusCatalogConfig(
+        config = EmojiStatusCatalogConfig(
             owner_user_id="u_bob", default_set_short_name="native_status_symbols",
-            colored_set_short_name="native_status_symbols"))
+            colored_set_short_name="native_status_symbols",
+            generic_set_short_name="native_status_effects" if args.generic_effects == "configured" else "")
+        app = ServerApplication(**storage, emoji_status_catalog=config)
         # Explicit entitlement fixture; all document writes use the real service.
         app.state.account_features["u_alice"] = {"premium": True, "preserved": "Owner preference"}
         app.state.account_features["u_bob"] = {"premium": True, "foreign": "Peer preference"}
@@ -49,6 +53,8 @@ def main() -> int:
             items = publish_status_documents(publisher, reader, "native_document_status")
             curated = publish_status_documents(publisher, reader, "native_status_symbols", count=9,
                                                title="Default status symbols")
+            effects = (publish_effect_documents(publisher, reader, "native_status_effects", count=1)
+                       if args.generic_effects == "configured" else [])
             app.state.save_runtime_state()
             original_update = app.emoji_status.update
             original_history_update = app.sticker_library.update
@@ -165,6 +171,10 @@ def main() -> int:
             assert result.returncode == 0, "Actual native document workflow failed"
             assert ("[status-flight] actual-origin source300ms parabolic-midpoint "
                     "target-retirement policy-no-motion-save passed") in transcript
+            assert (f"[status-effects] generic={len(effects)} canonical seven-copies "
+                    "live-custom22 set24 clear25 passed") in transcript
+            if effects:
+                assert "[status-effects-media] id=" + effects[0]["id"] in transcript
             required_images = ["document-status-picker", "document-status-draft", "document-status-save-error",
                                "document-status-recent", "document-status-peer-clear",
                                "document-status-peer-expired", "document-status-self-clear",
@@ -182,6 +192,9 @@ def main() -> int:
                 "open", "set", "error", "saved", "clear-18", "preset", "custom-cancel",
                 "custom", "custom-saved", "clear-21", "retired")]
             required_images += ["document-status-flight-start", "document-status-flight-midpoint"]
+            required_images += ["document-status-effect-center", "document-status-effect-continuation",
+                                "document-status-effect-live-custom", "document-status-effect-live-set",
+                                "document-status-primary-clear-23", "document-status-primary-clear-25"]
             for name in required_images:
                 image = output / (name + "-host.png")
                 assert image.is_file() and image.stat().st_mtime_ns >= started_ns, image
@@ -192,7 +205,8 @@ def main() -> int:
             version = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", transcript)
             assert version and version.group(1) == version.group(2) == "6.11.3"
             own = [entry for entry in attempts if entry["actor"] == "u_alice"]
-            assert len(own) == 25 and failed and preset_failed and context_custom_failed and primary_failed, own
+            assert len(own) == 29 and failed and preset_failed and context_custom_failed and primary_failed, own
+            assert len(own[:25]) == 25 and own[24]["result"]["revision"] == 21
             original = own[:5]
             assert original[0]["before"] == original[0]["after"] and "result" not in original[0]
             assert original[0]["document_id"] == original[1]["document_id"] == items[0]["id"]
@@ -215,7 +229,7 @@ def main() -> int:
             assert [entry["result"]["revision"] for entry in own[13:19]] == list(range(11, 17))
             assert own[15]["document_id"] == curated[0]["id"]
             assert own[16]["document_id"] == own[18]["document_id"] == ""
-            primary = own[19:]
+            primary = own[19:25]
             assert primary[0]["before"] == primary[0]["after"] and "result" not in primary[0]
             assert primary[0]["document_id"] == primary[1]["document_id"] == curated[1]["id"]
             assert primary[0]["revision"] == primary[1]["revision"] == 16
@@ -223,6 +237,12 @@ def main() -> int:
             assert [entry["result"]["revision"] for entry in primary[1:]] == [17, 18, 19, 20, 21]
             assert [entry["document_id"] for entry in primary[2:]] == [
                 "", curated[2]["id"], curated[0]["id"], ""]
+            assert own[24]["after"]["emoji_status_recent"] == [
+                curated[0]["id"], curated[2]["id"], curated[1]["id"], items[0]["id"], items[1]["id"]]
+            appended = own[25:]
+            assert [entry["result"]["revision"] for entry in appended] == [22, 23, 24, 25]
+            assert [entry["document_id"] for entry in appended] == [curated[4]["id"], "", curated[5]["id"], ""]
+            assert [entry["duration"] for entry in appended] == [7200, 0, 0, 0]
             assert history_failed and len(history_attempts) == 4
             failed_history, retried_history = history_attempts[:2]
             assert failed_history["before"] == failed_history["after"] and "result" not in failed_history
@@ -234,12 +254,14 @@ def main() -> int:
             assert [entry["result"]["revision"] for entry in history_attempts[2:]] == [3, 4]
             assert all(entry["before"]["emoji_status_v2"] == entry["after"]["emoji_status_v2"]
                        for entry in history_attempts[2:])
-        restored = ServerApplication(**storage)
+        restored = ServerApplication(**storage, emoji_status_catalog=config)
         features = restored.state.account_features["u_alice"]
-        assert features["emoji_status_v2"]["revision"] == 21
+        assert features["emoji_status_v2"]["revision"] == 25
         assert not features["emoji_status_v2"].get("document_id")
-        assert features["emoji_status_recent"] == [curated[0]["id"], curated[2]["id"], curated[1]["id"],
+        assert features["emoji_status_recent"] == [curated[5]["id"], curated[4]["id"],
+                                                  curated[0]["id"], curated[2]["id"], curated[1]["id"],
                                                   items[0]["id"], items[1]["id"]]
+        assert restored.emoji_status.catalog("u_alice", int(time.time() * 1000))["generic_effects"] == effects
         library = restored.state.sticker_libraries.get("u_alice")
         assert library is not None and not library.recent_ids and library.revision == 4
         assert features["preserved"] == "Owner preference"
@@ -260,6 +282,10 @@ def main() -> int:
         "primary_clear_revisions": [18, 21], "primary_preset_revision": 19,
         "primary_custom_revision": 20, "primary_final_revision": 21, "primary_recent_documents": 5,
         "status_flight": "actual rendered origin; source300ms parabola; target retirement; disabled policy save",
+        "effects_final_revision": 25, "effects_recent_documents": 7,
+        "generic_effect_documents": len(effects), "generic_effect_mode": args.generic_effects,
+        "generic_effect_document_id": effects[0]["id"] if effects else None,
+        "effect_continuation": "actual canonical frame; real generic media; seven copies; live Custom/set; immediate Clear",
         "primary_custom_survives_actual_selector_destruction": True,
         "primary_actual_drawer_events_and_badge_geometry": True,
         "primary_retired_scope_writes": 0,

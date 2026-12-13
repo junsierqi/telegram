@@ -36595,6 +36595,7 @@ protected:
         struct State {
             bool pending = false;
             bool closed = false;
+            bool committed = false;
             QPointer<QDialog> child;
         };
         const auto state = std::make_shared<State>();
@@ -36650,7 +36651,8 @@ protected:
         };
         const auto submit = [this, panel, state, current, account_current, feedback](
                 std::optional<telegram_like::client::media::StickerItem> item, int seconds,
-                const EmojiStatusDurationControls& duration, QImage frame = {}, QRect origin_global = {}) {
+                const EmojiStatusDurationControls& duration, QImage frame = {}, QRect origin_global = {},
+                std::optional<telegram_like::client::media::StickerItem> generic_effect = std::nullopt) {
             auto* surface = state->child ? static_cast<QWidget*>(state->child.data()) : panel.data();
             const auto* status = stored_emoji_status();
             if (!current() || state->pending || !surface || !surface->isVisible() || !status || !status->ok) {
@@ -36663,7 +36665,8 @@ protected:
             const backend::EmojiStatusUpdate update{{}, item ? seconds : 0, status->revision,
                 item ? item->id : std::string()};
             state->pending = true;
-            if (item && panel && panel->isVisible() && !frame.isNull() && !origin_global.isEmpty()) {
+            if (item && panel && (panel->isVisible() || (state->child && state->child->isVisible()))
+                    && !frame.isNull() && !origin_global.isEmpty()) {
                 auto* badge = account_drawer_
                     ? account_drawer_->findChild<QLabel*>("drawerEmojiStatusDocument") : nullptr;
                 desktop_ui::start_emoji_status_flight(this, badge,
@@ -36671,8 +36674,9 @@ protected:
                         panel->palette().color(QPalette::WindowText)),
                     origin_global, [panel, state, account_current] {
                         return account_current() && panel
-                            && (!panel->property("emojiStatusPrimaryClosed").toBool() || state->closed);
-                    });
+                            && (!panel->property("emojiStatusPrimaryClosed").toBool() || state->committed);
+                    }, desktop_ui::EmojiStatusFlightMedia{emoji_status_media_scope(), item->id,
+                        std::move(generic_effect)});
             }
             feedback("Saving status...", true);
             if (duration.page) {
@@ -36701,6 +36705,7 @@ protected:
                     return;
                 }
                 feedback({}, false);
+                state->committed = true;
                 state->closed = true;
                 if (panel) {
                     panel->setProperty("emojiStatusPrimaryClosed", true);
@@ -36713,13 +36718,15 @@ protected:
             });
         };
         const auto open_custom = [this, state, current, submit, present_child](
-                telegram_like::client::media::StickerItem item) {
+                telegram_like::client::media::StickerItem item, QImage frame,
+                desktop_ui::NativeStickerSendIntent intent) {
             if (!current() || state->pending) {
                 return;
             }
             const auto controls = make_emoji_status_duration(nullptr);
-            connect(controls.save, &QPushButton::clicked, controls.page, [submit, item, controls] {
-                submit(item, emoji_status_durations()[controls.drum->index()], controls);
+            connect(controls.save, &QPushButton::clicked, controls.page, [submit, item, frame, intent, controls] {
+                submit(item, emoji_status_durations()[controls.drum->index()], controls, frame,
+                    intent.status_origin_global.value_or(QRect()), intent.status_generic_effect);
             });
             present_child(controls.page);
         };
@@ -36750,9 +36757,10 @@ protected:
         provider.selected = [submit, open_custom](auto item, auto, auto frame, auto intent) {
             const auto seconds = intent.status_duration_seconds.value_or(0);
             if (seconds == -1) {
-                open_custom(std::move(item));
+                open_custom(std::move(item), std::move(frame), std::move(intent));
             } else {
-                submit(std::move(item), seconds, {}, std::move(frame), intent.status_origin_global.value_or(QRect()));
+                submit(std::move(item), seconds, {}, std::move(frame), intent.status_origin_global.value_or(QRect()),
+                    std::move(intent.status_generic_effect));
             }
         };
         panel->setStickerProvider(std::move(provider));

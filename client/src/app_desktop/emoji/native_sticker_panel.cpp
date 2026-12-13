@@ -13,6 +13,7 @@
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QResizeEvent>
@@ -163,6 +164,9 @@ struct NativeStickerPanel::Impl {
     std::uint64_t observed_change_sequence = 0;
     bool busy = false, active = false, action_busy = false;
     bool status_pending = false;
+    std::vector<media::StickerItem> generic_effects;
+    std::map<std::string, QImage> generic_frames;
+    std::string requested_generic_effect;
     explicit Impl(NativeStickerPanel* o) : owner(o) {
         auto* layout = new QVBoxLayout(o);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -205,6 +209,13 @@ struct NativeStickerPanel::Impl {
             {[this](const auto& scope, const auto& item) {
                  if (!valid() || scope.generation != generation) {
                      return false;
+                 }
+                 if (!generic_effects.empty()
+                         && (item.message == generic_effects.front().id || item.message == requested_generic_effect)) {
+                     return std::any_of(generic_effects.begin(), generic_effects.end(), [&](const auto& effect) {
+                         return effect.id == item.message && effect.attachment_id == item.attachment
+                             && effect.document == item.document && generic_render_size() == item.render_size;
+                     });
                  }
                  return std::any_of(cells.begin(), cells.end(), [&](const auto& c) {
                      return c && c->item.id == item.message && c->item.attachment_id == item.attachment &&
@@ -253,6 +264,18 @@ struct NativeStickerPanel::Impl {
     void present_frame(const animation::StickerPlaybackItem& item, QImage image, QString error) {
         if (image.isNull() && error.isEmpty()) {
             return; // Retired offscreen posters remain owned by cells.
+        }
+        if (std::any_of(generic_effects.begin(), generic_effects.end(), [&](const auto& effect) {
+                return effect.id == item.message && effect.attachment_id == item.attachment
+                    && effect.document == item.document && generic_render_size() == item.render_size;
+            })) {
+            if (image.isNull()) {
+                generic_frames.erase(item.message);
+            } else {
+                generic_frames[item.message] = std::move(image);
+            }
+            owner->setProperty("emojiStatusGenericEffectLoaded", !generic_frames.empty());
+            return;
         }
         for (const auto& c : cells) {
             if (c && c->item.id == item.message && c->item.attachment_id == item.attachment &&
@@ -313,7 +336,19 @@ struct NativeStickerPanel::Impl {
         }
         clear();
         status_recent_ids.clear();
+        clear_generic_effects();
         owner->setProperty("emojiStatusCatalogRevision", QVariant());
+    }
+    QSize generic_render_size() const {
+        const int side = std::clamp(qRound(64 * owner->devicePixelRatioF()), 1, 512);
+        return QSize(side, side);
+    }
+    void clear_generic_effects() {
+        generic_effects.clear();
+        generic_frames.clear();
+        requested_generic_effect.clear();
+        owner->setProperty("emojiStatusGenericEffectCount", 0);
+        owner->setProperty("emojiStatusGenericEffectLoaded", false);
     }
     // Retire covered work too: a dropped debounce/reply must be reloadable
     // when selection becomes valid again, without weakening actor ownership.
@@ -346,17 +381,23 @@ struct NativeStickerPanel::Impl {
         if (!append) {
             ++generation;
             clear();
+            clear_generic_effects();
         }
         const auto gen = generation;
         const auto backend = provider.backend;
         const bool status_feed = provider.status_catalog_mode && set_id.empty() && !append;
         const bool status_mode = provider.status_catalog_mode && set_id.empty();
+        const auto inherited_effects = provider.status_context ? provider.status_generic_effects
+            : std::vector<media::StickerItem>();
         const QPointer<NativeStickerPanel> life(owner);
-        QThreadPool::globalInstance()->start([life, backend, request = *request, gen, status_feed, status_mode] {
+        QThreadPool::globalInstance()->start([life, backend, request = *request, gen, status_feed, status_mode,
+                                                inherited_effects, append] {
             media::StickerPage result;
             result.request = request;
             std::set<std::string> owned_recent;
             int status_revision = -1;
+            media::EmojiStatusLists effects;
+            effects.generic_effects = inherited_effects;
             try {
                 const auto statuses = status_feed ? backend->emoji_status_catalog(request.actor)
                     : telegram_like::client::backend::EmojiStatusCatalog{};
@@ -375,6 +416,7 @@ struct NativeStickerPanel::Impl {
                         result.next_offset.clear();
                         result.error = "The emoji status catalogue could not be loaded. Open the panel again.";
                     } else {
+                        effects.generic_effects = statuses.lists.generic_effects;
                         status_revision = statuses.status.revision;
                         for (const auto& item : statuses.lists.recent) {
                             owned_recent.insert(item.id);
@@ -393,6 +435,12 @@ struct NativeStickerPanel::Impl {
                         }
                     }
                 }
+                if (!media::valid_emoji_status_lists(effects)) {
+                    result.state = media::StickerCatalogState::Unavailable;
+                    result.groups.clear();
+                    result.next_offset.clear();
+                    result.error = "The status effect catalogue could not be loaded.";
+                }
             } catch (const std::exception&) {
                 result.state = media::StickerCatalogState::Unavailable;
                 result.groups.clear();
@@ -401,7 +449,7 @@ struct NativeStickerPanel::Impl {
             }
             QMetaObject::invokeMethod(
                 qApp,
-                [life, gen, status_feed, status_revision,
+                [life, gen, status_feed, status_revision, append, effects = std::move(effects.generic_effects),
                     owned_recent = std::move(owned_recent), result = std::move(result)] {
                     if (!life) {
                         return;
@@ -417,6 +465,7 @@ struct NativeStickerPanel::Impl {
                     s.busy = false;
                     if (!s.catalog->accept(result)) {
                         s.catalog->invalidate();
+                        s.clear_generic_effects();
                         s.clear();
                         s.state->setText(QObject::tr("Sticker results changed. Search again."));
                         s.state->show();
@@ -425,6 +474,13 @@ struct NativeStickerPanel::Impl {
                     if (status_feed) {
                         s.status_recent_ids = std::move(owned_recent);
                         s.owner->setProperty("emojiStatusCatalogRevision", status_revision);
+                    }
+                    if (!append) {
+                        s.clear_generic_effects();
+                        if (s.catalog->page().state == media::StickerCatalogState::Ready) {
+                            s.generic_effects = std::move(effects);
+                            s.owner->setProperty("emojiStatusGenericEffectCount", int(s.generic_effects.size()));
+                        }
                     }
                     s.render();
                 },
@@ -650,6 +706,14 @@ struct NativeStickerPanel::Impl {
             }
         }
         const bool modal = QApplication::activeModalWidget() && QApplication::activeModalWidget() != owner->window();
+        if (valid() && !generic_effects.empty()) {
+            for (const auto& effect : generic_effects) {
+                if (effect.id == generic_effects.front().id || effect.id == requested_generic_effect) {
+                    visible.push_back({effect.id, effect.attachment_id, effect.mime_type,
+                        effect.document, generic_render_size()});
+                }
+            }
+        }
         playback->synchronize({provider.backend, "sticker-selector", provider.actor, set_id, generation},
                               std::move(visible), valid() && !modal,
                               native_animation_allowed(provider.set_kind == media::StickerSetKind::CustomEmoji
@@ -727,6 +791,23 @@ struct NativeStickerPanel::Impl {
             return;
         }
         intent->status_duration_seconds = status_duration_seconds;
+        if (provider.status_context && !generic_effects.empty()) {
+            const auto index = QRandomGenerator::global()->bounded(quint32(generic_effects.size()));
+            requested_generic_effect = generic_effects[index].id;
+            auto selected = index;
+            for (std::size_t offset = 0; offset < generic_effects.size(); ++offset) {
+                const auto candidate = (index + offset) % generic_effects.size();
+                if (generic_frames.contains(generic_effects[candidate].id)) {
+                    selected = quint32(candidate);
+                    break;
+                }
+            }
+            intent->status_generic_effect = generic_effects[selected];
+            std::erase_if(generic_frames, [&](const auto& entry) {
+                return entry.first != generic_effects.front().id && entry.first != requested_generic_effect;
+            });
+            sync();
+        }
         const auto queued = std::move(intent->queued);
         intent->queued = [queued, backend = provider.backend, actor = provider.actor, id,
                             set_kind = provider.set_kind] {
@@ -809,7 +890,9 @@ struct NativeStickerPanel::Impl {
         if (!valid() || busy || action_busy || status_pending || id.empty()) {
             return;
         }
-        auto* dialog = NativeStickerPanel::make_set_dialog(owner, id, provider);
+        auto nested = provider;
+        nested.status_generic_effects = generic_effects;
+        auto* dialog = NativeStickerPanel::make_set_dialog(owner, id, std::move(nested));
         if (!dialog) {
             return;
         }

@@ -20,11 +20,12 @@ class EmojiStatusCatalogConfig:
     owner_user_id: str = ""
     default_set_short_name: str = ""
     colored_set_short_name: str = ""
+    generic_set_short_name: str = ""
 
     def __post_init__(self) -> None:
         if not StickerLibraryService._valid_text(self.owner_user_id, 256):
             raise ValueError("Status catalogue owner must be a bounded service user ID.")
-        for name in ("default_set_short_name", "colored_set_short_name"):
+        for name in ("default_set_short_name", "colored_set_short_name", "generic_set_short_name"):
             value = getattr(self, name)
             if not isinstance(value, str) or (value and not StickerLibraryService.valid_short_name(value)):
                 raise ValueError("Status catalogue roles must use valid sticker set short names.")
@@ -48,7 +49,8 @@ class EmojiStatusService:
         config = self._catalog_config
         with self._state.sticker_libraries_lock, self._state.account_settings_lock:
             result = self._stickers.status_catalog(viewer, config.owner_user_id,
-                config.default_set_short_name, config.colored_set_short_name, now_ms)
+                config.default_set_short_name, config.colored_set_short_name, now_ms,
+                generic_short_name=config.generic_set_short_name)
             result["status"] = self.get(viewer, now_ms)
             return result
 

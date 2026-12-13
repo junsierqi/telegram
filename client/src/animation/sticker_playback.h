@@ -34,6 +34,7 @@ public:
     void synchronize(StickerPlaybackScope, std::vector<StickerPlaybackItem>, bool visible, bool animate,
                      bool loop = true);
     void clear();
+    [[nodiscard]] bool terminal(const StickerPlaybackItem&) const;
 
 private:
     struct Impl;

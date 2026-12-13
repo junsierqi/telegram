@@ -6,12 +6,14 @@
 #include <QEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QRandomGenerator>
 #include <QScopeGuard>
 #include <QTimer>
 #include <QVariant>
 #include <QWidget>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -33,10 +35,10 @@ namespace {
 class EmojiStatusFlight final : public QWidget {
 public:
     EmojiStatusFlight(QWidget* body, QWidget* badge, QImage frame, QRect origin_global,
-            std::function<bool()> current)
+            std::function<bool()> current, std::optional<EmojiStatusFlightMedia> source)
         : QWidget(body), badge_(badge), frame_(std::move(frame)),
           origin_(body->mapFromGlobal(origin_global.topLeft()), origin_global.size()),
-          current_(std::move(current)), motion_(this) {
+          current_(std::move(current)), source_(std::move(source)), motion_(this), effect_motion_(this) {
         setObjectName("nativeEmojiStatusFlight");
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setAttribute(Qt::WA_DeleteOnClose);
@@ -61,11 +63,38 @@ public:
                 update();
             }
         });
-        connect(&motion_, &QVariantAnimation::finished, this, [this] { retire(); });
+        connect(&motion_, &QVariantAnimation::finished, this, [this] { begin_effect(); });
+        effect_motion_.setObjectName("emojiStatusEffectMotion");
+        effect_motion_.setNativeCategory(NativeAnimationCategory::EmojiStatus);
+        effect_motion_.setDuration(1400);
+        effect_motion_.setStartValue(0.);
+        effect_motion_.setEndValue(1400.);
+        connect(&effect_motion_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+            effect_elapsed_ms_ = value.toReal();
+            if (!active()) {
+                retire();
+            } else {
+                update();
+            }
+        });
+        connect(&effect_motion_, &QVariantAnimation::finished, this, [this] {
+            minis_done_ = true;
+            finish_effect();
+        });
         update_frame();
         show();
         raise();
+        prepare_effect();
         motion_.start();
+    }
+
+    ~EmojiStatusFlight() override {
+        retired_ = true;
+        current_ = {};
+        if (effect_player_) {
+            effect_player_->clear();
+            delete effect_player_;
+        }
     }
 
     void cancel() {
@@ -79,6 +108,9 @@ protected:
                     || event->type() == QEvent::Resize)) {
             retire();
         }
+        if (watched == badge_ && event->type() == QEvent::Paint && active() && canonical_matches()) {
+            return true;
+        }
         return QWidget::eventFilter(watched, event);
     }
 
@@ -90,22 +122,157 @@ protected:
         update_frame();
         QPainter painter(this);
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(frame_rect_, frame_);
+        const auto canonical = canonical_frame();
+        const auto center = canonical.isNull() ? frame_ : canonical;
+        setProperty("emojiStatusCanonicalFrameUsed", !canonical.isNull());
+        setProperty("emojiStatusCanonicalDocumentId", canonical.isNull() ? QString()
+            : QString::fromStdString(source_->document_id));
+        if (!effect_started_) {
+            painter.setOpacity(1. - progress_);
+            painter.drawImage(frame_rect_, frame_);
+            painter.setOpacity(progress_);
+            const QSizeF canonical_size((frame_rect_.width() + 16.) * badge_->width() / 32.,
+                (frame_rect_.height() + 16.) * badge_->height() / 32.);
+            painter.drawImage(QRectF(QRectF(frame_rect_).center()
+                - QPointF(canonical_size.width() / 2., canonical_size.height() / 2.), canonical_size), center);
+        } else {
+            painter.setOpacity(1.);
+            if (canonical_matches()) {
+                painter.drawImage(QRect(mapFromGlobal(badge_->mapToGlobal(QPoint())), badge_->size()), center);
+            }
+            const auto middle = frame_rect_.center();
+            const QRect effect_rect(frame_rect_.topLeft() - QPoint(24, 24), QSize(64, 64));
+            setProperty("emojiStatusGenericEffectRect", effect_rect);
+            if (!effect_frame_.isNull()) {
+                painter.drawImage(effect_rect, effect_frame_);
+            }
+            int visible_copies = 0;
+            const int custom_size = std::max(badge_->width(), badge_->height());
+            for (const auto& copy : copies_) {
+                if (effect_elapsed_ms_ >= copy.duration_ms) {
+                    continue;
+                }
+                const double progress = effect_elapsed_ms_ / copy.duration_ms;
+                const double scale = copy.scale * std::clamp(std::min(effect_elapsed_ms_ / 200.,
+                    (copy.duration_ms - effect_elapsed_ms_) / 200.), 0., 1.);
+                if (scale <= 0.) {
+                    continue;
+                }
+                const int side = std::max(1, qRound(custom_size * scale));
+                const auto position = middle + QPoint(qRound(copy.x * progress),
+                    parabolic_top(0, copy.y, copy.up, progress));
+                painter.drawImage(QRect(position - QPoint(side / 2, side / 2), QSize(side, side)), center);
+                ++visible_copies;
+            }
+            setProperty("emojiStatusVisibleMiniCopies", visible_copies);
+        }
     }
 
 private:
     bool active() const {
-        return !retired_ && parentWidget() && parentWidget()->isVisible()
+        return !retired_ && isVisible() && parentWidget() && parentWidget()->isVisible()
             && !window()->isMinimized() && badge_ && badge_->isVisible()
-            && current_ && current_();
+            && native_animation_allowed(NativeAnimationCategory::Interface)
+            && native_animation_allowed(NativeAnimationCategory::EmojiStatus) && current_ && current_();
     }
 
     void retire() {
         if (!retired_) {
             retired_ = true;
             motion_.stop();
+            effect_motion_.stop();
+            if (effect_player_) {
+                effect_player_->clear();
+            }
             hide();
+            if (badge_) {
+                badge_->update();
+            }
             deleteLater();
+        }
+    }
+
+    bool canonical_matches() const {
+        return badge_ && source_ && badge_->property("emojiStatusDocumentId").toString()
+            == QString::fromStdString(source_->document_id);
+    }
+
+    QImage canonical_frame() const {
+        return canonical_matches() ? qvariant_cast<QImage>(badge_->property("emojiStatusDocumentImage")) : QImage();
+    }
+
+    static int parabolic_top(double from, double to, double up, double progress) {
+        const double shift = to - from;
+        const double top = std::min(0., shift) - up;
+        const double ratio = shift ? top / shift : 0.;
+        const double root = shift ? std::sqrt(ratio * (ratio - 1.)) : 0.;
+        const double apex = !shift ? .5 : shift > 0. ? ratio + root : ratio - root;
+        const double a = shift ? shift / (1. - 2. * apex) : -4. * top;
+        return qRound(a * progress * progress + (shift - a) * progress + from);
+    }
+
+    void prepare_effect() {
+        if (!source_ || !source_->generic_effect) {
+            return;
+        }
+        const auto& item = *source_->generic_effect;
+        const int side = std::clamp(qRound(64 * devicePixelRatioF()), 1, 512);
+        effect_item_ = {item.id, item.attachment_id, item.mime_type, item.document, QSize(side, side)};
+        setProperty("emojiStatusGenericEffectId", QString::fromStdString(item.id));
+        effect_player_ = new animation::StickerPlayback({
+            [this](const auto& scope, const auto& wanted) {
+                if (!active()) {
+                    retire();
+                    return false;
+                }
+                return source_ && scope == source_->scope && wanted == effect_item_;
+            },
+            [this](const auto& wanted, QImage image, QString error) {
+                if (!active() || wanted != effect_item_) {
+                    return;
+                }
+                effect_frame_ = std::move(image);
+                setProperty("emojiStatusGenericEffectLoaded", !effect_frame_.isNull());
+                setProperty("emojiStatusGenericEffectError", error);
+                if (minis_done_) {
+                    finish_effect();
+                }
+                update();
+            },
+        }, this, 1);
+        effect_player_->setObjectName("emojiStatusGenericEffectPlayback");
+        effect_player_->synchronize(source_->scope, {effect_item_}, true, false, false);
+    }
+
+    void begin_effect() {
+        if (!source_ || !active()) {
+            retire();
+            return;
+        }
+        auto* random = QRandomGenerator::global();
+        const int size = 48;
+        for (auto& copy : copies_) {
+            copy.scale = .6 + .3 * random->generateDouble();
+            copy.duration_ms = 700 + random->bounded(701);
+            const int half = (int(std::ceil(copy.scale * std::max(badge_->width(), badge_->height()))) + 1) / 2;
+            copy.up = 12 + random->bounded(std::max(size - half, 13) - 12 + 1);
+            copy.x = random->bounded(97) - size;
+            copy.y = 36 + random->bounded(13);
+        }
+        effect_started_ = true;
+        setProperty("emojiStatusEffectPhase", true);
+        setProperty("emojiStatusMiniCopyCount", int(copies_.size()));
+        if (effect_player_) {
+            effect_player_->synchronize(source_->scope, {effect_item_}, true, true, false);
+        }
+        effect_motion_.start();
+    }
+
+    void finish_effect() {
+        if (!active() || !effect_player_ || effect_player_->terminal(effect_item_)) {
+            retire();
+        } else {
+            update();
         }
     }
 
@@ -117,18 +284,11 @@ private:
         const auto corner = mapFromGlobal(badge_->mapToGlobal(QPoint()));
         const QRect target(corner + QPoint((badge_->width() - 32) / 2 + 8,
             (badge_->height() - 32) / 2 + 8), QSize(16, 16));
-        const double shift = target.y() - origin_.y();
-        const double top = std::min(0., shift) - 50.;
-        const double ratio = shift ? top / shift : 0.;
-        const double root = shift ? std::sqrt(ratio * (ratio - 1.)) : 0.;
-        const double apex = !shift ? .5 : shift > 0. ? ratio + root : ratio - root;
-        const double a = shift ? shift / (1. - 2. * apex) : -4. * top;
-        const double b = shift - a;
         const auto interpolate = [this](int from, int to) {
             return qRound(from + (to - from) * progress_);
         };
         frame_rect_ = QRect(interpolate(origin_.x(), target.x()),
-            qRound(a * progress_ * progress_ + b * progress_ + origin_.y()),
+            parabolic_top(origin_.y(), target.y(), 50, progress_),
             interpolate(origin_.width(), target.width()), interpolate(origin_.height(), target.height()));
         setProperty("emojiStatusFlightFrameRect", frame_rect_);
         setProperty("emojiStatusFlightTargetRect", target);
@@ -138,9 +298,18 @@ private:
     QImage frame_;
     QRect origin_, frame_rect_;
     std::function<bool()> current_;
-    NativeVariantAnimation motion_;
-    qreal progress_ = 0.;
-    bool retired_ = false;
+    std::optional<EmojiStatusFlightMedia> source_;
+    animation::StickerPlayback* effect_player_ = nullptr;
+    animation::StickerPlaybackItem effect_item_;
+    QImage effect_frame_;
+    struct Copy {
+        double scale = 0.;
+        int duration_ms = 0, x = 0, y = 0, up = 0;
+    };
+    std::array<Copy, 7> copies_;
+    NativeVariantAnimation motion_, effect_motion_;
+    qreal progress_ = 0., effect_elapsed_ms_ = 0.;
+    bool retired_ = false, effect_started_ = false, minis_done_ = false;
 };
 
 class EmojiStatusMedia final : public QObject {
@@ -304,19 +473,31 @@ private:
 } // namespace
 
 void start_emoji_status_flight(QWidget* body, QWidget* badge, QImage frame, QRect origin_global,
-        std::function<bool()> current) {
+        std::function<bool()> current, std::optional<EmojiStatusFlightMedia> source) {
     if (!body || !badge || !body->isVisible() || !badge->isVisible() || body->window()->isMinimized()
             || badge->window() != body->window() || frame.isNull() || origin_global.isEmpty()
             || !current || !current() || !native_animation_allowed(NativeAnimationCategory::Interface)
             || !native_animation_allowed(NativeAnimationCategory::EmojiStatus)) {
         return;
     }
+    if (source) {
+        media::EmojiStatusLists metadata;
+        if (source->generic_effect) {
+            metadata.generic_effects.push_back(*source->generic_effect);
+        }
+        if (!source->scope.backend || source->scope.actor.empty() || source->document_id.empty()
+                || source->document_id.size() > 512 || source->document_id.find('\0') != std::string::npos
+                || !media::valid_emoji_status_lists(metadata)
+                || (source->generic_effect && source->generic_effect->id == source->document_id)) {
+            return;
+        }
+    }
     for (auto* widget : body->findChildren<QWidget*>("nativeEmojiStatusFlight", Qt::FindDirectChildrenOnly)) {
         if (auto* old = dynamic_cast<EmojiStatusFlight*>(widget)) {
             old->cancel();
         }
     }
-    new EmojiStatusFlight(body, badge, std::move(frame), origin_global, std::move(current));
+    new EmojiStatusFlight(body, badge, std::move(frame), origin_global, std::move(current), std::move(source));
 }
 
 void set_emoji_status_media(QWidget* owner, animation::StickerPlaybackScope scope,

@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_notification_tones import audio_fixture, reject, upload
 from scripts.validate_emoji_status import publish_status_documents
+from scripts.validate_emoji_status_effects import publish_effect_documents
 from server.server.app import create_app
 from server.server.notification_tones import NotificationToneLimits
 from server.server.protocol import MessageType as T
@@ -76,7 +77,8 @@ def verify_factory(root: Path, decoder: str, content: bytes) -> None:
 @contextmanager
 def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str | None,
                *, no_seed: bool = False,
-               status_catalog: bool = False) -> Iterator[tuple[subprocess.Popen, tuple[str, int]]]:
+               status_catalog: bool = False,
+               generic_catalog: bool = False) -> Iterator[tuple[subprocess.Popen, tuple[str, int]]]:
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -90,10 +92,13 @@ def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str
         command += ["--notification-audio-decoder", decoder]
     if no_seed:
         command.append("--no-seed-data")
+    if status_catalog or generic_catalog:
+        command += ["--emoji-status-catalog-owner-user-id", "u_bob"]
     if status_catalog:
-        command += ["--emoji-status-catalog-owner-user-id", "u_bob",
-                    "--emoji-status-default-set-short-name", "cli_status_source",
+        command += ["--emoji-status-default-set-short-name", "cli_status_source",
                     "--emoji-status-colored-set-short-name", "cli_status_source"]
+    if generic_catalog:
+        command += ["--emoji-status-generic-set-short-name", "cli_status_effects"]
     environment = {key: value for key, value in os.environ.items() if not key.startswith("TELEGRAM_")}
     log_path = evidence / (name + ".log")
     with log_path.open("wb") as log:
@@ -189,6 +194,33 @@ def verify_cli_status_source(root: Path, evidence: Path, storage: str) -> dict:
     return {"first_pid": first_pid, "second_pid": second_pid, "real_documents": len(items)}
 
 
+def verify_cli_generic_source(root: Path, evidence: Path, storage: str) -> dict:
+    root.mkdir()
+    with cli_server(root, evidence, storage + "-generic-first", storage, None,
+                    generic_catalog=True) as (first, address), Peer(address) as alice, Peer(address) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert not alice.request(T.EMOJI_STATUS_CATALOG_REQUEST, {})["payload"]["generic_effects"]
+        items = publish_effect_documents(bob, alice, "cli_status_effects")
+        selected = alice.request(T.EMOJI_STATUS_CATALOG_REQUEST, {})["payload"]
+        assert selected["generic_effects"] == items
+        assert not selected["default"] and not selected["colored"] and not selected["recent"]
+        first_pid = first.pid
+    with cli_server(root, evidence, storage + "-generic-restart", storage, None,
+                    generic_catalog=True) as (second, address), Peer(address) as alice:
+        assert first.poll() is not None and first_pid != second.pid
+        alice.login("alice")
+        assert alice.request(T.EMOJI_STATUS_CATALOG_REQUEST, {})["payload"] == selected
+        second_pid = second.pid
+    config = EmojiStatusCatalogConfig(owner_user_id="u_bob", generic_set_short_name="cli_status_effects")
+    factory = create_app(state_file=str(root / "state.json"),
+                         db_file=str(root / "state.sqlite3") if storage == "sqlite" else None,
+                         attachment_dir=str(root / "blobs"), emoji_status_catalog=config)
+    assert factory.emoji_status.catalog("u_alice", int(time.time() * 1000)) == selected
+    print(f"[ok ] actual CLI {storage} trusted generic flag/factory/real three-format metadata/PID restart")
+    return {"first_pid": first_pid, "second_pid": second_pid, "real_documents": len(items)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", required=True, type=Path)
@@ -221,11 +253,13 @@ def main() -> int:
         print("[ok ] actual CLI default decoder and no-seed mode listen; unauthenticated request rejected")
         source_cases = {storage: verify_cli_status_source(root / ("source-" + storage), evidence, storage)
                         for storage in ("json", "sqlite")}
+        generic_cases = {storage: verify_cli_generic_source(root / ("generic-" + storage), evidence, storage)
+                         for storage in ("json", "sqlite")}
     (evidence / "proof.json").write_text(json.dumps({"passed": True, "cli_storage": cases,
         "factory_defaults_and_explicit_limits": True, "missing_decoder": True,
         "no_seed_default_decoder": True, "startup_deadline_seconds": 15,
         "socket_deadline_seconds": 5, "owned_processes_only": True,
-        "status_source": source_cases}, indent=2) + "\n", encoding="utf-8")
+        "status_source": source_cases, "generic_source": generic_cases}, indent=2) + "\n", encoding="utf-8")
     return 0
 
 

@@ -3294,3 +3294,47 @@ Source center crossfade/live-Custom flight/generic burst, production artwork,
 collectibles and full pages/platform/provider/PostgreSQL/stages remain mandatory
 open. Required generic effect metadata/bytes belong under Python authority.
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-294/`.
+
+### TASK-295: generic media and live-child effects (bounded verification passed)
+
+The optional trusted-owner Regular generic-pack role now travels through actual
+CLI/environment/factory, locked Python catalogue, Qt-free canonical metadata and
+strict SDK into native status motion. Existing public packs and durable blobs
+remain authoritative; no new schema, client store, decoder or status writer.
+Generic assets never become custom status choices. Old missing metadata remains
+compatible; malformed supplied data, wrong roles/owners and Regular writes fail.
+
+The existing flight helper blends the selected poster into the actual matching
+canonical badge, then plays real generic media and seven source-frame copies.
+The existing shared player exposes read-only terminal state so its once-play clip
+is not cut by the1400ms copy clock. Live Custom/set retain actual frame/origin;
+committed success is distinct from canceled closure. Custom after actual selector
+destruction still saves without reviving obsolete motion. Clear/current/target/
+policy retirement and explicit failure/retry keep their previous behavior.
+
+Both actual and candidate passed38 status/2 storage/14 quick reply/11 lifecycle/
+6 tone/11 actual CLI-entry groups. Both complete fresh no-Qt builds and freshly
+compiled old/new SDK callers passed; catalogue unit tests and four executable
+Qt-dependency checks passed. New SDK tests cover original three-format bytes,
+JSON/SQLite reconstruction, ten malformed cases and legacy/unsupported behavior;
+old SDK tests retain nine symbols, eleven malformed cases and unsupported/reload.
+Actual optimized full Qt build and independent six candidate changed C++ objects
+passed separately; no candidate Qt runtime claim. Source stayed frozen throughout.
+
+Final ae646a75 binary passed four native cases: light1x/dark1x/dark2x configured
+and light1x without generic media, each within the original60 seconds. All old
+status21/history4/25-attempt prefix assertions remain; live22/Clear23/set24/Clear25
+append29 attempts andRecent7, verified after SQLite reconstruction. Actual decoded
+generic ID, canonical image, seven painted copies, clip terminal wait, live child
+continuations and immediate Clear are covered. Both light/dark passed130/130 on
+Qt6.11.3 with required native audio and original300-second app timeout.
+
+Rerendered50 raw images per native case and directly viewed28 final originals.
+Center/post clocks were paused at150/100ms for capture, then resumed and retired;
+generic playback kept its real clock. Live child captures are early flight frames,
+and clear25 images are pre-click, not post-clear visual evidence. Runtime checks
+supply those durable/retirement results. Explicit geometric media are owned
+fixtures: native generic is TGS, other formats have actual SDK-byte coverage.
+Production/reaction-specific artwork, collectible inventory/ownership and full
+pages/platform/provider/PostgreSQL/stages remain mandatory open. Evidence:
+`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-295/final-proof.json`.

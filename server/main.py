@@ -140,7 +140,7 @@ def main() -> None:
     parser.add_argument(
         "--emoji-status-catalog-owner-user-id",
         default=os.getenv("TELEGRAM_EMOJI_STATUS_CATALOG_OWNER_USER_ID", ""),
-        help="Trusted service user ID owning the public default and colored status packs.",
+        help="Trusted service user ID owning public default, colored and generic status effect packs.",
     )
     parser.add_argument(
         "--emoji-status-default-set-short-name",
@@ -151,6 +151,11 @@ def main() -> None:
         "--emoji-status-colored-set-short-name",
         default=os.getenv("TELEGRAM_EMOJI_STATUS_COLORED_SET_SHORT_NAME", ""),
         help="Existing public custom emoji set short name for the status first row.",
+    )
+    parser.add_argument(
+        "--emoji-status-generic-set-short-name",
+        default=os.getenv("TELEGRAM_EMOJI_STATUS_GENERIC_SET_SHORT_NAME", ""),
+        help="Existing public regular sticker set for generic status effects; empty uses custom-frame copies.",
     )
     parser.add_argument(
         "--call-relay-endpoint",
@@ -262,7 +267,8 @@ def main() -> None:
         support_user_id=args.support_user_id,
         notification_audio_decoder=args.notification_audio_decoder,
         emoji_status_catalog=EmojiStatusCatalogConfig(args.emoji_status_catalog_owner_user_id,
-            args.emoji_status_default_set_short_name, args.emoji_status_colored_set_short_name),
+            args.emoji_status_default_set_short_name, args.emoji_status_colored_set_short_name,
+            args.emoji_status_generic_set_short_name),
     )
 
     screen_source = None

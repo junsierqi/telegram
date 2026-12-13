@@ -243,3 +243,6 @@ target_link_libraries(contact_details_test PRIVATE client_core)
 
 add_executable(mark_all_read_test "${core_sources}/chat/mark_all_read_test.cpp")
 target_link_libraries(mark_all_read_test PRIVATE client_core)
+
+add_executable(emoji_status_effects_sdk_test "${core_sources}/transport/emoji_status_effects_test.cpp")
+target_link_libraries(emoji_status_effects_sdk_test PRIVATE client_core)

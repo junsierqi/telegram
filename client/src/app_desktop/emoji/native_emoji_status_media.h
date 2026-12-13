@@ -25,7 +25,13 @@ void set_emoji_status_media(QWidget* owner, animation::StickerPlaybackScope scop
 [[nodiscard]] QImage color_custom_emoji_frame(QImage image, const media::DocumentMedia& document,
     QColor foreground);
 
+struct EmojiStatusFlightMedia {
+    animation::StickerPlaybackScope scope;
+    std::string document_id;
+    std::optional<media::StickerItem> generic_effect;
+};
+
 void start_emoji_status_flight(QWidget* body, QWidget* badge, QImage frame, QRect origin_global,
-    std::function<bool()> current);
+    std::function<bool()> current, std::optional<EmojiStatusFlightMedia> source = std::nullopt);
 
 } // namespace telegram_like::client::app_desktop

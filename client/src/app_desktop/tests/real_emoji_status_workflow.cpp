@@ -620,6 +620,7 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
         }
         return nullptr;
     };
+    int generic_count = 0;
     const auto open_primary = [&] {
         const auto drawer_settled = [&] {
             for (auto* animation : actions.host->findChildren<QVariantAnimation*>("drawerSlideAnimation")) {
@@ -652,7 +653,12 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
                     ++decoded;
                 }
             }
-            return decoded == 11;
+            auto* catalog = primary->findChild<QWidget*>("nativeStickerCatalog");
+            if (!catalog) {
+                return false;
+            }
+            generic_count = catalog->property("emojiStatusGenericEffectCount").toInt();
+            return decoded == 11 && (!generic_count || catalog->property("emojiStatusGenericEffectLoaded").toBool());
         }), "Actual primary source Mode did not load eleven decoded documents");
         require(!visible_dialog("projectEmojiStatus") && !visible_dialog("emojiStatusCatalogModal"),
             "Actual primary opened the legacy editor or centred chooser");
@@ -822,11 +828,70 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
         "Failed direct selection closed its source or changed current status");
     capture_primary("document-status-primary-error");
     primary_cell(colored[1].id)->click();
+    require(wait_for([&] { return flight(); }), "Successful retry did not start its real frame flight");
+    const QPointer<QWidget> retry_flight(flight());
+    const QPointer<QVariantAnimation> retry_motion(
+        retry_flight->findChild<QVariantAnimation*>("emojiStatusFlightMotion"));
+    require(retry_motion && retry_motion->duration() == 300, "Retry changed the source flight clock");
+    retry_motion->pause();
+    retry_motion->setCurrentTime(150);
     require(wait_for([&] { return !primary || !primary->isVisible(); }), "Direct primary retry did not close source");
     const auto direct = actions.service->emoji_status();
     require(direct.ok && direct.revision == 17 && direct.document && direct.document->id == colored[1].id
         && direct.expires_at_ms == 0, "Ordinary primary choice did not directly save permanent status");
     verify_badge(primary_drawer->findChild<QWidget*>("drawerEmojiStatusDocument"), colored[1]);
+    capture(actions, "document-status-effect-center");
+    require(retry_flight->property("emojiStatusCanonicalFrameUsed").toBool()
+        && retry_flight->property("emojiStatusCanonicalDocumentId").toString() == QString::fromStdString(colored[1].id),
+        "Flight crossfade did not use the actual chosen canonical badge frame");
+    retry_motion->resume();
+    require(wait_for([&] {
+        return retry_flight && retry_flight->property("emojiStatusEffectPhase").toBool()
+            && (!generic_count || retry_flight->property("emojiStatusGenericEffectLoaded").toBool());
+    }), "Actual generic or seven-copy continuation did not start");
+    const QPointer<QVariantAnimation> effect_motion(
+        retry_flight->findChild<QVariantAnimation*>("emojiStatusEffectMotion"));
+    require(effect_motion && effect_motion->duration() == 1400, "Mini-copy continuation lost source1400ms clock");
+    effect_motion->pause();
+    effect_motion->setCurrentTime(100);
+    capture(actions, "document-status-effect-continuation");
+    auto* effect_badge = primary_drawer->findChild<QWidget*>("drawerEmojiStatusDocument");
+    require(effect_badge && retry_flight->property("emojiStatusMiniCopyCount").toInt() == 7
+        && retry_flight->property("emojiStatusVisibleMiniCopies").toInt() == 7,
+        "Continuation did not paint seven actual custom-frame copies");
+    const QRect effect_area(retry_flight->mapFromGlobal(effect_badge->mapToGlobal(QPoint()))
+        + QPoint((effect_badge->width() - 64) / 2, (effect_badge->height() - 64) / 2), QSize(64, 64));
+    require(retry_flight->property("emojiStatusGenericEffectRect").toRect() == effect_area,
+        "Generic effect does not use source64px badge-relative geometry");
+    if (generic_count) {
+        require(!retry_flight->property("emojiStatusGenericEffectId").toString().isEmpty()
+            && retry_flight->property("emojiStatusGenericEffectLoaded").toBool()
+            && retry_flight->property("emojiStatusGenericEffectError").toString().isEmpty(),
+            "Configured generic media was replaced by a fabricated effect");
+        std::cout << "[status-effects-media] id="
+            << retry_flight->property("emojiStatusGenericEffectId").toString().toStdString() << std::endl;
+    } else {
+        require(retry_flight->property("emojiStatusGenericEffectId").toString().isEmpty(),
+            "Absent generic metadata invented an effect document");
+    }
+    bool generic_still_playing = false;
+    if (generic_count) {
+        auto* player = dynamic_cast<animation::StickerPlayback*>(
+            retry_flight->findChild<QObject*>("emojiStatusGenericEffectPlayback"));
+        const auto effect_catalog = actions.service->emoji_status_catalog("u_alice");
+        require(player && effect_catalog.ok && effect_catalog.lists.generic_effects.size() == 1,
+            "Actual effect player and authoritative metadata are missing");
+        const auto& document = effect_catalog.lists.generic_effects.front();
+        const int side = std::clamp(qRound(64 * retry_flight->devicePixelRatioF()), 1, 512);
+        const animation::StickerPlaybackItem played{document.id, document.attachment_id,
+            document.mime_type, document.document, QSize(side, side)};
+        generic_still_playing = !player->terminal(played);
+    }
+    effect_motion->resume();
+    effect_motion->setCurrentTime(1400);
+    if (generic_still_playing) {
+        require(retry_flight && retry_flight->isVisible(), "Mini-copy clock truncated the real generic clip");
+    }
     require(wait_for([&] { return !flight(); }), "Successful retry flight did not retire");
     capture(actions, "document-status-primary-saved");
     const auto primary_clear = [&](int revision) {
@@ -922,6 +987,57 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     std::cout << "[status-flight] actual-origin source300ms parabolic-midpoint target-retirement policy-no-motion-save passed"
               << std::endl;
     capture(actions, "document-status-primary-retired");
+    open_primary();
+    primary_duration(colored[4].id, -1);
+    QPointer<QDialog> live_custom;
+    require(wait_for([&] {
+        live_custom = visible_dialog("emojiStatusDurationModal");
+        return live_custom && primary && !primary->isVisible();
+    }), "Live Custom continuation lost its actual weak selector");
+    actions.select_two_hours(live_custom);
+    button(live_custom, "emojiStatusDurationSave")->click();
+    require(wait_for([&] { return !live_custom || !live_custom->isVisible(); }), "Live Custom did not save");
+    const auto live_saved = actions.service->emoji_status();
+    require(live_saved.revision == 22 && live_saved.document && live_saved.document->id == colored[4].id
+        && live_saved.expires_at_ms - QDateTime::currentMSecsSinceEpoch() > 7190000,
+        "Live Custom continuation changed its durable identity or duration");
+    require(primary && wait_for([&] { return flight(); }), "Live Custom with a surviving selector did not animate");
+    capture(actions, "document-status-effect-live-custom");
+    primary_clear(23);
+    open_primary();
+    const auto set_menu = primary_menu(colored[5].id);
+    auto* view_set = set_menu->findChild<QAction*>("stickerCatalogSet");
+    require(view_set, "Live set continuation action missing");
+    view_set->trigger();
+    if (set_menu) {
+        set_menu->close();
+    }
+    QPointer<QDialog> live_set;
+    QPointer<QPushButton> set_choice;
+    require(wait_for([&] {
+        live_set = visible_dialog("stickerSetModal");
+        if (live_set) {
+            for (auto* cell : live_set->findChildren<QPushButton*>()) {
+                if (cell->property("stickerLoaded").toBool()
+                        && cell->property("stickerId").toString() == QString::fromStdString(colored[5].id)) {
+                    set_choice = cell;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }), "Live set continuation did not decode the real selected member");
+    set_choice->click();
+    require(wait_for([&] { return !live_set || !live_set->isVisible(); }), "Live set choice did not save directly");
+    const auto set_saved = actions.service->emoji_status();
+    require(set_saved.revision == 24 && set_saved.document && set_saved.document->id == colored[5].id
+        && set_saved.expires_at_ms == 0, "Live set choice changed its canonical durable result");
+    require(wait_for([&] { return flight(); }), "Live set choice lost its actual selected-frame continuation");
+    capture(actions, "document-status-effect-live-set");
+    primary_clear(25);
+    require(actions.service->emoji_status().revision == 25 && !flight(), "Final effect Clear did not retire cleanly");
+    std::cout << "[status-effects] generic=" << generic_count
+        << " canonical seven-copies live-custom22 set24 clear25 passed" << std::endl;
     actions.close_drawer();
     owner_device.disconnect();
     peer.disconnect();

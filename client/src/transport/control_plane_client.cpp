@@ -8381,14 +8381,18 @@ backend::EmojiStatusCatalog ControlPlaneClient::emoji_status_catalog(const std::
             || !read_status_document(*status, result.status.document)) {
         return result;
     }
-    const auto read_list = [&](const char* name, std::size_t limit, std::vector<media::StickerItem>& output) {
+    const auto read_list = [&](const char* name, std::size_t limit, std::vector<media::StickerItem>& output,
+            media::StickerSetKind kind = media::StickerSetKind::CustomEmoji, bool optional = false) {
         const auto* value = find_member(*body, name);
+        if (!value && optional) {
+            return true;
+        }
         if (!value || !value->is_array() || value->as_array()->size() > limit) {
             return false;
         }
         for (const auto& entry : *value->as_array()) {
             const auto* object = entry.as_object();
-            const auto item = object ? read_sticker_item(*object, media::StickerSetKind::CustomEmoji) : std::nullopt;
+            const auto item = object ? read_sticker_item(*object, kind) : std::nullopt;
             if (!item) {
                 return false;
             }
@@ -8398,7 +8402,9 @@ backend::EmojiStatusCatalog ControlPlaneClient::emoji_status_catalog(const std::
     };
     if (!read_list("colored", 120, result.lists.colored)
             || !read_list("recent", 40, result.lists.recent)
-            || !read_list("default", 120, result.lists.defaults)) {
+            || !read_list("default", 120, result.lists.defaults)
+            || !read_list("generic_effects", 120, result.lists.generic_effects,
+                media::StickerSetKind::Regular, true)) {
         return result;
     }
     if (!std::holds_alternative<std::nullptr_t>(current->storage)) {
