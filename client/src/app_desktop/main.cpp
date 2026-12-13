@@ -33117,6 +33117,67 @@ protected:
             auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMessageMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
             const auto message=std::find_if(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});if(message==current->snapshot->messages.end()){delete menu;return;}
             const auto body=message->body;
+            if (message->sticker && editor->history()->selectedMessageIds().isEmpty()) {
+                const auto sticker = *message->sticker;
+                const auto request = std::make_shared<std::optional<client_media::StickerAction>>();
+                const QPointer<QAction> favorite = add_peer_menu_action(menu, "Loading Favorites...", "menu_favorite",
+                    [this, page, menuValid, request] {
+                        if (!menuValid() || !*request || page->property("templateStickerFavoriteBusy").toBool()) {
+                            return;
+                        }
+                        const auto action = **request;
+                        page->setProperty("templateStickerFavoriteBusy", true);
+                        run_project_invite_task(page, [action](auto& provider) {
+                            return provider.sticker_catalog_action(action);
+                        }, [this, page, menuValid, enabled = action.enabled](const auto& result) {
+                            page->setProperty("templateStickerFavoriteBusy", false);
+                            if (!menuValid()) {
+                                return;
+                            }
+                            using Status = client_media::StickerActionStatus;
+                            show_native_toast(result.status == Status::Applied
+                                ? (enabled ? "Sticker added to Favorites." : "Sticker removed from Favorites.")
+                                : result.status == Status::Stale ? "Favorites changed. Open the menu again."
+                                    : "Favorites could not be updated. Try again.", page);
+                        }, false);
+                    });
+                favorite->setEnabled(false);
+                if (!page->property("templateStickerFavoriteBusy").toBool()) {
+                    run_project_invite_task(page, [actor = state->actor, sticker](auto& provider)
+                            -> std::optional<client_media::StickerAction> {
+                        const auto library = provider.sticker_catalog_query({actor, {}, {}, {}, 1});
+                        if (library.state != client_media::StickerCatalogState::Ready) {
+                            return {};
+                        }
+                        const auto item = provider.sticker_catalog_item(actor, library.scope, library.revision, sticker.id);
+                        auto expected = sticker;
+                        if (!item) {
+                            return {};
+                        }
+                        expected.favorite = item->favorite;
+                        if (*item != expected) {
+                            return {};
+                        }
+                        return client_media::StickerAction{actor, library.scope, sticker.id, library.revision,
+                            client_media::StickerActionKind::SetFavorite, !item->favorite};
+                    }, [page, menuValid, favorite, request](const auto& loaded) {
+                        if (!favorite || !menuValid()) {
+                            return;
+                        }
+                        if (!loaded) {
+                            favorite->setText("Favorites unavailable");
+                            favorite->setToolTip("Open the menu again to retry.");
+                            return;
+                        }
+                        *request = loaded;
+                        const QString icon = loaded->enabled ? "menu_favorite" : "menu_unfavorite";
+                        favorite->setText(loaded->enabled ? "Add to Favorites" : "Remove from Favorites");
+                        favorite->setIcon(desktop_assets::native_icon(icon, 24, native_settings_muted_ink()));
+                        favorite->setProperty("nativeMenuIconKey", icon);
+                        favorite->setEnabled(!page->property("templateStickerFavoriteBusy").toBool());
+                    });
+                }
+            }
             if (message->gif) {
                 const auto gif = *message->gif;
                 auto* action = add_peer_menu_action(menu, "Add to GIFs", "menu_gif",

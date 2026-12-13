@@ -532,6 +532,22 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             automatic_sticker_proof = json.loads((Path(tmp) / "automatic-sticker-workflow.json").read_text(encoding="utf-8"))
             assert [automatic_sticker_proof[key] for key in ("before_revision", "enabled_revision", "disabled_revision")] == [2, 3, 4]
             assert "desktop configured, delivered and animated real automatic sticker templates" in result.stdout
+            assert "desktop toggled template WebP TGS and WebM Favorites from fresh menus and decoded their actual Favorites cells" in result.stdout
+            for index, mime in enumerate(("image/webp", "application/x-tgsticker", "video/webm")):
+                prefix = f"quick-reply-sticker-favorite-{index}"
+                proof = json.loads((Path(tmp) / f"{prefix}.json").read_text(encoding="utf-8"))
+                assert proof["id"] == proof["library_id"] and proof["actor"] == "u_alice"
+                assert proof["mime_type"] == mime and proof["initial_favorite"] == proof["restored_favorite"]
+                assert (proof["id"] in app.state.sticker_libraries["u_alice"].favorite_ids) == proof["initial_favorite"]
+                assert proof["after_revision"] == proof["before_revision"] + 2
+                source = app.state.sticker_catalog.assets[proof["id"]]
+                assert source.mime_type == mime and source.size_bytes == proof["size"]
+                assert source.sha256 == proof["sha256"]
+                for filename in (f"{prefix}.json", f"{prefix}-add-menu.png",
+                                 f"{prefix}-remove-menu.png", f"{prefix}-library.png"):
+                    assert (Path(tmp) / filename).is_file(), f"Missing actual Favorites evidence: {filename}"
+                    if args.evidence_dir:
+                        shutil.copy2(Path(tmp) / filename, args.evidence_dir / filename)
             assert "desktop configured, delivered and animated a real automatic GIF template" in result.stdout
             assert "desktop selected, captioned, reopened, animated and sent a real GIF template" in result.stdout
             assert "desktop configured and delivered a real automatic photo template" in result.stdout

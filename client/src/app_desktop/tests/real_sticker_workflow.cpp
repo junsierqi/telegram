@@ -87,7 +87,21 @@ std::vector<media::StickerItem> template_sticker_sources(
     return sources;
 }
 
-std::pair<NativeEmojiPanel*, QPushButton*> template_sticker_choice(QDialog* page, const media::StickerItem& item) {
+bool template_selector_ready(NativeEmojiPanel* selector) {
+    if (!selector || !selector->isVisible()) {
+        return false;
+    }
+    for (const auto* name : {"emojiPanelReveal", "emojiPanelOpacity"}) {
+        const auto* animation = selector->findChild<QAbstractAnimation*>(QLatin1String(name));
+        if (animation && animation->state() != QAbstractAnimation::Stopped) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::pair<NativeEmojiPanel*, QPushButton*> template_sticker_choice(QDialog* page, const media::StickerItem& item,
+        bool favorites_only = false) {
     page->findChild<QPushButton*>("businessTemplateEmoji")->click();
     auto* selector = page->findChild<NativeEmojiPanel*>("businessTemplateEmojiPanel");
     require(selector, "the template sticker selector did not open");
@@ -95,12 +109,16 @@ std::pair<NativeEmojiPanel*, QPushButton*> template_sticker_choice(QDialog* page
     selector->findChild<QTabBar*>("emojiPanelTabs")->setCurrentIndex(1);
     auto* search = selector->findChild<NativeTaggedTextEdit*>("stickerPanelSearch");
     require(search, "the template sticker selector has no catalogue search");
-    search->setPlainText(item.document.sticker->format == media::StickerFormat::Webp
+    search->setPlainText(favorites_only ? QString() : item.document.sticker->format == media::StickerFormat::Webp
         ? "Desktop sticker library" : "Desktop animated stickers");
     QPointer<QPushButton> cell;
     require(wait_for([&] {
+        if (!template_selector_ready(selector)) {
+            return false;
+        }
         for (auto* candidate : selector->findChildren<QPushButton*>("stickerCatalogItem")) {
-            if (candidate->property("stickerId").toString().toStdString() == item.id
+            if (candidate->isVisible() && candidate->property("stickerId").toString().toStdString() == item.id
+                && (!favorites_only || candidate->property("stickerGroup").toInt() == int(media::StickerGroupKind::Favorites))
                 && candidate->property("stickerLoaded").toBool()) {
                 cell = candidate;
                 return true;
@@ -151,11 +169,8 @@ std::pair<NativeEmojiPanel*, QPushButton*> template_gif_choice(QDialog* page, co
     search->setPlainText(query);
     QPointer<QPushButton> cell;
     require(wait_for([&] {
-        for (const auto* name : {"emojiPanelReveal", "emojiPanelOpacity"}) {
-            const auto* animation = selector->findChild<QAbstractAnimation*>(QLatin1String(name));
-            if (animation && animation->state() != QAbstractAnimation::Stopped) {
-                return false;
-            }
+        if (!template_selector_ready(selector)) {
+            return false;
         }
         for (auto* candidate : selector->findChildren<QPushButton*>("gifCatalogItem")) {
             if (candidate->isVisible() && candidate->property("gifId").toString().toStdString() == item.id
@@ -967,6 +982,93 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         }), "the current template context menu did not open");
         return menu.data();
     };
+    for (std::size_t source_index = 0; source_index < sources.size(); ++source_index) {
+        const auto& source = sources[source_index];
+        const auto message = std::find_if(history->messages().begin(), history->messages().end(),
+            [&](const auto& item) { return item.sticker && item.sticker->id == source.id; });
+        require(message != history->messages().end(), "the current template sticker favorite source is missing");
+        const auto message_id = message->id;
+        const auto draft = editor->composer()->richState();
+        const auto before = actions.service->quick_reply(id.toStdString());
+        const auto initial = actions.service->sticker_catalog_query({actions.actor, {}, {}, {}, 1});
+        const auto current = actions.service->sticker_catalog_item(actions.actor, initial.scope, initial.revision, source.id);
+        const auto original = actions.service->fetch_attachment(source.attachment_id);
+        require(before.ok && initial.state == media::StickerCatalogState::Ready && current && original.ok,
+            "the actual sticker favorite baseline is unavailable");
+        const auto prefix = QString("quick-reply-sticker-favorite-%1").arg(source_index);
+        QString visible_favorite_id;
+        for (const bool enabled : {!current->favorite, current->favorite}) {
+            auto* menu = context_menu(message_id);
+            const QString label = enabled ? "Add to Favorites" : "Remove from Favorites";
+            QPointer<QAction> favorite;
+            require(wait_for([&] {
+                for (auto* action : menu->actions()) {
+                    if (action->text() == label && action->isEnabled()) {
+                        favorite = action;
+                        return true;
+                    }
+                }
+                return false;
+            }), "the actual template menu did not read current favorite state");
+            require(!favorite->icon().isNull()
+                    && favorite->property("nativeMenuIconKey").toString()
+                        == (enabled ? "menu_favorite" : "menu_unfavorite"),
+                "the template favorite action did not use its pinned source icon");
+            require(menu->grab().save(QDir(actions.output_directory).filePath(
+                prefix + (enabled ? "-add-menu.png" : "-remove-menu.png"))),
+                "the actual sticker favorite menu capture failed");
+            trigger(menu, label);
+            require(wait_for([&] { return !page->property("templateStickerFavoriteBusy").toBool(); }),
+                "the actual template sticker favorite update did not finish");
+            const auto library = actions.service->sticker_catalog_query({actions.actor, {}, {}, {}, 1});
+            const auto changed = actions.service->sticker_catalog_item(actions.actor, library.scope, library.revision, source.id);
+            require(library.state == media::StickerCatalogState::Ready && changed && changed->favorite == enabled,
+                "the real sticker favorite membership did not match the menu action");
+            if (enabled) {
+                const auto [selector, cell] = template_sticker_choice(page, *changed, true);
+                require(cell && cell->property("stickerGroup").toInt() == int(media::StickerGroupKind::Favorites)
+                        && cell->property("stickerLoaded").toBool(),
+                    "the actual Favorites group did not decode the saved template sticker");
+                visible_favorite_id = cell->property("stickerId").toString();
+                const auto capture = selector->grab().toImage();
+                const int probe = qRound(20 * capture.devicePixelRatio());
+                require(capture.pixelColor(probe, probe).alpha() == 255
+                        && capture.save(QDir(actions.output_directory).filePath(prefix + "-library.png")),
+                    "the stable actual Favorites selector capture failed");
+                selector->hide();
+            }
+            const auto after = actions.service->quick_reply(id.toStdString());
+            require(after.ok && after.revision == before.revision && after.messages.size() == before.messages.size()
+                    && editor->composer()->richState() == draft,
+                "a favorite action mutated the independent template or draft");
+            for (std::size_t index = 0; index < before.messages.size(); ++index) {
+                require(after.messages[index].id == before.messages[index].id
+                        && after.messages[index].text == before.messages[index].text
+                        && after.messages[index].sticker == before.messages[index].sticker,
+                    "a favorite action changed stored template message content");
+            }
+        }
+        const auto restored = actions.service->sticker_catalog_query({actions.actor, {}, {}, {}, 1});
+        const auto restored_item = actions.service->sticker_catalog_item(
+            actions.actor, restored.scope, restored.revision, source.id);
+        const auto retained = actions.service->fetch_attachment(source.attachment_id);
+        require(restored_item && restored_item->favorite == current->favorite
+                && restored.revision == initial.revision + 2 && retained.ok && retained.content == original.content
+                && visible_favorite_id.toStdString() == source.id,
+            "the favorite test did not restore source membership or preserve original bytes");
+        QFile proof(QDir(actions.output_directory).filePath(prefix + ".json"));
+        require(proof.open(QIODevice::WriteOnly), "the actual sticker favorite proof could not open");
+        const QJsonObject evidence{{"id", QString::fromStdString(source.id)},
+            {"library_id", visible_favorite_id}, {"actor", QString::fromStdString(actions.actor)},
+            {"mime_type", QString::fromStdString(source.mime_type)},
+            {"initial_favorite", current->favorite}, {"restored_favorite", restored_item->favorite},
+            {"before_revision", qint64(initial.revision)}, {"after_revision", qint64(restored.revision)},
+            {"template_revision", qint64(before.revision)}, {"size", qint64(original.content.size())},
+            {"sha256", QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray(original.content.data(), qsizetype(original.content.size())), QCryptographicHash::Sha256).toHex())}};
+        require(proof.write(QJsonDocument(evidence).toJson()) > 0, "the sticker favorite evidence could not save");
+    }
+    std::cout << "[ok ] desktop toggled template WebP TGS and WebM Favorites from fresh menus and decoded their actual Favorites cells\n";
     const auto add_template_gif = [&](const QString& message_id, const media::GifItem& source,
             const backend::AttachmentFetchResult& original, const QString& prefix) {
         const auto draft = editor->composer()->richState();

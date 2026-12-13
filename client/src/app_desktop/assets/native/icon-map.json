@@ -3,6 +3,8 @@
   "add": "menu/add",
   "advanced": "menu/experimental",
   "menu_gif": "menu/gif",
+  "menu_favorite": "menu/favorite",
+  "menu_unfavorite": "menu/unfavorite",
   "archive": "menu/archive",
   "attach": "chat/input_attach",
   "back": "title_back",

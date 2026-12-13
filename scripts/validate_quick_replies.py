@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts.validate_connection_resume import Peer, drop_first_reply, local_server
+from scripts.validate_channel_service import error
+from scripts.validate_connection_resume import Peer, drop_first_reply, local_server, process_server
 from scripts.validate_direct_conversations import open_chat
 from scripts.validate_gif_library import GIF, action as gif_action, query as gif_query
 from scripts.validate_recurring_schedule import VIDEO_BASE64
@@ -22,6 +23,17 @@ from scripts.validation_media import upload_document
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
+
+
+def sticker_query(peer: Peer) -> dict:
+    response = peer.request(MessageType.STICKER_CATALOG_REQUEST, {"actor": peer.actor})
+    assert response["type"] == "sticker_catalog_response", response["payload"]
+    return response["payload"]
+
+
+def sticker_favorite_request(peer: Peer, page: dict, identifier: str, enabled: bool) -> dict:
+    return {"actor": peer.actor, "scope": page["scope"], "revision": page["revision"],
+            "id": identifier, "operation": "favorite", "enabled": enabled}
 
 
 def reject_staged_feature_save(app: ServerApplication, peer: Peer, operation: MessageType,
@@ -495,6 +507,26 @@ def verify_sticker_templates(*, attachment_dir: str | None = None, **storage: st
             "type"] == "attachment_fetch_response"
         assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": sticker["id"]})[
             "payload"]["code"] == "unknown_attachment"
+        favorite_page = sticker_query(alice)
+        favorite_request = sticker_favorite_request(alice, favorite_page, sticker["id"], True)
+        error(bob, MessageType.STICKER_LIBRARY_UPDATE_REQUEST,
+              sticker_favorite_request(bob, sticker_query(bob), sticker["id"], True), "unknown_attachment")
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("declared favorite write fault")):
+            error(alice, MessageType.STICKER_LIBRARY_UPDATE_REQUEST, favorite_request, "unknown")
+        assert sticker_query(alice) == favorite_page
+        favored = alice.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST, favorite_request)
+        assert favored["type"] == "sticker_library_update_response" and favored["payload"]["changed"]
+        current_favorites = sticker_query(alice)
+        repeated = alice.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST,
+            sticker_favorite_request(alice, current_favorites, sticker["id"], True))
+        assert repeated["type"] == "sticker_library_update_response" and not repeated["payload"]["changed"]
+        assert sticker_query(alice) == current_favorites
+        error(alice, MessageType.STICKER_LIBRARY_UPDATE_REQUEST, favorite_request, "sticker_library_conflict")
+        assert alice.request(MessageType.QUICK_REPLY_GET_REQUEST, {"id": identifier})["payload"] == reply
+        unfavored = alice.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST,
+            sticker_favorite_request(alice, current_favorites, sticker["id"], False))
+        assert unfavored["type"] == "sticker_library_update_response" and unfavored["payload"]["changed"]
+        assert sticker_query(alice)["groups"] == favorite_page["groups"]
         assert sticker["id"] in {item["id"] for item in app.account_lifecycle_service.archive_metadata(alice.actor)[
             "sticker_library"]["assets"]}
 
@@ -750,6 +782,68 @@ def verify(**storage):
         assert alice.request(list_replies, {})["payload"]["shortcuts"] == []
 
 
+def verify_sticker_favorite_process_restart() -> None:
+    with tempfile.TemporaryDirectory(prefix="template-sticker-favorite-process-") as temporary:
+        directory = Path(temporary)
+        with process_server(directory, premium_users=("u_alice",)) as (endpoint, old_pid):
+            with Peer(endpoint) as alice, Peer(endpoint) as bob:
+                alice.login("alice")
+                bob.login("bob")
+                source = upload_sticker(bob, filename="favorite-process.webp")
+                published = bob.request(MessageType.STICKER_SET_PUBLISH_REQUEST, {
+                    "actor": bob.actor, "title": "Favorite process pack", "short_name": "favorite_process_pack",
+                    "attachment_ids": [source["attachment_id"]],
+                })
+                assert published["type"] == "sticker_set_publish_response", published["payload"]
+                page = alice.request(MessageType.STICKER_CATALOG_REQUEST, {
+                    "actor": alice.actor, "set_id": published["payload"]["set_id"],
+                })["payload"]
+                item, = page["groups"][0]["items"]
+                created = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {
+                    "id": "local:27800000-0000-4000-8000-000000000001", "operation": "create",
+                    "revision": 1, "name": "favorite_process", "text": "", "sticker_id": item["id"],
+                })
+                assert created["type"] == "quick_reply_response", created["payload"]
+                reply = created["payload"]
+                withdrawn = bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
+                    "actor": bob.actor, "set_id": published["payload"]["set_id"], "revision": 1,
+                })
+                assert withdrawn["type"] == "sticker_set_withdraw_response", withdrawn["payload"]
+                saved = alice.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST,
+                    sticker_favorite_request(alice, sticker_query(alice), item["id"], True))
+                assert saved["type"] == "sticker_library_update_response" and saved["payload"]["changed"]
+                removed = alice.request(MessageType.QUICK_REPLY_UPDATE_REQUEST, {
+                    "id": reply["id"], "operation": "delete", "revision": reply["revision"],
+                })
+                assert removed["type"] == "quick_reply_response" and removed["payload"]["deleted"]
+                retained = alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": item["id"]})
+                assert retained["type"] == "attachment_fetch_response"
+                assert base64.b64decode(retained["payload"]["content_b64"], validate=True) == WEBP
+                error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": item["id"]}, "unknown_attachment")
+        assert (directory / "blobs" / f"{item['id']}.bin").is_file()
+        with process_server(directory) as (endpoint, new_pid):
+            assert new_pid != old_pid
+            with Peer(endpoint) as alice, Peer(endpoint) as bob:
+                alice.login("alice")
+                bob.login("bob")
+                page = sticker_query(alice)
+                favorites, = [group for group in page["groups"] if group["kind"] == "favorites"]
+                kept, = favorites["items"]
+                assert kept["id"] == item["id"] and kept["favorite"]
+                retained = alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": item["id"]})
+                assert retained["type"] == "attachment_fetch_response"
+                assert base64.b64decode(retained["payload"]["content_b64"], validate=True) == WEBP
+                error(bob, MessageType.STICKER_LIBRARY_UPDATE_REQUEST,
+                      sticker_favorite_request(bob, sticker_query(bob), item["id"], True), "unknown_attachment")
+                removed = alice.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST,
+                    sticker_favorite_request(alice, page, item["id"], False))
+                assert removed["type"] == "sticker_library_update_response" and removed["payload"]["changed"]
+                error(alice, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": item["id"]}, "unknown_attachment")
+                error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": item["id"]}, "unknown_attachment")
+                assert not (directory / "blobs" / f"{item['id']}.bin").exists()
+        print(f"[ok ] template-owned sticker favorite retained bytes after template deletion and actual service PID {old_pid}->{new_pid}; last reference removed")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="telegram-quick-replies-") as directory:
         verify_gif_templates(state_file=str(Path(directory) / "gifs.json"))
@@ -772,3 +866,4 @@ if __name__ == "__main__":
         print("[ok ] SQLite shortcut authorization, rich content, revision, rollback, rename and deletion")
         verify(state_file=str(Path(directory) / "replies.json"))
         print("[ok ] JSON shortcut authorization, rich content, revision, rollback, rename and deletion")
+    verify_sticker_favorite_process_restart()
