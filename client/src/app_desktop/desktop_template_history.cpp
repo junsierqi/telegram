@@ -94,9 +94,12 @@ public:
             return;
         }
         const bool media_changed = message_.id != message.id || message_.sticker != message.sticker
-            || message_.gif != message.gif || message_.photo != message.photo || message_.file != message.file;
+            || message_.gif != message.gif || message_.photo != message.photo || message_.file != message.file
+            || message_.voice != message.voice;
         message_ = message;
         setProperty("templateMessageId", message.id);
+        setProperty("templateVoiceDuration", message.voice
+            ? QVariant::fromValue<qlonglong>(message.voice->duration_ms) : QVariant());
         body_->setMessageState(message.body, true);
         setAccessibleName(message.body.text);
         if (media_changed) {
@@ -108,7 +111,8 @@ public:
             gif_size_bytes_ = 0;
             gif_manual_.reset();
         }
-        body_->setVisible(!message.sticker && ((!message.gif && !message.photo && !message.file) || !message.body.text.isEmpty()));
+        body_->setVisible(!message.sticker && !message.voice
+            && ((!message.gif && !message.photo && !message.file) || !message.body.text.isEmpty()));
         if (message.sticker) {
             setAccessibleName(QString::fromStdString(message.sticker->document.sticker->alt));
         } else if (message.gif) {
@@ -117,7 +121,19 @@ public:
             setAccessibleName(QString::fromStdString(message.photo->filename) + " " + message.body.text);
         } else if (message.file) {
             setAccessibleName(QString::fromStdString(message.file->filename) + " " + message.body.text);
+        } else if (message.voice) {
+            setAccessibleName(QString("Voice message, %1 seconds").arg(message.voice->duration_ms / 1000));
         }
+    }
+    void set_voice_playback(bool playing, qint64 position, qint64 duration, bool loading) {
+        voice_playing_ = playing;
+        voice_position_ = position;
+        voice_duration_ = duration;
+        voice_loading_ = loading;
+        setProperty("templateVoicePlaying", playing);
+        setProperty("templateVoicePosition", QVariant::fromValue<qlonglong>(position));
+        setProperty("templateVoiceLoading", loading);
+        update();
     }
     void present_sticker(QImage image, QString error) {
         frame_ = std::move(image);
@@ -218,6 +234,11 @@ public:
     void setGrouping(bool previous,bool next){previous_=previous;next_=next;update();}
     void setSelected(bool value){selected_=value;setProperty("templateMessageSelected",value);update();}
     QSize fittedSize(int available){
+        if (message_.voice) {
+            const int width = std::max(1, std::min(300, available));
+            file_rect_ = QRect(11, 8, std::max(1, width - 28), 44);
+            return QSize(width, 74);
+        }
         if (message_.file) {
             const int width = std::max(1, std::min(430, available));
             file_rect_ = QRect(11, 8, std::max(1, width - 28), 44);
@@ -300,6 +321,31 @@ protected:
     }
     void paintEvent(QPaintEvent*)override{
         QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::TextAntialiasing);
+        if (message_.voice) {
+            paint_bubble(painter, QRect(0, 0, std::max(1, width() - 6), std::max(1, height() - 1)));
+            const auto accent = QColor(design::native_settings_colors().own_meta);
+            const QRect circle(file_rect_.left(), file_rect_.top(), 44, 44);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(accent);
+            painter.drawEllipse(circle);
+            paint_native_audio_play_icon(painter, circle, voice_playing_);
+            const int left = circle.right() + 11;
+            const auto duration = voice_duration_ > 0 ? voice_duration_ : message_.voice->duration_ms;
+            paint_native_voice_waveform(painter, QRect(left, file_rect_.top() + 12,
+                std::max(0, file_rect_.right() - left - 2), 3),
+                duration > 0 ? qreal(voice_position_) / duration : 0, accent);
+            const auto seconds = (voice_playing_ || voice_position_ > 0 ? voice_position_ : duration) / 1000;
+            QFont font("Open Sans");
+            font.setPixelSize(13);
+            painter.setFont(font);
+            painter.setPen(accent);
+            painter.drawText(QRect(left, file_rect_.top() + 26, std::max(0, file_rect_.right() - left), 18),
+                Qt::AlignLeft | Qt::AlignTop, voice_loading_ ? QString("Loading...")
+                    : QString("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0')));
+            paintNativeShortcutSent(painter, QPoint(width() - 30, height() - 19),
+                design::native_message_color(design::NativeMessageColor::OutgoingCheck));
+            return;
+        }
         if (message_.file) {
             paint_bubble(painter, QRect(0, 0, std::max(1, width() - 6), std::max(1, height() - 1)));
             const QRect circle(file_rect_.left(), file_rect_.top(), 44, 44);
@@ -373,6 +419,19 @@ protected:
         if (selectionMouseEvent(event)) {
             return;
         }
+        if (message_.voice && event->button() == Qt::LeftButton
+                && file_rect_.contains(event->position().toPoint()) && valid()) {
+            const auto callback = history_->voice_playback_requested;
+            const auto id = message_.id;
+            const auto left = file_rect_.left() + 44 + 11;
+            const auto progress = event->position().x() < left ? qreal(-1)
+                : std::clamp((event->position().x() - left) / std::max(1, file_rect_.right() - left - 2), qreal(0), qreal(1));
+            if (callback) {
+                event->accept();
+                callback(id, progress);
+                return;
+            }
+        }
         if (message_.photo && event->button() == Qt::LeftButton
             && gif_rect_.contains(event->position().toPoint()) && valid()) {
             const auto callback = history_->photoOpenRequested;
@@ -440,6 +499,10 @@ private:
     NativeRichMessageBody* body_;
     NativeTemplateMessage message_;
     QRect file_rect_;
+    bool voice_playing_ = false;
+    bool voice_loading_ = false;
+    qint64 voice_position_ = 0;
+    qint64 voice_duration_ = 0;
     QImage frame_;
     QString error_;
     std::unique_ptr<NativeGifPlayback> gif_playback_;
@@ -681,11 +744,13 @@ NativeTemplateHistory::~NativeTemplateHistory(){
 bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages){
     for (const auto& message : messages) {
         const int count = int(bool(message.sticker)) + int(bool(message.gif))
-            + int(bool(message.photo)) + int(bool(message.file));
+            + int(bool(message.photo)) + int(bool(message.file)) + int(bool(message.voice));
         if (count > 1 || (message.sticker && !media::valid_sticker_item(*message.sticker))
             || (message.gif && !media::valid_gif_item(*message.gif))
             || (message.photo && !media::valid_photo_item(*message.photo))
-            || (message.file && !media::valid_attachment_item(*message.file, backend::attachment_upload_max_bytes))) {
+            || (message.file && !media::valid_attachment_item(*message.file, backend::attachment_upload_max_bytes))
+            || (message.voice && (!message.body.text.isEmpty()
+                || !media::valid_voice_item(*message.voice, backend::attachment_upload_max_bytes)))) {
             return false;
         }
     }
@@ -703,6 +768,14 @@ bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages)
     return true;
 }
 const QVector<NativeTemplateMessage>& NativeTemplateHistory::messages()const{return impl_->messages;}
+void NativeTemplateHistory::set_voice_playback(const QString& id, bool playing, qint64 position,
+                                              qint64 duration, bool loading) {
+    for (auto it = impl_->bubbles.begin(); it != impl_->bubbles.end(); ++it) {
+        const bool active = it.key() == id;
+        it.value()->set_voice_playback(active && playing, active ? position : 0,
+            active ? duration : 0, active && loading);
+    }
+}
 void NativeTemplateHistory::set_sticker_scope(animation::StickerPlaybackScope scope) {
     set_media_scope(std::move(scope));
 }

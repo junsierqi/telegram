@@ -16,6 +16,13 @@ struct AttachmentItem {
     bool operator==(const AttachmentItem&) const = default;
 };
 
+struct VoiceItem {
+    AttachmentItem attachment;
+    std::int64_t duration_ms = 0;
+    bool operator==(const VoiceItem&) const = default;
+};
+
 [[nodiscard]] bool valid_attachment_item(const AttachmentItem& item, std::int64_t max_bytes);
+[[nodiscard]] bool valid_voice_item(const VoiceItem& item, std::int64_t max_bytes);
 
 } // namespace telegram_like::client::media

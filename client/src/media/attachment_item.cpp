@@ -24,4 +24,9 @@ bool valid_attachment_item(const AttachmentItem& item, std::int64_t max_bytes) {
         });
 }
 
+bool valid_voice_item(const VoiceItem& item, std::int64_t max_bytes) {
+    return valid_attachment_item(item.attachment, max_bytes)
+        && item.attachment.mime_type == "audio/wav" && item.duration_ms > 0 && item.duration_ms <= 300000;
+}
+
 } // namespace telegram_like::client::media

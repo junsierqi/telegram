@@ -2262,7 +2262,7 @@ void BubbleDelegate::paint(QPainter* painter,
         const QRect card(content.left(),y,content.width(),44); const QRect circle(card.left()+1,card.top(),44,44); const bool audio=mimeType.startsWith("audio/"); const bool voice=index.data(BubbleMessageModel::VoiceDocumentRole).toBool();
         const QColor accent=outgoing && !failed ? QColor(palette_.own_accent_text) : QColor(palette_.primary); painter->setPen(Qt::NoPen); painter->setBrush(accent); painter->drawEllipse(circle);
         const bool playing=index.data(BubbleMessageModel::VoicePlayingRole).toBool();
-        if(audio) { painter->setBrush(Qt::white); if(playing) { painter->drawRoundedRect(QRectF(circle.left()+15,circle.top()+13,5,18),1,1); painter->drawRoundedRect(QRectF(circle.left()+24,circle.top()+13,5,18),1,1); } else { QPainterPath play; play.moveTo(circle.left()+17,circle.top()+12); play.lineTo(circle.left()+31,circle.top()+22); play.lineTo(circle.left()+17,circle.top()+32); play.closeSubpath(); painter->drawPath(play); } }
+        if (audio) { paint_native_audio_play_icon(*painter, circle, playing); }
         else if (native_document(index)) {
             paint_native_file_icon(*painter, circle, index.data(BubbleMessageModel::DocumentAvailableRole).toBool(),
                 index.data(BubbleMessageModel::DocumentDownloadingRole).toBool(),
@@ -2272,7 +2272,11 @@ void BubbleDelegate::paint(QPainter* painter,
         else desktop_assets::native_icon("download",32,Qt::white).paint(painter,circle.adjusted(6,6,-6,-6));
         const bool document=native_document(index);const int left=circle.right()+(document?12:11); const qint64 duration=index.data(BubbleMessageModel::VoiceDurationRole).toLongLong(); const qint64 position=index.data(BubbleMessageModel::VoicePositionRole).toLongLong();
         painter->setFont(base_font(13,true)); painter->setPen(primaryText);
-        if(voice) { const int width=std::max(0,card.right()-left-2); const int bars=width/3; const qreal progress=duration>0 ? qreal(position)/duration : 0; for(int bar=0;bar<bars;++bar) { QColor color=accent; if(bar>=bars*progress) color.setAlpha(90); painter->setPen(Qt::NoPen); painter->setBrush(color); painter->drawRoundedRect(QRectF(left+bar*3,card.top()+12,2,3),1,1); } }
+        if (voice) {
+            const int width = std::max(0, card.right() - left - 2);
+            const qreal progress = duration > 0 ? qreal(position) / duration : 0;
+            paint_native_voice_waveform(*painter, QRect(left, card.top() + 12, width, 3), progress, accent);
+        }
         else if(document) {
             const int width=std::max(0,bubbleRect.right()+1-10-left);
             painter->drawText(QRect(left,card.top()+4,width,20),Qt::AlignLeft|Qt::AlignTop|Qt::TextSingleLine,native_document_elided_name(native_document_name(index),width,base_font(13,true)));

@@ -59,6 +59,7 @@
 #include "app_desktop/tests/contact_selection_smoke.h"
 #include "app_desktop/tests/profile_stories_smoke.h"
 #include "app_desktop/tests/channel_creation_smoke.h"
+#include "app_desktop/tests/template_voice_smoke.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
 #include "app_desktop/tests/scheduled_snapshot_smoke.h"
 #include "app_desktop/tests/recurring_schedule_smoke.h"
@@ -523,6 +524,7 @@ struct Args {
     bool ui_saved_groups_smoke = false;
     bool ui_profile_stories_smoke = false;
     bool ui_channel_creation_smoke = false;
+    bool ui_template_voice_smoke = false;
     bool ui_gif_runtime_smoke = false;
     bool ui_scheduled_snapshot_smoke = false;
     bool ui_recurring_schedule_smoke = false;
@@ -3856,6 +3858,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-channel-creation-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_channel_creation_smoke = true;
+        } else if (arg == "--ui-template-voice-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_template_voice_smoke = true;
         } else if (arg == "--ui-profile-stories-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_profile_stories_smoke = true;
@@ -10681,6 +10686,8 @@ public:
                         run_gif_runtime_workflow_smoke();
                     } else if (args_.ui_channel_creation_smoke) {
                         run_channel_creation_workflow_smoke();
+                    } else if (args_.ui_template_voice_smoke) {
+                        run_template_voice_workflow_smoke();
                     } else if (args_.ui_profile_stories_smoke) {
                         run_profile_stories_workflow_smoke();
                     } else if (args_.ui_saved_groups_smoke) {
@@ -32650,7 +32657,7 @@ protected:
         snapshot.max_text_length = 4096;
         for (const auto& message : reply.messages) {
             auto body = project_contact_note_editor({message.text, message.formatting.spans, message.formatting.blocks});
-            snapshot.messages.push_back({message.id, std::move(body), message.sticker, message.gif, message.photo, message.file});
+            snapshot.messages.push_back({message.id, std::move(body), message.sticker, message.gif, message.photo, message.file, message.voice});
         }
         return snapshot;
     }
@@ -32861,15 +32868,67 @@ protected:
             return found == current->snapshot->messages.end() || (!found->gif && !found->photo && !found->file)
                 ? std::nullopt : std::optional(*found);
         };
-        const auto sync=[current,editor,field,send,preview,emoji,attach,selector,selectionUi,editing_media]{
+        struct TemplateVoiceRecording {
+            bool showing = false;
+            bool pending = false;
+            bool uncertain = false;
+            backend::QuickReplyUpdate update;
+            std::string content;
+            std::string key;
+            std::shared_ptr<desktop_ui::AccountWindowResource> resource;
+        };
+        const auto recording = std::make_shared<TemplateVoiceRecording>();
+        auto* voice_record = new NativeComposerActionButton("voice", editor);
+        voice_record->setObjectName("businessTemplateVoiceRecord");
+        voice_record->setAccessibleName("Record voice message");
+        voice_record->setToolTip(voice_record->accessibleName());
+        voice_record->setAutoDefault(false);
+        editor->composerBar()->addWidget(voice_record, 0, Qt::AlignBottom);
+        auto* voice_pane = new QWidget(editor);
+        voice_pane->setObjectName("businessTemplateVoiceRecording");
+        auto* voice_layout = new QHBoxLayout(voice_pane);
+        voice_layout->setContentsMargins(8, 0, 8, 0);
+        voice_layout->setSpacing(8);
+        auto* voice_cancel = new QPushButton("Cancel", voice_pane);
+        voice_cancel->setObjectName("businessTemplateVoiceCancel");
+        auto* voice_time = new QLabel("0:00", voice_pane);
+        voice_time->setObjectName("businessTemplateVoiceTime");
+        auto* voice_wave = new VoiceWaveform(voice_pane);
+        voice_wave->setMinimumWidth(40);
+        auto* voice_save = new QPushButton("Send", voice_pane);
+        voice_save->setObjectName("businessTemplateVoiceSave");
+        voice_layout->addWidget(voice_cancel);
+        voice_layout->addWidget(voice_time);
+        voice_layout->addWidget(voice_wave, 1);
+        voice_layout->addWidget(voice_save);
+        editor->composerBar()->addWidget(voice_pane, 1, Qt::AlignBottom);
+        editor->setProperty("projectVoiceTemplatesAvailable", state->quick_reply_service);
+        auto* capture = new VoiceCapture(voice_pane);
+        auto* capture_timer = new QTimer(voice_pane);
+        capture_timer->setInterval(80);
+        const auto sync=[current,editor,field,send,preview,emoji,attach,selector,selectionUi,editing_media,
+                recording, voice_record, voice_pane]{
             const bool editing = !current->editId.isEmpty();
             const bool restricted = !editing && current->snapshot && current->snapshot->messages.size()
                 >= static_cast<std::size_t>(current->snapshot->message_limit);
             editor->setWriteRestriction(restricted
                 ? desktop_ui::nativeBusinessCount("lng_business_limit_reached", current->snapshot->message_limit)
                 : QString());
-            emoji->setEnabled(!restricted);
-            attach->setEnabled(!restricted && !editing && current->snapshot.has_value());
+            const bool recording_voice = recording->showing;
+            const bool voice_ready = !editing && field->text().trimmed().isEmpty()
+                && current->snapshot.has_value();
+            voice_pane->setVisible(recording_voice);
+            const bool show_record = !restricted && !recording_voice && voice_ready
+                && editor->property("projectVoiceTemplatesAvailable").toBool();
+            voice_record->setVisible(show_record);
+            voice_record->setEnabled(!restricted);
+            field->setVisible(!recording_voice);
+            emoji->setVisible(!recording_voice);
+            attach->setVisible(!recording_voice && editor->property("projectVoiceTemplatesAvailable").toBool());
+            send->setVisible(!recording_voice && !show_record);
+            editor->history()->setEnabled(!recording->pending);
+            emoji->setEnabled(!restricted && !recording_voice);
+            attach->setEnabled(!restricted && !recording_voice && !editing && current->snapshot.has_value());
             if (restricted && *selector) {
                 (*selector)->hide();
             }
@@ -32881,19 +32940,19 @@ protected:
                 (*selectionUi)();
             }
         };
-        const auto applySnapshot=[state,current,valid,id,editor,page=QPointer<QDialog>(page),sync](const desktop_ui::PreviewBusinessTemplateSnapshot& snapshot){
+        const auto applySnapshot=[this,state,current,valid,id,editor,page=QPointer<QDialog>(page),sync](const desktop_ui::PreviewBusinessTemplateSnapshot& snapshot){
             if(!valid()||snapshot.actor!=state->actor||snapshot.account_scope!=state->scope||snapshot.id!=str(id)||!snapshot.revision||snapshot.message_limit<0||snapshot.max_text_length<0||!desktop_ui::nativeBusinessShortcutNameValid(snapshot.name))return false;
             if(current->snapshot&&snapshot.revision<current->snapshot->revision)return false;
             QVector<desktop_ui::NativeTemplateMessage> messages;
             for (const auto& message : snapshot.messages) {
-                messages.push_back({qstr(message.id), message.body, message.sticker, message.gif, message.photo, message.file});
+                messages.push_back({qstr(message.id), message.body, message.sticker, message.gif, message.photo, message.file, message.voice});
             }
             if(!editor->setMessages(std::move(messages)))return false;
             if(current->name!=snapshot.name){current->name=snapshot.name;editor->setTemplateName(snapshot.name);}
             current->snapshot=snapshot;page->setProperty("businessTemplateServiceAvailable",true);page->setProperty("businessTemplateRevision",QVariant::fromValue<qulonglong>(snapshot.revision));
             page->findChild<QLabel*>("nativeSettingsHeaderTitle")->setText(desktop_ui::nativeBusinessTemplateTitle(snapshot.name));page->setWindowTitle(desktop_ui::nativeBusinessTemplateTitle(snapshot.name));
             for(auto& shortcut:state->shortcuts)if(shortcut.id==id){shortcut.name=snapshot.name;shortcut.count=static_cast<int>(snapshot.messages.size());}
-            sync();return true;
+            sync();refresh_voice_playback();return true;
         };
         if (state->quick_reply_service) {
             auto opened = state->provider->quick_reply(str(id));
@@ -32916,6 +32975,193 @@ protected:
         page->setAccessibleDescription(state->quick_reply_service && current->snapshot
             ? QString("Quick reply messages for your account.")
             : QString(current->snapshot ? "Local preview." : "Template messages are unavailable. Your draft is kept in this session."));
+        const auto cancel_voice = [recording, capture, capture_timer, voice_pane, voice_time, sync] {
+            capture->stop(true);
+            capture_timer->stop();
+            recording->resource.reset();
+            recording->showing = false;
+            recording->pending = false;
+            recording->uncertain = false;
+            recording->content.clear();
+            recording->key.clear();
+            voice_time->setText("0:00");
+            voice_pane->setProperty("templateVoiceActive", false);
+            sync();
+        };
+        const auto voice_valid = [this, valid] {
+            return valid() && logged_in_ && !local_desktop_locked_ && !shutting_down_;
+        };
+        connect(voice_record, &QPushButton::clicked, page,
+            [this, active, voice_valid, current, state, recording, capture, capture_timer, voice_wave,
+                voice_pane, voice_time, voice_save, voice_cancel, page, field, selector, sync] {
+                if (!active() || !voice_valid() || recording->showing || !current->snapshot
+                        || !current->editId.isEmpty() || !field->text().trimmed().isEmpty()) {
+                    return;
+                }
+                if (!current->snapshot->premium) {
+                    show_native_promo_feature_preview("quick_replies");
+                    return;
+                }
+                if (!account_resource_available(desktop_ui::AccountResourceKind::Capture)) {
+                    return;
+                }
+                auto resource = reserve_account_resource(desktop_ui::AccountResourceKind::Capture);
+                if (requires_account_resource() && !resource) {
+                    return;
+                }
+                const bool fixture = args_.ui_preview || args_.ui_template_voice_smoke;
+                if (!capture->start(fixture)) {
+                    show_native_toast(capture->error(), page);
+                    return;
+                }
+                if (!voice_valid()) {
+                    capture->stop(true);
+                    return;
+                }
+                recording->resource = std::move(resource);
+                if (recording->resource) {
+                    recording->resource->panel = page;
+                }
+                recording->update = {};
+                recording->update.operation = current->snapshot->revision == 1
+                    ? backend::QuickReplyOperation::Create : backend::QuickReplyOperation::Append;
+                recording->update.revision = current->snapshot->revision;
+                recording->update.name = str(current->name);
+                recording->content.clear();
+                recording->key = str(QUuid::createUuid().toString(QUuid::WithoutBraces).remove('-'));
+                recording->showing = true;
+                recording->pending = false;
+                recording->uncertain = false;
+                voice_pane->setProperty("templateVoiceCaptureFixture", fixture);
+                voice_pane->setProperty("templateVoiceActive", true);
+                voice_pane->setProperty("templateVoicePending", false);
+                voice_time->setText("0:00");
+                voice_save->setText("Send");
+                voice_save->setEnabled(true);
+                voice_cancel->setEnabled(true);
+                voice_wave->clear();
+                if (*selector) {
+                    (*selector)->hide();
+                }
+                capture_timer->start();
+                sync();
+            });
+        connect(capture_timer, &QTimer::timeout, page,
+            [voice_valid, cancel_voice, recording, capture, voice_wave, voice_time, voice_pane] {
+                if (!voice_valid()) {
+                    cancel_voice();
+                    return;
+                }
+                if (recording->showing && recording->content.empty()) {
+                    const int seconds = capture->elapsedSeconds();
+                    voice_time->setText(QString("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0')));
+                    voice_wave->push(capture->takeLevel());
+                    voice_pane->setProperty("templateVoiceActive", capture->active());
+                }
+            });
+        connect(capture, &VoiceCapture::errorOccurred, page,
+            [this, voice_valid, cancel_voice, owner = QPointer<QDialog>(page)](const QString& error) {
+                cancel_voice();
+                if (voice_valid() && owner) {
+                    show_native_toast(error, owner);
+                }
+            });
+        connect(voice_cancel, &QPushButton::clicked, page, [recording, cancel_voice] {
+            if (!recording->pending && !recording->uncertain) {
+                cancel_voice();
+            }
+        });
+        connect(page, &QDialog::finished, page, [cancel_voice] { cancel_voice(); });
+        connect(voice_save, &QPushButton::clicked, page,
+            [this, active, voice_valid, state, current, id, recording, capture, capture_timer,
+                voice_pane, voice_time, voice_save, voice_cancel, page, applySnapshot, sync] {
+                if (!active() || !voice_valid() || !recording->showing || recording->pending
+                        || !current->snapshot) {
+                    return;
+                }
+                if (recording->content.empty()) {
+                    const QPointer<QDialog> owner(page);
+                    const auto bytes = capture->stop(false);
+                    if (!owner || !voice_valid()) {
+                        return;
+                    }
+                    capture_timer->stop();
+                    recording->resource.reset();
+                    voice_pane->setProperty("templateVoiceActive", false);
+                    if (bytes.isEmpty()) {
+                        show_native_toast("The recording is empty. Cancel and record again.", page);
+                        return;
+                    }
+                    recording->content.assign(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+                }
+                recording->pending = true;
+                voice_pane->setProperty("templateVoicePending", true);
+                voice_save->setEnabled(false);
+                voice_cancel->setEnabled(false);
+                voice_time->setText("Saving...");
+                sync();
+                run_project_invite_task(page,
+                    [identifier = str(id), update = recording->update, content = recording->content,
+                        key = recording->key](auto& provider) -> backend::QuickReply {
+                        return provider.upload_quick_reply_voice(identifier, update, "voice-message.wav", content, key);
+                    }, [this, voice_valid, state, recording, voice_pane, voice_time, voice_save,
+                        voice_cancel, owner = QPointer<QDialog>(page), applySnapshot, sync](const auto& result) {
+                        if (!owner || !voice_valid()) {
+                            return;
+                        }
+                        recording->pending = false;
+                        voice_pane->setProperty("templateVoicePending", false);
+                        if (result.ok) {
+                            recording->showing = false;
+                            recording->uncertain = false;
+                            recording->content.clear();
+                            recording->key.clear();
+                            applySnapshot(project_quick_reply_snapshot(*state, result));
+                            sync();
+                            return;
+                        }
+                        recording->uncertain = result.error_code == "transport_error"
+                            || result.error_code == "bad_response" || result.error_code == "invalid_session";
+                        voice_save->setText("Retry");
+                        voice_save->setEnabled(true);
+                        voice_cancel->setEnabled(!recording->uncertain);
+                        voice_time->setText(recording->uncertain ? "Result unknown" : "Could not save");
+                        show_native_toast(recording->uncertain ? "Retry to check this same recording."
+                            : qstr(result.error_message.empty() ? result.error_code : result.error_message), owner);
+                        sync();
+                    });
+            });
+        editor->history()->voice_playback_requested = [this, state, current, valid,
+                history = QPointer<desktop_ui::NativeTemplateHistory>(editor->history())](QString message_id, qreal progress) {
+            if (!valid() || !history || !current->snapshot || !state->quick_reply_service) {
+                return;
+            }
+            const auto found = std::find_if(current->snapshot->messages.begin(), current->snapshot->messages.end(),
+                [&](const auto& message) { return qstr(message.id) == message_id; });
+            if (found == current->snapshot->messages.end() || !found->voice) {
+                return;
+            }
+            auto context = std::make_shared<TemplateVoicePlaybackContext>();
+            context->provider = state->provider;
+            context->actor = state->actor;
+            context->scope = state->scope;
+            context->generation = state->generation;
+            context->history = history;
+            context->message_id = message_id;
+            context->voice = *found->voice;
+            context->valid = [valid, current, message_id, voice = *found->voice] {
+                return valid() && current->snapshot
+                    && std::any_of(current->snapshot->messages.begin(), current->snapshot->messages.end(),
+                        [&](const auto& message) { return qstr(message.id) == message_id && message.voice == voice; });
+            };
+            toggle_template_voice_playback(std::move(context), progress);
+        };
+        connect(page, &QDialog::finished, this,
+            [this, history = QPointer<desktop_ui::NativeTemplateHistory>(editor->history())] {
+                if (template_voice_playback_ && template_voice_playback_->history == history) {
+                    stop_voice_playback();
+                }
+            });
         connect(field,static_cast<void(ComposerField::*)(const QString&)>(&ComposerField::textChanged),page,[state,current,id,field,valid,sync](const QString&){sync();if(valid()&&current->editId.isEmpty())state->drafts.insert(id,field->richState());});
         connect(field->document(),&QTextDocument::contentsChanged,page,[state,current,id,field,valid]{if(valid()&&current->editId.isEmpty())state->drafts.insert(id,field->richState());});
         const auto cancelEdit=[state,current,id,field,valid,sync]{if(!valid()||current->editId.isEmpty())return;const auto draft=current->composeBeforeEdit;current->editId.clear();current->composeBeforeEdit={};field->setRichState(draft);state->drafts.insert(id,draft);sync();field->setFocus();};
@@ -32960,6 +33206,7 @@ protected:
                     update.gif_id = std::move(request.gif_id);
                     update.photo_id = std::move(request.photo_id);
                     update.file_id = std::move(request.file_id);
+                    update.voice_id = std::move(request.voice_id);
                     const auto reply = state->provider->quick_reply(str(id), update);
                     result.ack = static_cast<const backend::AckResult&>(reply);
                     if (reply.ok) {
@@ -33157,10 +33404,10 @@ protected:
             const auto found = std::find_if(current->snapshot->messages.begin(), current->snapshot->messages.end(),
                 [&](const auto& message) { return qstr(message.id) == message_id; });
             if (found == current->snapshot->messages.end()
-                || (!found->file && !found->photo && !found->gif && !found->sticker)) {
+                || (!found->file && !found->voice && !found->photo && !found->gif && !found->sticker)) {
                 return;
             }
-            const auto file = found->file;
+            const auto file = found->voice ? std::optional(found->voice->attachment) : found->file;
             const auto photo = found->photo;
             const auto gif = found->gif;
             const auto sticker = found->sticker;
@@ -33352,7 +33599,7 @@ protected:
                     });
                 action->setEnabled(!page->property("templateGifSaveBusy").toBool());
             }
-            if (message->file || message->photo || message->gif || message->sticker) {
+            if (message->file || message->voice || message->photo || message->gif || message->sticker) {
                 auto* save_action = add_peer_menu_action(menu, "Save As...",
                     message->photo ? "menu_save_image" : "menu_download",
                     [saveMedia, messageId, menuValid] {
@@ -33383,7 +33630,7 @@ protected:
                     QApplication::clipboard()->setImage(image);
                 });
             }
-            if (!message->sticker) {
+            if (!message->sticker && !message->voice) {
                 add_peer_menu_action(menu, desktop_ui::nativeBusinessLabel("lng_context_edit_msg"), "edit",
                     [current, menuValid, body, messageId, field, preview, sync] {
                         if (!menuValid()) {
@@ -49874,6 +50121,34 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_template_voice_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::TemplateVoiceSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.service = client_;
+            actions.open_template = [this](const QString& id, const QString& name) -> QDialog* {
+                const auto state = business_replies_state();
+                reload_project_quick_replies(state);
+                if (!state->quick_reply_service) {
+                    throw std::runtime_error("Actual voice template service is unavailable");
+                }
+                if (std::none_of(state->shortcuts.begin(), state->shortcuts.end(),
+                        [&](const auto& shortcut) { return shortcut.id == id; })) {
+                    state->shortcuts.push_back({id, name, 0});
+                }
+                return show_native_business_template(id, name);
+            };
+            actions.retire_context = [this] { ++session_generation_; };
+            desktop_ui::verify_template_voice(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop voice template workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_profile_stories_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -62158,7 +62433,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void mark_playing_media_read() {
-        if (args_.ui_preview || !voice_playback_current() || !voice_playback_->playing()) {
+        if (args_.ui_preview || template_voice_playback_ || !voice_playback_source_
+                || !voice_playback_current() || !voice_playback_->playing()) {
             return;
         }
         const auto& playing = voice_playback_source_->conversation.messages.front();
@@ -62223,7 +62499,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         dispatch_next_media_read();
     }
 
+    struct TemplateVoicePlaybackContext {
+        std::weak_ptr<backend::ChatBackend> provider;
+        std::string actor;
+        std::string scope;
+        quint64 generation = 0;
+        QPointer<desktop_ui::NativeTemplateHistory> history;
+        QString message_id;
+        client_media::VoiceItem voice;
+        std::function<bool()> valid;
+    };
+
     bool voice_playback_current() const {
+        if (template_voice_playback_) {
+            const auto context = template_voice_playback_;
+            return !shutting_down_ && !local_desktop_locked_ && logged_in_
+                && context->provider.lock() == client_ && context->actor == store_.current_user_id()
+                && context->scope == store_.account_scope() && context->generation == session_generation_
+                && context->history && context->valid && context->valid();
+        }
         const auto& source = voice_playback_source_;
         if (!source || shutting_down_ || source->provider.lock() != client_
                 || source->actor != store_.current_user_id() || source->scope != store_.account_scope()
@@ -62255,7 +62549,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto playing = voice_playback_->playing();
         const auto position = voice_playback_->position();
         const auto duration = voice_playback_->duration();
-        messages_->setVoicePlayback(voice_playback_in_subset_ ? QString() : voice_playback_id_, playing, position, duration);
+        if (template_voice_playback_ && template_voice_playback_->history) {
+            template_voice_playback_->history->set_voice_playback(voice_playback_id_, playing, position,
+                duration, voice_playback_loading_);
+        }
+        messages_->setVoicePlayback(voice_playback_in_subset_ || template_voice_playback_
+            ? QString() : voice_playback_id_, playing, position, duration);
         for (auto* view : {saved_group_history_ ? saved_group_history_->messages() : nullptr,
                            pinned_view_ ? pinned_view_->messages() : nullptr}) {
             if (view) {
@@ -62267,6 +62566,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void stop_voice_playback() {
+        if (template_voice_playback_ && template_voice_playback_->history) {
+            template_voice_playback_->history->set_voice_playback({}, false, 0, 0, false);
+        }
+        template_voice_playback_.reset();
         ++voice_playback_generation_;
         voice_playback_loading_ = false;
         voice_playback_pending_seek_ = -1;
@@ -62298,20 +62601,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 || found->inline_mime().rfind("audio/", 0) != 0) {
             return;
         }
-        if (voice_playback_id_ == id && voice_playback_in_subset_ == from_subset && voice_playback_current()) {
-            if (voice_playback_loading_) {
-                if (progress >= 0) {
-                    voice_playback_pending_seek_ = progress;
-                }
-            } else if (progress >= 0) {
-                if (voice_playback_->duration() > 0) {
-                    voice_playback_->seek(qint64(progress * voice_playback_->duration()));
-                } else {
-                    voice_playback_pending_seek_ = progress;
-                }
-            } else {
-                voice_playback_->togglePause();
-            }
+        if (voice_playback_id_ == id && !template_voice_playback_
+                && voice_playback_in_subset_ == from_subset && voice_playback_current()) {
+            adjust_voice_playback(progress);
             return;
         }
         if (!captured) {
@@ -62328,15 +62620,58 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const auto attachment = found->attachment_id;
         stop_voice_playback();
+        begin_voice_playback(id, attachment, progress, std::move(captured), {}, from_subset);
+    }
+
+    void adjust_voice_playback(qreal progress) {
+        if (voice_playback_loading_) {
+            if (progress >= 0) {
+                voice_playback_pending_seek_ = progress;
+            }
+        } else if (progress >= 0) {
+            if (voice_playback_->duration() > 0) {
+                voice_playback_->seek(qint64(progress * voice_playback_->duration()));
+            } else {
+                voice_playback_pending_seek_ = progress;
+            }
+        } else {
+            voice_playback_->togglePause();
+        }
+    }
+
+    void toggle_template_voice_playback(std::shared_ptr<TemplateVoicePlaybackContext> context, qreal progress) {
+        if (!context || !context->history || !context->valid || !context->valid()
+                || local_desktop_locked_ || context->provider.lock() != client_
+                || context->generation != session_generation_ || context->actor != store_.current_user_id()
+                || context->scope != store_.account_scope()) {
+            return;
+        }
+        if (template_voice_playback_ && template_voice_playback_->history == context->history
+                && template_voice_playback_->message_id == context->message_id
+                && template_voice_playback_->voice == context->voice && voice_playback_current()) {
+            adjust_voice_playback(progress);
+            return;
+        }
+        stop_voice_playback();
+        const auto id = context->message_id;
+        const auto attachment = context->voice.attachment.attachment_id;
+        begin_voice_playback(id, attachment, progress, {}, std::move(context));
+    }
+
+    void begin_voice_playback(const QString& id, const std::string& attachment, qreal progress,
+            std::shared_ptr<const MessageSourceSnapshot> source,
+            std::shared_ptr<TemplateVoicePlaybackContext> template_context, bool from_subset = false) {
         voice_playback_resource_ = claim_account_playback(this);
         if (requires_account_resource() && !voice_playback_resource_) {
             return;
         }
         voice_playback_id_ = id;
-        voice_playback_source_ = std::move(captured);
+        voice_playback_source_ = std::move(source);
         voice_playback_in_subset_ = from_subset;
+        template_voice_playback_ = std::move(template_context);
         voice_playback_loading_ = true;
         voice_playback_pending_seek_ = progress;
+        refresh_voice_playback();
         const auto generation = voice_playback_generation_;
         const auto client = client_;
         std::thread([guard = QPointer<DesktopWindow>(this), client, attachment, generation] {
@@ -62366,6 +62701,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     return;
                 }
                 const auto requested_progress = guard->voice_playback_pending_seek_;
+                if (guard->template_voice_playback_) {
+                    const auto& metadata = guard->template_voice_playback_->voice.attachment;
+                    const auto digest = QCryptographicHash::hash(QByteArray::fromStdString(result.content),
+                        QCryptographicHash::Sha256).toHex().toStdString();
+                    if (result.content.size() != static_cast<std::size_t>(metadata.size_bytes)
+                            || digest != metadata.sha256) {
+                        guard->stop_voice_playback();
+                        guard->show_native_toast("The voice recording could not be verified.", guard);
+                        return;
+                    }
+                }
                 if (!guard->voice_playback_->start(QByteArray::fromStdString(result.content), guard->args_.ui_preview)) {
                     guard->stop_voice_playback();
                     return;
@@ -71804,6 +72150,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     VoicePlayback* voice_playback_=nullptr;
     QString voice_playback_id_;
     std::shared_ptr<const MessageSourceSnapshot> voice_playback_source_;
+    std::shared_ptr<TemplateVoicePlaybackContext> template_voice_playback_;
     bool voice_playback_in_subset_ = false;
     quint64 voice_playback_fetch_completions_ = 0;
     bool voice_playback_last_fetch_ok_ = false;

@@ -1120,7 +1120,7 @@ class ChatService:
                 }
                 message.update(message_id=self._allocate_message_id(conversation),
                                sender_user_id=actor, created_at_ms=now_ms)
-                media_kind = next((kind for kind in ("sticker", "gif", "photo", "file") if item.get(kind)), None)
+                media_kind = next((kind for kind in ("sticker", "gif", "photo", "file", "voice") if item.get(kind)), None)
                 if media_kind:
                     media = item[media_kind]
                     content_key = media_kind + "_content_b64"

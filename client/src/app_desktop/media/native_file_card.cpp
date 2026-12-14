@@ -5,6 +5,7 @@
 #include <QFontMetrics>
 #include <QLocale>
 #include <QPainter>
+#include <QPainterPath>
 #include <algorithm>
 
 namespace telegram_like::client::app_desktop {
@@ -47,6 +48,39 @@ void paint_native_file_icon(QPainter& painter, const QRect& circle, bool availab
             .paint(&painter, content);
     } else {
         desktop_assets::native_icon("download", 32, Qt::white).paint(&painter, content);
+    }
+    painter.restore();
+}
+
+void paint_native_audio_play_icon(QPainter& painter, const QRect& circle, bool playing) {
+    painter.save();
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(Qt::white);
+    if (playing) {
+        painter.drawRoundedRect(QRectF(circle.left() + 15, circle.top() + 13, 5, 18), 1, 1);
+        painter.drawRoundedRect(QRectF(circle.left() + 24, circle.top() + 13, 5, 18), 1, 1);
+    } else {
+        QPainterPath play;
+        play.moveTo(circle.left() + 17, circle.top() + 12);
+        play.lineTo(circle.left() + 31, circle.top() + 22);
+        play.lineTo(circle.left() + 17, circle.top() + 32);
+        play.closeSubpath();
+        painter.drawPath(play);
+    }
+    painter.restore();
+}
+
+void paint_native_voice_waveform(QPainter& painter, const QRect& area, qreal progress, const QColor& accent) {
+    painter.save();
+    painter.setPen(Qt::NoPen);
+    const int bars = std::max(0, area.width()) / 3;
+    for (int bar = 0; bar < bars; ++bar) {
+        auto color = accent;
+        if (bar >= bars * std::clamp(progress, qreal(0), qreal(1))) {
+            color.setAlpha(90);
+        }
+        painter.setBrush(color);
+        painter.drawRoundedRect(QRectF(area.left() + bar * 3, area.top(), 2, 3), 1, 1);
     }
     painter.restore();
 }

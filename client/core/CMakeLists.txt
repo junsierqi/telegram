@@ -252,3 +252,6 @@ target_link_libraries(emoji_status_collectibles_sdk_test PRIVATE client_core)
 
 add_executable(primary_invite_sdk_test "${core_sources}/transport/primary_invite_test.cpp")
 target_link_libraries(primary_invite_sdk_test PRIVATE client_core)
+
+add_executable(template_voice_sdk_test "${core_sources}/transport/template_voice_test.cpp")
+target_link_libraries(template_voice_sdk_test PRIVATE client_core)

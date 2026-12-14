@@ -445,6 +445,10 @@ public:
         const std::string& id, const backend::QuickReplyUpdate& update, const std::string& filename,
         const std::string& mime_type, const std::string& content, const std::string& request_id,
         ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) override;
+    [[nodiscard]] backend::QuickReplyMediaUploadResult upload_quick_reply_voice(
+        const std::string& id, const backend::QuickReplyUpdate& update, const std::string& filename,
+        const std::string& content, const std::string& request_id,
+        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) override;
     [[nodiscard]] backend::EmojiStatus emoji_status(const std::optional<backend::EmojiStatusUpdate>& update = {}) override;
     [[nodiscard]] backend::EmojiStatusCatalog emoji_status_catalog(const std::string& actor) override;
     [[nodiscard]] std::uint64_t emoji_status_catalog_change_sequence() const noexcept override {
