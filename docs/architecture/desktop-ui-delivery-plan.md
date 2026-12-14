@@ -2778,6 +2778,8 @@ Quit 服务持续运行并核对新 SQLite 对象；发件箱另有自有服务�
 冷 Retry 前已送达消息＋失败本地项的并存呈现尚未对照接受；`1 members` 与参考
 单数形式的确定差距记录于 `artifacts/fullpage-member-count-parity-gap.md`，仍须修复。
 
+Historical follow-up: TASK-303 resolves the singular wording gap above; current verified evidence is resume-303/final-proof.json. The historical artifact was absent and was not used as proof.
+
 精确隔离候选独立编译 Root／原生场景／会议／运行时／注册表及单独测试对象；
 portable Core 独立链接运行，联调候选 Python TCP／临时 SQLite，确认无 Qt DLL，
 候选服务草稿9/9通过。该验证与实际完整 Qt 应用运行分开，未单独链接隔离 Qt
@@ -3529,3 +3531,39 @@ preview artwork. Earlier failed compiler/native rounds and unreproduced generic 
 observer failures remain recorded; passing final observations do not prove statistical stability.
 Albums, conditional bot runtime/account isolation and other MB7 work, then MB8 Gifts remain; discuss
 mobile3 and Wallet4 only after desktop completion in the agreed order.
+
+### REQ-57 / TASK-303 - common singular count wording
+
+The common desktop group/channel subtitle reuses the existing pinned source one/other labels through
+`nativePromoSourceLabel`. One participant now shows `1 member` or `1 subscriber`; existing zero/plural,
+type aliases, legacy empty-kind dispatch and private/service/Saved exclusions are retained. Python
+participant membership remains authoritative. No protocol, Core or service operation/data was changed.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-303/final-proof.json`. The actual
+working tree, index and independent candidate were verified separately for six files. Candidate Main
+and channel-test compilation is compile-only; actual optimized Qt6.11.3 is separately built and run.
+702 compiler inputs stayed frozen and18 prior programs retain their exact hashes. All187 affected
+Core/service input paths match prior TASK302 verified evidence in both trees; that reuse is not a new
+Core/service implementation or a fresh repeat of every prior SDK/API test. Current channel service
+passes seven permission/storage/reload groups. Nineteen actual native channel scenarios plus three
+real guest joins produce18 exact count/header/profile results for1/3/4 participants with actual
+theme/DPR assertions and SQLite reconstruction. Thirteen explicit native type/count cases are fixtures.
+Both retained real-service overall runs pass130/130 with required native audio and original300-second
+limits. The existing full native preview is run separately for group2/channel1 presentation assertions;
+its results are fixture-only, not real service evidence. Nine final channel full-host raw originals were
+directly inspected before the broad real-service regression; preview group/channel originals were
+inspected afterward. Profile label text is asserted programmatically, while the focused channel
+captures show the chat header with the profile panel closed. No screenshot crop/composite is used. An immediate preview channel frame clips its trailing glyph; a later same-run full host shows the complete label. The exact timing/geometry cause is unproven, and that immediate frame is diagnostic rather than settled pixel acceptance.
+
+Earlier failures remain recorded: the first private test expected4 before the later guest joined,
+although its durable state independently confirmed3; the corrected test verifies both actual phases.
+A dark guest child initially used default light because its own smoke settings were missing; the
+new theme assertion caught it, and the fixture now supplies the correct child-specific QSettings.
+Initial group capture lookup targeted the service workflow, but its assertions belong to the preview
+branch; that branch was explicitly run and evidence classified separately. Parser/lock mistakes are
+execution history, not extra user approval or product defects. No deadline/counter/theme check was relaxed.
+
+This accepts the bounded wording repair only. Existing zero/unknown-count fallback is preserved, not
+full pinned fallback acceptance. Remote total/online counts, albums/shared grouped-send semantics,
+conditional bot runtime/account isolation, other MB7 work, MB8 Gifts, whole pages/platforms/providers
+and complete stages1/2 remain required. Mobile3 and Wallet4 keep the agreed later discussion order.

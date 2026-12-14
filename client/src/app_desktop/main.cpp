@@ -4738,9 +4738,17 @@ QString reference_title_for(const std::string& conversation_id, const std::strin
 QString reference_subtitle_for(
     const telegram_like::client::app_desktop::DesktopConversation& conversation) {
     const auto members = conversation.participant_user_ids.size();
-    if (conversation.peer_kind == "channel") return QString("%1 subscribers").arg(members);
+    if (conversation.peer_kind == "channel") {
+        return desktop_ui::nativePromoSourceLabel(members == 1
+            ? "lng_chat_status_subscribers#one" : "lng_chat_status_subscribers#other")
+            .replace("{count}", QString::number(members));
+    }
     if (conversation.peer_kind == "group" || conversation.peer_kind == "supergroup" || conversation.peer_kind=="megagroup"
-        || (conversation.peer_kind.empty() && members > 2)) return QString("%1 members").arg(members);
+        || (conversation.peer_kind.empty() && members > 2)) {
+        return desktop_ui::nativePromoSourceLabel(members == 1
+            ? "lng_chat_status_members#one" : "lng_chat_status_members#other")
+            .replace("{count}", QString::number(members));
+    }
     if (conversation.peer_kind == "service") return QStringLiteral("service notifications");
     return QString(); // Private peer presence is metadata, never a participant count.
 }
@@ -49158,10 +49166,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(wait([this,literal_group] { return store_.selected_conversation() && store_.selected_conversation()->title==str(literal_group); }),"group create flow failed");
             require(chat_header_title_->text()==literal_group && chat_header_title_->textFormat()==Qt::PlainText,"peer name was interpreted as HTML");
             const auto& created_members=store_.selected_conversation()->participant_user_ids;
+            require(created_members.size() == 2 && chat_header_subtitle_->text() == "2 members"
+                && detail_subtitle_label_->text() == "2 members", "Created group count subtitle differs from source");
+            if (!args_.smoke_save_dir.empty()) {
+                require(grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("group-count-runtime.png")),
+                    "Group count capture failed");
+            }
             require(std::find(created_members.begin(),created_members.end(),"blake")==created_members.end() && std::find(created_members.begin(),created_members.end(),str(chosen_id))!=created_members.end(),"deselected seed leaked into group creation");
             show_conversation_create_dialog(true); auto* channel=first_top_level("newChannelModal"); require(channel,"channel missing"); channel->findChild<NativeTaggedTextEdit*>("telegramCreateInput")->setPlainText("Preview Channel"); channel->findChild<QPushButton*>("channelCreateAction")->click();
             auto* type=first_top_level("channelTypeModal"); require(type,"channel type missing"); type->findChild<QLineEdit*>("channelPublicLink")->setText("preview_channel"); button(type,"Create")->click();
             require(wait([this] { return store_.selected_conversation() && store_.selected_conversation()->title=="Preview Channel" && store_.selected_conversation()->peer_kind=="channel"; }),"channel must not become group");
+            require(store_.selected_conversation()->participant_user_ids.size() == 1
+                && chat_header_subtitle_->text() == "1 subscriber"
+                && detail_subtitle_label_->text() == "1 subscriber", "Created channel singular subtitle differs from source");
+            if (!args_.smoke_save_dir.empty()) {
+                require(grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("channel-singular-runtime.png")),
+                    "Channel singular capture failed");
+            }
             std::cout << "[ok ] preview group member flow and distinct channel type/create\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
 
             check_preview_peer_colors();
@@ -50262,9 +50283,32 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void run_channel_creation_workflow_smoke() {
         try {
+            struct CountCase {
+                std::string kind;
+                std::size_t count;
+                QString expected;
+            };
+            const std::vector<CountCase> cases = {
+                {"channel", 0, "0 subscribers"}, {"channel", 1, "1 subscriber"},
+                {"channel", 2, "2 subscribers"}, {"group", 0, "0 members"},
+                {"group", 1, "1 member"}, {"group", 2, "2 members"},
+                {"supergroup", 1, "1 member"}, {"megagroup", 1, "1 member"},
+                {"user", 2, {}}, {"user", 3, {}}, {"", 2, {}},
+                {"", 3, "3 members"}, {"service", 1, "service notifications"},
+            };
+            for (const auto& item : cases) {
+                desktop_ui::DesktopConversation conversation;
+                conversation.peer_kind = item.kind;
+                conversation.participant_user_ids.resize(item.count);
+                if (reference_subtitle_for(conversation) != item.expected) {
+                    throw std::runtime_error("Source count/type subtitle case failed");
+                }
+            }
+            std::cout << "[ok] source count/type subtitle13 cases\n";
             connect_for_direct_workflow_smoke();
             desktop_ui::ChannelCreationSmokeActions actions;
             actions.evidence = qstr(args_.smoke_save_dir);
+            actions.host = this;
             actions.open_creation = [this]() -> QDialog* {
                 show_conversation_create_dialog(true);
                 return qobject_cast<QDialog*>(first_top_level("newChannelModal"));
@@ -50278,6 +50322,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return qobject_cast<QDialog*>(first_top_level("projectInviteRedeemModal"));
             };
             actions.selected_conversation = [this] { return qstr(store_.selected_conversation_id()); };
+            actions.member_count_matches = [this](int count, const QString& expected) {
+                const auto* conversation = store_.selected_conversation();
+                if (!conversation || conversation->peer_kind != "channel"
+                    || conversation->participant_user_ids.size() != static_cast<std::size_t>(count)
+                    || chat_header_subtitle_->text() != expected
+                    || detail_subtitle_label_->text() != expected) {
+                    return false;
+                }
+                return grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("channel-count-runtime.png"));
+            };
             actions.retire_context = [this] { ++session_generation_; };
             desktop_ui::verify_channel_creation(actions);
             qApp->exit(0);

@@ -182,7 +182,7 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
             assert owner.request(MessageType.CONVERSATION_CREATE, {"peer_kind": "channel",
                 "title": "Owned existing public channel", "channel_username": "creation_taken"})["type"] == "conversation_updated"
         before = set(app.state.conversations)
-        (evidence / "channel-creation-input.json").write_text(json.dumps({"case": scenario}))
+        (evidence / "channel-creation-input.json").write_text(json.dumps({"case": scenario, "theme": args.theme, "scale": args.scale}))
         settings = evidence / "Telegram-like"
         settings.mkdir()
         (settings / "app_desktop_workflow_test.ini").write_text(
@@ -213,6 +213,10 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
             version = run_native(args, evidence, environment, "alice", "alice_pw")
         assert not remote_failures, remote_failures
         native_join = False
+        count_before_join = None
+        if scenario not in {"close", "retired"}:
+            identifier = (evidence / "setup-identity").read_text()
+            count_before_join = len(app.state.conversations[identifier].participant_user_ids)
         if scenario == "private":
             assert len(tokens) == 1 and len(renewed_tokens) == 1
             assert (evidence / "primary-stale-admission-checked").is_file()
@@ -224,9 +228,13 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
                 assert identifier not in {peer["conversation_id"] for peer in hidden["payload"]["conversations"]}
             joined = evidence / "native-join"
             joined.mkdir()
+            joined_settings = joined / "Telegram-like"
+            joined_settings.mkdir()
+            (joined_settings / "app_desktop_workflow_test.ini").write_text(
+                "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic") + "\n")
             input_path = joined / "channel-creation-input.json"
-            input_path.write_text(json.dumps({"case": "join", "link": "telegram-like://join/" + renewed_tokens[0],
-                "conversation_id": identifier}))
+            input_path.write_text(json.dumps({"case": "join", "theme": args.theme, "scale": args.scale, "link": "telegram-like://join/" + renewed_tokens[0],
+                "conversation_id": identifier, "expected_count": count_before_join + 1}))
             try:
                 run_native(args, joined, environment, "creation_guest", "creation_guest_pw")
                 native_join = True
@@ -247,6 +255,26 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
             expected_members.add(guest)
         assert set(channel.participant_user_ids) == expected_members
         assert len(channel.participant_user_ids) == len(expected_members)
+        if scenario not in {"close", "retired"}:
+            count_proof = json.loads((evidence / "channel-count-proof.json").read_text(encoding="utf-8"))
+            expected_count = count_before_join
+            expected_subtitle = ("1 subscriber" if expected_count == 1
+                                 else f"{expected_count} subscribers")
+            assert count_proof == {
+                "count": expected_count, "subtitle": expected_subtitle,
+                "theme": args.theme, "scale": args.scale,
+                "selected_identity_matches": True, "header_and_profile_match": True,
+            }
+            assert (evidence / "channel-count-runtime.png").is_file()
+            assert "source count/type subtitle13 cases" in (evidence / "desktop.log").read_text()
+            if scenario == "private":
+                joined_proof = json.loads((joined / "channel-count-proof.json").read_text(encoding="utf-8"))
+                assert len(channel.participant_user_ids) == 4
+                assert joined_proof == {
+                    "count": 4, "subtitle": "4 subscribers", "theme": args.theme, "scale": args.scale,
+                    "selected_identity_matches": True, "header_and_profile_match": True,
+                }
+                assert (joined / "channel-count-runtime.png").is_file()
         assert faults == ({"private": ["invite"], "create-failure": ["create"], "member-failure": ["member"], "late-member": ["late-member"]}.get(scenario, []))
         restored = ServerApplication(db_file=str(database))
         assert restored.state.conversations[identifier] == channel

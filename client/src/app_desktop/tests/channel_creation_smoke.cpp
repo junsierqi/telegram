@@ -1,5 +1,7 @@
 #include "app_desktop/tests/channel_creation_smoke.h"
 
+#include "app_desktop/design_tokens.h"
+
 #include <QApplication>
 #include <QClipboard>
 #include <QDialog>
@@ -104,6 +106,13 @@ void verify_channel_creation(const ChannelCreationSmokeActions& actions) {
     require(input.open(QIODevice::ReadOnly), "Owned channel input missing");
     const auto parameters = QJsonDocument::fromJson(input.readAll()).object();
     const auto scenario = parameters.value("case").toString();
+    const auto theme = parameters.value("theme").toString();
+    const int scale = parameters.value("scale").toInt();
+    require(QStringList{"light", "dark"}.contains(theme) && (scale == 1 || scale == 2),
+        "Owned channel theme/scale parameters missing");
+    require(design::is_dark_theme() == (theme == "dark"), "Actual channel theme differs from request");
+    require(actions.host && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(scale)),
+        "Actual channel device scale differs from request");
     require(QStringList{"private", "public", "skip", "create-failure", "member-failure", "late-member", "close", "retired", "join"}.contains(scenario),
         "Unknown owned channel creation case");
     const auto signal = [&](const QString& name, const QByteArray& content = "ready") {
@@ -128,6 +137,14 @@ void verify_channel_creation(const ChannelCreationSmokeActions& actions) {
         require(wait([&] { return !page || !page->isVisible(); }), "Actual copied link did not join");
         require(actions.selected_conversation() == parameters.value("conversation_id").toString(),
             "Actual copied link selected a different channel");
+        const int count = parameters.value("expected_count").toInt();
+        require(count == 4, "Owned post-join count fixture differs from its actual members");
+        require(wait([&] { return actions.member_count_matches(count, "4 subscribers"); }),
+            "Actual joined channel header/profile count did not match");
+        signal("channel-count-proof.json", QJsonDocument(QJsonObject{
+            {"count", count}, {"subtitle", "4 subscribers"}, {"theme", theme}, {"scale", scale},
+            {"selected_identity_matches", true}, {"header_and_profile_match", true},
+        }).toJson());
         std::cout << "[ok] actual copied invitation joined through native input\n";
         return;
     }
@@ -253,6 +270,18 @@ void verify_channel_creation(const ChannelCreationSmokeActions& actions) {
         }
         require(wait([&] { return !members || !members->isVisible(); }), "Actual member addition did not finish");
     }
+    const int expected_count = (scenario == "public" || scenario == "skip") ? 1 : 3;
+    const auto expected_subtitle = expected_count == 1 ? QString("1 subscriber")
+        : QString("%1 subscribers").arg(expected_count);
+    require(wait([&] {
+        return actions.selected_conversation() == identifier
+            && actions.member_count_matches(expected_count, expected_subtitle);
+    }), "Actual selected channel membership/header/profile count did not match");
+    signal("channel-count-proof.json", QJsonDocument(QJsonObject{
+        {"count", expected_count}, {"subtitle", expected_subtitle}, {"theme", theme}, {"scale", scale},
+        {"selected_identity_matches", true}, {"header_and_profile_match", true},
+    }).toJson());
+    std::cout << "[ok] actual selected channel source count subtitle " << expected_count << '\n';
     if (scenario == "private") {
         const auto reopen = [&]() -> QPushButton* {
             setup = actions.open_setup(identifier);
