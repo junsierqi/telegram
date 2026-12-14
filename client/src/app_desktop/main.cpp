@@ -36363,7 +36363,7 @@ protected:
                     text += " · " + QLocale().toString(
                         QDateTime::fromMSecsSinceEpoch(until), QLocale::ShortFormat);
                 }
-                label->setText(qstr(status->text) + " Change Emoji Status");
+                label->setText("Change Emoji Status");
             } else {
                 label->setText(text);
             }
@@ -36913,7 +36913,10 @@ protected:
                 std::pair{QString("🙂"), QString("Available")}, {QString("💼"), QString("Working")},
                 {QString("☕"), QString("On a break")}, {QString("🏠"), QString("At home")},
                 {QString("🌙"), QString("Away")}}) {
-            auto* choice = new NativeBoxButton(symbol);
+            auto* choice = new NativeBoxButton(QString());
+            choice->setIcon(QIcon(desktop_assets::native_emoji_pixmap(symbol, 24, choice->devicePixelRatioF())));
+            choice->setIconSize(QSize(24, 24));
+            choice->setToolTip(label);
             choice->setAccessibleName(label);
             choice->setObjectName("liveEmojiStatus" + label);
             choices->addWidget(choice);

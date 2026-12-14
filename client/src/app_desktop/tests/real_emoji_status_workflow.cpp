@@ -1,6 +1,7 @@
 #include "app_desktop/tests/real_emoji_status_workflow.h"
 
 #include "app_desktop/desktop_animation_policy.h"
+#include "app_desktop/desktop_assets.h"
 #include "app_desktop/emoji/native_emoji_status_media.h"
 #include "transport/control_plane_client.h"
 
@@ -26,6 +27,7 @@
 #include <QVariantAnimation>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <set>
@@ -84,6 +86,12 @@ QPointer<QDialog> open_ready(const RealEmojiStatusWorkflow& actions) {
         auto* save = page ? page->findChild<QPushButton*>("liveEmojiStatusSave") : nullptr;
         return save && save->isEnabled();
     }), "Actual Premium status editor did not load");
+    for (const auto* name : {"Available", "Working", "On a break", "At home", "Away"}) {
+        auto* choice = page->findChild<QPushButton*>(QString("liveEmojiStatus") + name);
+        require(choice && choice->text().isEmpty() && !choice->icon().isNull()
+            && choice->iconSize() == QSize(24, 24) && choice->accessibleName() == name
+            && choice->toolTip() == name, "Unicode shortcut did not use the native icon/accessibility path");
+    }
     return page;
 }
 
@@ -330,6 +338,16 @@ void run_owned_status_workflow(const RealEmojiStatusWorkflow& actions) {
         return error && !error->text().isEmpty() && save && save->isEnabled();
     }), "Owned stale Save did not show recoverable conflict");
     require(actions.service->emoji_status().revision == 4, "Stale owned Save overwrote current");
+    require(wait_for([&] {
+        auto* action = drawer ? drawer->findChild<QLabel*>("drawerStatus") : nullptr;
+        auto* badge = drawer ? drawer->findChild<QLabel*>("drawerEmojiStatusDocument") : nullptr;
+        if (!action || !badge || !badge->isVisible() || action->text() != "Change Emoji Status") {
+            return false;
+        }
+        const auto expected = desktop_assets::native_emoji_pixmap(
+            QString::fromUtf8("\xE2\x98\x95"), 18, badge->devicePixelRatioF());
+        return !expected.isNull() && badge->pixmap().toImage() == expected.toImage();
+    }), "Authoritative Unicode drawer did not use readable action and exact native badge");
     capture(actions, "collectible-status-conflict");
     button(page, "emojiStatusCollectibleSave")->click();
     require(wait_for([&] { return !page || !page->isVisible(); }), "Owned conflict retry did not close");
@@ -439,6 +457,22 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     const auto items = catalogue.groups.front().items;
     {
         auto page = open_ready(actions);
+        capture(actions, "unicode-status-choices");
+        const std::array<std::pair<const char*, QString>, 5> choices{{
+            {"Available", QString::fromUtf8("\xF0\x9F\x99\x82")},
+            {"Working", QString::fromUtf8("\xF0\x9F\x92\xBC")},
+            {"On a break", QString::fromUtf8("\xE2\x98\x95")},
+            {"At home", QString::fromUtf8("\xF0\x9F\x8F\xA0")},
+            {"Away", QString::fromUtf8("\xF0\x9F\x8C\x99")}}};
+        for (const auto& [name, symbol] : choices) {
+            auto* choice = page->findChild<QPushButton*>(QString("liveEmojiStatus") + name);
+            choice->click();
+            auto* input = page->findChild<QLineEdit*>("liveEmojiStatusText");
+            require(input && input->text() == symbol && !input->isReadOnly(),
+                "Native Unicode shortcut changed its symbol or editable input");
+            require(actions.service->emoji_status().revision == original.revision,
+                "Unicode shortcut draft wrote a status");
+        }
         choose_document(page, items.front(), actions, true);
         capture(actions, "document-status-draft");
         require(actions.service->emoji_status().revision == original.revision, "Draft selection wrote a status");
