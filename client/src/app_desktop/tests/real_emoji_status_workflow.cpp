@@ -849,18 +849,68 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
         colored[7].id, colored[8].id});
     require(wait_for([&] { return featured_ids() == expected_featured; }),
         "Source order must cap Colored at seven, merge own Recent and Default without duplicates");
-    auto* clear_cell = button(picker, "emojiStatusCatalogClear");
-    QPushButton* first_colored = nullptr;
-    for (auto* candidate : picker->findChildren<QPushButton*>()) {
-        if (candidate->property("statusFeatured").toBool()
-                && candidate->property("stickerId").toString() == QString::fromStdString(colored.front().id)) {
-            first_colored = candidate;
-            break;
+    const auto source_row_ready = [&](const char* phase) {
+        std::array<QPushButton*, 8> row{};
+        bool ready = picker && featured_ids() == expected_featured;
+        if (picker) {
+            for (auto* candidate : picker->findChildren<QPushButton*>()) {
+                if (!candidate->isVisible()) {
+                    continue;
+                }
+                if (candidate->objectName() == "emojiStatusCatalogClear") {
+                    if (row[0]) {
+                        ready = false;
+                    }
+                    row[0] = candidate;
+                }
+                if (!candidate->property("statusFeatured").toBool()) {
+                    continue;
+                }
+                for (std::size_t index = 0; index < 7; ++index) {
+                    if (candidate->property("stickerId").toString() == QString::fromStdString(colored[index].id)) {
+                        if (row[index + 1]) {
+                            ready = false;
+                        }
+                        row[index + 1] = candidate;
+                    }
+                }
+            }
         }
-    }
-    require(first_colored && clear_cell->geometry().top() == first_colored->geometry().top()
-        && clear_cell->geometry().left() < first_colored->geometry().left(),
+        for (std::size_t index = 0; index < row.size(); ++index) {
+            auto* cell = row[index];
+            if (!cell || !row[0]) {
+                ready = false;
+                continue;
+            }
+            const auto geometry = cell->geometry();
+            ready = ready && cell->isEnabled() && !geometry.isEmpty()
+                && cell->parentWidget() == row[0]->parentWidget()
+                && geometry.top() == row[0]->geometry().top()
+                && geometry.height() == row[0]->height()
+                && geometry.right() < cell->parentWidget()->width();
+            if (index) {
+                ready = ready && row[index - 1]
+                    && geometry.left() > row[index - 1]->geometry().right();
+            }
+        }
+        if (phase) {
+            std::cout << "[source-row-layout] phase=" << phase << " ready=" << ready << " rects=";
+            for (const auto* cell : row) {
+                const auto geometry = cell ? cell->geometry() : QRect();
+                std::cout << geometry.x() << ':' << geometry.y() << ':'
+                    << geometry.width() << ':' << geometry.height() << ';';
+            }
+            std::cout << std::endl;
+        }
+        return ready;
+    };
+    source_row_ready("initial");
+    QElapsedTimer source_layout_timer;
+    source_layout_timer.start();
+    require(wait_for([&] { return source_row_ready(nullptr); }),
         "Clear must precede the seven Colored cells in the first row");
+    require(source_row_ready("settled"), "Source row changed after layout readiness");
+    std::cout << "[source-row-layout] elapsed_ms=" << source_layout_timer.elapsed() << std::endl;
     capture_source("document-status-source-order");
     transport::ControlPlaneClient owner_device;
     require(owner_device.connect("127.0.0.1", actions.port)
