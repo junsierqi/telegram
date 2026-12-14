@@ -114,6 +114,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/channel_creation_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_video_note_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_video_note_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_photo_batch_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_photo_batch_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_voice_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_voice_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_stories_controller.cpp"

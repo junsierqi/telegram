@@ -3567,3 +3567,48 @@ This accepts the bounded wording repair only. Existing zero/unknown-count fallba
 full pinned fallback acceptance. Remote total/online counts, albums/shared grouped-send semantics,
 conditional bot runtime/account isolation, other MB7 work, MB8 Gifts, whole pages/platforms/providers
 and complete stages1/2 remain required. Mobile3 and Wallet4 keep the agreed later discussion order.
+
+## Independent template photo batch (REQ-58)
+
+Desktop and Python service are developed together for two to twenty independent still photos.
+The shared preparation/editor preserves ordering and applies the common caption to the last photo.
+One private batch upload commits one revision and one durable receipt; validation, asset publication
+and persistence failures roll back the entire batch. Replays return current state without restoring
+removed photos. Existing private retrieval, manual sending and automatic replies reuse this data.
+The portable SDK uses the batch API and never silently falls back to sequential scalar saves.
+
+The template preview explicitly explains that these photos are separate messages. Grouped album
+protocol, delivery and rendering remain required future MB7 work. The ordinary composer already
+refuses unsupported grouped sending; no silent splitting defect has been established.
+Both actual and isolated source copies pass fourteen API suites each (28 combinations), including
+45 photo-batch groups each across memory, JSON and SQLite/blob storage. Fresh Qt-free Core builds
+produce fourteen selected SDK programs with no direct Qt imports. Both batch SDKs exercise frozen
+inputs, actual private bytes, current-state replay, append/edit/removal, recipient copies and deletion,
+and reject39 malformed completion replies each without publishing partial messages. An unchanged
+old service receives one unsupported batch-init request, performs no scalar fallback and retains its
+owned existing photo/state. Retained voice/video/inventory/effects/invite SDKs also pass.
+
+The independent candidate compiles13 relevant UI units, then recompiles the updated native test;
+this is compile-only evidence. The actual optimized Windows offscreen Qt6.11.3 program passes19
+photo scenarios, including both themes, actual DPR2, cancel/edit/private history/viewer, atomic save
+retry, immutable unknown-ACK replay, closed/retired owner, Premium/capacity/invalid-file denial and
+single-photo compatibility. SQLite reconstruction, private byte hashes and actual edited pixels are
+checked. Retained native Video14/Voice13/Saved-audio2/status10 pass. Both affected shared-file preview
+suites are rerendered and inspected before both130/130 overall runs with required native audio and
+original300-second limits. Thirteen final raw originals are directly inspected: nine product-path
+whole-host/viewer frames and four fixture-only shared-preview whole-dialog frames. No crop or
+composite is used. Actual/index/candidate18 files,1093 final input hashes and19 prior programs match.
+
+Earlier evidence stays available: a closed-page frame was captured while photos/layout were still
+loading; it is diagnostic only. The native test now awaits actual private decodes and ordinary queued
+events before checking the newer draft and capturing. This proves the exercised held-response paths,
+not exhaustive scheduling or a product layout fix. An unchanged GIF lost-ACK observer failed once in
+its0.5-second window, then passed a full serial rerun; its exact cause remains unproven. No deadline,
+assertion or production behavior was relaxed, and a passing rerun is not statistical stability proof.
+
+Bounds: the SDK checks schema, ordering and known metadata; Python validates uploaded bytes and the
+native fetch/decode checks actual edited pixels. The SDK does not independently hash/decode its input
+PNG. Owned file-picker/PNG/Premium/fault fixtures, offscreen rendering and preview-only checks do not
+accept hardware, platforms, providers or whole-page pixel parity. Grouped/mixed media albums and
+other MB7 business/bot work, MB8 Gifts and complete stages1/2 remain open. Mobile3 and Wallet4 keep
+the agreed later order. This checkpoint accepts independent still-photo batches only.

@@ -257,3 +257,6 @@ add_executable(template_voice_sdk_test "${core_sources}/transport/template_voice
 target_link_libraries(template_voice_sdk_test PRIVATE client_core)
 add_executable(template_video_note_sdk_test "${core_sources}/transport/template_video_note_test.cpp")
 target_link_libraries(template_video_note_sdk_test PRIVATE client_core)
+
+add_executable(template_photo_batch_sdk_test "${core_sources}/transport/template_photo_batch_test.cpp")
+target_link_libraries(template_photo_batch_sdk_test PRIVATE client_core)

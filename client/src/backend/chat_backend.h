@@ -569,6 +569,14 @@ public:
         result.error_message = "Photo templates are unavailable for this account service.";
         return result;
     }
+    virtual QuickReplyPhotoBatchUploadResult upload_quick_reply_photos(
+        const std::string&, const QuickReplyUpdate&, const std::vector<QuickReplyPhotoUploadPart>&,
+        const std::string&, ChunkedUploadProgressCallback = {}, std::size_t = 256 * 1024) {
+        QuickReplyPhotoBatchUploadResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Saving multiple template photos is unavailable for this account service.";
+        return result;
+    }
     virtual QuickReplySendResult send_quick_reply(const std::string&, const std::string&, long long, const std::string&) { return {}; }
     virtual QuickReplyMediaUploadResult upload_quick_reply_file(
         const std::string&, const QuickReplyUpdate&, const std::string&, const std::string&,

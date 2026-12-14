@@ -143,6 +143,8 @@ from .protocol import (
     PushTokenUnregisterRequestPayload,
     AttachmentUploadInitRequestPayload,
     QuickReplyMediaUploadInitRequestPayload,
+    QuickReplyPhotoBatchUploadInitRequestPayload,
+    QuickReplyPhotoBatchUploadCompleteRequestPayload,
     QuickReplyMediaUploadCompleteRequestPayload,
     AttachmentUploadInitOnceRequestPayload,
     AttachmentUploadChunkOnceRequestPayload,
@@ -2029,6 +2031,31 @@ class ServerApplication:
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.QUICK_REPLY_PHOTO_BATCH_UPLOAD_INIT_REQUEST,
+                            MessageType.QUICK_REPLY_PHOTO_BATCH_UPLOAD_COMPLETE_REQUEST):
+            try:
+                if message_type == MessageType.QUICK_REPLY_PHOTO_BATCH_UPLOAD_INIT_REQUEST:
+                    assert isinstance(payload, QuickReplyPhotoBatchUploadInitRequestPayload)
+                    upload_id, chunk_size = self.quick_reply_uploads.init_photo_batch(
+                        session.user_id, payload,
+                    )
+                    response_type = MessageType.ATTACHMENT_UPLOAD_INIT_RESPONSE
+                    response_payload = {"upload_id": upload_id, "chunk_size": chunk_size,
+                                        "request_id": payload.request_id}
+                else:
+                    assert isinstance(payload, QuickReplyPhotoBatchUploadCompleteRequestPayload)
+                    response_payload = self.quick_reply_uploads.complete_photo_batch(
+                        session.user_id, payload.upload_id, payload.request_id,
+                    )
+                    response_type = MessageType.QUICK_REPLY_RESPONSE
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=response_payload,
+                ).to_dict()
+            except ServiceError as error:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=error)
 
         if message_type in (MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST,
                             MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST,

@@ -12,6 +12,7 @@ from uuid import uuid4
 from ..protocol import ErrorCode, QuickReplyRequestPayload, ServiceError
 from ..state import InMemoryState
 from ..message_sends import validate_send_request_id
+from .attachment_uploads import MAX_CHUNKED_UPLOAD_BYTES
 from .rich_text import normalize_rich_text
 from .quick_reply_media import MEDIA_FEATURE, QuickReplyMediaService, quick_reply_media_ids
 from .sticker_library import StickerLibraryService
@@ -28,6 +29,21 @@ class MediaUploadCommit:
     fingerprint: str
     kind: str
     mime_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoBatchPart:
+    filename: str
+    size_bytes: int
+    text: str
+    formatting: dict
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoBatchUploadCommit:
+    photos: tuple[tuple[PhotoBatchPart, bytes], ...]
+    request_id: str
+    fingerprint: str
 
 
 class QuickReplyService:
@@ -139,25 +155,59 @@ class QuickReplyService:
         return previous, replies, name, current
 
     def _update_locked(self, actor: str, request: QuickReplyRequestPayload,
-                       media_upload: MediaUploadCommit | None = None) -> dict:
+                       media_upload: MediaUploadCommit | None = None,
+                       photo_batch: PhotoBatchUploadCommit | None = None) -> dict:
         operation, identifier = request.operation, request.id
         previous, replies, name, current = self._update_context(actor, request)
-        prepared_media = None
+        prepared_media = []
+        batch_messages = None
+        if photo_batch is not None:
+            if media_upload is not None or operation not in ("create", "append"):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            self._require_append_capacity(current["messages"] if current else [],
+                                          len(photo_batch.photos))
+            batch_messages = []
+            for part, contents in photo_batch.photos:
+                message, asset = self._message(
+                    actor, replace(request, text=part.text, formatting=part.formatting),
+                    uuid4().hex, MediaUploadCommit(
+                        part.filename, contents, photo_batch.request_id,
+                        photo_batch.fingerprint, "photo", "image/png",
+                    ),
+                )
+                assert asset is not None
+                batch_messages.append(message)
+                prepared_media.append(asset)
+
         if operation == "create":
-            message, prepared_media = self._message(actor, request, uuid4().hex, media_upload)
+            if batch_messages is None:
+                message, asset = self._message(actor, request, uuid4().hex, media_upload)
+                messages = [message]
+                if asset is not None:
+                    prepared_media.append(asset)
+            else:
+                messages = batch_messages
             ordinal = max((item["ordinal"] for item in replies.values()), default=0) + 1
-            reply = {"name": name, "revision": 2, "messages": [message], "ordinal": ordinal}
+            reply = {"name": name, "revision": 2, "messages": messages, "ordinal": ordinal}
             replies[identifier] = reply
         else:
             assert current is not None
             if operation == "delete":
                 del replies[identifier]
-                reply = {"name": current["name"], "revision": request.revision + 1, "messages": [], "deleted": True}
+                reply = {"name": current["name"], "revision": request.revision + 1,
+                         "messages": [], "deleted": True}
             elif operation == "rename":
                 reply = {**current, "name": name, "revision": request.revision + 1}
                 replies[identifier] = reply
             else:
-                messages, prepared_media = self._edit_messages(actor, current["messages"], request, media_upload)
+                if batch_messages is None:
+                    messages, asset = self._edit_messages(
+                        actor, current["messages"], request, media_upload,
+                    )
+                    if asset is not None:
+                        prepared_media.append(asset)
+                else:
+                    messages = [*current["messages"], *batch_messages]
                 reply = {**current, "messages": messages, "revision": request.revision + 1}
                 if messages:
                     replies[identifier] = reply
@@ -165,18 +215,35 @@ class QuickReplyService:
                     del replies[identifier]
                     reply["deleted"] = True
 
+        if (photo_batch is not None
+                and len(json.dumps(reply["messages"], ensure_ascii=False).encode("utf-8")) > 256_000):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "The shortcut is too large.")
         features = {**previous, "quick_replies": replies}
-        if media_upload is not None:
+        upload = photo_batch or media_upload
+        if upload is not None:
             receipts = dict(previous.get(UPLOAD_RECEIPTS_FEATURE, {}))
-            receipts[media_upload.request_id] = {
-                "id": identifier, "fingerprint": media_upload.fingerprint,
-                media_upload.kind + "_id": reply["messages"][-1][media_upload.kind]["id"],
-            }
+            receipt = {"id": identifier, "fingerprint": upload.fingerprint}
+            if photo_batch is not None:
+                assert batch_messages is not None
+                receipt["photo_ids"] = [message["photo"]["id"] for message in batch_messages]
+            else:
+                assert media_upload is not None
+                receipt[media_upload.kind + "_id"] = reply["messages"][-1][media_upload.kind]["id"]
+            receipts[upload.request_id] = receipt
             features[UPLOAD_RECEIPTS_FEATURE] = receipts
+
         assets = dict(previous.get(MEDIA_FEATURE, {}))
-        published = self._media.publish(prepared_media) if prepared_media else None
-        if published:
-            assets[published["id"]] = published
+        published = []
+        try:
+            for asset in prepared_media:
+                stored = self._media.publish(asset)
+                published.append(stored)
+                assets[stored["id"]] = stored
+        except Exception as error:
+            self._media.discard(published)
+            if isinstance(error, ServiceError):
+                raise
+            raise ServiceError(ErrorCode.UNKNOWN, "The template media could not be stored.") from None
         retained = quick_reply_media_ids(features)
         retired = [asset for identifier, asset in assets.items() if identifier not in retained]
         assets = {identifier: asset for identifier, asset in assets.items() if identifier in retained}
@@ -189,8 +256,7 @@ class QuickReplyService:
             self._state.save_runtime_state()
         except Exception:
             self._state.account_features[actor] = previous
-            if published:
-                self._media.discard([published])
+            self._media.discard(published)
             raise ServiceError(ErrorCode.UNKNOWN, "The shortcut could not be saved.") from None
         self._media.discard(retired)
         return self._descriptor(identifier, reply, True)
@@ -272,6 +338,88 @@ class QuickReplyService:
             return {**reply, "upload_request_id": request_id, "uploaded_" + kind + "_id": receipt[kind + "_id"],
                     "replayed": replayed}
 
+    def prepare_photo_batch_upload(
+        self, actor: str, request: QuickReplyRequestPayload, request_id: str,
+        files: list[dict],
+    ) -> tuple[QuickReplyRequestPayload, tuple[PhotoBatchPart, ...]]:
+        normalized = self._media_upload_request(request, request_id)
+        if normalized.text or normalized.formatting != {"spans": [], "blocks": []}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Use a caption for each photo.")
+        if not isinstance(files, list) or not 2 <= len(files) <= 20:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose between 2 and 20 photos.")
+        parts = []
+        for value in files:
+            if (not isinstance(value, dict)
+                    or set(value) - {"filename", "mime_type", "size_bytes", "text", "formatting"}):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid photo list.")
+            filename, size_bytes = value.get("filename"), value.get("size_bytes")
+            self._media.validate_photo_metadata(
+                filename, value.get("mime_type", "image/png"), size_bytes,
+            )
+            text = value.get("text", "")
+            formatting = self._caption(replace(
+                normalized, text=text, formatting=value.get("formatting"),
+            ))
+            parts.append(PhotoBatchPart(filename, size_bytes, text, formatting))
+        if sum(part.size_bytes for part in parts) > MAX_CHUNKED_UPLOAD_BYTES:
+            raise ServiceError(ErrorCode.UPLOAD_TOO_LARGE)
+        with self._state.account_settings_lock, self._state.persistence_guard():
+            receipt = self._state.account_features.get(actor, {}).get(
+                UPLOAD_RECEIPTS_FEATURE, {},
+            ).get(request_id)
+            if receipt is not None:
+                if receipt["id"] != normalized.id or "photo_ids" not in receipt:
+                    raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT,
+                                       "This upload key belongs to another save.")
+            else:
+                _, _, _, current = self._update_context(actor, normalized)
+                self._require_append_capacity(current["messages"] if current else [], len(parts))
+        return normalized, tuple(parts)
+
+    def complete_photo_batch_upload(
+        self, actor: str, request: QuickReplyRequestPayload, request_id: str,
+        parts: tuple[PhotoBatchPart, ...], contents: bytes,
+    ) -> dict:
+        normalized = self._media_upload_request(request, request_id)
+        if not 2 <= len(parts) <= 20 or sum(part.size_bytes for part in parts) != len(contents):
+            raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
+        photos = []
+        manifest = []
+        offset = 0
+        for part in parts:
+            body = contents[offset:offset + part.size_bytes]
+            offset += part.size_bytes
+            photos.append((part, body))
+            manifest.append({
+                "filename": part.filename, "size_bytes": part.size_bytes,
+                "text": part.text, "formatting": part.formatting,
+                "sha256": hashlib.sha256(body).hexdigest(),
+            })
+        identity = {"kind": "photo_batch", "id": normalized.id,
+                    "operation": normalized.operation, "revision": normalized.revision,
+                    "name": normalized.name, "photos": manifest}
+        fingerprint = hashlib.sha256(json.dumps(
+            identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
+        with (self._state.gif_libraries_lock, self._state.sticker_libraries_lock,
+              self._mutation_guard()):
+            receipt = self._state.account_features.get(actor, {}).get(
+                UPLOAD_RECEIPTS_FEATURE, {},
+            ).get(request_id)
+            replayed = receipt is not None
+            if receipt is not None:
+                if receipt["fingerprint"] != fingerprint or "photo_ids" not in receipt:
+                    raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT,
+                                       "This upload key has different content.")
+                reply = self.get(actor, normalized.id)
+            else:
+                reply = self._update_locked(actor, normalized, photo_batch=PhotoBatchUploadCommit(
+                    tuple(photos), request_id, fingerprint,
+                ))
+                receipt = self._state.account_features[actor][UPLOAD_RECEIPTS_FEATURE][request_id]
+            return {**reply, "upload_request_id": request_id,
+                    "uploaded_photo_ids": list(receipt["photo_ids"]), "replayed": replayed}
+
     @staticmethod
     def _descriptor(identifier: str, reply: dict, premium: bool) -> dict:
         return {"id": identifier, "name": reply["name"], "revision": reply["revision"],
@@ -291,8 +439,8 @@ class QuickReplyService:
         raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Enter a valid shortcut name of up to 32 characters.")
 
     @staticmethod
-    def _require_append_capacity(current: list[dict]) -> None:
-        if len(current) >= 20:
+    def _require_append_capacity(current: list[dict], count: int = 1) -> None:
+        if len(current) + count > 20:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "A shortcut can contain up to 20 messages.")
 
     def _edit_messages(self, actor: str, current: list[dict], request: QuickReplyRequestPayload,

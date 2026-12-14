@@ -1363,6 +1363,19 @@ struct QuickReplyPhotoUploadResult : QuickReply {
     bool replayed = false;
 };
 
+struct QuickReplyPhotoUploadPart {
+    std::string filename;
+    std::string content;
+    std::string text;
+    TextFormatting formatting;
+};
+
+struct QuickReplyPhotoBatchUploadResult : QuickReply {
+    std::string upload_request_id;
+    std::vector<std::string> uploaded_photo_ids;
+    bool replayed = false;
+};
+
 struct QuickReplyMediaUploadResult : QuickReply {
     std::string upload_request_id;
     std::string uploaded_media_id;

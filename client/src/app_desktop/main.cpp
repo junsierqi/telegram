@@ -61,6 +61,7 @@
 #include "app_desktop/tests/channel_creation_smoke.h"
 #include "app_desktop/tests/template_voice_smoke.h"
 #include "app_desktop/tests/template_video_note_smoke.h"
+#include "app_desktop/tests/template_photo_batch_smoke.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
 #include "app_desktop/tests/scheduled_snapshot_smoke.h"
 #include "app_desktop/tests/recurring_schedule_smoke.h"
@@ -527,6 +528,7 @@ struct Args {
     bool ui_channel_creation_smoke = false;
     bool ui_template_voice_smoke = false;
     bool ui_template_video_note_smoke = false;
+    bool ui_template_photo_batch_smoke = false;
     bool ui_gif_runtime_smoke = false;
     bool ui_scheduled_snapshot_smoke = false;
     bool ui_recurring_schedule_smoke = false;
@@ -3860,6 +3862,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-channel-creation-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_channel_creation_smoke = true;
+        } else if (arg == "--ui-template-photo-batch-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_template_photo_batch_smoke = true;
         } else if (arg == "--ui-template-video-note-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_template_video_note_smoke = true;
@@ -8479,6 +8484,10 @@ public:
     void setTemplateMode(bool as_document) {
         template_mode_ = true;
         template_as_document_ = as_document;
+        {
+            const QSignalBlocker blocker(groupFiles_);
+            groupFiles_->setChecked(false);
+        }
         setAcceptDrops(false);
         add->hide();
         send->setText("Save");
@@ -8494,7 +8503,7 @@ public:
         setPreparing(preparing_);
     }
     void setPreparing(bool value) {
-        preparing_=value; if(titleMenu) titleMenu->setEnabled(!value); asDocuments_->setEnabled(!value); groupFiles_->setEnabled(!value); remember_->setEnabled(!value);
+        preparing_=value; if(titleMenu) titleMenu->setEnabled(!value); asDocuments_->setEnabled(!value); groupFiles_->setEnabled(!value && !template_mode_); remember_->setEnabled(!value);
         if(auto* content=scroll_->widget()) for(auto* button:content->findChildren<QToolButton*>()) button->setEnabled(!value && !intent_locked_);
         if(auto* content=scroll_->widget()) for(auto* album:content->findChildren<QWidget*>("sendAlbumPreview")) album->setEnabled(!value);
     }
@@ -8649,7 +8658,14 @@ public:
         const auto media=std::find_if(files_.begin(),files_.end(),prepared_desktop_compressible_media); const bool hasMedia=media!=files_.end(),hasGroup=prepared_desktop_has_group_option(files_);
         groupFiles_->setVisible(hasGroup); asDocuments_->setVisible(hasMedia); remember_->setVisible(groupFiles_->isChecked()!=initialGroup_ || (hasMedia && media->as_document!=initialDocuments_)); sendWay_->setVisible(hasMedia || hasGroup || remember_->isVisible());
         if (template_mode_) {
-            sendWay_->hide();
+            const bool independent_photos = !template_as_document_ && files_.size() > 1;
+            sendWay_->setVisible(independent_photos);
+            asDocuments_->hide();
+            remember_->hide();
+            groupFiles_->setVisible(independent_photos);
+            groupFiles_->setEnabled(false);
+            groupFiles_->setToolTip("Photos are saved as separate messages.");
+            groupFiles_->setAccessibleDescription("Photos are saved as separate messages.");
         }
         { const QSignalBlocker blocker(asDocuments_); asDocuments_->setChecked(hasMedia && media->as_document); asDocuments_->setText(files_.size()==1 ? "Send as a document" : "Send as documents"); }
         const auto photos=std::count_if(files_.begin(),files_.end(),prepared_desktop_photo);
@@ -10699,6 +10715,8 @@ public:
                         run_gif_runtime_workflow_smoke();
                     } else if (args_.ui_channel_creation_smoke) {
                         run_channel_creation_workflow_smoke();
+                    } else if (args_.ui_template_photo_batch_smoke) {
+                        run_template_photo_batch_workflow_smoke();
                     } else if (args_.ui_template_video_note_smoke) {
                         run_template_video_note_workflow_smoke();
                     } else if (args_.ui_template_voice_smoke) {
@@ -32734,68 +32752,86 @@ protected:
 
     void show_business_template_attachment(QDialog* parent, const QString& id, const QString& name,
             long long revision, const desktop_ui::NativeRichTextState& caption,
-            std::function<bool()> context_valid, std::function<void(const backend::QuickReply&)> saved) {
+            std::function<bool()> context_valid, std::function<void(const backend::QuickReply&)> saved,
+            const QStringList& supplied_paths = {}) {
         const QString photos = "Photos (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff)";
         const QString all_files = "All files (*)";
         auto selected_filter = photos;
-        const auto path = QFileDialog::getOpenFileName(parent, "Choose attachment", {},
-            photos + ";;" + all_files, &selected_filter);
+        const auto paths = supplied_paths.isEmpty()
+            ? QFileDialog::getOpenFileNames(parent, "Choose attachment", {},
+                photos + ";;" + all_files, &selected_filter) : supplied_paths;
         const bool as_file = selected_filter == all_files;
-        if (path.isEmpty() || !context_valid()) {
+        if (paths.isEmpty() || !context_valid()) {
             return;
         }
-        if (as_file && (QFileInfo(path).size() <= 0
-                || QFileInfo(path).size() > static_cast<qint64>(backend::attachment_upload_max_bytes))) {
-            show_native_toast("Choose a nonempty file up to 64 MB.", parent);
+        if (paths.size() > 20 || (as_file && paths.size() != 1)) {
+            show_native_toast(as_file ? "Choose one file." : "Choose up to 20 photos.", parent);
             return;
         }
-        auto prepared = prepare_desktop_file(path);
-        if (!prepared) {
-            show_native_toast("This attachment could not be loaded.", parent);
-            return;
+        std::vector<PreparedDesktopFile> selected_files;
+        qint64 total_size = 0;
+        for (const auto& path : paths) {
+            if (as_file && (QFileInfo(path).size() <= 0
+                    || QFileInfo(path).size() > static_cast<qint64>(backend::attachment_upload_max_bytes))) {
+                show_native_toast("Choose a nonempty file up to 64 MB.", parent);
+                return;
+            }
+            auto prepared = prepare_desktop_file(path);
+            if (!prepared) {
+                show_native_toast("This attachment could not be loaded.", parent);
+                return;
+            }
+            if (!as_file) {
+                if (prepared->video || prepared->animated) {
+                    show_native_toast("Choose one still photo.", parent);
+                    return;
+                }
+                auto device = prepared->content.open();
+                if (!device) {
+                    show_native_toast("This photo could not be loaded.", parent);
+                    return;
+                }
+                QImageReader reader(device.get());
+                reader.setAutoTransform(true);
+                const auto dimensions = reader.size();
+                if (dimensions.isEmpty() || qint64(dimensions.width()) > 20LL * dimensions.height()
+                    || qint64(dimensions.height()) > 20LL * dimensions.width()) {
+                    show_native_toast("This photo has unsupported dimensions.", parent);
+                    return;
+                }
+                if (dimensions.width() > client_media::photo_max_side || dimensions.height() > client_media::photo_max_side) {
+                    reader.setScaledSize(dimensions.scaled(client_media::photo_max_side,
+                        client_media::photo_max_side, Qt::KeepAspectRatio));
+                }
+                auto image = reader.read();
+                auto bytes = desktop_ui::encode_native_photo_png(image);
+                if (bytes.isEmpty() || bytes.size() > client_media::photo_max_bytes) {
+                    show_native_toast("This photo could not be prepared within the 8 MB limit.", parent);
+                    return;
+                }
+                prepared->content = client_files::PreparedFileContent::fromBytes(std::move(bytes));
+                prepared->mime = "image/png";
+                prepared->name = QFileInfo(prepared->name).completeBaseName() + ".png";
+                prepared->dimensions = image.size();
+                prepared->thumbnail = image.scaled(1024, 1024, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            } else if (prepared->content.size() <= 0
+                    || prepared->content.size() > static_cast<qint64>(backend::attachment_upload_max_bytes)) {
+                show_native_toast("Choose a nonempty file up to 64 MB.", parent);
+                return;
+            }
+            prepared->as_document = as_file;
+            prepared->group_files = false;
+            total_size += prepared->content.size();
+            if (total_size > static_cast<qint64>(backend::attachment_upload_max_bytes)) {
+                show_native_toast("Choose photos up to 64 MB in total.", parent);
+                return;
+            }
+            selected_files.push_back(std::move(*prepared));
         }
-        if (!as_file) {
-            if (prepared->video || prepared->animated) {
-                show_native_toast("Choose one still photo.", parent);
-                return;
-            }
-            auto device = prepared->content.open();
-            if (!device) {
-                show_native_toast("This photo could not be loaded.", parent);
-                return;
-            }
-            QImageReader reader(device.get());
-            reader.setAutoTransform(true);
-            const auto dimensions = reader.size();
-            if (dimensions.isEmpty() || qint64(dimensions.width()) > 20LL * dimensions.height()
-                || qint64(dimensions.height()) > 20LL * dimensions.width()) {
-                show_native_toast("This photo has unsupported dimensions.", parent);
-                return;
-            }
-            if (dimensions.width() > client_media::photo_max_side || dimensions.height() > client_media::photo_max_side) {
-                reader.setScaledSize(dimensions.scaled(client_media::photo_max_side,
-                    client_media::photo_max_side, Qt::KeepAspectRatio));
-            }
-            auto image = reader.read();
-            auto bytes = desktop_ui::encode_native_photo_png(image);
-            if (bytes.isEmpty() || bytes.size() > client_media::photo_max_bytes) {
-                show_native_toast("This photo could not be prepared within the 8 MB limit.", parent);
-                return;
-            }
-            prepared->content = client_files::PreparedFileContent::fromBytes(std::move(bytes));
-            prepared->mime = "image/png";
-            prepared->name = QFileInfo(prepared->name).completeBaseName() + ".png";
-            prepared->dimensions = image.size();
-            prepared->thumbnail = image.scaled(1024, 1024, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        } else if (prepared->content.size() <= 0
-                || prepared->content.size() > static_cast<qint64>(backend::attachment_upload_max_bytes)) {
-            show_native_toast("Choose a nonempty file up to 64 MB.", parent);
-            return;
-        }
-        prepared->as_document = as_file;
-        prepared->group_files = false;
-        auto* dialog = new NativeSendFilesDialog({std::move(*prepared)}, caption.text, parent, caption);
-        dialog->setObjectName(as_file ? "businessTemplateFileModal" : "businessTemplatePhotoModal");
+        const bool multiple = selected_files.size() > 1;
+        auto* dialog = new NativeSendFilesDialog(std::move(selected_files), caption.text, parent, caption);
+        dialog->setObjectName(as_file ? "businessTemplateFileModal"
+            : multiple ? "businessTemplatePhotosModal" : "businessTemplatePhotoModal");
         dialog->setTemplateMode(as_file);
         const auto valid = [owner = QPointer<NativeSendFilesDialog>(dialog), context_valid] {
             return owner && owner->isVisible() && context_valid();
@@ -32814,34 +32850,53 @@ protected:
             std::string mime_type;
             std::string content;
             std::string key;
+            std::vector<backend::QuickReplyPhotoUploadPart> photos;
         };
         const auto intent = std::make_shared<std::optional<Intent>>();
         dialog->commit = [this, owner = QPointer<NativeSendFilesDialog>(dialog), valid, saved = std::move(saved),
                           intent, id, name, revision, as_file](const auto& files, const QString&) {
-            if (!valid() || owner->preparing() || files.size() != 1) {
+            if (!valid() || owner->preparing() || files.empty() || files.size() > 20
+                || (as_file && files.size() != 1)) {
                 return false;
             }
             if (!*intent) {
-                auto device = files.front().content.open();
-                const auto maximum = as_file ? static_cast<qint64>(backend::attachment_upload_max_bytes)
-                                              : client_media::photo_max_bytes;
-                auto bytes = device ? device->read(maximum + 1) : QByteArray();
-                if (bytes.isEmpty() || bytes.size() > maximum) {
-                    show_native_toast(as_file ? "This file exceeds the 64 MB limit."
-                        : "This photo exceeds the 8 MB limit.", owner);
-                    return false;
-                }
-                const auto body = desktop_ui::native_apply_typed_markdown(owner->captionField()->editor()->richState());
                 Intent frozen;
                 frozen.update.operation = revision == 1 ? backend::QuickReplyOperation::Create
                     : backend::QuickReplyOperation::Append;
                 frozen.update.revision = revision;
                 frozen.update.name = revision == 1 ? str(name) : std::string();
-                frozen.update.text = str(body.text);
-                frozen.update.formatting = project_text_formatting(body);
-                frozen.filename = str(files.front().name);
-                frozen.mime_type = str(files.front().mime);
-                frozen.content = bytes.toStdString();
+                const auto caption = desktop_ui::native_apply_typed_markdown(
+                    owner->captionField()->editor()->richState());
+                qint64 total_bytes = 0;
+                for (std::size_t index = 0; index < files.size(); ++index) {
+                    const auto& file = files[index];
+                    const auto maximum = as_file ? static_cast<qint64>(backend::attachment_upload_max_bytes)
+                                                  : client_media::photo_max_bytes;
+                    auto device = file.content.open();
+                    auto bytes = device ? device->read(maximum + 1) : QByteArray();
+                    if (bytes.isEmpty() || bytes.size() > maximum) {
+                        show_native_toast(as_file ? "This file exceeds the 64 MB limit."
+                            : "This photo exceeds the 8 MB limit.", owner);
+                        return false;
+                    }
+                    total_bytes += bytes.size();
+                    if (total_bytes > static_cast<qint64>(backend::attachment_upload_max_bytes)) {
+                        show_native_toast("Choose photos up to 64 MB in total.", owner);
+                        return false;
+                    }
+                    const auto body = index + 1 == files.size() ? caption
+                        : desktop_ui::native_apply_typed_markdown(NativeSendFilesDialog::fileCaptionState(file));
+                    if (files.size() == 1) {
+                        frozen.update.text = str(body.text);
+                        frozen.update.formatting = project_text_formatting(body);
+                        frozen.filename = str(file.name);
+                        frozen.mime_type = str(file.mime);
+                        frozen.content = bytes.toStdString();
+                    } else {
+                        frozen.photos.push_back({str(file.name), bytes.toStdString(), str(body.text),
+                            project_text_formatting(body)});
+                    }
+                }
                 frozen.key = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
                 *intent = std::move(frozen);
             }
@@ -32849,6 +32904,9 @@ protected:
             owner->setPreparing(true);
             owner->send->setEnabled(false);
             run_project_invite_task(owner, [id = str(id), frozen = **intent, as_file](auto& provider) -> backend::QuickReply {
+                if (!frozen.photos.empty()) {
+                    return provider.upload_quick_reply_photos(id, frozen.update, frozen.photos, frozen.key);
+                }
                 if (as_file) {
                     return provider.upload_quick_reply_file(id, frozen.update, frozen.filename,
                         frozen.mime_type, frozen.content, frozen.key);
@@ -32868,6 +32926,7 @@ protected:
                 }
                 const bool uncertain = result.error_code == "transport_error" || result.error_code == "bad_response"
                     || result.error_code == "invalid_session";
+                const bool multiple = *intent && !(**intent).photos.empty();
                 if (!uncertain) {
                     intent->reset();
                 }
@@ -32875,6 +32934,7 @@ protected:
                 owner->send->setEnabled(true);
                 owner->send->setText(uncertain ? "Retry" : "Save");
                 show_native_toast(uncertain ? (as_file ? "The save result is unknown. Retry to check this same file."
+                    : multiple ? "The save result is unknown. Retry to check these same photos."
                     : "The save result is unknown. Retry to check this same photo.")
                     : qstr(result.error_message.empty() ? result.error_code : result.error_message), owner);
             });
@@ -33522,7 +33582,7 @@ protected:
         emojiEvents->entered=[showEmoji,selector](QPoint point){showEmoji(false);if(*selector)(*selector)->hoverAnchorEntered(point);};
         emojiEvents->left=[selector](QPoint point){if(*selector)(*selector)->hoverAnchorLeft(point);};
         connect(attach, &QPushButton::clicked, page,
-            [this, active, valid, current, state, id, page, field, applySnapshot, sync] {
+            [this, active, valid, current, state, id, page, field, attach, applySnapshot, sync] {
                 if (!active() || !current->snapshot || !current->editId.isEmpty()) {
                     return;
                 }
@@ -33530,6 +33590,9 @@ protected:
                     show_native_promo_feature_preview("quick_replies");
                     return;
                 }
+                const auto selected_photos = args_.ui_template_photo_batch_smoke
+                    ? attach->property("businessTemplatePhotoPaths").toStringList() : QStringList();
+                attach->setProperty("businessTemplatePhotoPaths", QVariant());
                 show_business_template_attachment(page, id, current->name, current->snapshot->revision,
                     field->richState(), valid, [this, valid, state, id, field, applySnapshot, sync](const auto& reply) {
                         if (valid() && applySnapshot(project_quick_reply_snapshot(*state, reply))) {
@@ -33537,7 +33600,7 @@ protected:
                             state->drafts.remove(id);
                             sync();
                         }
-                    });
+                    }, selected_photos);
             });
         const auto submit=[this,current,active,field,cancelEdit,mutate,state,id,sync,editing_media]{
             const auto media = editing_media();
@@ -50365,6 +50428,43 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             qApp->exit(0);
         } catch (const std::exception& error) {
             std::cerr << "Desktop voice template workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
+    void run_template_photo_batch_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::TemplatePhotoBatchSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.service = client_;
+            actions.open_template = [this](const QString& id, const QString& name) -> QDialog* {
+                const auto state = business_replies_state();
+                reload_project_quick_replies(state);
+                if (!state->quick_reply_service) {
+                    throw std::runtime_error("Actual template photo service is unavailable");
+                }
+                if (std::none_of(state->shortcuts.begin(), state->shortcuts.end(),
+                        [&](const auto& shortcut) { return shortcut.id == id; })) {
+                    state->shortcuts.push_back({id, name, 0});
+                }
+                return show_native_business_template(id, name);
+            };
+            actions.viewer_state = [this] {
+                desktop_ui::TemplatePhotoBatchViewerState result;
+                if (photo_viewer_ && !photo_viewer_->closed() && photo_viewer_->currentItem()) {
+                    result.image = photo_viewer_->currentImage();
+                    result.message_id = photo_viewer_->currentItem()->id;
+                    result.count = photo_viewer_->item_count();
+                }
+                return result;
+            };
+            actions.retire_context = [this] { ++session_generation_; };
+            desktop_ui::verify_template_photo_batch(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop template photo batch workflow failed: " << error.what() << '\n';
             qApp->exit(1);
         }
     }

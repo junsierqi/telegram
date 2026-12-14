@@ -6,9 +6,10 @@ from ..protocol import (
     ErrorCode, QuickReplyFileUploadInitRequestPayload, QuickReplyMediaUploadInitRequestPayload,
     QuickReplyPhotoUploadInitRequestPayload, QuickReplyVoiceUploadInitRequestPayload,
     QuickReplyVideoNoteUploadInitRequestPayload, QuickReplyRequestPayload, ServiceError,
+    QuickReplyPhotoBatchUploadInitRequestPayload,
 )
 from .attachment_uploads import AttachmentUploads, BufferedUpload
-from .quick_replies import QuickReplyService
+from .quick_replies import PhotoBatchPart, QuickReplyService
 from .quick_reply_media import QuickReplyMediaService
 
 
@@ -23,10 +24,39 @@ class _MediaUpload(BufferedUpload):
         self.mime_type = mime_type
 
 
+class _PhotoBatchUpload(BufferedUpload):
+    __slots__ = ("request", "parts")
+
+    def __init__(self, actor: str, request_id: str, request: QuickReplyRequestPayload,
+                 parts: tuple[PhotoBatchPart, ...]) -> None:
+        super().__init__(actor, request_id, "quick_reply_photo_batch",
+                         sum(part.size_bytes for part in parts))
+        self.request = deepcopy(request)
+        self.parts = deepcopy(parts)
+
+
 class QuickReplyUploads:
     def __init__(self, uploads: AttachmentUploads, replies: QuickReplyService) -> None:
         self._uploads = uploads
         self._replies = replies
+
+    def init_photo_batch(self, actor: str,
+                         request: QuickReplyPhotoBatchUploadInitRequestPayload) -> tuple[str, int]:
+        mutation, parts = self._replies.prepare_photo_batch_upload(
+            actor, request.mutation, request.request_id, request.files,
+        )
+        return self._uploads.create(_PhotoBatchUpload(actor, request.request_id, mutation, parts))
+
+    def complete_photo_batch(self, actor: str, upload_id: str, request_id: str) -> dict:
+        with self._uploads.completing(
+            upload_id, actor, request_id, purpose="quick_reply_photo_batch",
+        ) as session:
+            assert isinstance(session, _PhotoBatchUpload)
+            if len(session.buffer) != session.total_size_bytes:
+                raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
+            return self._replies.complete_photo_batch_upload(
+                actor, session.request, request_id, session.parts, bytes(session.buffer),
+            )
 
     def init(self, actor: str, request: QuickReplyPhotoUploadInitRequestPayload) -> tuple[str, int]:
         return self._init(actor, request, "photo")
