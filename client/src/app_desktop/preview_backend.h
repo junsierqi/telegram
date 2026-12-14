@@ -437,6 +437,7 @@ struct PreviewBusinessTemplateMessage {
     std::optional<media::PhotoItem> photo;
     std::optional<media::AttachmentItem> file;
     std::optional<media::VoiceItem> voice;
+    std::optional<media::VideoNoteItem> video_note;
     bool operator==(const PreviewBusinessTemplateMessage&)const=default;
 };
 struct PreviewBusinessTemplateSnapshot {
@@ -459,6 +460,7 @@ struct PreviewBusinessTemplateMutation {
     std::string photo_id;
     std::string file_id;
     std::string voice_id;
+    std::string video_note_id;
 };
 struct PreviewBusinessTemplateResult {
     backend::AckResult ack;

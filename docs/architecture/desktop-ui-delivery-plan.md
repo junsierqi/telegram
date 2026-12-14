@@ -3490,3 +3490,42 @@ Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-301/final-p
 Final native voice13 cases pass light/dark and actual2x scale with runtime theme/DPR assertions, original60-second limits, actual saved/reopened WAV decoding/playback/pause/seek, cancel/no write, real save failure and dropped-ACK retries, closed/retired callback isolation, Premium denial and SQLite reconstruction. Retained Saved audio passes both themes, status passes10 variants with ordinary revision25/history4/Recent7 and owned revision8/typedRecent3, and both overall regressions pass130/130 with required native audio and original300-second limits. 41 unmodified final PNGs were directly inspected, including stable active recording, complete error labels, voice states, confirmation branches, retired results, Premium boundary and retained Saved/status views.
 
 Original failed builds, missing CLI evidence argument, native callback failure and fixture corrections remain in `failed-rounds.md`. Earlier voice dark labels were invalid because preferences were written outside the actual QSettings evidence directory; final native assertions and direct dark PNGs replace that claim. Initial bubble/recording/error captures could precede queued layout; bounded current geometry/text readiness and a stable active recording frame now distinguish presentation from a transient capture, without forced layout or relaxed deadlines. Focused native/manual verification precedes the final frozen broad regression. Controlled capture does not accept microphone hardware; Premium preview artwork remains explicitly unavailable, tiny retained artwork and Windows offscreen are bounded fixtures. Round video/albums, other MB7 functions, MB8 Gifts, complete pages, platforms/providers and stages1/2 remain open. Mobile3 and Wallet4 retain the agreed later order.
+
+
+### REQ-56 / TASK-302 - explicit round video quick replies
+
+Desktop and Python ship this bounded feature together. The existing recorder supplies actual MP4 bytes;
+`VideoNoteItem` composes the portable attachment metadata without Qt. Dedicated video-note upload
+init/complete messages and trailing `video_note_id`/`video_note` fields keep ordinary MP4 file intent.
+Python owns actor/Premium/revision/purpose checks, immutable receipt replay, rollback, private blobs,
+export/reference cleanup and independently owned manual/automatic recipient copies across restart.
+
+The existing `VideoNoteCapture` presenter serves ordinary chat and quick replies. A typed overload of
+`NativeGifPlayback` reuses the cached decoder with a circular poster, actual frames/state/position,
+one-shot play/pause/seek, byte size/SHA and decoded dimension/duration checks. Existing account Capture
+and Playback ownership handles stop/handoff/lock/page retirement. Scoped media shortcuts work in the
+business modal; closed/retired ACKs cannot change its UI. No ordinary message or media-read receipt is
+created by private recording/playback. Save retry retains the encoded content/update/key; failed reads
+retry with one click. The recorder actions fit their glyphs, duration uses the service-color pill,
+muted poster prefetch does not appear as user progress, and read failures use human-readable wording.
+
+Verification: exact actual/index/isolated candidate32 files; protected17 older programs; fresh both
+Qt-free Core/SDK builds with12 executables free of direct Qt imports; candidate12 UI units and latest
+affected units separately compiled; actual optimized Windows offscreen Qt6.11.3 runtime. Both source copies pass13 API
+suites each (26 combinations), including20 video groups and37 malformed MP4 cases. Both fresh video
+SDKs reject32 malformed replies, retained voice SDKs reject28, and an unchanged old service rejects one
+video-init request without file fallback or altering its existing voice/file data. Final native14 video
+cases include actual theme/DPR2, save faults/unknown ACK, closed/retired context, nonPremium gate,
+initial-load seek, pending pause/stop and an actual private read failure/one-click recovery. Thirty raw
+original pages were directly inspected before retained Voice13/Saved-audio2/status10 and both130/130
+overall scenarios with native audio and original60/300-second bounds. See local resume-302 evidence.
+
+Bounds: the8MiB self-contained nonfragmented H264 MP4 parser validates bounded container/sample metadata,
+not arbitrary codec playability. Three owned real-encoder/AAC/audio-tail TCP/reload fixtures supplement
+that evidence; the deterministic native recording has no microphone audio track. Camera/microphone
+hardware, audible video, production catalogue artwork, complete Telegram pixel/platform/provider
+acceptance and entire stages1/2 remain open. The reused nonPremium promo fixture explicitly lacks its
+preview artwork. Earlier failed compiler/native rounds and unreproduced generic SDK login/old-call
+observer failures remain recorded; passing final observations do not prove statistical stability.
+Albums, conditional bot runtime/account isolation and other MB7 work, then MB8 Gifts remain; discuss
+mobile3 and Wallet4 only after desktop completion in the agreed order.

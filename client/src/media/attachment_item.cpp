@@ -29,4 +29,10 @@ bool valid_voice_item(const VoiceItem& item, std::int64_t max_bytes) {
         && item.attachment.mime_type == "audio/wav" && item.duration_ms > 0 && item.duration_ms <= 300000;
 }
 
+bool valid_video_note_item(const VideoNoteItem& item, std::int64_t max_bytes) {
+    return valid_attachment_item(item.attachment, std::min(max_bytes, video_note_max_bytes))
+        && item.attachment.mime_type == "video/mp4" && item.width > 0 && item.width <= 1024
+        && item.width == item.height && item.duration_ms > 0 && item.duration_ms <= 60000;
+}
+
 } // namespace telegram_like::client::media

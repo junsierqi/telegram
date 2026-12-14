@@ -577,6 +577,8 @@ class MessageType(StrEnum):
     QUICK_REPLY_FILE_UPLOAD_COMPLETE_REQUEST = "quick_reply_file_upload_complete_request"
     QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST = "quick_reply_voice_upload_init_request"
     QUICK_REPLY_VOICE_UPLOAD_COMPLETE_REQUEST = "quick_reply_voice_upload_complete_request"
+    QUICK_REPLY_VIDEO_NOTE_UPLOAD_INIT_REQUEST = "quick_reply_video_note_upload_init_request"
+    QUICK_REPLY_VIDEO_NOTE_UPLOAD_COMPLETE_REQUEST = "quick_reply_video_note_upload_complete_request"
     BUSINESS_HOURS_GET_REQUEST = "business_hours_get_request"
     BUSINESS_HOURS_UPDATE_REQUEST = "business_hours_update_request"
     BUSINESS_HOURS_RESPONSE = "business_hours_response"
@@ -1418,6 +1420,7 @@ class QuickReplyRequestPayload:
     photo_id: str = ""
     file_id: str = ""
     voice_id: str = ""
+    video_note_id: str = ""
 
 
 @dataclass(slots=True)
@@ -1451,6 +1454,11 @@ class QuickReplyVoiceUploadInitRequestPayload(QuickReplyMediaUploadInitRequestPa
 
 
 @dataclass(slots=True)
+class QuickReplyVideoNoteUploadInitRequestPayload(QuickReplyMediaUploadInitRequestPayload):
+    pass
+
+
+@dataclass(slots=True)
 class QuickReplyPhotoUploadCompleteRequestPayload(QuickReplyMediaUploadCompleteRequestPayload):
     pass
 
@@ -1462,6 +1470,11 @@ class QuickReplyFileUploadCompleteRequestPayload(QuickReplyMediaUploadCompleteRe
 
 @dataclass(slots=True)
 class QuickReplyVoiceUploadCompleteRequestPayload(QuickReplyMediaUploadCompleteRequestPayload):
+    pass
+
+
+@dataclass(slots=True)
+class QuickReplyVideoNoteUploadCompleteRequestPayload(QuickReplyMediaUploadCompleteRequestPayload):
     pass
 
 
@@ -3384,20 +3397,24 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type in (MessageType.QUICK_REPLY_GET_REQUEST, MessageType.QUICK_REPLY_UPDATE_REQUEST,
                         MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST,
                         MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST,
-                        MessageType.QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST):
+                        MessageType.QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST,
+                        MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_INIT_REQUEST):
         mutation = QuickReplyRequestPayload(
             payload.get("id", ""), payload.get("operation", ""), payload.get("revision", 0),
             payload.get("name", ""), payload.get("message_id", ""), payload.get("message_ids", []), payload.get("text", ""),
             payload.get("formatting"), payload.get("sticker_id", ""), payload.get("gif_id", ""),
             payload.get("photo_id", ""), payload.get("file_id", ""), payload.get("voice_id", ""),
+            payload.get("video_note_id", ""),
         )
         if message_type in (MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST,
                             MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST,
-                            MessageType.QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST):
+                            MessageType.QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST,
+                            MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_INIT_REQUEST):
             request_type = {
                 MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST: QuickReplyPhotoUploadInitRequestPayload,
                 MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST: QuickReplyFileUploadInitRequestPayload,
                 MessageType.QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST: QuickReplyVoiceUploadInitRequestPayload,
+                MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_INIT_REQUEST: QuickReplyVideoNoteUploadInitRequestPayload,
             }[message_type]
             return request_type(
                 mutation, payload.get("filename", ""), payload.get("mime_type", ""),
@@ -3406,11 +3423,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return mutation
     if message_type in (MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST,
                         MessageType.QUICK_REPLY_FILE_UPLOAD_COMPLETE_REQUEST,
-                        MessageType.QUICK_REPLY_VOICE_UPLOAD_COMPLETE_REQUEST):
+                        MessageType.QUICK_REPLY_VOICE_UPLOAD_COMPLETE_REQUEST,
+                        MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_COMPLETE_REQUEST):
         request_type = {
             MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST: QuickReplyPhotoUploadCompleteRequestPayload,
             MessageType.QUICK_REPLY_FILE_UPLOAD_COMPLETE_REQUEST: QuickReplyFileUploadCompleteRequestPayload,
             MessageType.QUICK_REPLY_VOICE_UPLOAD_COMPLETE_REQUEST: QuickReplyVoiceUploadCompleteRequestPayload,
+            MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_COMPLETE_REQUEST: QuickReplyVideoNoteUploadCompleteRequestPayload,
         }[message_type]
         return request_type(
             payload.get("upload_id", ""), payload.get("request_id", ""),

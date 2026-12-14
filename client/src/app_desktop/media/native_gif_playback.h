@@ -29,6 +29,8 @@ public:
         std::function<void(qint64)> duration;
         std::function<void(bool)> waiting;
         std::function<void(std::size_t)> content_size;
+        std::function<void(bool)> playing;
+        std::function<void()> finished;
     };
     using Fetch = std::function<backend::AttachmentFetchResult()>;
     using InvalidReason = std::function<QString()>;
@@ -36,21 +38,30 @@ public:
     explicit NativeGifPlayback(Callbacks callbacks, QObject* parent = nullptr);
     ~NativeGifPlayback() override;
     void load(media::GifItem item, Fetch fetch, InvalidReason invalid_reason, bool animate = true);
+    void load_video_note(media::VideoNoteItem item, Fetch fetch, InvalidReason invalid_reason, bool play = false);
     void set_animated(bool animate);
+    void seek(qint64 position);
+    void stop_video_note();
     void clear(bool keep_frame = false);
 
 private:
     bool current(quint64 generation);
     bool present_state(const QString& state);
     void cancel();
+    void begin(Fetch fetch, InvalidReason invalid_reason, bool animate);
+    void fail_video_note(quint64 generation, QString error);
     void accept(quint64 generation, backend::AttachmentFetchResult result);
     Callbacks callbacks_;
     NativeAttachmentFetch fetch_;
     InvalidReason invalid_reason_;
     std::optional<media::GifItem> item_;
+    std::optional<media::VideoNoteItem> video_note_;
     std::unique_ptr<NativeCachedVideoPlayer> player_;
     quint64 generation_ = 0;
     bool animate_ = true;
     bool poster_delivered_ = false;
+    bool video_ended_ = false;
+    bool video_playing_ = false;
+    qint64 pending_seek_ = -1;
 };
 } // namespace telegram_like::client::app_desktop

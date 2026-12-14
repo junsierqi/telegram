@@ -2035,16 +2035,20 @@ class ServerApplication:
                             MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST,
                             MessageType.QUICK_REPLY_FILE_UPLOAD_COMPLETE_REQUEST,
                             MessageType.QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST,
-                            MessageType.QUICK_REPLY_VOICE_UPLOAD_COMPLETE_REQUEST):
+                            MessageType.QUICK_REPLY_VOICE_UPLOAD_COMPLETE_REQUEST,
+                            MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_INIT_REQUEST,
+                            MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_COMPLETE_REQUEST):
             try:
                 if message_type in (MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST,
                                     MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST,
-                                    MessageType.QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST):
+                                    MessageType.QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST,
+                                    MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_INIT_REQUEST):
                     assert isinstance(payload, QuickReplyMediaUploadInitRequestPayload)
                     initialize = {
                         MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST: self.quick_reply_uploads.init,
                         MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST: self.quick_reply_uploads.init_file,
                         MessageType.QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST: self.quick_reply_uploads.init_voice,
+                        MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_INIT_REQUEST: self.quick_reply_uploads.init_video_note,
                     }[message_type]
                     upload_id, chunk_size = initialize(session.user_id, payload)
                     response_type = MessageType.ATTACHMENT_UPLOAD_INIT_RESPONSE
@@ -2056,6 +2060,7 @@ class ServerApplication:
                         MessageType.QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST: self.quick_reply_uploads.complete,
                         MessageType.QUICK_REPLY_FILE_UPLOAD_COMPLETE_REQUEST: self.quick_reply_uploads.complete_file,
                         MessageType.QUICK_REPLY_VOICE_UPLOAD_COMPLETE_REQUEST: self.quick_reply_uploads.complete_voice,
+                        MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_COMPLETE_REQUEST: self.quick_reply_uploads.complete_video_note,
                     }[message_type]
                     response_payload = complete(
                         session.user_id, payload.upload_id, payload.request_id,

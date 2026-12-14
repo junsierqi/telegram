@@ -17,6 +17,7 @@
 #include <QHash>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPaintEvent>
 #include <QPointer>
 #include <QResizeEvent>
@@ -30,6 +31,8 @@
 #include <QWheelEvent>
 #include <QtMath>
 #include <algorithm>
+#include <cmath>
+#include <numbers>
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -62,13 +65,23 @@ public:
                 if (state == "loading") {
                     life->error_.clear();
                 }
+                if (life->message_.video_note && (state == "idle" || state == "failed" || state == "discarded")) {
+                    life->video_playing_ = false;
+                    life->setProperty("templateVideoNotePlaying", false);
+                }
                 life->setProperty("templateGifState", std::move(state));
+                if (life->message_.video_note) {
+                    life->setProperty("templateVideoNoteState", life->property("templateGifState"));
+                }
             }
         };
         callbacks.frame = [life](QImage frame) {
             if (life) {
                 const bool resized = life->frame_.size() != frame.size();
                 life->frame_ = std::move(frame);
+                if (life->message_.video_note && !life->frame_.isNull()) {
+                    life->setProperty("templateVideoNoteFrames", ++life->video_frames_);
+                }
                 life->update();
                 if (resized && life->layoutChanged) {
                     life->layoutChanged();
@@ -78,6 +91,10 @@ public:
         callbacks.error = [life](QString error) {
             if (life) {
                 life->error_ = std::move(error);
+                if (life->message_.video_note) {
+                    life->video_requested_ = false;
+                    life->video_show_progress_ = false;
+                }
                 life->update();
             }
         };
@@ -85,6 +102,25 @@ public:
             if (life) {
                 life->gif_size_bytes_ = size;
                 life->update_gif_animation();
+            }
+        };
+        callbacks.playing = [life](bool playing) {
+            if (life && life->message_.video_note) {
+                life->video_playing_ = playing;
+                life->setProperty("templateVideoNotePlaying", playing);
+                life->update();
+            }
+        };
+        callbacks.position = [life](qint64 position) {
+            if (life && life->message_.video_note) {
+                life->video_position_ = position;
+                life->setProperty("templateVideoNotePosition", position);
+                life->update();
+            }
+        };
+        callbacks.finished = [life] {
+            if (life) {
+                life->video_requested_ = false;
             }
         };
         gif_playback_ = std::make_unique<NativeGifPlayback>(std::move(callbacks), this);
@@ -95,7 +131,7 @@ public:
         }
         const bool media_changed = message_.id != message.id || message_.sticker != message.sticker
             || message_.gif != message.gif || message_.photo != message.photo || message_.file != message.file
-            || message_.voice != message.voice;
+            || message_.voice != message.voice || message_.video_note != message.video_note;
         message_ = message;
         setProperty("templateMessageId", message.id);
         setProperty("templateVoiceDuration", message.voice
@@ -110,8 +146,14 @@ public:
             error_.clear();
             gif_size_bytes_ = 0;
             gif_manual_.reset();
+            video_requested_ = false;
+            video_show_progress_ = false;
+            video_playing_ = false;
+            video_position_ = 0;
+            video_pending_seek_ = -1;
+            video_frames_ = 0;
         }
-        body_->setVisible(!message.sticker && !message.voice
+        body_->setVisible(!message.sticker && !message.voice && !message.video_note
             && ((!message.gif && !message.photo && !message.file) || !message.body.text.isEmpty()));
         if (message.sticker) {
             setAccessibleName(QString::fromStdString(message.sticker->document.sticker->alt));
@@ -123,7 +165,34 @@ public:
             setAccessibleName(QString::fromStdString(message.file->filename) + " " + message.body.text);
         } else if (message.voice) {
             setAccessibleName(QString("Voice message, %1 seconds").arg(message.voice->duration_ms / 1000));
+        } else if (message.video_note) {
+            setAccessibleName(QString("Video message, %1 seconds").arg(message.video_note->duration_ms / 1000));
         }
+    }
+    bool video_note_requested() const { return video_requested_; }
+    void set_video_note_playback(bool playing, qreal progress) {
+        if (!message_.video_note) {
+            return;
+        }
+        if (playing && !error_.isEmpty()) {
+            gif_playback_->clear();
+            error_.clear();
+        }
+        video_requested_ = playing;
+        if (playing || progress >= 0) {
+            video_show_progress_ = true;
+        }
+        if (progress >= 0) {
+            video_pending_seek_ = std::clamp(progress, qreal(0), qreal(1));
+        }
+        gif_playback_->set_animated(playing);
+        if (!playing && progress == -2) {
+            video_show_progress_ = false;
+            gif_playback_->stop_video_note();
+            video_pending_seek_ = 0;
+            video_position_ = 0;
+        }
+        update();
     }
     void set_voice_playback(bool playing, qint64 position, qint64 duration, bool loading) {
         voice_playing_ = playing;
@@ -153,6 +222,10 @@ public:
         gif_size_bytes_ = 0;
     }
     void update_gif_animation() {
+        if (message_.video_note) {
+            gif_playback_->set_animated(video_requested_);
+            return;
+        }
         const QPointer<TemplateBubble> life(this);
         const auto history = history_;
         const auto policy = history ? history->gifAnimationAllowed : std::function<bool(std::size_t)>();
@@ -164,7 +237,7 @@ public:
     }
     void sync_media(const animation::StickerPlaybackScope& scope, bool visible,
                   std::function<bool()> scope_current) {
-        if ((!message_.gif && !message_.photo) || !visible) {
+        if ((!message_.gif && !message_.photo && !message_.video_note) || !visible) {
             gif_playback_->clear(true);
             photo_fetch_.clear();
             photo_requested_ = false;
@@ -172,19 +245,22 @@ public:
         }
         const auto gif = message_.gif;
         const auto photo = message_.photo;
+        const auto video_note = message_.video_note;
         const auto id = message_.id;
         const QPointer<TemplateBubble> life(this);
         const auto history = history_;
         update_gif_animation();
-        if (!life || !history || message_.id != id || message_.gif != gif || message_.photo != photo) {
+        if (!life || !history || message_.id != id || message_.gif != gif || message_.photo != photo
+                || message_.video_note != video_note) {
             return;
         }
-        auto invalid_reason = [life, history, id, gif, photo, scope_current = std::move(scope_current)]() -> QString {
+        auto invalid_reason = [life, history, id, gif, photo, video_note,
+                scope_current = std::move(scope_current)]() -> QString {
             if (!life || !history || (scope_current && !scope_current())) {
                 return "context";
             }
             if (!life || !history || life->message_.id != id || life->message_.gif != gif
-                || life->message_.photo != photo) {
+                || life->message_.photo != photo || life->message_.video_note != video_note) {
                 return "message";
             }
             const auto* modal = QApplication::activeModalWidget();
@@ -192,6 +268,22 @@ public:
                 && QRect(life->mapTo(history->viewport(), QPoint()), life->size())
                 .intersects(history->viewport()->rect()) ? QString() : QString("viewport");
         };
+        if (video_note) {
+            gif_playback_->load_video_note(*video_note, [provider = scope.backend, video_note] {
+                return provider ? provider->fetch_attachment(video_note->attachment.attachment_id)
+                    : backend::AttachmentFetchResult{};
+            }, std::move(invalid_reason), video_requested_);
+            if (!life || life->message_.id != id || life->message_.video_note != video_note) {
+                return;
+            }
+            // The first seek can precede the poster fetch and its typed metadata.
+            if (video_pending_seek_ >= 0) {
+                const auto position = qint64(video_pending_seek_ * video_note->duration_ms);
+                video_pending_seek_ = -1;
+                gif_playback_->seek(position);
+            }
+            return;
+        }
         if (photo) {
             const auto reason = invalid_reason();
             if (!life) {
@@ -234,6 +326,12 @@ public:
     void setGrouping(bool previous,bool next){previous_=previous;next_=next;update();}
     void setSelected(bool value){selected_=value;setProperty("templateMessageSelected",value);update();}
     QSize fittedSize(int available){
+        if (message_.video_note) {
+            const int side = std::max(1, std::min(224, available - 12));
+            gif_rect_ = QRect(0, 0, side, side);
+            setProperty("templateVideoNoteRect", gif_rect_);
+            return QSize(side + 12, side + 22);
+        }
         if (message_.voice) {
             const int width = std::max(1, std::min(300, available));
             file_rect_ = QRect(11, 8, std::max(1, width - 28), 44);
@@ -371,6 +469,51 @@ protected:
                 design::native_message_color(design::NativeMessageColor::OutgoingCheck));
             return;
         }
+        if (message_.video_note) {
+            painter.save();
+            QPainterPath clip;
+            clip.addEllipse(gif_rect_);
+            painter.setClipPath(clip);
+            painter.fillRect(gif_rect_, QColor("#17191c"));
+            if (!frame_.isNull()) {
+                painter.drawImage(gif_rect_, frame_);
+            }
+            if (!video_playing_) {
+                const QRect control(gif_rect_.center() - QPoint(20, 20), QSize(40, 40));
+                painter.setBrush(QColor(0, 0, 0, 100));
+                painter.setPen(Qt::NoPen);
+                painter.drawEllipse(control);
+                paint_native_audio_play_icon(painter, control, false);
+            }
+            if (!error_.isEmpty()) {
+                painter.fillRect(gif_rect_, QColor(0, 0, 0, 155));
+                painter.setPen(Qt::white);
+                painter.drawText(gif_rect_.adjusted(24, 24, -24, -24),
+                    Qt::AlignCenter | Qt::TextWordWrap, error_ + "\nClick to retry");
+            }
+            painter.restore();
+            painter.setPen(QPen(QColor(design::native_settings_colors().own_meta), 3));
+            const auto progress = video_show_progress_
+                ? qreal(video_position_) / message_.video_note->duration_ms : 0;
+            painter.drawArc(gif_rect_.adjusted(2, 2, -2, -2), 90 * 16, -qRound(progress * 360 * 16));
+            const auto seconds = (video_show_progress_ && (video_playing_ || video_position_ > 0)
+                ? video_position_ : message_.video_note->duration_ms) / 1000;
+            const auto stamp = QString("%1:%2").arg(seconds / 60)
+                .arg(seconds % 60, 2, 10, QLatin1Char('0'));
+            QFont font("Open Sans");
+            font.setPixelSize(13);
+            painter.setFont(font);
+            const QRect duration(4, gif_rect_.bottom() + 2,
+                QFontMetrics(font).horizontalAdvance(stamp) + 12, 20);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(native_theme_color("msgServiceBg", QColor(90, 120, 80, 150)));
+            painter.drawRoundedRect(duration, 10, 10);
+            painter.setPen(native_theme_color("msgServiceFg", Qt::white));
+            painter.drawText(duration, Qt::AlignCenter, stamp);
+            paintNativeShortcutSent(painter, QPoint(width() - 30, height() - 19),
+                design::native_message_color(design::NativeMessageColor::OutgoingCheck));
+            return;
+        }
         if (message_.gif || message_.photo) {
             const QRect bubble(0, 0, std::max(1, width() - 6), std::max(1, height() - 1));
             if (!message_.body.text.isEmpty()) {
@@ -418,6 +561,25 @@ protected:
     void mousePressEvent(QMouseEvent* event) override {
         if (selectionMouseEvent(event)) {
             return;
+        }
+        if (message_.video_note && event->button() == Qt::LeftButton
+                && gif_rect_.contains(event->position().toPoint()) && valid()) {
+            const auto delta = event->position() - QPointF(gif_rect_.center());
+            const auto radius = gif_rect_.width() / 2.0;
+            const auto distance = std::hypot(delta.x(), delta.y());
+            qreal progress = -1;
+            if (distance >= radius - 16 && distance <= radius) {
+                progress = (std::atan2(delta.y(), delta.x()) + (std::numbers::pi / 2)) / (2 * std::numbers::pi);
+                if (progress < 0) {
+                    progress += 1;
+                }
+            }
+            const auto callback = history_->video_note_playback_requested;
+            if (callback) {
+                event->accept();
+                callback(message_.id, progress);
+                return;
+            }
         }
         if (message_.voice && event->button() == Qt::LeftButton
                 && file_rect_.contains(event->position().toPoint()) && valid()) {
@@ -501,6 +663,12 @@ private:
     QRect file_rect_;
     bool voice_playing_ = false;
     bool voice_loading_ = false;
+    bool video_requested_ = false;
+    bool video_show_progress_ = false;
+    bool video_playing_ = false;
+    qint64 video_position_ = 0;
+    qreal video_pending_seek_ = -1;
+    int video_frames_ = 0;
     qint64 voice_position_ = 0;
     qint64 voice_duration_ = 0;
     QImage frame_;
@@ -595,7 +763,7 @@ struct NativeTemplateHistory::Impl {
         const auto snapshot = messages;
         for (const auto& message : snapshot) {
             auto* bubble = bubbles.value(message.id, nullptr);
-            if (!bubble || (!message.gif && !message.photo)) {
+            if (!bubble || (!message.gif && !message.photo && !message.video_note)) {
                 continue;
             }
             if (!valid) {
@@ -744,13 +912,16 @@ NativeTemplateHistory::~NativeTemplateHistory(){
 bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages){
     for (const auto& message : messages) {
         const int count = int(bool(message.sticker)) + int(bool(message.gif))
-            + int(bool(message.photo)) + int(bool(message.file)) + int(bool(message.voice));
+            + int(bool(message.photo)) + int(bool(message.file)) + int(bool(message.voice))
+            + int(bool(message.video_note));
         if (count > 1 || (message.sticker && !media::valid_sticker_item(*message.sticker))
             || (message.gif && !media::valid_gif_item(*message.gif))
             || (message.photo && !media::valid_photo_item(*message.photo))
             || (message.file && !media::valid_attachment_item(*message.file, backend::attachment_upload_max_bytes))
             || (message.voice && (!message.body.text.isEmpty()
-                || !media::valid_voice_item(*message.voice, backend::attachment_upload_max_bytes)))) {
+                || !media::valid_voice_item(*message.voice, backend::attachment_upload_max_bytes)))
+            || (message.video_note && (!message.body.text.isEmpty()
+                || !media::valid_video_note_item(*message.video_note, backend::attachment_upload_max_bytes)))) {
             return false;
         }
     }
@@ -768,6 +939,20 @@ bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages)
     return true;
 }
 const QVector<NativeTemplateMessage>& NativeTemplateHistory::messages()const{return impl_->messages;}
+void NativeTemplateHistory::set_video_note_playback(const QString& id, bool playing, qreal progress) {
+    for (auto it = impl_->bubbles.begin(); it != impl_->bubbles.end(); ++it) {
+        if (it.key() == id) {
+            it.value()->set_video_note_playback(playing, progress);
+        } else {
+            it.value()->set_video_note_playback(false, -2);
+        }
+    }
+    impl_->sync_stickers();
+}
+bool NativeTemplateHistory::video_note_requested(const QString& id) const {
+    const auto* bubble = impl_->bubbles.value(id, nullptr);
+    return bubble && bubble->video_note_requested();
+}
 void NativeTemplateHistory::set_voice_playback(const QString& id, bool playing, qint64 position,
                                               qint64 duration, bool loading) {
     for (auto it = impl_->bubbles.begin(); it != impl_->bubbles.end(); ++it) {

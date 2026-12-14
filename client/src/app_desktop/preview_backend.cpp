@@ -2027,7 +2027,8 @@ public:
     }
     PreviewBusinessTemplateResult mutate_business_template(const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewBusinessTemplateMutation request){
         std::lock_guard lock(mutex_);
-        if (!request.gif_id.empty() || !request.photo_id.empty() || !request.file_id.empty() || !request.voice_id.empty()) {
+        if (!request.gif_id.empty() || !request.photo_id.empty() || !request.file_id.empty()
+            || !request.voice_id.empty() || !request.video_note_id.empty()) {
             return template_error("template_provider_unavailable", "Media templates require the project service.");
         }
         if(!business_templates_available_)return template_error("template_provider_unavailable","Template messages are unavailable on this server.");

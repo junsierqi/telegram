@@ -60,6 +60,7 @@
 #include "app_desktop/tests/profile_stories_smoke.h"
 #include "app_desktop/tests/channel_creation_smoke.h"
 #include "app_desktop/tests/template_voice_smoke.h"
+#include "app_desktop/tests/template_video_note_smoke.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
 #include "app_desktop/tests/scheduled_snapshot_smoke.h"
 #include "app_desktop/tests/recurring_schedule_smoke.h"
@@ -525,6 +526,7 @@ struct Args {
     bool ui_profile_stories_smoke = false;
     bool ui_channel_creation_smoke = false;
     bool ui_template_voice_smoke = false;
+    bool ui_template_video_note_smoke = false;
     bool ui_gif_runtime_smoke = false;
     bool ui_scheduled_snapshot_smoke = false;
     bool ui_recurring_schedule_smoke = false;
@@ -3858,6 +3860,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-channel-creation-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_channel_creation_smoke = true;
+        } else if (arg == "--ui-template-video-note-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_template_video_note_smoke = true;
         } else if (arg == "--ui-template-voice-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_template_voice_smoke = true;
@@ -10686,6 +10691,8 @@ public:
                         run_gif_runtime_workflow_smoke();
                     } else if (args_.ui_channel_creation_smoke) {
                         run_channel_creation_workflow_smoke();
+                    } else if (args_.ui_template_video_note_smoke) {
+                        run_template_video_note_workflow_smoke();
                     } else if (args_.ui_template_voice_smoke) {
                         run_template_voice_workflow_smoke();
                     } else if (args_.ui_profile_stories_smoke) {
@@ -11728,6 +11735,23 @@ private:
         if(command=="Close") { if(modal_host_ && modal_host_->depth()) modal_host_->dismissTop(); else if(auto* window=QApplication::activeWindow();window && window!=this) window->close(); else close(); return true; }
         if(command=="Search" && shortcut_page_active()) { native_shortcut_pane_->searchField()->setFocus(); native_shortcut_pane_->searchField()->selectAll(); return true; }
         if(command=="StashMessage" && modal_host_) if(auto* files=dynamic_cast<NativeSendFilesDialog*>(modal_host_->activeDialog())) return files->stash();
+        if (template_video_note_playback_
+                && (command == "MediaPlay" || command == "MediaPause"
+                    || command == "MediaPlayPause" || command == "MediaStop")) {
+            const auto context = template_video_note_playback_;
+            if (!voice_playback_current()) {
+                stop_voice_playback();
+                return false;
+            }
+            const bool playing = context->history->video_note_requested(context->message_id);
+            if (command == "MediaStop") {
+                stop_voice_playback();
+            } else if (command == "MediaPlayPause" || (command == "MediaPlay" && !playing)
+                    || (command == "MediaPause" && playing)) {
+                context->history->set_video_note_playback(context->message_id, !playing);
+            }
+            return true;
+        }
         if(modal_host_ && modal_host_->depth()) return false;
         if(command=="Minimize") { showMinimized(); return true; }
         if(command=="Search") {
@@ -12644,7 +12668,50 @@ private:
     }
 
     void show_video_note_recorder() {
-        if (!uses_project_backend() || scheduled_history_active() || selected_peer_read_only()) return;
+        if (!uses_project_backend() || scheduled_history_active() || selected_peer_read_only()) {
+            return;
+        }
+        const auto conversation = store_.selected_conversation_id();
+        if (conversation.empty()) {
+            return;
+        }
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        const auto current = [this, provider, generation, scope, conversation] {
+            return !shutting_down_ && provider == client_ && session_generation_ == generation
+                && store_.account_scope() == scope && store_.selected_conversation_id() == conversation
+                && !selected_peer_read_only();
+        };
+        present_video_note_recorder(current,
+            [this, conversation, provider, generation, scope](QDialog* page, QPushButton*, QPushButton*,
+                    QLabel*, const QByteArray& content) {
+                const auto pending = store_.add_pending_message(conversation, "[Video message]");
+                page->accept();
+                render_store();
+                const client_media::DocumentMedia document{
+                    client_media::DocumentMediaKind::VideoNote, 0, 0, 0, std::nullopt};
+                std::thread([this, guard = QPointer<DesktopWindow>(this), conversation, provider, generation, scope,
+                             pending, document, bytes = content.toStdString()] {
+                    const auto result = provider->send_attachment_chunked_with_document_media(
+                        conversation, "", "video-message.mp4", "video/mp4", bytes,
+                        document);
+                    QMetaObject::invokeMethod(qApp, [this, guard, conversation, provider, generation, scope, pending, result] {
+                        if (!guard || shutting_down_ || provider != client_ || generation != session_generation_
+                            || scope != store_.account_scope()) return;
+                        if (result.ok) store_.resolve_pending_message(conversation, pending, result);
+                        else store_.fail_pending_message(conversation, pending, result.error_message);
+                        save_cache();
+                        render_store();
+                        if (!result.ok) show_native_toast(result.error_message.empty()
+                            ? "Could not send the video message." : qstr(result.error_message));
+                    }, Qt::QueuedConnection);
+                }).detach();
+            });
+    }
+
+    void present_video_note_recorder(std::function<bool()> current,
+            std::function<void(QDialog*, QPushButton*, QPushButton*, QLabel*, const QByteArray&)> completed) {
         if (voice_capture_->active() || first_account_widget("videoNoteRecorderModal")) return;
         if (!account_resource_available(desktop_ui::AccountResourceKind::Capture)) {
             return;
@@ -12653,22 +12720,12 @@ private:
         if (requires_account_resource() && !resource) {
             return;
         }
-        const auto conversation = store_.selected_conversation_id();
-        if (conversation.empty()) return;
-        const auto provider = client_;
-        const auto generation = session_generation_;
-        const auto scope = store_.account_scope();
         const auto sheet = native_settings_sheet("Video Message", "videoNoteRecorderModal", 380);
         auto* page = sheet.dialog;
         const auto resource_owner = std::make_shared<std::shared_ptr<desktop_ui::AccountWindowResource>>(resource);
         if (resource) {
             resource->panel = page;
         }
-        const auto current = [this, provider, generation, scope, conversation] {
-            return !shutting_down_ && provider == client_ && session_generation_ == generation
-                && store_.account_scope() == scope && store_.selected_conversation_id() == conversation
-                && !selected_peer_read_only();
-        };
         auto* snapshot = new QLabel();
         snapshot->setObjectName("videoNotePreview");
         snapshot->setFixedSize(184, 184);
@@ -12682,12 +12739,18 @@ private:
         time->setObjectName("videoNoteRecorderStatus");
         sheet.body->addWidget(time);
         auto* actions = new QHBoxLayout();
+        actions->setContentsMargins(12, 8, 12, 8);
+        actions->setSpacing(0);
         auto* cancel = new NativeBoxButton("Cancel", page);
         auto* send = new NativeBoxButton("Send", page);
         cancel->setObjectName("videoNoteCancel");
         send->setObjectName("videoNoteSend");
         send->setEnabled(false);
-        for (auto* button : {cancel, send}) style_native_box_button(button);
+        for (auto* button : {cancel, send}) {
+            style_native_box_button(button);
+            button->setFixedHeight(34);
+            button->setAutoDefault(false);
+        }
         actions->addStretch();
         actions->addWidget(cancel);
         actions->addWidget(send);
@@ -12722,7 +12785,17 @@ private:
                 page->reject();
             }
         });
-        connect(send, &QPushButton::clicked, page, [guarded_capture, send, time] {
+        const auto encoded = std::make_shared<QByteArray>();
+        connect(send, &QPushButton::clicked, page, [guarded_capture, send, cancel, time, page,
+                encoded, completed, current] {
+            if (!current()) {
+                page->reject();
+                return;
+            }
+            if (!encoded->isEmpty()) {
+                completed(page, send, cancel, time, *encoded);
+                return;
+            }
             if (!guarded_capture) {
                 return;
             }
@@ -12746,34 +12819,23 @@ private:
             send->setEnabled(false);
         });
         connect(capture, &desktop_ui::VideoNoteCapture::finished, page,
-            [this, page, current, conversation, provider, generation, scope](const QByteArray& content) {
+            [page, send, cancel, time, encoded, completed, current, guarded_capture,
+                    resource_owner](const QByteArray& content) {
                 if (!current()) {
                     page->reject();
                     return;
                 }
-                const auto pending = store_.add_pending_message(conversation, "[Video message]");
-                page->accept();
-                render_store();
-                const client_media::DocumentMedia document{
-                    client_media::DocumentMediaKind::VideoNote, 0, 0, 0, std::nullopt};
-                std::thread([this, guard = QPointer<DesktopWindow>(this), conversation, provider, generation, scope,
-                             pending, document, bytes = content.toStdString()] {
-                    const auto result = provider->send_attachment_chunked_with_document_media(
-                        conversation, "", "video-message.mp4", "video/mp4", bytes,
-                        document);
-                    QMetaObject::invokeMethod(qApp, [this, guard, conversation, provider, generation, scope, pending, result] {
-                        if (!guard || shutting_down_ || provider != client_ || generation != session_generation_
-                            || scope != store_.account_scope()) return;
-                        if (result.ok) store_.resolve_pending_message(conversation, pending, result);
-                        else store_.fail_pending_message(conversation, pending, result.error_message);
-                        save_cache();
-                        render_store();
-                        if (!result.ok) show_native_toast(result.error_message.empty()
-                            ? "Could not send the video message." : qstr(result.error_message));
-                    }, Qt::QueuedConnection);
-                }).detach();
+                *encoded = content;
+                QMetaObject::invokeMethod(qApp, [guarded_capture, resource_owner] {
+                    if (guarded_capture) {
+                        delete guarded_capture.data();
+                    }
+                    resource_owner->reset();
+                }, Qt::QueuedConnection);
+                completed(page, send, cancel, time, *encoded);
             });
         present_dialog(page);
+        page->setProperty("videoNoteCaptureFixture", args_.ui_workflow_smoke || args_.gui_smoke);
         capture->start(args_.ui_workflow_smoke || args_.gui_smoke);
     }
 
@@ -32657,7 +32719,7 @@ protected:
         snapshot.max_text_length = 4096;
         for (const auto& message : reply.messages) {
             auto body = project_contact_note_editor({message.text, message.formatting.spans, message.formatting.blocks});
-            snapshot.messages.push_back({message.id, std::move(body), message.sticker, message.gif, message.photo, message.file, message.voice});
+            snapshot.messages.push_back({message.id, std::move(body), message.sticker, message.gif, message.photo, message.file, message.voice, message.video_note});
         }
         return snapshot;
     }
@@ -32945,7 +33007,7 @@ protected:
             if(current->snapshot&&snapshot.revision<current->snapshot->revision)return false;
             QVector<desktop_ui::NativeTemplateMessage> messages;
             for (const auto& message : snapshot.messages) {
-                messages.push_back({qstr(message.id), message.body, message.sticker, message.gif, message.photo, message.file, message.voice});
+                messages.push_back({qstr(message.id), message.body, message.sticker, message.gif, message.photo, message.file, message.voice, message.video_note});
             }
             if(!editor->setMessages(std::move(messages)))return false;
             if(current->name!=snapshot.name){current->name=snapshot.name;editor->setTemplateName(snapshot.name);}
@@ -33131,6 +33193,104 @@ protected:
                         sync();
                     });
             });
+        voice_record->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(voice_record, &QWidget::customContextMenuRequested, page,
+            [this, page, voice_record, active, voice_valid, current, state, recording, field, id,
+                    applySnapshot](QPoint point) {
+                if (!active() || !voice_valid() || recording->showing || !current->snapshot
+                        || !current->editId.isEmpty() || !field->text().trimmed().isEmpty()) {
+                    return;
+                }
+                auto* menu = new QMenu(page);
+                menu->setObjectName("businessTemplateRecordingMenu");
+                menu->setAttribute(Qt::WA_DeleteOnClose);
+                configure_telegram_menu(menu);
+                auto* action = menu->addAction("Record Video Message");
+                action->setObjectName("businessTemplateVideoNoteRecord");
+                connect(action, &QAction::triggered, page,
+                    [this, active, voice_valid, current, state, id, applySnapshot] {
+                        if (!active() || !voice_valid() || !current->snapshot) {
+                            return;
+                        }
+                        if (!current->snapshot->premium) {
+                            show_native_promo_feature_preview("quick_replies");
+                            return;
+                        }
+                        backend::QuickReplyUpdate update;
+                        update.operation = current->snapshot->revision == 1
+                            ? backend::QuickReplyOperation::Create : backend::QuickReplyOperation::Append;
+                        update.revision = current->snapshot->revision;
+                        update.name = str(current->name);
+                        const auto key = str(QUuid::createUuid().toString(QUuid::WithoutBraces).remove('-'));
+                        present_video_note_recorder(voice_valid,
+                            [this, voice_valid, state, id, update, key, applySnapshot](QDialog* recorder,
+                                    QPushButton* save, QPushButton* cancel, QLabel* status,
+                                    const QByteArray& content) {
+                                if (!voice_valid()) {
+                                    recorder->reject();
+                                    return;
+                                }
+                                if (content.isEmpty()) {
+                                    status->setText("The recording is empty. Cancel and record again.");
+                                    return;
+                                }
+                                save->setEnabled(false);
+                                cancel->setEnabled(false);
+                                status->setText("Saving...");
+                                recorder->setProperty("templateVideoNotePending", true);
+                                run_project_invite_task(recorder,
+                                    [identifier = str(id), update, key, bytes = content.toStdString()](auto& provider) {
+                                        return provider.upload_quick_reply_video_note(identifier, update,
+                                            "video-message.mp4", bytes, key);
+                                    }, [this, voice_valid, state, applySnapshot, save, cancel, status,
+                                            owner = QPointer<QDialog>(recorder)](const auto& result) {
+                                        if (!owner || !voice_valid()) {
+                                            return;
+                                        }
+                                        owner->setProperty("templateVideoNotePending", false);
+                                        if (result.ok) {
+                                            applySnapshot(project_quick_reply_snapshot(*state, result));
+                                            owner->accept();
+                                            return;
+                                        }
+                                        const bool uncertain = result.error_code == "transport_error"
+                                            || result.error_code == "bad_response" || result.error_code == "invalid_session";
+                                        save->setText("Retry");
+                                        save->setEnabled(true);
+                                        cancel->setEnabled(!uncertain);
+                                        status->setText(uncertain ? "Result unknown" : "Could not save");
+                                        show_native_toast(uncertain ? "Retry to check this same recording."
+                                            : qstr(result.error_message.empty() ? result.error_code : result.error_message), owner);
+                                    });
+                            });
+                    });
+                menu->popup(voice_record->mapToGlobal(point));
+            });
+        editor->history()->video_note_playback_requested = [this, state, current, valid,
+                history = QPointer<desktop_ui::NativeTemplateHistory>(editor->history())](QString message_id, qreal progress) {
+            if (!valid() || !history || !current->snapshot || !state->quick_reply_service) {
+                return;
+            }
+            const auto found = std::find_if(current->snapshot->messages.begin(), current->snapshot->messages.end(),
+                [&](const auto& message) { return qstr(message.id) == message_id; });
+            if (found == current->snapshot->messages.end() || !found->video_note) {
+                return;
+            }
+            auto context = std::make_shared<TemplateVideoNotePlaybackContext>();
+            context->provider = state->provider;
+            context->actor = state->actor;
+            context->scope = state->scope;
+            context->generation = state->generation;
+            context->history = history;
+            context->message_id = message_id;
+            context->video_note = *found->video_note;
+            context->valid = [valid, current, message_id, item = *found->video_note] {
+                return valid() && current->snapshot
+                    && std::any_of(current->snapshot->messages.begin(), current->snapshot->messages.end(),
+                        [&](const auto& message) { return qstr(message.id) == message_id && message.video_note == item; });
+            };
+            toggle_template_video_note_playback(std::move(context), progress);
+        };
         editor->history()->voice_playback_requested = [this, state, current, valid,
                 history = QPointer<desktop_ui::NativeTemplateHistory>(editor->history())](QString message_id, qreal progress) {
             if (!valid() || !history || !current->snapshot || !state->quick_reply_service) {
@@ -33158,7 +33318,8 @@ protected:
         };
         connect(page, &QDialog::finished, this,
             [this, history = QPointer<desktop_ui::NativeTemplateHistory>(editor->history())] {
-                if (template_voice_playback_ && template_voice_playback_->history == history) {
+                if ((template_voice_playback_ && template_voice_playback_->history == history)
+                        || (template_video_note_playback_ && template_video_note_playback_->history == history)) {
                     stop_voice_playback();
                 }
             });
@@ -33404,21 +33565,26 @@ protected:
             const auto found = std::find_if(current->snapshot->messages.begin(), current->snapshot->messages.end(),
                 [&](const auto& message) { return qstr(message.id) == message_id; });
             if (found == current->snapshot->messages.end()
-                || (!found->file && !found->voice && !found->photo && !found->gif && !found->sticker)) {
+                || (!found->file && !found->voice && !found->video_note && !found->photo && !found->gif && !found->sticker)) {
                 return;
             }
-            const auto file = found->voice ? std::optional(found->voice->attachment) : found->file;
+            const auto voice = found->voice;
+            const auto video_note = found->video_note;
+            const auto original_file = found->file;
+            const auto file = voice ? std::optional(voice->attachment)
+                : video_note ? std::optional(video_note->attachment) : original_file;
             const auto photo = found->photo;
             const auto gif = found->gif;
             const auto sticker = found->sticker;
             const auto revision = current->snapshot->revision;
-            const auto source_valid = [current, valid, message_id, file, photo, gif, sticker, revision] {
+            const auto source_valid = [current, valid, message_id, original_file, voice, video_note, photo, gif, sticker, revision] {
                 if (!valid() || !current->snapshot || current->snapshot->revision != revision) {
                     return false;
                 }
                 return std::any_of(current->snapshot->messages.begin(), current->snapshot->messages.end(),
                     [&](const auto& message) {
-                        return qstr(message.id) == message_id && message.file == file
+                        return qstr(message.id) == message_id && message.file == original_file
+                            && message.voice == voice && message.video_note == video_note
                             && message.photo == photo && message.gif == gif && message.sticker == sticker;
                     });
             };
@@ -33599,7 +33765,7 @@ protected:
                     });
                 action->setEnabled(!page->property("templateGifSaveBusy").toBool());
             }
-            if (message->file || message->voice || message->photo || message->gif || message->sticker) {
+            if (message->file || message->voice || message->video_note || message->photo || message->gif || message->sticker) {
                 auto* save_action = add_peer_menu_action(menu, "Save As...",
                     message->photo ? "menu_save_image" : "menu_download",
                     [saveMedia, messageId, menuValid] {
@@ -33630,7 +33796,7 @@ protected:
                     QApplication::clipboard()->setImage(image);
                 });
             }
-            if (!message->sticker && !message->voice) {
+            if (!message->sticker && !message->voice && !message->video_note) {
                 add_peer_menu_action(menu, desktop_ui::nativeBusinessLabel("lng_context_edit_msg"), "edit",
                     [current, menuValid, body, messageId, field, preview, sync] {
                         if (!menuValid()) {
@@ -50149,6 +50315,35 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_template_video_note_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::TemplateVideoNoteSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.service = client_;
+            actions.open_template = [this](const QString& id, const QString& name) -> QDialog* {
+                const auto state = business_replies_state();
+                reload_project_quick_replies(state);
+                if (!state->quick_reply_service) {
+                    throw std::runtime_error("Actual round video template service is unavailable");
+                }
+                if (std::none_of(state->shortcuts.begin(), state->shortcuts.end(),
+                        [&](const auto& shortcut) { return shortcut.id == id; })) {
+                    state->shortcuts.push_back({id, name, 0});
+                }
+                return show_native_business_template(id, name);
+            };
+            actions.retire_context = [this] { ++session_generation_; };
+            actions.media_command = [this](const QString& command) { return dispatch_native_shortcut(command); };
+            desktop_ui::verify_template_video_note(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop round video template workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_profile_stories_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -62433,7 +62628,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void mark_playing_media_read() {
-        if (args_.ui_preview || template_voice_playback_ || !voice_playback_source_
+        if (args_.ui_preview || template_voice_playback_ || template_video_note_playback_ || !voice_playback_source_
                 || !voice_playback_current() || !voice_playback_->playing()) {
             return;
         }
@@ -62510,7 +62705,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::function<bool()> valid;
     };
 
+    struct TemplateVideoNotePlaybackContext {
+        std::weak_ptr<backend::ChatBackend> provider;
+        std::string actor;
+        std::string scope;
+        quint64 generation = 0;
+        QPointer<desktop_ui::NativeTemplateHistory> history;
+        QString message_id;
+        client_media::VideoNoteItem video_note;
+        std::function<bool()> valid;
+    };
+
     bool voice_playback_current() const {
+        if (template_video_note_playback_) {
+            const auto context = template_video_note_playback_;
+            return !shutting_down_ && !local_desktop_locked_ && logged_in_
+                && context->provider.lock() == client_ && context->actor == store_.current_user_id()
+                && context->scope == store_.account_scope() && context->generation == session_generation_
+                && context->history && context->valid && context->valid();
+        }
         if (template_voice_playback_) {
             const auto context = template_voice_playback_;
             return !shutting_down_ && !local_desktop_locked_ && logged_in_
@@ -62542,7 +62755,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (!voice_playback_ || !messages_) {
             return;
         }
-        if (!voice_playback_id_.isEmpty() && !voice_playback_current()) {
+        if ((!voice_playback_id_.isEmpty() || template_video_note_playback_) && !voice_playback_current()) {
             stop_voice_playback();
             return;
         }
@@ -62566,6 +62779,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void stop_voice_playback() {
+        if (template_video_note_playback_ && template_video_note_playback_->history) {
+            template_video_note_playback_->history->set_video_note_playback({}, false, -2);
+        }
+        template_video_note_playback_.reset();
         if (template_voice_playback_ && template_voice_playback_->history) {
             template_voice_playback_->history->set_voice_playback({}, false, 0, 0, false);
         }
@@ -62637,6 +62854,31 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         } else {
             voice_playback_->togglePause();
         }
+    }
+
+    void toggle_template_video_note_playback(std::shared_ptr<TemplateVideoNotePlaybackContext> context,
+            qreal progress) {
+        if (!context || !context->history || !context->valid || !context->valid()
+                || local_desktop_locked_ || context->provider.lock() != client_
+                || context->generation != session_generation_ || context->actor != store_.current_user_id()
+                || context->scope != store_.account_scope()) {
+            return;
+        }
+        if (template_video_note_playback_ && template_video_note_playback_->history == context->history
+                && template_video_note_playback_->message_id == context->message_id
+                && template_video_note_playback_->video_note == context->video_note && voice_playback_current()) {
+            const bool playing = context->history->video_note_requested(context->message_id);
+            context->history->set_video_note_playback(context->message_id, progress >= 0 ? playing : !playing, progress);
+            return;
+        }
+        stop_voice_playback();
+        voice_playback_resource_ = claim_account_playback(this);
+        if (requires_account_resource() && !voice_playback_resource_) {
+            return;
+        }
+        template_video_note_playback_ = std::move(context);
+        template_video_note_playback_->history->set_video_note_playback(
+            template_video_note_playback_->message_id, true, progress);
     }
 
     void toggle_template_voice_playback(std::shared_ptr<TemplateVoicePlaybackContext> context, qreal progress) {
@@ -72151,6 +72393,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QString voice_playback_id_;
     std::shared_ptr<const MessageSourceSnapshot> voice_playback_source_;
     std::shared_ptr<TemplateVoicePlaybackContext> template_voice_playback_;
+    std::shared_ptr<TemplateVideoNotePlaybackContext> template_video_note_playback_;
     bool voice_playback_in_subset_ = false;
     quint64 voice_playback_fetch_completions_ = 0;
     bool voice_playback_last_fetch_ok_ = false;

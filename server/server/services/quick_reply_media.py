@@ -16,7 +16,7 @@ from ..state import InMemoryState
 from .attachment_store import AttachmentBlobStore
 from .attachment_uploads import MAX_CHUNKED_UPLOAD_BYTES
 from .image_metadata import png_dimensions
-from .document_media import voice_document_from_wav
+from .document_media import MAX_VIDEO_NOTE_BYTES, video_note_document_from_mp4, voice_document_from_wav
 
 
 MEDIA_PREFIX = "quick_reply_media_"
@@ -30,7 +30,7 @@ def quick_reply_media_ids(features: dict) -> set[str]:
         message[media_key]["attachment_id"]
         for reply in features.get("quick_replies", {}).values()
         for message in reply.get("messages", ())
-        for media_key in ("gif", "photo", "file", "voice")
+        for media_key in ("gif", "photo", "file", "voice", "video_note")
         if isinstance(message.get(media_key), dict)
         and isinstance(message[media_key].get("attachment_id"), str)
     }
@@ -98,6 +98,10 @@ class QuickReplyMediaService:
         QuickReplyMediaService._validate_upload_metadata("voice", filename, mime_type, size_bytes)
 
     @staticmethod
+    def validate_video_note_metadata(filename: str, mime_type: str, size_bytes: int) -> None:
+        QuickReplyMediaService._validate_upload_metadata("video_note", filename, mime_type, size_bytes)
+
+    @staticmethod
     def _validate_upload_metadata(kind: str, filename: str, mime_type: str, size_bytes: int) -> None:
         if (not isinstance(filename, str) or not filename.strip() or len(filename) > 255
                 or any(character in filename for character in ("\0", "/", "\\"))
@@ -105,13 +109,16 @@ class QuickReplyMediaService:
                 or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+/[A-Za-z0-9!#$%&'*+.^_`|~-]+", mime_type)
                 or (kind == "photo" and mime_type != "image/png")
                 or (kind == "voice" and mime_type != "audio/wav")
+                or (kind == "video_note" and mime_type != "video/mp4")
                 or type(size_bytes) is not int or size_bytes <= 0):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         try:
             filename.encode("utf-8")
         except UnicodeError:
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from None
-        if size_bytes > (MAX_PHOTO_BYTES if kind == "photo" else MAX_CHUNKED_UPLOAD_BYTES):
+        maximum = (MAX_PHOTO_BYTES if kind == "photo" else MAX_VIDEO_NOTE_BYTES
+                   if kind == "video_note" else MAX_CHUNKED_UPLOAD_BYTES)
+        if size_bytes > maximum:
             raise ServiceError(ErrorCode.UPLOAD_TOO_LARGE)
 
     @staticmethod
@@ -131,6 +138,9 @@ class QuickReplyMediaService:
     def prepare_voice(self, actor: str, identifier: str) -> tuple[dict, None]:
         return self._prepare_attachment(actor, identifier, "voice")
 
+    def prepare_video_note(self, actor: str, identifier: str) -> tuple[dict, None]:
+        return self._prepare_attachment(actor, identifier, "video_note")
+
     def _prepare_attachment(self, actor: str, identifier: str, kind: str) -> tuple[dict, None]:
         if (not isinstance(identifier, str) or not identifier.startswith(MEDIA_PREFIX)
                 or len(identifier) > 512):
@@ -146,7 +156,7 @@ class QuickReplyMediaService:
 
     def prepare_uploaded_attachment(self, kind: str, filename: str, mime_type: str,
                                     contents: bytes) -> tuple[dict, dict]:
-        if kind not in ("photo", "file", "voice"):
+        if kind not in ("photo", "file", "voice", "video_note"):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         self._validate_upload_metadata(kind, filename, mime_type, len(contents))
         identifier = MEDIA_PREFIX + uuid4().hex
@@ -163,6 +173,8 @@ class QuickReplyMediaService:
             asset.update(width=dimensions[0], height=dimensions[1])
         elif kind == "voice":
             asset["document_media"] = voice_document_from_wav(contents)
+        elif kind == "video_note":
+            asset["document_media"] = video_note_document_from_mp4(contents)
         else:
             asset["document_media"] = {"kind": "file", "width": 0, "height": 0, "duration_ms": 0}
         return self._attachment_descriptor(identifier, asset), asset

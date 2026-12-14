@@ -84,11 +84,12 @@ class QuickReplyService:
             if message.get("sticker"):
                 fetched = self._stickers.fetch_template(actor, message["sticker"]["id"])
                 result.append({**message, "sticker_content_b64": fetched.content_b64})
-            elif media := message.get("gif") or message.get("photo") or message.get("file") or message.get("voice"):
+            elif media := (message.get("gif") or message.get("photo") or message.get("file")
+                           or message.get("voice") or message.get("video_note")):
                 fetched = self._media.fetch(actor, media["attachment_id"])
                 if fetched is None:
                     raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
-                kind = next(kind for kind in ("gif", "photo", "file", "voice") if message.get(kind))
+                kind = next(kind for kind in ("gif", "photo", "file", "voice", "video_note") if message.get(kind))
                 key = kind + "_content_b64"
                 result.append({**message, key: fetched.content_b64})
             else:
@@ -201,6 +202,7 @@ class QuickReplyService:
                 or request.message_id != "" or request.message_ids != []
                 or any(value != "" for value in (
                     request.sticker_id, request.gif_id, request.photo_id, request.file_id, request.voice_id,
+                    request.video_note_id,
                 ))):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid media template upload.")
         return replace(request, name=self._name(request.name) if request.operation == "create" else "",
@@ -234,18 +236,18 @@ class QuickReplyService:
     def complete_media_upload(self, actor: str, request: QuickReplyRequestPayload,
                               request_id: str, filename: str, contents: bytes, *,
                               kind: str, mime_type: str) -> dict:
-        if kind not in ("photo", "file", "voice"):
+        if kind not in ("photo", "file", "voice", "video_note"):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         normalized = self._media_upload_request(request, request_id)
-        if kind == "voice" and (normalized.text or normalized.formatting != {"spans": [], "blocks": []}):
-            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Voice recordings cannot have a caption.")
+        if kind in ("voice", "video_note") and (normalized.text or normalized.formatting != {"spans": [], "blocks": []}):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Recordings cannot have a caption.")
         identity = {
             "id": normalized.id, "operation": normalized.operation, "revision": normalized.revision,
             "name": normalized.name, "text": normalized.text, "formatting": normalized.formatting,
             "filename": filename, "mime_type": mime_type, "size_bytes": len(contents),
             "sha256": hashlib.sha256(contents).hexdigest(),
         }
-        # Retain historical photo/file fingerprints; explicit voice intent has
+        # Retain historical media fingerprints; each explicit recording intent has
         # its own destination and cannot reuse another upload purpose's receipt.
         if kind != "photo":
             identity["kind"] = kind
@@ -338,7 +340,8 @@ class QuickReplyService:
     def _message(self, actor: str, request: QuickReplyRequestPayload, identifier: str,
                  media_upload: MediaUploadCommit | None = None) -> tuple[dict, dict | None]:
         text = request.text
-        media_ids = (request.sticker_id, request.gif_id, request.photo_id, request.file_id, request.voice_id)
+        media_ids = (request.sticker_id, request.gif_id, request.photo_id, request.file_id,
+                     request.voice_id, request.video_note_id)
         if (any(not isinstance(value, str) for value in media_ids)
                 or sum(bool(value) for value in media_ids) + (media_upload is not None) > 1):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose one valid media item.")
@@ -350,19 +353,22 @@ class QuickReplyService:
                 raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a regular sticker.")
             return ({"id": identifier, "text": "", "formatting": {"spans": [], "blocks": []},
                      "sticker": sticker}, None)
-        if request.gif_id or request.photo_id or request.file_id or request.voice_id or media_upload is not None:
+        if (request.gif_id or request.photo_id or request.file_id or request.voice_id
+                or request.video_note_id or media_upload is not None):
             formatting = self._caption(request)
             kind = media_upload.kind if media_upload else next(
-                kind for kind in ("gif", "photo", "file", "voice") if getattr(request, kind + "_id")
+                kind for kind in ("gif", "photo", "file", "voice", "video_note") if getattr(request, kind + "_id")
             )
-            if kind == "voice" and (text or formatting != {"spans": [], "blocks": []}):
-                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Voice recordings cannot have a caption.")
+            if kind in ("voice", "video_note") and (text or formatting != {"spans": [], "blocks": []}):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Recordings cannot have a caption.")
             if media_upload is not None:
                 item, prepared_media = self._media.prepare_uploaded_attachment(
                     kind, media_upload.filename, media_upload.mime_type, media_upload.contents,
                 )
             elif request.voice_id:
                 item, prepared_media = self._media.prepare_voice(actor, request.voice_id)
+            elif request.video_note_id:
+                item, prepared_media = self._media.prepare_video_note(actor, request.video_note_id)
             elif request.file_id:
                 item, prepared_media = self._media.prepare_file(actor, request.file_id)
             elif request.photo_id:

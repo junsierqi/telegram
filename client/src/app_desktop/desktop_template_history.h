@@ -23,6 +23,7 @@ struct NativeTemplateMessage {
     std::optional<media::PhotoItem> photo;
     std::optional<media::AttachmentItem> file;
     std::optional<media::VoiceItem> voice;
+    std::optional<media::VideoNoteItem> video_note;
     bool operator==(const NativeTemplateMessage&)const=default;
 };
 
@@ -40,6 +41,8 @@ public:
     QImage media_frame(const QString& id) const;
     QImage sticker_frame(const QString& id) const;
     void set_voice_playback(const QString& id, bool playing, qint64 position, qint64 duration, bool loading);
+    void set_video_note_playback(const QString& id, bool playing, qreal progress = -1);
+    bool video_note_requested(const QString& id) const;
     std::function<bool(std::size_t)> gifAnimationAllowed;
     std::function<bool()> contextValid;
     std::function<void()> selectionChanged;
@@ -48,6 +51,7 @@ public:
     std::function<void(QString)> fileSaveRequested;
     std::function<void(QString)> photoOpenRequested;
     std::function<void(QString, qreal)> voice_playback_requested;
+    std::function<void(QString, qreal)> video_note_playback_requested;
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void scrollContentsBy(int dx,int dy) override;

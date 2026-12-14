@@ -255,3 +255,5 @@ target_link_libraries(primary_invite_sdk_test PRIVATE client_core)
 
 add_executable(template_voice_sdk_test "${core_sources}/transport/template_voice_test.cpp")
 target_link_libraries(template_voice_sdk_test PRIVATE client_core)
+add_executable(template_video_note_sdk_test "${core_sources}/transport/template_video_note_test.cpp")
+target_link_libraries(template_video_note_sdk_test PRIVATE client_core)

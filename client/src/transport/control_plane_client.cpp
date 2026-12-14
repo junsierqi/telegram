@@ -5704,7 +5704,8 @@ static std::string quick_reply_fields(const std::string& id, const backend::Quic
             + ",\"message_ids\":" + quote_string_array(update->message_ids) + ",\"text\":" + quote(update->text)
             + ",\"formatting\":" + formatting.str() + ",\"sticker_id\":" + quote(update->sticker_id)
             + ",\"gif_id\":" + quote(update->gif_id) + ",\"photo_id\":" + quote(update->photo_id)
-            + ",\"file_id\":" + quote(update->file_id) + ",\"voice_id\":" + quote(update->voice_id);
+            + ",\"file_id\":" + quote(update->file_id) + ",\"voice_id\":" + quote(update->voice_id)
+            + ",\"video_note_id\":" + quote(update->video_note_id);
     }
     return payload;
 }
@@ -5784,13 +5785,34 @@ static backend::QuickReply read_quick_reply(const JsonObject& body, const std::s
                 return result;
             }
         }
-        if (message_id.empty() || (message_text.empty() && !sticker && !gif && !photo && !file && !voice)
+        std::optional<media::VideoNoteItem> video_note;
+        if (const auto* video_value = find_member(*item, "video_note")) {
+            const auto* descriptor = video_value->as_object();
+            const auto metadata = descriptor ? read_attachment_item(*descriptor) : std::nullopt;
+            const auto document = descriptor ? read_document_media(*descriptor) : std::nullopt;
+            const auto* format_value = find_member(*item, "formatting");
+            const auto* format = format_value ? format_value->as_object() : nullptr;
+            const auto* spans = format ? find_member(*format, "spans") : nullptr;
+            const auto* blocks = format ? find_member(*format, "blocks") : nullptr;
+            if (!metadata || !document || document->kind != media::DocumentMediaKind::VideoNote
+                || !media::valid_document_media_for_mime(*document, metadata->mime_type)
+                || sticker || gif || photo || file || voice || !message_text.empty()
+                || !spans || !spans->is_array() || !spans->as_array()->empty()
+                || !blocks || !blocks->is_array() || !blocks->as_array()->empty()) {
+                return result;
+            }
+            video_note = media::VideoNoteItem{*metadata, document->width, document->height, document->duration_ms};
+            if (!media::valid_video_note_item(*video_note, media::video_note_max_bytes)) {
+                return result;
+            }
+        }
+        if (message_id.empty() || (message_text.empty() && !sticker && !gif && !photo && !file && !voice && !video_note)
             || std::any_of(result.messages.begin(), result.messages.end(),
                 [&](const auto& previous) { return previous.id == message_id; })) {
             return result;
         }
         result.messages.push_back({std::move(message_id), std::move(message_text), read_text_formatting(*item),
-            std::move(sticker), std::move(gif), std::move(photo), std::move(file), std::move(voice)});
+            std::move(sticker), std::move(gif), std::move(photo), std::move(file), std::move(voice), std::move(video_note)});
     }
     result.ok = true;
     result.error_code.clear();
@@ -5837,14 +5859,23 @@ backend::QuickReplyMediaUploadResult ControlPlaneClient::upload_quick_reply_voic
         request_id, std::move(progress), chunk_size);
 }
 
+backend::QuickReplyMediaUploadResult ControlPlaneClient::upload_quick_reply_video_note(
+    const std::string& id, const backend::QuickReplyUpdate& update, const std::string& filename,
+    const std::string& content, const std::string& request_id,
+    ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    return upload_quick_reply_media("video_note", id, update, filename, "video/mp4", content,
+        request_id, std::move(progress), chunk_size);
+}
+
 backend::QuickReplyMediaUploadResult ControlPlaneClient::upload_quick_reply_media(
     const std::string& kind, const std::string& id, const backend::QuickReplyUpdate& update,
     const std::string& filename, const std::string& mime_type, const std::string& content,
     const std::string& request_id, ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
     backend::QuickReplyMediaUploadResult result;
     const auto maximum_size = kind == "photo" ? static_cast<std::size_t>(media::photo_max_bytes)
-                                               : backend::attachment_upload_max_bytes;
-    if ((kind != "photo" && kind != "file" && kind != "voice")
+        : kind == "video_note" ? static_cast<std::size_t>(media::video_note_max_bytes)
+        : backend::attachment_upload_max_bytes;
+    if ((kind != "photo" && kind != "file" && kind != "voice" && kind != "video_note")
         || request_id.empty() || !backend::valid_send_request_id(request_id)
         || update.revision < 1 || update.revision > 9007199254740991LL
         || content.empty() || content.size() > maximum_size
@@ -5854,8 +5885,8 @@ backend::QuickReplyMediaUploadResult ControlPlaneClient::upload_quick_reply_medi
             && update.operation != backend::QuickReplyOperation::Append)
         || mime_type.empty() || mime_type.size() > 255 || mime_type.find('\0') != std::string::npos
         || !update.sticker_id.empty() || !update.gif_id.empty() || !update.photo_id.empty()
-        || !update.file_id.empty() || !update.voice_id.empty()
-        || (kind == "voice" && (!update.text.empty() || !update.formatting.spans.empty()
+        || !update.file_id.empty() || !update.voice_id.empty() || !update.video_note_id.empty()
+        || ((kind == "voice" || kind == "video_note") && (!update.text.empty() || !update.formatting.spans.empty()
             || !update.formatting.blocks.empty()))) {
         result.error_code = "invalid_input_payload";
         return result;
@@ -5896,6 +5927,7 @@ backend::QuickReplyMediaUploadResult ControlPlaneClient::upload_quick_reply_medi
     const auto uploaded = std::find_if(result.messages.begin(), result.messages.end(), [&](const auto& message) {
         return kind == "photo" ? message.photo && message.photo->id == result.uploaded_media_id
             : kind == "voice" ? message.voice && message.voice->attachment.id == result.uploaded_media_id
+            : kind == "video_note" ? message.video_note && message.video_note->attachment.id == result.uploaded_media_id
             : message.file && message.file->id == result.uploaded_media_id;
     });
     const bool invalid_receipt = result.upload_request_id != request.request_id || result.uploaded_media_id.empty()
@@ -5905,6 +5937,8 @@ backend::QuickReplyMediaUploadResult ControlPlaneClient::upload_quick_reply_medi
     if (uploaded != result.messages.end()) {
         if (uploaded->voice) {
             metadata = uploaded->voice->attachment;
+        } else if (uploaded->video_note) {
+            metadata = uploaded->video_note->attachment;
         } else if (uploaded->file) {
             metadata = *uploaded->file;
         } else if (uploaded->photo) {

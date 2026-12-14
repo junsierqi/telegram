@@ -910,6 +910,7 @@ public:
         std::function<void(bool)> waiting;
         std::function<void(qreal)> playbackRate;
         std::function<void(qreal)> frameRate;
+        std::function<void(bool)> playing;
     };
     NativeCachedVideoPlayer(::telegram_like::client::files::PreparedFileContent content,QString filename,
         QObject* context,Callbacks callbacks,bool loop=true,bool paused=false,

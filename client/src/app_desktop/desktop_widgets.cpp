@@ -5194,6 +5194,18 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
             const auto state=shared_from_this();
             QMetaObject::invokeMethod(qApp,[state,value] { if(!state->closed && state->context && state->callbacks.position) state->callbacks.position(value); },Qt::QueuedConnection);
         });
+        if (callbacks.playing) {
+            QObject::connect(&player, &QMediaPlayer::playbackStateChanged, &events,
+                [this](QMediaPlayer::PlaybackState value) {
+                    const auto state = shared_from_this();
+                    const bool playing = value == QMediaPlayer::PlayingState;
+                    QMetaObject::invokeMethod(qApp, [state, playing] {
+                        if (!state->closed && state->context && state->callbacks.playing) {
+                            state->callbacks.playing(playing);
+                        }
+                    }, Qt::QueuedConnection);
+                });
+        }
         QObject::connect(&player,&QMediaPlayer::durationChanged,&events,[this](qint64 value) {
             const auto state=shared_from_this();
             QMetaObject::invokeMethod(qApp,[state,value] { if(!state->closed && state->context && state->callbacks.duration) state->callbacks.duration(value); },Qt::QueuedConnection);

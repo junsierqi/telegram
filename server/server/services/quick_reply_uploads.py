@@ -5,7 +5,7 @@ from copy import deepcopy
 from ..protocol import (
     ErrorCode, QuickReplyFileUploadInitRequestPayload, QuickReplyMediaUploadInitRequestPayload,
     QuickReplyPhotoUploadInitRequestPayload, QuickReplyVoiceUploadInitRequestPayload,
-    QuickReplyRequestPayload, ServiceError,
+    QuickReplyVideoNoteUploadInitRequestPayload, QuickReplyRequestPayload, ServiceError,
 )
 from .attachment_uploads import AttachmentUploads, BufferedUpload
 from .quick_replies import QuickReplyService
@@ -37,12 +37,16 @@ class QuickReplyUploads:
     def init_voice(self, actor: str, request: QuickReplyVoiceUploadInitRequestPayload) -> tuple[str, int]:
         return self._init(actor, request, "voice")
 
+    def init_video_note(self, actor: str, request: QuickReplyVideoNoteUploadInitRequestPayload) -> tuple[str, int]:
+        return self._init(actor, request, "video_note")
+
     def _init(self, actor: str, request: QuickReplyMediaUploadInitRequestPayload,
               kind: str) -> tuple[str, int]:
         validate = {
             "photo": QuickReplyMediaService.validate_photo_metadata,
             "file": QuickReplyMediaService.validate_file_metadata,
             "voice": QuickReplyMediaService.validate_voice_metadata,
+            "video_note": QuickReplyMediaService.validate_video_note_metadata,
         }[kind]
         validate(
             request.filename, request.mime_type, request.total_size_bytes,
@@ -50,8 +54,8 @@ class QuickReplyUploads:
         prepare = (self._replies.prepare_photo_upload if kind == "photo"
                    else self._replies.prepare_media_upload)
         mutation = prepare(actor, request.mutation, request.request_id)
-        if kind == "voice" and (mutation.text or mutation.formatting != {"spans": [], "blocks": []}):
-            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Voice recordings cannot have a caption.")
+        if kind in ("voice", "video_note") and (mutation.text or mutation.formatting != {"spans": [], "blocks": []}):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Recordings cannot have a caption.")
         return self._uploads.create(_MediaUpload(
             actor, request.request_id, mutation, request.filename, request.mime_type,
             request.total_size_bytes, kind,
@@ -65,6 +69,9 @@ class QuickReplyUploads:
 
     def complete_voice(self, actor: str, upload_id: str, request_id: str) -> dict:
         return self._complete(actor, upload_id, request_id, "voice")
+
+    def complete_video_note(self, actor: str, upload_id: str, request_id: str) -> dict:
+        return self._complete(actor, upload_id, request_id, "video_note")
 
     def _complete(self, actor: str, upload_id: str, request_id: str, kind: str) -> dict:
         with self._uploads.completing(upload_id, actor, request_id, purpose="quick_reply_" + kind) as session:

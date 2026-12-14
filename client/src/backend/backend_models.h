@@ -1345,6 +1345,7 @@ struct QuickReplyMessage {
     std::optional<media::PhotoItem> photo;
     std::optional<media::AttachmentItem> file;
     std::optional<media::VoiceItem> voice;
+    std::optional<media::VideoNoteItem> video_note;
 };
 
 struct QuickReply : AckResult {
@@ -1383,6 +1384,7 @@ struct QuickReplyUpdate {
     std::string photo_id;
     std::string file_id;
     std::string voice_id;
+    std::string video_note_id;
 };
 
 struct QuickReplySendResult : AckResult {
