@@ -1178,7 +1178,14 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.users["u_alice"].display_name == "Alice Desktop"
         assert restored.users["u_alice"].bio == "Desktop account bio 🙂"
         assert len(saved_channel.messages) == 1, "avatar upload wrote into the channel timeline"
-        assert not saved_channel.join_requests and not saved_channel.invite_links
+        assert not saved_channel.join_requests
+        assert len(saved_channel.invite_links) == 1
+        assert saved_channel.invite_links == channel.invite_links
+        primary_id, primary = next(iter(saved_channel.invite_links.items()))
+        assert primary.creator_user_id == "u_alice"
+        assert not primary.approval_required and primary.expires_at_ms == 0
+        assert re.fullmatch(r"iv1_[A-Za-z0-9_-]{32}", primary.permanent_token)
+        assert hashlib.sha256(primary.permanent_token.encode("utf-8")).hexdigest() == primary_id
         private_fixture, = [record for record in restored.conversations.values() if record.title == "Private invitation fixture"]
         assert not private_fixture.channel_username and set(private_fixture.participant_user_ids) == {"u_alice", "u_bob"}
         assert restored.conversations[joined_fixture.conversation_id].participant_user_ids == ["u_bob"]

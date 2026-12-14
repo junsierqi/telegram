@@ -49,6 +49,7 @@ from ..protocol import (
     GroupPolicyPayload,
     GroupMemberTagsRequestPayload,
     InviteLinkCreateResponsePayload,
+    InviteLinkPrimaryResponsePayload,
     InviteLinkDescriptor,
     InviteLinkListResponsePayload,
     InviteLinkRedeemResponsePayload,
@@ -3300,6 +3301,44 @@ class ChatService:
                     raise
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save the invitation change. Try again.") from None
 
+    def _new_invite_link(self) -> tuple[str, str]:
+        for _ in range(8):
+            try:
+                token = "iv1_" + secrets.token_urlsafe(24)
+            except Exception:
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not generate an invitation. Try again.") from None
+            invite_id = hashlib.sha256(token.encode("ascii")).hexdigest()
+            if not any(invite_id in record.invite_links for record in self._state.conversations.values()):
+                break
+        else:
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not generate an invitation. Try again.")
+        return invite_id, token
+
+    def ensure_primary_invite_link(
+        self, conversation_id: str, actor: str,
+    ) -> InviteLinkPrimaryResponsePayload:
+        if not isinstance(conversation_id, str) or not 0 < len(conversation_id) <= 1024:
+            raise ServiceError(ErrorCode.INVALID_INVITE_POLICY)
+        with self._membership_lock:
+            conversation = self._require_invite_manager(conversation_id, actor)
+            primary = [(identifier, link) for identifier, link in conversation.invite_links.items()
+                       if link.creator_user_id == actor and link.permanent_token]
+            if len(primary) > 1:
+                raise ServiceError(ErrorCode.UNKNOWN, "The primary invitation is unavailable.")
+            if primary:
+                identifier, link = primary[0]
+                token = link.permanent_token
+                if (type(link.approval_required) is not bool or link.approval_required
+                        or type(link.expires_at_ms) is not int or link.expires_at_ms != 0
+                        or not isinstance(token, str) or not INVITE_TOKEN_PATTERN.fullmatch(token)
+                        or hashlib.sha256(token.encode("ascii")).hexdigest() != identifier):
+                    raise ServiceError(ErrorCode.UNKNOWN, "The primary invitation is unavailable.")
+                return InviteLinkPrimaryResponsePayload(conversation_id, identifier, token, actor)
+            identifier, token = self._new_invite_link()
+            with self._save_invite_changes(conversation):
+                conversation.invite_links[identifier] = InviteLinkRecord(False, 0, actor, token)
+            return InviteLinkPrimaryResponsePayload(conversation_id, identifier, token, actor)
+
     def create_invite_link(
         self, conversation_id: str, actor: str, approval_required: bool, expires_at_ms: int,
     ) -> InviteLinkCreateResponsePayload:
@@ -3308,16 +3347,7 @@ class ChatService:
             if (type(approval_required) is not bool or type(expires_at_ms) is not int
                     or (expires_at_ms != 0 and not self._now_ms() < expires_at_ms <= 2**63 - 1)):
                 raise ServiceError(ErrorCode.INVALID_INVITE_POLICY)
-            for _ in range(8):
-                try:
-                    token = "iv1_" + secrets.token_urlsafe(24)
-                except Exception:
-                    raise ServiceError(ErrorCode.UNKNOWN, "Could not generate an invitation. Try again.") from None
-                invite_id = hashlib.sha256(token.encode("ascii")).hexdigest()
-                if not any(invite_id in record.invite_links for record in self._state.conversations.values()):
-                    break
-            else:
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not generate an invitation. Try again.")
+            invite_id, token = self._new_invite_link()
             with self._save_invite_changes(conversation):
                 conversation.invite_links[invite_id] = InviteLinkRecord(approval_required, expires_at_ms)
             return InviteLinkCreateResponsePayload(conversation_id, invite_id, token, approval_required, expires_at_ms)

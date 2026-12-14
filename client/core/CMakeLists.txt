@@ -249,3 +249,6 @@ target_link_libraries(emoji_status_effects_sdk_test PRIVATE client_core)
 
 add_executable(emoji_status_collectibles_sdk_test "${core_sources}/transport/emoji_status_collectibles_test.cpp")
 target_link_libraries(emoji_status_collectibles_sdk_test PRIVATE client_core)
+
+add_executable(primary_invite_sdk_test "${core_sources}/transport/primary_invite_test.cpp")
+target_link_libraries(primary_invite_sdk_test PRIVATE client_core)

@@ -114,6 +114,9 @@ class SessionRecord:
 class InviteLinkRecord:
     approval_required: bool
     expires_at_ms: int
+    # Only explicitly retrievable primary grants retain their bearer token.
+    creator_user_id: str = ""
+    permanent_token: str = ""
 
 
 @dataclass(slots=True)

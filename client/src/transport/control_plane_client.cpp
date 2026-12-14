@@ -3524,6 +3524,60 @@ backend::ConversationInvite parse_invitation(const JsonObject& payload) {
 }
 }
 
+backend::CreateConversationInviteResult ControlPlaneClient::ensure_primary_conversation_invite(
+    const std::string& conversation_id) {
+    backend::CreateConversationInviteResult result;
+    if (conversation_id.empty() || conversation_id.size() > 1024
+            || conversation_id.find('\0') != std::string::npos) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto actor = user_id_, session = session_id_;
+    const auto response = send_and_wait("invite_link_primary_request",
+        "{\"conversation_id\":" + quote(conversation_id) + "}");
+    if (response && extract_type(*response) != "invite_link_primary_response" && extract_type(*response) != "error") {
+        result.error_code = "bad_response";
+        result.error_message = "The primary invitation response is invalid.";
+        return result;
+    }
+    if (const auto payload = invitation_payload(result, response, "invite_link_primary_response")) {
+        const auto identifier = extract_string(*payload, "invite_id");
+        const auto token = extract_string(*payload, "token");
+        const auto* primary_value = find_member(*payload, "permanent");
+        const auto* primary = primary_value ? std::get_if<bool>(&primary_value->storage) : nullptr;
+        const auto* approval_value = find_member(*payload, "approval_required");
+        const auto* approval = approval_value ? std::get_if<bool>(&approval_value->storage) : nullptr;
+        const auto* expiry_value = find_member(*payload, "expires_at_ms");
+        const auto* expiry = expiry_value ? std::get_if<double>(&expiry_value->storage) : nullptr;
+        const bool valid_id = identifier.size() == 64
+            && std::all_of(identifier.begin(), identifier.end(), [](unsigned char c) {
+                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            });
+        const bool valid_token = token.size() == 36 && token.starts_with("iv1_")
+            && std::all_of(token.begin() + 4, token.end(), [](unsigned char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-';
+            });
+        if (actor.empty() || session.empty() || actor != user_id_ || session != session_id_
+                || extract_string(*payload, "creator_user_id") != actor
+                || extract_string(*payload, "conversation_id") != conversation_id
+                || !primary || !*primary || !approval || *approval || !expiry || *expiry != 0
+                || !valid_id || !valid_token) {
+            result.ok = false;
+            result.error_code = "bad_response";
+            result.error_message = "The primary invitation response is invalid.";
+            return result;
+        }
+        result.invite = {identifier, false, 0};
+        result.token = token;
+    }
+    if (!result.ok && result.error_code.empty()) {
+        result.error_code = "bad_response";
+        result.error_message = "The primary invitation response is invalid.";
+    }
+    return result;
+}
+
 backend::CreateConversationInviteResult ControlPlaneClient::create_conversation_invite(
     const std::string& conversation_id, bool approval_required, long long expires_at_ms) {
     backend::CreateConversationInviteResult result;

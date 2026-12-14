@@ -173,7 +173,12 @@ void verify_channel_creation(const ChannelCreationSmokeActions& actions) {
     auto* username = setup->findChild<QLineEdit*>("channelPublicLink");
     auto* status = setup->findChild<QLabel*>("channelLinkStatus");
     require(private_type && username && status, "Actual setup controls missing");
+    QString copied_primary;
     if (scenario == "public") {
+        require(wait([&] {
+            auto* invite = button(setup, "channelInviteLink");
+            return invite->isEnabled() && !invite->property("projectPrimaryInviteId").toString().isEmpty();
+        }), "Public setup did not automatically prepare its primary invitation");
         require(username->accessibleName().contains("telegram-like://channel/"),
             "Project channel setup advertised an official provider address");
         username->setText("creation_taken");
@@ -188,6 +193,10 @@ void verify_channel_creation(const ChannelCreationSmokeActions& actions) {
         require(setup->grab().save(folder.filePath("channel-setup-public.png")), "Public setup capture failed");
         button(setup, "channelSetupSave")->click();
     } else if (scenario == "skip") {
+        require(wait([&] {
+            auto* invite = button(setup, "channelInviteLink");
+            return invite->isEnabled() && !invite->property("projectPrimaryInviteId").toString().isEmpty();
+        }), "Setup Skip fixture did not automatically prepare its primary invitation");
         button(setup, "channelSetupSkip")->click();
     } else {
         private_type->setChecked(true);
@@ -201,8 +210,13 @@ void verify_channel_creation(const ChannelCreationSmokeActions& actions) {
         }
         require(wait([&] { return invite->isEnabled() && invite->property("projectInviteUrl").toString().startsWith("telegram-like://join/iv1_"); }),
             "Actual private invitation was not issued");
+        QApplication::clipboard()->setText("Primary invitation copy sentinel");
         invite->click();
-        require(QApplication::clipboard()->text() == invite->property("projectInviteUrl").toString(), "Private invitation copy mismatch");
+        require(wait([&] {
+            return invite->isEnabled() && !invite->property("projectInviteRequestPending").toBool()
+                && QApplication::clipboard()->text() == invite->property("projectInviteUrl").toString();
+        }), "Private invitation copy mismatch");
+        copied_primary = QApplication::clipboard()->text();
         require(setup->grab().save(folder.filePath("channel-setup-private.png")), "Private setup capture failed");
         if (scenario == "private") {
             signal("copied-invitation", QApplication::clipboard()->text().toUtf8());
@@ -238,6 +252,82 @@ void verify_channel_creation(const ChannelCreationSmokeActions& actions) {
             add->click();
         }
         require(wait([&] { return !members || !members->isVisible(); }), "Actual member addition did not finish");
+    }
+    if (scenario == "private") {
+        const auto reopen = [&]() -> QPushButton* {
+            setup = actions.open_setup(identifier);
+            require(setup && setup->property("projectCreatedChannelId").toString() == identifier,
+                "Primary reopen changed the created channel identity");
+            auto* invite = button(setup, "channelInviteLink");
+            require(wait([&] {
+                return invite->isEnabled() && !invite->property("projectInviteRequestPending").toBool()
+                    && invite->property("projectInviteUrl").toString().startsWith("telegram-like://join/iv1_");
+            }), "Reopened setup did not automatically retrieve its primary invitation");
+            return invite;
+        };
+        auto* invite = reopen();
+        require(invite->property("projectInviteUrl").toString() == copied_primary,
+            "Reopened setup created another invitation");
+        require(setup->grab().save(folder.filePath("channel-primary-prepared.png")),
+            "Automatically prepared primary capture failed");
+        private_type = setup->findChild<QRadioButton*>("channelPrivateType");
+        auto* public_type = setup->findChild<QRadioButton*>("channelPublicType");
+        require(private_type && public_type, "Reopened setup types missing");
+        private_type->setChecked(true);
+        public_type->setChecked(true);
+        private_type->setChecked(true);
+        require(invite->property("projectInviteUrl").toString() == copied_primary,
+            "Toggling channel type changed its primary invitation");
+        QApplication::clipboard()->setText("Reopened primary copy sentinel");
+        invite->click();
+        require(wait([&] {
+            return invite->isEnabled() && QApplication::clipboard()->text() == copied_primary;
+        }), "Reopened primary Copy did not await its authorized result");
+        require(setup->grab().save(folder.filePath("channel-primary-reopened.png")),
+            "Reopened primary capture failed");
+        signal("primary-reopened-ready", QByteArray("ready"));
+        require(wait([&] { return QFile::exists(folder.filePath("primary-revoked")); }),
+            "Second owner device did not revoke the actual primary");
+        QApplication::clipboard()->setText("Renewed primary copy sentinel");
+        invite->click();
+        require(wait([&] {
+            const auto current = invite->property("projectInviteUrl").toString();
+            return invite->isEnabled() && current != copied_primary
+                && current.startsWith("telegram-like://join/iv1_") && QApplication::clipboard()->text() == current;
+        }), "Copy reused a revoked cached primary instead of the current authorized result");
+        signal("primary-fresh-copy", QApplication::clipboard()->text().toUtf8());
+        require(wait([&] { return QFile::exists(folder.filePath("primary-fresh-verified")); }),
+            "Renewed actual primary did not redeem or old primary remained valid");
+        require(setup->grab().save(folder.filePath("channel-primary-renewed.png")),
+            "Renewed primary capture failed");
+        signal("primary-hold-copy", QByteArray("ready"));
+        QApplication::clipboard()->setText("Closed primary copy sentinel");
+        invite->click();
+        require(wait([&] { return QFile::exists(folder.filePath("primary-copy-committed")); }),
+            "Actual primary response was not held before UI delivery");
+        require(setup->grab().save(folder.filePath("channel-primary-copy-pending.png")),
+            "Pending primary capture failed");
+        actions.retire_context();
+        setup->reject();
+        signal("primary-return-copy", QByteArray("ready"));
+        require(wait([&] { return QFile::exists(folder.filePath("primary-copy-returned")); }),
+            "Held primary response was not resumed");
+        settle(500);
+        require((!setup || !setup->isVisible())
+            && QApplication::clipboard()->text() == "Closed primary copy sentinel",
+            "Closed or retired primary callback copied a private link");
+        invite = reopen();
+        setup->findChild<QRadioButton*>("channelPrivateType")->setChecked(true);
+        actions.retire_context();
+        QApplication::clipboard()->setText("Retired primary admission sentinel");
+        invite->click();
+        settle(50);
+        require(!invite->property("projectInviteRequestPending").toBool()
+            && QApplication::clipboard()->text() == "Retired primary admission sentinel",
+            "Retired primary widget admitted another query or Copy");
+        setup->reject();
+        signal("primary-stale-admission-checked", QByteArray("ready"));
+        std::cout << "[ok] actual primary automatic/reopen/toggle/revoke/current-copy/closed/retired flow\n";
     }
     std::cout << "[ok] actual channel create/setup/invite/member flow " << scenario.toStdString() << '\n';
 }

@@ -25191,49 +25191,90 @@ protected:
             dlg->setProperty("projectCreatedChannelId", qstr(created_channel));
             dlg->setProperty("projectInviteManagedPeer", qstr(created_channel));
         }
-        const auto invite_url = std::make_shared<QString>();
-        const auto request_invite = [this, dlg, invite, status, invite_url, created_channel] {
-            if (!invite->isEnabled() || created_channel.empty()) return;
+        struct PrimaryInviteState {
+            QString url;
+            QString error;
+            bool pending = false;
+        };
+        const auto primary = std::make_shared<PrimaryInviteState>();
+        const auto request_invite = [this, dlg, invite, status, private_type, primary, created_channel,
+                provider, generation, actor, scope](bool copy) {
+            if (primary->pending || created_channel.empty() || local_desktop_locked_ || !logged_in_ || shutting_down_
+                    || provider != client_ || generation != session_generation_
+                    || actor != store_.current_user_id() || scope != store_.account_scope() || !dlg->isVisible()) {
+                return;
+            }
+            primary->pending = true;
+            primary->error.clear();
             invite->setEnabled(false);
-            status->clear();
-            invite->setText("Creating invite link…");
+            invite->setProperty("projectInviteRequestPending", true);
+            invite->setText("Preparing invite link...");
+            if (private_type->isChecked()) {
+                status->clear();
+            }
             run_project_invite_task(dlg, [created_channel](auto& api) {
-                return api.create_conversation_invite(created_channel, false, 0);
-            }, [invite, status, invite_url](const auto& result) {
-                invite->setEnabled(true);
-                if (!result.ok) {
-                    invite->setText("Create an invite link");
-                    status->setText("Couldn't create invite link");
-                    status->setToolTip(qstr(result.error_message));
+                return api.ensure_primary_conversation_invite(created_channel);
+            }, [this, dlg, invite, status, private_type, primary, copy](const auto& result) {
+                primary->pending = false;
+                if (local_desktop_locked_ || !logged_in_ || shutting_down_) {
+                    dlg->reject();
                     return;
                 }
-                *invite_url = "telegram-like://join/" + qstr(result.token);
-                invite->setProperty("projectInviteUrl", *invite_url);
-                invite->setAccessibleName(*invite_url);
-                invite->setToolTip(*invite_url);
-                invite->setText(invite->fontMetrics().elidedText(*invite_url, Qt::ElideMiddle, invite->width()));
+                invite->setProperty("projectInviteRequestPending", false);
+                invite->setEnabled(true);
+                if (!result.ok) {
+                    primary->url.clear();
+                    primary->error = result.error_message.empty()
+                        ? "Primary invitations are unavailable." : qstr(result.error_message);
+                    invite->setProperty("projectInviteUrl", QString());
+                    invite->setAccessibleName("Retry primary invitation");
+                    invite->setToolTip(primary->error);
+                    invite->setText("Create an invite link");
+                    if (private_type->isChecked()) {
+                        status->setText("Couldn't prepare invite link");
+                        status->setToolTip(primary->error);
+                    }
+                    return;
+                }
+                primary->url = "telegram-like://join/" + qstr(result.token);
+                invite->setProperty("projectInviteUrl", primary->url);
+                invite->setProperty("projectPrimaryInviteId", qstr(result.invite.invite_id));
+                invite->setAccessibleName(primary->url);
+                invite->setToolTip(primary->url);
+                invite->setText(invite->fontMetrics().elidedText(primary->url, Qt::ElideMiddle, invite->width()));
+                if (private_type->isChecked()) {
+                    status->clear();
+                    status->setToolTip({});
+                }
+                if (copy) {
+                    QApplication::clipboard()->setText(primary->url);
+                    show_native_toast("Link copied to clipboard.", dlg);
+                }
             });
         };
         if (already_created) {
             invite->setEnabled(true);
             invite->setToolTip({});
             QObject::connect(private_type, &QRadioButton::toggled, dlg,
-                [invite_url, request_invite](bool checked) {
-                    if (checked && invite_url->isEmpty()) request_invite();
+                [status, primary, request_invite](bool checked) {
+                    if (!checked || primary->pending) {
+                        return;
+                    }
+                    if (!primary->error.isEmpty()) {
+                        status->setText("Couldn't prepare invite link");
+                        status->setToolTip(primary->error);
+                    } else if (primary->url.isEmpty()) {
+                        request_invite(false);
+                    }
                 });
-            QObject::connect(invite, &QPushButton::clicked, dlg, [this, dlg, invite_url, request_invite] {
-                if (invite_url->isEmpty()) {
-                    request_invite();
-                } else {
-                    QApplication::clipboard()->setText(*invite_url);
-                    show_native_toast("Link copied to clipboard.", dlg);
-                }
+            QObject::connect(invite, &QPushButton::clicked, dlg, [primary, request_invite] {
+                request_invite(!primary->url.isEmpty());
             });
             QObject::connect(dlg, &QDialog::finished, this,
                 [this, provider, generation, actor, scope, created_channel] {
                     if (provider == client_ && generation == session_generation_
                         && actor == store_.current_user_id() && scope == store_.account_scope()
-                        && !shutting_down_ && !QCoreApplication::closingDown()) {
+                        && !shutting_down_ && !local_desktop_locked_ && logged_in_ && !QCoreApplication::closingDown()) {
                         show_project_channel_members(created_channel);
                     }
                 });
@@ -25307,6 +25348,9 @@ protected:
         });
         QObject::connect(link,&QLineEdit::returnPressed,save,&QPushButton::click);
         dlg->resize(364,body->height()+54); present_dialog(dlg); link->setFocus();
+        if (already_created) {
+            request_invite(false);
+        }
     }
 
     void show_search_results_dialog(const QString& initial_query = {}) {
@@ -49812,6 +49856,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 show_conversation_create_dialog(true);
                 return qobject_cast<QDialog*>(first_top_level("newChannelModal"));
             };
+            actions.open_setup = [this](const QString& identifier) -> QDialog* {
+                show_channel_type_dialog({}, {}, nullptr, {}, str(identifier));
+                return qobject_cast<QDialog*>(first_top_level("channelTypeModal"));
+            };
             actions.open_invitation = [this](const QString& link) -> QDialog* {
                 show_project_invite_redeem(link);
                 return qobject_cast<QDialog*>(first_top_level("projectInviteRedeemModal"));
@@ -52667,10 +52715,38 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(requireApproval && createInvite && token && codes && requests && refresh && accept && decline && revoke,
                         "desktop invitation controls are missing");
                 require(wait_for([&] { return createInvite->isEnabled(); }), "desktop did not load the invitations list");
+                const auto code_ids = [codes] {
+                    QStringList ids;
+                    for (int row = 0; row != codes->count(); ++row) {
+                        ids.push_back(codes->item(row)->data(Qt::UserRole).toString());
+                    }
+                    ids.sort();
+                    return ids;
+                };
+                const auto prior_codes = code_ids();
                 requireApproval->setChecked(true);
                 createInvite->click();
-                require(wait_for([&] { return token->isVisible() && !token->text().isEmpty() && refresh->isEnabled() && codes->count() == 1; }),
+                require(wait_for([&] {
+                    return token->isVisible() && !token->text().isEmpty() && refresh->isEnabled()
+                        && codes->count() == prior_codes.size() + 1;
+                }),
                         "desktop did not issue or list an approval invitation");
+                QString created_code;
+                auto retained_codes = code_ids();
+                for (const auto& id : retained_codes) {
+                    if (!prior_codes.contains(id)) {
+                        require(created_code.isEmpty(), "desktop created more than one approval invitation");
+                        created_code = id;
+                    }
+                }
+                retained_codes.removeOne(created_code);
+                require(!created_code.isEmpty() && retained_codes == prior_codes,
+                    "desktop approval creation changed a pre-existing invitation");
+                const auto listed_codes = client_->conversation_invites(ownedId);
+                require(listed_codes.ok && std::any_of(listed_codes.links.begin(), listed_codes.links.end(),
+                    [&created_code](const auto& link) {
+                        return qstr(link.invite_id) == created_code && link.approval_required;
+                    }), "desktop approval row did not match its authoritative invitation policy");
                 auto other = backend::make_backend("project");
                 require(other && other->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
                         && other->login("bob", "bob_pw", "desktop-invite-guest").ok, "invitation fixture could not connect");
@@ -52704,14 +52780,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 std::cout << "[ok ] desktop declined and later approved the applicant" << std::endl;
                 const auto approvedCode = str(token->text());
                 for (const bool confirmed : {false, true}) {
+                    for (int row = 0; row != codes->count(); ++row) {
+                        if (codes->item(row)->data(Qt::UserRole).toString() == created_code) {
+                            codes->setCurrentRow(row);
+                            break;
+                        }
+                    }
+                    require(codes->currentItem() && codes->currentItem()->data(Qt::UserRole).toString() == created_code,
+                        "desktop approval invitation was not selected for revocation");
                     revoke->click();
                     auto* dialog = dynamic_cast<NativeMessageDialog*>(first_top_level("projectInviteRevokeConfirmation"));
                     auto* button = dialog ? dialog->standardButton(confirmed ? QMessageBox::Yes : QMessageBox::No) : nullptr;
                     require(button, "desktop invite revocation did not request confirmation");
                     button->click();
-                    if (!confirmed) require(token->isVisible() && codes->count() == 1, "cancelled revocation removed the code");
+                    if (!confirmed) {
+                        auto remaining = code_ids();
+                        remaining.removeOne(created_code);
+                        require(token->isVisible() && codes->count() == prior_codes.size() + 1 && remaining == prior_codes,
+                            "cancelled revocation removed the approval or a pre-existing invitation");
+                    }
                 }
-                require(wait_for([&] { return token->isHidden() && codes->count() == 0 && refresh->isEnabled(); }),
+                require(wait_for([&] { return token->isHidden() && code_ids() == prior_codes && refresh->isEnabled(); }),
                         "revoked invite code remained available on desktop");
                 require(other->redeem_conversation_invite(approvedCode).error_code == "invite_invalid_or_expired",
                         "revoked invite code was still redeemable");

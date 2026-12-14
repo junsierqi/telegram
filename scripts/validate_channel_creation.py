@@ -63,9 +63,10 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
     faults = []
     remote_failures = []
     tokens = []
+    renewed_tokens = []
     original_save = app.state.save_runtime_state
     original_create = app.chat_service.create_conversation
-    original_invite = app.chat_service.create_invite_link
+    original_invite = app.chat_service.ensure_primary_invite_link
     original_add = app.chat_service.add_participant
     original_dispatch = app.dispatch
 
@@ -100,6 +101,16 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
 
     def dispatch(message: dict, **keywords) -> dict:
         result = original_dispatch(message, **keywords)
+        if (scenario == "private" and message.get("type") == "invite_link_primary_request"
+                and result.get("type") == "invite_link_primary_response"
+                and (evidence / "primary-hold-copy").exists()
+                and not (evidence / "primary-copy-committed").exists()):
+            (evidence / "primary-copy-committed").write_text("ready")
+            deadline = time.monotonic() + 5
+            while not (evidence / "primary-return-copy").exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert (evidence / "primary-return-copy").exists(), "Owned primary close barrier timed out"
+            (evidence / "primary-copy-returned").write_text("ready")
         if (scenario in {"close", "retired"} and message.get("type") == "conversation_create"
                 and result.get("type") == "conversation_updated"):
             (evidence / "create-held").write_text("ready")
@@ -129,6 +140,35 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
                     response = peer.request(MessageType.INVITE_LINK_REDEEM_REQUEST, {"token": token})
                     assert response["type"] == "invite_link_redeem_response" and response["payload"]["status"] == "joined"
                     (evidence / "invite-redeemed").write_text("ready")
+                    with Peer(server.server_address) as manager:
+                        manager.login("alice")
+                        while not stopped.wait(.02) and not (evidence / "primary-reopened-ready").exists():
+                            pass
+                        assert not stopped.is_set(), "Primary reopen did not reach actual owner device"
+                        identifier = (evidence / "setup-identity").read_text()
+                        revoked = manager.request(MessageType.INVITE_LINK_REVOKE_REQUEST,
+                            {"conversation_id": identifier, "invite_id": hashlib.sha256(token.encode()).hexdigest()})
+                        assert revoked["type"] == "invite_link_revoke_response"
+                        (evidence / "primary-revoked").write_text("ready")
+                        fresh_path = evidence / "primary-fresh-copy"
+                        fresh = ""
+                        while not stopped.wait(.02):
+                            try:
+                                value = fresh_path.read_text()
+                            except OSError:
+                                continue
+                            if re.fullmatch(r"telegram-like://join/iv1_[A-Za-z0-9_-]{32}", value):
+                                fresh = value.rsplit("/", 1)[-1]
+                                break
+                        assert not stopped.is_set(), "Native primary renewal did not reach the actual peer"
+                        fresh_path.unlink()
+                        assert re.fullmatch(r"iv1_[A-Za-z0-9_-]{32}", fresh) and fresh != token
+                        renewed_tokens.append(fresh)
+                        stale = peer.request(MessageType.INVITE_LINK_REDEEM_REQUEST, {"token": token})
+                        assert stale["type"] == "error" and stale["payload"]["code"] == "invite_invalid_or_expired"
+                        current = peer.request(MessageType.INVITE_LINK_REDEEM_REQUEST, {"token": fresh})
+                        assert current["type"] == "invite_link_redeem_response" and current["payload"]["status"] == "joined"
+                        (evidence / "primary-fresh-verified").write_text("ready")
                     return
         except (AssertionError, OSError, ValueError) as error:
             remote_failures.append(type(error).__name__)
@@ -153,7 +193,13 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
         environment["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(args.qt_bin.parent / "plugins/platforms")
         environment["QT_PLUGIN_PATH"] = str(args.qt_bin.parent / "plugins")
         environment["QT_QPA_PLATFORM"] = args.platform
-        environment["QT_SCALE_FACTOR"] = "1"
+        environment["QT_SCALE_FACTOR"] = str(args.scale)
+        if args.platform == "offscreen":
+            screen = evidence / "screens.json"
+            screen.write_text(json.dumps({"screens": [{"name": "Channel primary invitation acceptance",
+                "width": 1920 * args.scale, "height": 1080 * args.scale,
+                "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}]}))
+            environment["QT_QPA_PLATFORM"] = "offscreen:configfile=" + Path(os.path.relpath(screen, ROOT)).as_posix()
         environment["OWNED_CHANNEL_PORT"] = str(server.server_address[1])
         environment.pop("QT_SCREEN_SCALE_FACTORS", None)
         if scenario == "private":
@@ -161,14 +207,16 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
             remote.start()
         with (patch.object(app.state, "save_runtime_state", side_effect=failed_save),
               patch.object(app.chat_service, "create_conversation", side_effect=create),
-              patch.object(app.chat_service, "create_invite_link", side_effect=invite),
+              patch.object(app.chat_service, "ensure_primary_invite_link", side_effect=invite),
               patch.object(app.chat_service, "add_participant", side_effect=add),
               patch.object(app, "dispatch", side_effect=dispatch)):
             version = run_native(args, evidence, environment, "alice", "alice_pw")
         assert not remote_failures, remote_failures
         native_join = False
         if scenario == "private":
-            assert len(tokens) == 1
+            assert len(tokens) == 1 and len(renewed_tokens) == 1
+            assert (evidence / "primary-stale-admission-checked").is_file()
+            assert (evidence / "primary-copy-returned").is_file()
             identifier = (evidence / "setup-identity").read_text()
             with Peer(server.server_address) as outsider:
                 outsider.login("creation_guest")
@@ -177,7 +225,7 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
             joined = evidence / "native-join"
             joined.mkdir()
             input_path = joined / "channel-creation-input.json"
-            input_path.write_text(json.dumps({"case": "join", "link": "telegram-like://join/" + tokens[0],
+            input_path.write_text(json.dumps({"case": "join", "link": "telegram-like://join/" + renewed_tokens[0],
                 "conversation_id": identifier}))
             try:
                 run_native(args, joined, environment, "creation_guest", "creation_guest_pw")
@@ -203,12 +251,22 @@ def run_case(args: argparse.Namespace, scenario: str) -> dict:
         restored = ServerApplication(db_file=str(database))
         assert restored.state.conversations[identifier] == channel
         for token in tokens:
+            # The initial primary was explicitly revoked by the added real-owner phase.
             assert token not in json.dumps(restored.state._runtime_payload())
+        if renewed_tokens:
+            own = [(key, record) for key, record in channel.invite_links.items()
+                   if record.creator_user_id == "u_alice" and record.permanent_token]
+            assert len(own) == 1 and own[0][1].permanent_token == renewed_tokens[0]
+            assert own[0][0] == hashlib.sha256(renewed_tokens[0].encode()).hexdigest()
+            assert app.chat_service.ensure_primary_invite_link(identifier, "u_alice").token == renewed_tokens[0]
+            assert restored.chat_service.ensure_primary_invite_link(identifier, "u_alice").token == renewed_tokens[0]
+            assert len(channel.invite_links) == 1
         proof = {"case": scenario, "theme": args.theme, "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
             "qt": list(version), "one_durable_channel": True, "same_setup_identity": True,
             "actual_members_and_restart": True, "controlled_failures": faults,
             "copied_invitation_redeemed": scenario == "private" and len(tokens) == 1,
             "native_invite_input_joined": native_join,
+            "scale": args.scale, "primary_reopen_renew_and_retired": scenario == "private",
             "boundary": "Actual native controls/SDK/TCP/SQLite and owned API data; only save faults/held replies are fixtures. No full-page/provider/service acceptance or native exit repair inference."}
         (evidence / "verification.json").write_text(json.dumps(proof, indent=2) + "\n")
         print("[ok]", args.theme, scenario, "actual native/SDK/TCP/SQLite lifecycle, membership and restart", flush=True)
@@ -231,6 +289,7 @@ def main() -> int:
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--case", choices=(*CASES, "all"), default="all")
     parser.add_argument("--platform", default="windows")
+    parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
     for scenario in CASES if args.case == "all" else (args.case,):
         run_case(args, scenario)

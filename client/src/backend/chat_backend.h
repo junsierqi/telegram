@@ -386,6 +386,9 @@ public:
     virtual ConversationActionResult join_channel(const std::string&) {
         return {false, {}, "unsupported", "Joining channels is unavailable."};
     }
+    virtual CreateConversationInviteResult ensure_primary_conversation_invite(const std::string&) {
+        return {{false, "unsupported", "Primary invitations are unavailable."}, {}, {}};
+    }
     virtual CreateConversationInviteResult create_conversation_invite(const std::string&, bool, long long) {
         return {{false, "unsupported", "Invitations are unavailable."}, {}, {}};
     }

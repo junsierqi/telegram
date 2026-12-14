@@ -475,7 +475,12 @@ class AccountLifecycleService:
         messages_tombstoned = 0
         affected_conversations = []
         for conv in state.conversations.values():
+            primary_ids = [identifier for identifier, link in conv.invite_links.items()
+                           if link.creator_user_id == user_id and link.permanent_token]
+            for identifier in primary_ids:
+                del conv.invite_links[identifier]
             changed = conv.join_requests.pop(user_id, None) is not None
+            changed = bool(primary_ids) or changed
             if conv.roles.pop(user_id, None) is not None:
                 changed = True
             if conv.read_markers.pop(user_id, None) is not None:
