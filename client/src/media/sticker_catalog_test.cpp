@@ -211,6 +211,23 @@ int main() {
     second_collectible.id = "owned-two";
     auto owned = std::vector{collectible, second_collectible};
     check(valid_emoji_status_collectibles(owned, lists));
+    std::vector<EmojiStatusRecentEntry> typed_recent{
+        {std::nullopt, collectible}, {std::nullopt, second_collectible}, {status_items[0], std::nullopt}};
+    check(valid_emoji_status_recent(typed_recent, owned, lists));
+    auto invalid_recent = typed_recent;
+    invalid_recent.push_back(typed_recent.front());
+    check(!valid_emoji_status_recent(invalid_recent, owned, lists));
+    invalid_recent = typed_recent;
+    invalid_recent[0].collectible->title = "Forged owned title";
+    check(!valid_emoji_status_recent(invalid_recent, owned, lists));
+    invalid_recent = typed_recent;
+    invalid_recent[0].document = status_items[0];
+    check(!valid_emoji_status_recent(invalid_recent, owned, lists));
+    invalid_recent = typed_recent;
+    invalid_recent[2].document->filename = "Contradictory.webp";
+    check(!valid_emoji_status_recent(invalid_recent, owned, lists));
+    invalid_recent.resize(41);
+    check(!valid_emoji_status_recent(invalid_recent, owned, lists));
     check(compose_emoji_status_items(lists)->size() == 10);
     owned[1].id = owned[0].id;
     check(!valid_emoji_status_collectibles(owned, lists));

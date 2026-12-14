@@ -36284,7 +36284,8 @@ protected:
 
     void set_title_emoji_status(NativePeerTitle* label, const QString& text,
             std::optional<telegram_like::client::media::StickerItem> document = {}, long long expiry = 0,
-            const std::string& peer = {}, std::function<bool()> current = {}) {
+            const std::string& peer = {}, std::function<bool()> current = {},
+            std::optional<telegram_like::client::media::OwnedEmojiStatusCollectible> collectible = {}) {
         label->setStatusEmoji(document ? QString() : text);
         const auto scope = emoji_status_media_scope(peer);
         const QPointer<NativePeerTitle> target(label);
@@ -36293,7 +36294,7 @@ protected:
                 if (target) {
                     target->set_status_image(std::move(image), error, active);
                 }
-            });
+            }, QSize(18, 18), std::move(collectible));
     }
 
     void refresh_drawer_emoji_status() {
@@ -36348,7 +36349,7 @@ protected:
                         target->setAccessibleDescription(error);
                         target->setVisible(visible || document || !fallback.isNull());
                     }
-                });
+                }, QSize(18, 18), document ? status->collectible : std::nullopt);
             if (document) {
                 text = "Change Emoji Status";
                 if (until) {
@@ -36475,7 +36476,8 @@ protected:
     void show_emoji_status_catalog(QDialog* parent, std::function<bool()> current,
             std::function<void(telegram_like::client::media::StickerItem)> selected,
             std::function<void(telegram_like::client::media::StickerItem, int)> timed_selected = {},
-            std::function<void()> clear_selected = {}) {
+            std::function<void()> clear_selected = {},
+            std::function<void(telegram_like::client::media::OwnedEmojiStatusCollectible, int)> collectible_selected = {}) {
         const auto sheet = native_settings_sheet("Choose Emoji Status", "emojiStatusCatalogModal", 440);
         const QPointer<QDialog> page(sheet.dialog);
         const auto scope = emoji_status_media_scope();
@@ -36544,6 +36546,16 @@ protected:
                 page->accept();
             }
         };
+        if (collectible_selected) {
+            provider.collectible_selected = [page, owner_valid, collectible_selected](auto item, auto, auto intent) {
+                if (owner_valid()) {
+                    collectible_selected(std::move(item), intent.status_duration_seconds.value_or(-2));
+                    if (page) {
+                        page->accept();
+                    }
+                }
+            };
+        }
         panel->configure(std::move(provider));
         connect(search, &QLineEdit::textChanged, panel, &desktop_ui::NativeStickerPanel::setQuery);
         connect(page, &QDialog::finished, page, [page] {
@@ -36652,7 +36664,8 @@ protected:
         const auto submit = [this, panel, state, current, account_current, feedback](
                 std::optional<telegram_like::client::media::StickerItem> item, int seconds,
                 const EmojiStatusDurationControls& duration, QImage frame = {}, QRect origin_global = {},
-                std::optional<telegram_like::client::media::StickerItem> generic_effect = std::nullopt) {
+                std::optional<telegram_like::client::media::StickerItem> generic_effect = std::nullopt,
+                std::optional<telegram_like::client::media::OwnedEmojiStatusCollectible> collectible = std::nullopt) {
             auto* surface = state->child ? static_cast<QWidget*>(state->child.data()) : panel.data();
             const auto* status = stored_emoji_status();
             if (!current() || state->pending || !surface || !surface->isVisible() || !status || !status->ok) {
@@ -36663,18 +36676,28 @@ protected:
                 return;
             }
             const backend::EmojiStatusUpdate update{{}, item ? seconds : 0, status->revision,
-                item ? item->id : std::string()};
+                item && !collectible ? item->id : std::string(),
+                collectible ? collectible->id : std::string()};
             state->pending = true;
             if (item && panel && (panel->isVisible() || (state->child && state->child->isVisible()))
                     && !frame.isNull() && !origin_global.isEmpty()) {
                 auto* badge = account_drawer_
                     ? account_drawer_->findChild<QLabel*>("drawerEmojiStatusDocument") : nullptr;
                 desktop_ui::start_emoji_status_flight(this, badge,
-                    desktop_ui::color_custom_emoji_frame(std::move(frame), item->document,
-                        panel->palette().color(QPalette::WindowText)),
-                    origin_global, [panel, state, account_current] {
-                        return account_current() && panel
-                            && (!panel->property("emojiStatusPrimaryClosed").toBool() || state->committed);
+                    collectible ? desktop_ui::collectible_emoji_frame(std::move(frame), *collectible,
+                        panel->palette().color(QPalette::WindowText), QDateTime::currentMSecsSinceEpoch())
+                        : desktop_ui::color_custom_emoji_frame(std::move(frame), item->document,
+                            panel->palette().color(QPalette::WindowText)),
+                    origin_global, [this, panel, state, account_current,
+                            collectible_id = collectible ? collectible->id : std::string()] {
+                        if (!account_current() || !panel) {
+                            return false;
+                        }
+                        const auto* current_status = stored_emoji_status();
+                        return (!panel->property("emojiStatusPrimaryClosed").toBool() || state->committed)
+                            && (!state->committed || (current_status
+                                && (current_status->collectible ? current_status->collectible->id : std::string())
+                                    == collectible_id));
                     }, desktop_ui::EmojiStatusFlightMedia{emoji_status_media_scope(), item->id,
                         std::move(generic_effect)});
             }
@@ -36763,6 +36786,29 @@ protected:
                     std::move(intent.status_generic_effect));
             }
         };
+        provider.collectible_selected = [this, state, current, submit, present_child](
+                auto collectible, QImage frame, desktop_ui::NativeStickerSendIntent intent) {
+            if (!current() || state->pending) {
+                return;
+            }
+            const auto seconds = intent.status_duration_seconds.value_or(0);
+            if (seconds != -1) {
+                submit(collectible.model, seconds, {}, std::move(frame),
+                    intent.status_origin_global.value_or(QRect()), std::nullopt, collectible);
+                return;
+            }
+            const auto controls = make_emoji_status_duration(nullptr);
+            controls.page->setObjectName("emojiStatusCollectibleModal");
+            controls.page->setProperty("emojiStatusCollectibleId", qstr(collectible.id));
+            controls.page->setAccessibleName(qstr(collectible.title));
+            controls.save->setObjectName("emojiStatusCollectibleSave");
+            connect(controls.save, &QPushButton::clicked, controls.page,
+                    [submit, collectible, frame, intent, controls] {
+                submit(collectible.model, emoji_status_durations()[controls.drum->index()], controls, frame,
+                    intent.status_origin_global.value_or(QRect()), std::nullopt, collectible);
+            });
+            present_child(controls.page);
+        };
         panel->setStickerProvider(std::move(provider));
         panel->showAt(anchor);
     }
@@ -36832,6 +36878,8 @@ protected:
         input->setMaxLength(16);
         fields->addWidget(input);
         const auto selected = std::make_shared<std::optional<telegram_like::client::media::StickerItem>>();
+        const auto selected_collectible = std::make_shared<
+            std::optional<telegram_like::client::media::OwnedEmojiStatusCollectible>>();
         auto* preview = new QLabel();
         preview->setObjectName("liveEmojiStatusDocumentPreview");
         preview->setFixedSize(32, 32);
@@ -36842,7 +36890,7 @@ protected:
         preview_error->setTextFormat(Qt::PlainText);
         preview_error->setWordWrap(true);
         fields->addWidget(preview_error);
-        const auto refresh_selected = [this, selected, preview, preview_error, input, valid] {
+        const auto refresh_selected = [this, selected, selected_collectible, preview, preview_error, input, valid] {
             input->setReadOnly(selected->has_value());
             preview->setVisible(selected->has_value());
             const auto scope = emoji_status_media_scope();
@@ -36855,7 +36903,7 @@ protected:
                     if (error) {
                         error->setText(message);
                     }
-                }, QSize(32, 32));
+                }, QSize(32, 32), *selected_collectible);
         };
         auto* choose_document = new NativeBoxButton("Choose Custom Emoji");
         choose_document->setObjectName("liveEmojiStatusChooseDocument");
@@ -36869,8 +36917,9 @@ protected:
             choice->setAccessibleName(label);
             choice->setObjectName("liveEmojiStatus" + label);
             choices->addWidget(choice);
-            connect(choice, &QPushButton::clicked, page, [input, symbol, selected, refresh_selected] {
+            connect(choice, &QPushButton::clicked, page, [input, symbol, selected, selected_collectible, refresh_selected] {
                 selected->reset();
+                selected_collectible->reset();
                 input->setText(symbol);
                 refresh_selected();
             });
@@ -36912,7 +36961,7 @@ protected:
         };
         set_enabled({});
         const auto pending = std::make_shared<bool>(false);
-        const auto submit = [this, page, valid, input, duration, status, set_enabled, pending, selected](
+        const auto submit = [this, page, valid, input, duration, status, set_enabled, pending, selected, selected_collectible](
                 bool remove, int custom_seconds, const EmojiStatusDurationControls& child) {
             const auto* current = stored_emoji_status();
             const auto origin = child.page ? child.page : page;
@@ -36920,15 +36969,18 @@ protected:
                     || modal_host_->activeDialog() != origin || origin->property("emojiStatusClosed").toBool()) {
                 return;
             }
-            const auto document_id = !remove && *selected ? selected->value().id : std::string();
-            const auto text = remove || !document_id.empty() ? QString() : input->text().trimmed();
-            if (!remove && text.isEmpty() && document_id.empty()) {
+            const auto collectible_id = !remove && *selected_collectible
+                ? selected_collectible->value().id : std::string();
+            const auto document_id = !remove && *selected && collectible_id.empty()
+                ? selected->value().id : std::string();
+            const auto text = remove || *selected ? QString() : input->text().trimmed();
+            if (!remove && text.isEmpty() && document_id.empty() && collectible_id.empty()) {
                 status->setText("Choose an emoji first.");
                 return;
             }
             const auto seconds = remove ? 0 : custom_seconds >= 0
                 ? custom_seconds : duration->currentData().toInt();
-            const backend::EmojiStatusUpdate update{str(text), seconds, current->revision, document_id};
+            const backend::EmojiStatusUpdate update{str(text), seconds, current->revision, document_id, collectible_id};
             *pending = true;
             set_enabled({});
             if (child.page) {
@@ -36977,11 +37029,12 @@ protected:
         };
         connect(custom, &QPushButton::clicked, page, open_custom);
         connect(choose_document, &QPushButton::clicked, page,
-                [this, page, valid, selected, input, duration, refresh_selected, submit, open_custom] {
+                [this, page, valid, selected, selected_collectible, input, duration, refresh_selected, submit, open_custom] {
             if (!valid() || !modal_host_ || modal_host_->activeDialog() != page) {
                 return;
             }
-            const auto choose = [selected, input, refresh_selected](auto item) {
+            const auto choose = [selected, selected_collectible, input, refresh_selected](auto item) {
+                selected_collectible->reset();
                 *selected = std::move(item);
                 input->setText(qstr(selected->value().document.sticker->alt));
                 refresh_selected();
@@ -36998,15 +37051,28 @@ protected:
                         submit(false, seconds, {});
                     }
                 }
-            }, [submit] { submit(true, -1, {}); });
+            }, [submit] { submit(true, -1, {}); },
+                [page, selected, selected_collectible, input, refresh_selected, duration, submit, open_custom](auto item, int seconds) {
+                    *selected = item.model;
+                    *selected_collectible = std::move(item);
+                    input->clear();
+                    refresh_selected();
+                    if (seconds == -1) {
+                        QTimer::singleShot(0, page, open_custom);
+                    } else if (seconds >= 0) {
+                        duration->setCurrentIndex(duration->findData(seconds));
+                        QTimer::singleShot(0, page, [submit, seconds] { submit(false, seconds, {}); });
+                    }
+                });
         });
         present_dialog(page);
         run_project_invite_task(page, [](auto& backend) { return backend.emoji_status(); },
-            [this, valid, input, status, set_enabled, selected, refresh_selected](const auto& result) {
+            [this, valid, input, status, set_enabled, selected, selected_collectible, refresh_selected](const auto& result) {
                 if (!valid()) return;
                 accept_emoji_status(result);
                 input->setText(qstr(result.text));
                 *selected = result.document;
+                *selected_collectible = result.collectible;
                 refresh_selected();
                 set_enabled(result);
                 status->setText(!result.ok ? "Emoji status is unavailable." : result.premium
@@ -59414,6 +59480,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                           has_visible_stories, profile_stories_only,
                                           status = details.ok ? qstr(details.emoji_status) : QString(),
                                           document = details.ok ? details.emoji_document : std::nullopt,
+                                          collectible = details.ok ? details.emoji_collectible : std::nullopt,
                                           expiry = details.emoji_expires_at_ms,
                                           address = qstr(details.business_location.address), birthday = details.birthday,
                                           bio = qstr(details.bio),
@@ -59436,7 +59503,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     document, expiry, conversation, [this, request, conversation] {
                         return request == peer_business_hours_request_ && info_context_valid()
                             && peer_business_hours_conversation_ == conversation;
-                    });
+                    }, collectible);
                 detail_business_location_address_->setText(address);
                 detail_business_location_section_->setVisible(!address.isEmpty());
                 const auto birthday_text = self_profile_birthday_text(birthday_object(birthday), QDate::currentDate());
@@ -61388,7 +61455,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     ? qstr(details.emoji_status) : QString(), details.emoji_document, expiry,
                     owner->header_emoji_conversation_, [owner, request] {
                         return owner && request == owner->header_emoji_request_;
-                    });
+                    }, details.emoji_collectible);
                 if (expiry <= now) return;
                 QTimer::singleShot(std::chrono::milliseconds(expiry - now), Qt::PreciseTimer, owner.data(), [owner, expiry] {
                     if (owner && expiry == owner->header_emoji_expiry_) {

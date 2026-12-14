@@ -2051,3 +2051,62 @@ seconds. Media are explicit owned fixtures and Windows offscreen only; productio
 artwork, remaining pages/platform/provider/PostgreSQL and entire stages remain
 unaccepted. Evidence:
 `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-296/final-proof.json`.
+
+
+### TASK-297: Authoritative owned collectible status write (bounded verification passed)
+
+REQ-51 enables owned collectible statuses through the existing authoritative
+status transaction. A dedicated collectible operation resolves the authenticated
+actor's grant, Premium and revision, validates actual model/pattern bytes, and
+stores collectible identity independently of its model. Same-model collectibles
+remain different current and typed Recent entries. Ordinary custom status still
+rejects Regular models. Existing JSON/SQLite snapshots, locks, rollback, pruning
+and export retain the one-writer boundary; permanent replay writes nothing.
+Expiry/Clear preserve typed history. Actor-private inventory stays private;
+authorized peer publication exposes only selected status metadata and the active
+model-byte grant, revoked after expiry or Premium loss, without pattern/history
+or unrelated-model byte access.
+
+Qt-free canonical typed history and additive SDK fields preserve older missing
+fields and reject supplied malformed current/history/inventory. Native primary
+uses source direct selection and1h/8h/1d/7d/Custom context; Custom reuses the existing
+sixteen-value duration box. Existing editor carries typed draft/current and Save,
+including Regular owned models. Existing scoped player renders actual model frames
+with the pinned sixteen-ministar SVG, center/edge radial ink and source lifetime/
+fade constants; normal media remains unchanged. Native presentation merges the
+first seven colored items, typed Recent, defaults/current in the same source grid,
+keeping distinct collectible IDs and a separate Collectibles inventory section.
+No extra confirmation dialog, history store, decoder or public grant RPC remains.
+Shared-model committed flight guards retain collectible identity.
+
+Both actual/candidate passed38 status,2 storage,14 quick reply,11 lifecycle,6 tone
+and13 actual CLI-entry groups; both fresh complete noQt builds, canonical units
+and original/new SDK callers passed, with six noQt dependency inspections. Actual
+JSON/SQLite SDK runs cover27 malformed catalogue/current/history payloads, ten
+malformed current payloads, old absence/unsupported, three formats/two kinds,
+private withdrawal/peer byte ACL, atomic failure/no-op/restart/expiry/Clear and
+four ordered ordinary/owned same-model identities. Prior effects/original SDK
+malformed and byte checks remain. Actual optimized full Qt plus corrected Main
+and affected-unit builds, independently six candidate UI objects and explicit
+final small-unit recompiles passed with frozen CPP/header inputs. Candidate Qt
+runtime is not claimed. Exact2623 actual/index/candidate files and twelve earlier
+programs are checked. Failed, canceled and corrected rounds are retained, including
+declaration order, fixture encoding, source interaction/grid simplification and
+post-ACK capture timing; original ordinary assertions/deadlines were retained.
+
+Ten final native cases use the same v6 binary: three owned write flows across
+light/dark/2x, seven retained ordinary/owned-browse/generic/none flows. Owned cases
+reach revision8 with10 attempts, distinct shared-model selections, source direct/
+preset/Custom, cancel, storage rollback/retry, conflict/retry, typed source order,
+existing editor draft/Save/current/Clear, retired guard, actual peer titles and
+SQLite reconstruction. Retained cases keep status25/history4/Recent7/29 attempts.
+All stay within original60 seconds. Both overall themes passed130/130 on Qt6.11.3
+with required native audio and original300 seconds. Directly inspected61 final raw
+originals; steady owned badges wait completed flight, and owned Clear waits primary
+retirement/badge ACK. Retained effect clock/pre-click Clear and early error-flight
+limits are explicit. Windows offscreen/tiny fixtures are not production artwork
+or full-page/platform acceptance. Grant colors are preserved even where the dark
+blue fixture has low contrast. Manual review found existing Unicode quick-choice
+and drawer-text missing glyphs; MB7 must repair that next. Gifts acquisition/
+transfer/revoke runtime, other pages/platforms/providers/PostgreSQL and whole stages
+remain open. Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-297/final-proof.json`.

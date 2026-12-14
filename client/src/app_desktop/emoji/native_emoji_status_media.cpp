@@ -8,6 +8,8 @@
 #include <QPointer>
 #include <QRandomGenerator>
 #include <QScopeGuard>
+#include <QSvgRenderer>
+#include <QRadialGradient>
 #include <QTimer>
 #include <QVariant>
 #include <QWidget>
@@ -27,6 +29,59 @@ QImage color_custom_emoji_frame(QImage image, const media::DocumentMedia& docume
     QPainter painter(&image);
     painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
     painter.fillRect(image.rect(), foreground);
+    return image;
+}
+
+QImage collectible_emoji_frame(QImage image, const media::OwnedEmojiStatusCollectible& collectible,
+        QColor foreground, qint64 elapsed_ms) {
+    if (image.isNull() || !media::valid_emoji_status_collectibles({collectible})) {
+        return image;
+    }
+    const auto original = color_custom_emoji_frame(image, collectible.model.document, foreground);
+    image = QImage(original.size(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    // Telegram7.4.4 CollectibleEmoji: sixteen outward mini stars,200ms fade,
+    // one-to-three-second lifetimes, radial center/edge ink; model painted above.
+    static const QByteArray star_svg = R"svg(<svg version="1.1" viewBox="0 0 36 36" xmlns="http://www.w3.org/2000/svg">
+<title>ministar</title>
+<g fill="none" fill-rule="evenodd">
+<path d="m14.079 21.23-8.3538-2.2799c-0.52464-0.14318-0.83388-0.68456-0.69069-1.2092 0.091766-0.33624 0.35445-0.59893 0.69069-0.69069l8.3538-2.2799c0.33624-0.091766 0.59893-0.35445 0.69069-0.69069l2.2799-8.3538c0.14318-0.52464 0.68456-0.83388 1.2092-0.69069 0.33624 0.091766 0.59893 0.35445 0.69069 0.69069l2.2799 8.3538c0.091766 0.33624 0.35445 0.59893 0.69069 0.69069l8.3538 2.2799c0.52464 0.14318 0.83388 0.68456 0.69069 1.2092-0.091766 0.33624-0.35445 0.59893-0.69069 0.69069l-8.3538 2.2799c-0.33624 0.091766-0.59893 0.35445-0.69069 0.69069l-2.2799 8.3538c-0.14318 0.52464-0.68456 0.83388-1.2092 0.69069-0.33624-0.091766-0.59893-0.35445-0.69069-0.69069l-2.2799-8.3538c-0.091766-0.33624-0.35445-0.59893-0.69069-0.69069z" fill="#fff"/>
+</g>
+</svg>)svg";
+    QSvgRenderer star(star_svg);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const qreal side = std::min(image.width(), image.height());
+    const QPointF center(image.width() / 2., image.height() / 2.);
+    std::uint32_t seed = 2166136261u;
+    for (const unsigned char ch : collectible.id) {
+        seed = (seed ^ ch) * 16777619u;
+    }
+    const auto take = [&]() {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return (seed & 0xFFFFFFu) / qreal(0x1000000u);
+    };
+    for (int index = 0; index != 16; ++index) {
+        const qreal lifetime = 1000. + take() * 2000.;
+        const qreal age = std::fmod(std::max<qint64>(0, elapsed_ms) + take() * lifetime, lifetime);
+        const qreal progress = age / lifetime;
+        const qreal angle = take() * 6.283185307179586;
+        const qreal radius = (.7 + take() * .3 + progress * take() * .5) * side / 2.;
+        const qreal fade = std::clamp(std::min(age, lifetime - age) / 200., 0., 1.);
+        const qreal extent = (.1 + take() * .05) * side * fade;
+        const QPointF position = center + QPointF(std::cos(angle), std::sin(angle)) * radius;
+        star.render(&painter, QRectF(position - QPointF(extent, extent), QSizeF(extent * 2., extent * 2.)));
+    }
+    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    QRadialGradient gradient(center, side / 2.);
+    gradient.setColorAt(0., QColor::fromRgb(collectible.center_color));
+    gradient.setColorAt(1., QColor::fromRgb(collectible.edge_color));
+    painter.fillRect(image.rect(), gradient);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    painter.drawImage(QPoint(), original);
+    image.setDevicePixelRatio(original.devicePixelRatio());
     return image;
 }
 
@@ -344,9 +399,11 @@ public:
     }
 
     void configure(animation::StickerPlaybackScope scope, std::optional<media::StickerItem> document,
-        long long expires_at_ms, std::function<bool()> current, EmojiStatusFrame present, QSize size) {
+        long long expires_at_ms, std::function<bool()> current, EmojiStatusFrame present, QSize size,
+        std::optional<media::OwnedEmojiStatusCollectible> collectible) {
         size = QSize(std::clamp(size.width(), 1, 256), std::clamp(size.height(), 1, 256));
-        if (scope_ != scope || document_ != document || expires_at_ms_ != expires_at_ms || size_ != size) {
+        if (scope_ != scope || document_ != document || expires_at_ms_ != expires_at_ms || size_ != size
+                || collectible_ != collectible) {
             player_->clear();
             frame_ = {};
             error_.clear();
@@ -354,11 +411,13 @@ public:
             playback_scope_ = scope_;
             playback_scope_.generation = ++generation_;
             document_ = std::move(document);
+            collectible_ = std::move(collectible);
             expires_at_ms_ = expires_at_ms;
             size_ = size;
         }
         current_ = std::move(current);
         present_ = std::move(present);
+        timer_.setInterval(collectible_ ? 33 : 100);
         if (document_) {
             timer_.start();
         } else {
@@ -380,7 +439,9 @@ protected:
 private:
     bool active() const {
         return owner_ && scope_.backend && !scope_.actor.empty() && document_
-            && media::valid_sticker_item(*document_, media::StickerSetKind::CustomEmoji)
+            && (collectible_ ? (media::valid_emoji_status_collectibles({*collectible_})
+                && collectible_->model == *document_)
+                : media::valid_sticker_item(*document_, media::StickerSetKind::CustomEmoji))
             && (!expires_at_ms_ || expires_at_ms_ > QDateTime::currentMSecsSinceEpoch())
             && current_ && current_();
     }
@@ -397,7 +458,9 @@ private:
         const auto ink = owner_->palette().color(QPalette::WindowText);
         const auto key = enabled ? frame_.cacheKey() : 0;
         const auto error = enabled ? error_ : QString();
-        if (!force && enabled == published_active_ && key == published_key_
+        const bool stars_active = collectible_ && visible()
+            && native_animation_allowed(NativeAnimationCategory::EmojiStatus);
+        if (!force && !stars_active && enabled == published_active_ && key == published_key_
                 && error == published_error_ && ink == published_ink_) {
             return;
         }
@@ -407,8 +470,14 @@ private:
         published_ink_ = ink;
         auto image = enabled ? color_custom_emoji_frame(frame_, document_->document, ink) : QImage();
         if (!image.isNull()) {
+            if (collectible_) {
+                image = collectible_emoji_frame(std::move(image), *collectible_, ink,
+                    stars_active ? QDateTime::currentMSecsSinceEpoch() : 0);
+            }
             image.setDevicePixelRatio(owner_->devicePixelRatioF());
         }
+        owner_->setProperty("emojiStatusCollectibleId", enabled && collectible_
+            ? QString::fromStdString(collectible_->id) : QString());
         owner_->setProperty("emojiStatusDocumentActive", enabled);
         owner_->setProperty("emojiStatusDocumentLoaded", !image.isNull());
         owner_->setProperty("emojiStatusDocumentId", enabled ? QString::fromStdString(document_->id) : QString());
@@ -457,6 +526,7 @@ private:
     animation::StickerPlaybackScope scope_, playback_scope_;
     animation::StickerPlaybackItem wanted_;
     std::optional<media::StickerItem> document_;
+    std::optional<media::OwnedEmojiStatusCollectible> collectible_;
     long long expires_at_ms_ = 0;
     unsigned long long generation_ = 0;
     QSize size_ = QSize(18, 18);
@@ -502,7 +572,8 @@ void start_emoji_status_flight(QWidget* body, QWidget* badge, QImage frame, QRec
 
 void set_emoji_status_media(QWidget* owner, animation::StickerPlaybackScope scope,
     std::optional<media::StickerItem> document, long long expires_at_ms,
-    std::function<bool()> current, EmojiStatusFrame present, QSize logical_size) {
+    std::function<bool()> current, EmojiStatusFrame present, QSize logical_size,
+    std::optional<media::OwnedEmojiStatusCollectible> collectible) {
     if (!owner) {
         return;
     }
@@ -512,7 +583,7 @@ void set_emoji_status_media(QWidget* owner, animation::StickerPlaybackScope scop
         media = new EmojiStatusMedia(owner);
     }
     media->configure(std::move(scope), std::move(document), expires_at_ms,
-        std::move(current), std::move(present), logical_size);
+        std::move(current), std::move(present), logical_size, std::move(collectible));
 }
 
 } // namespace telegram_like::client::app_desktop

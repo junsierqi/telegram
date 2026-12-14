@@ -37,6 +37,7 @@ struct NativeStickerProvider {
     std::function<void()> clear_status;
     bool keep_status_set_open = false;
     std::vector<media::StickerItem> status_generic_effects;
+    std::function<void(media::OwnedEmojiStatusCollectible, QImage, NativeStickerSendIntent)> collectible_selected;
 };
 class NativeStickerPanel final:public QWidget {
 public:

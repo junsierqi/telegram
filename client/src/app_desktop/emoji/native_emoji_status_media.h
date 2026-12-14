@@ -20,10 +20,14 @@ using EmojiStatusFrame = std::function<void(QImage, QString, bool)>;
 // One widget owns one scoped player. Presentation never grants media access.
 void set_emoji_status_media(QWidget* owner, animation::StickerPlaybackScope scope,
     std::optional<media::StickerItem> document, long long expires_at_ms,
-    std::function<bool()> current, EmojiStatusFrame present, QSize logical_size = QSize(18, 18));
+    std::function<bool()> current, EmojiStatusFrame present, QSize logical_size = QSize(18, 18),
+    std::optional<media::OwnedEmojiStatusCollectible> collectible = std::nullopt);
 
 [[nodiscard]] QImage color_custom_emoji_frame(QImage image, const media::DocumentMedia& document,
     QColor foreground);
+
+[[nodiscard]] QImage collectible_emoji_frame(QImage image, const media::OwnedEmojiStatusCollectible& collectible,
+    QColor foreground, qint64 elapsed_ms = 0);
 
 struct EmojiStatusFlightMedia {
     animation::StickerPlaybackScope scope;

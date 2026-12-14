@@ -63,11 +63,33 @@ def status_recent_sticker_ids(features: dict) -> list[str]:
 
 def status_sticker_ids(features: dict) -> set[str]:
     referenced = set(status_recent_sticker_ids(features))
+    referenced.update(entry["document_id"] for entry in status_recent_entries(features)
+                      if "document_id" in entry)
     status = features.get("emoji_status_v2", {})
     identifier = status.get("document_id") if isinstance(status, dict) else None
     if isinstance(identifier, str) and identifier:
         referenced.add(identifier)
     return referenced
+
+
+def status_recent_entries(features: dict) -> list[dict[str, str]]:
+    recent = features.get("emoji_status_recent_typed")
+    if recent is None:
+        return [{"document_id": identifier} for identifier in status_recent_sticker_ids(features)]
+    if not isinstance(recent, list):
+        return []
+    result = []
+    seen = set()
+    for entry in recent:
+        if not isinstance(entry, dict) or len(entry) != 1:
+            continue
+        kind, identifier = next(iter(entry.items()))
+        key = (kind, identifier) if isinstance(identifier, str) else None
+        if (kind in ("document_id", "collectible_id") and isinstance(identifier, str)
+                and identifier and key not in seen):
+            seen.add(key)
+            result.append({kind: identifier})
+    return result[:MAX_STATUS_RECENT]
 
 
 def active_status_document_id(features: dict, now_ms: int) -> str:

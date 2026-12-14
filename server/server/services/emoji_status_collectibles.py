@@ -180,3 +180,18 @@ class EmojiStatusCollectibleService:
                                "model": model, "pattern": pattern,
                                **{name: getattr(item, name) for name in _COLORS}})
             return result, revision
+
+    def resolve(self, actor: str, identifier: str, *, verify_bytes: bool = False) -> dict:
+        """Resolve owned status under the account lock, without reversing lock order."""
+        with self._state.account_settings_lock:
+            records, _ = self._stored(actor, self._state.account_features.get(actor, {}))
+            grant = next((item for item in records if item.collectible_id == identifier), None)
+            if grant is None or actor not in self._state.users:
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
+                                   "Choose a collectible you own.")
+            model, pattern = self._media(grant, verify_bytes=verify_bytes)
+            model["favorite"] = False
+            pattern["favorite"] = False
+            return {"id": grant.collectible_id, "title": grant.title, "slug": grant.slug,
+                    "model": model, "pattern": pattern,
+                    **{name: getattr(grant, name) for name in _COLORS}}

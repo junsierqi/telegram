@@ -5528,7 +5528,9 @@ backend::PeerBusinessHours ControlPlaneClient::peer_business_hours(const std::st
 }
 
 static std::optional<backend::PersonalChannel> read_personal_channel(const JsonObject& body);
-static bool read_status_document(const JsonObject& body, std::optional<media::StickerItem>& document);
+static bool domain_nonnegative_integer(const JsonObject& body, std::string_view key, long long& result);
+static bool read_status_document(const JsonObject& body, std::optional<media::StickerItem>& document,
+    std::optional<media::OwnedEmojiStatusCollectible>* collectible = nullptr);
 
 backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::string& conversation_id) {
     backend::PeerProfileDetails result;
@@ -5542,7 +5544,7 @@ backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::
     read_peer_business_hours(*hours->as_object(), result.business_hours);
     result.emoji_status = extract_string(*emoji->as_object(), "text");
     result.emoji_expires_at_ms = extract_number(*emoji->as_object(), "expires_at_ms");
-    if (!read_status_document(*emoji->as_object(), result.emoji_document)) {
+    if (!read_status_document(*emoji->as_object(), result.emoji_document, &result.emoji_collectible)) {
         result.ok = false;
         result.error_code = "bad_response";
         result.error_message = "The emoji status could not be read.";
@@ -5858,9 +5860,13 @@ backend::EmojiStatus ControlPlaneClient::emoji_status(const std::optional<backen
     if (update && !update->document_id.empty()) {
         payload += ",\"document_id\":" + quote(update->document_id);
     }
+    if (update && !update->collectible_id.empty()) {
+        payload += ",\"collectible_id\":" + quote(update->collectible_id);
+    }
     payload += '}';
     backend::EmojiStatus status;
     const auto request_type = !update ? "emoji_status_get_request"
+        : !update->collectible_id.empty() ? "emoji_status_collectible_set_request"
         : update->document_id.empty() ? "emoji_status_set_request" : "emoji_status_document_set_request";
     const auto response = send_and_wait(request_type, payload);
     const auto body = parse_domain_response(response, "emoji_status_response", status);
@@ -5869,7 +5875,21 @@ backend::EmojiStatus ControlPlaneClient::emoji_status(const std::optional<backen
     status.revision = int(std::clamp(extract_number(*body, "revision"), 0LL, 2147483647LL));
     status.expires_at_ms = extract_number(*body, "expires_at_ms");
     status.premium = extract_bool(*body, "premium");
-    if (!read_status_document(*body, status.document)) {
+    if (find_member(*body, "collectible")) {
+        long long revision = 0, expiry = 0;
+        const auto* premium = find_member(*body, "premium");
+        const auto* text = find_member(*body, "text");
+        if (!domain_nonnegative_integer(*body, "revision", revision) || revision > 2147483647LL
+                || !domain_nonnegative_integer(*body, "expires_at_ms", expiry)
+                || !premium || !std::holds_alternative<bool>(premium->storage)
+                || !text || !text->as_string() || !text->as_string()->empty()) {
+            status.ok = false;
+            status.error_code = "bad_response";
+            status.error_message = "The collectible status could not be read.";
+            return status;
+        }
+    }
+    if (!read_status_document(*body, status.document, &status.collectible)) {
         status.ok = false;
         status.error_code = "bad_response";
         status.error_message = "The emoji status could not be read.";
@@ -5883,6 +5903,16 @@ backend::EmojiStatus ControlPlaneClient::emoji_status(const std::optional<backen
         status.ok = false;
         status.error_code = "bad_response";
         status.error_message = "The service did not confirm the selected emoji.";
+        return status;
+    }
+    if (update && !update->collectible_id.empty()
+            && (!status.collectible || status.collectible->id != update->collectible_id
+                || !status.premium || status.revision < update->revision
+                || status.revision > static_cast<long long>(update->revision) + 1
+                || (update->duration_seconds == 0 ? status.expires_at_ms != 0 : status.expires_at_ms <= 0))) {
+        status.ok = false;
+        status.error_code = "bad_response";
+        status.error_message = "The service did not confirm the selected collectible.";
         return status;
     }
     status.ok = true;
@@ -8253,18 +8283,81 @@ static std::optional<media::StickerItem> read_sticker_item(const JsonObject& bod
     return read_sticker_item(body, media::StickerSetKind::Regular);
 }
 
-static bool read_status_document(const JsonObject& body, std::optional<media::StickerItem>& document) {
+static std::optional<media::OwnedEmojiStatusCollectible> read_status_collectible(const JsonObject& object) {
+    media::OwnedEmojiStatusCollectible item;
+    for (const auto& [name, output] : {std::pair{"id", &item.id}, {"title", &item.title},
+                                     {"slug", &item.slug}}) {
+        const auto* value = find_member(object, name);
+        if (!value || !value->as_string()) {
+            return std::nullopt;
+        }
+        *output = *value->as_string();
+    }
+    for (const auto& [name, output] : {std::pair{"model", &item.model}, {"pattern", &item.pattern}}) {
+        const auto* value = find_member(object, name);
+        const auto* asset = value ? value->as_object() : nullptr;
+        auto parsed = asset ? read_sticker_item(*asset, media::StickerSetKind::Regular) : std::nullopt;
+        if (!parsed && asset) {
+            parsed = read_sticker_item(*asset, media::StickerSetKind::CustomEmoji);
+        }
+        if (!parsed) {
+            return std::nullopt;
+        }
+        *output = *parsed;
+    }
+    for (const auto& [name, output] : {std::pair{"center_color", &item.center_color},
+            {"edge_color", &item.edge_color}, {"pattern_color", &item.pattern_color},
+            {"text_color", &item.text_color}}) {
+        long long color = 0;
+        if (!domain_nonnegative_integer(object, name, color) || color > 0xFFFFFF) {
+            return std::nullopt;
+        }
+        *output = static_cast<std::uint32_t>(color);
+    }
+    return media::valid_emoji_status_collectibles({item}) ? std::optional(item) : std::nullopt;
+}
+
+static bool same_status_collectible(media::OwnedEmojiStatusCollectible left,
+        media::OwnedEmojiStatusCollectible right) {
+    left.model.favorite = right.model.favorite = false;
+    left.pattern.favorite = right.pattern.favorite = false;
+    return left == right;
+}
+
+static bool read_status_document(const JsonObject& body, std::optional<media::StickerItem>& document,
+        std::optional<media::OwnedEmojiStatusCollectible>* collectible) {
     document.reset();
+    if (collectible) {
+        collectible->reset();
+    }
+    std::optional<media::OwnedEmojiStatusCollectible> owned;
+    if (const auto* value = find_member(body, "collectible")) {
+        const auto* object = value->as_object();
+        owned = object ? read_status_collectible(*object) : std::nullopt;
+        long long expiry = 0;
+        const auto* text = find_member(body, "text");
+        if (!owned || !domain_nonnegative_integer(body, "expires_at_ms", expiry)
+                || !text || !text->as_string() || !text->as_string()->empty()) {
+            return false;
+        }
+    }
     const auto* entry = find_member(body, "document");
     if (!entry || std::holds_alternative<std::nullptr_t>(entry->storage)) {
-        return true;
+        return !owned;
     }
     const auto* object = entry->as_object();
     if (!object) {
         return false;
     }
-    document = read_sticker_item(*object, media::StickerSetKind::CustomEmoji);
-    return document.has_value();
+    const auto kind = owned ? owned->model.document.sticker->set_kind : media::StickerSetKind::CustomEmoji;
+    document = read_sticker_item(*object, kind);
+    if (!document || (owned && *document != owned->model)) {
+        return false;
+    }
+    if (collectible) {
+        *collectible = std::move(owned);
+    }
+    return true;
 }
 
 media::StickerPage ControlPlaneClient::sticker_catalog_query(const media::StickerRequest& request) {
@@ -8378,7 +8471,7 @@ backend::EmojiStatusCatalog ControlPlaneClient::emoji_status_catalog(const std::
             || !domain_nonnegative_integer(*status, "revision", status_revision)
             || status_revision > 2147483647LL
             || !domain_nonnegative_integer(*status, "expires_at_ms", expiry)
-            || !read_status_document(*status, result.status.document)) {
+            || !read_status_document(*status, result.status.document, &result.status.collectible)) {
         return result;
     }
     const auto read_list = [&](const char* name, std::size_t limit, std::vector<media::StickerItem>& output,
@@ -8414,7 +8507,7 @@ backend::EmojiStatusCatalog ControlPlaneClient::emoji_status_catalog(const std::
             return result;
         }
     }
-    if (result.lists.current.has_value() != result.status.document.has_value()) {
+    if (result.lists.current.has_value() != (result.status.document.has_value() && !result.status.collectible)) {
         return result;
     }
     if (result.lists.current) {
@@ -8433,50 +8526,55 @@ backend::EmojiStatusCatalog ControlPlaneClient::emoji_status_catalog(const std::
                 || owned_revision > 9007199254740991LL || (!owned->as_array()->empty() && !owned_revision)) {
             return result;
         }
-        const auto read_asset = [&](const JsonObject& object, const char* name) {
-            const auto* value = find_member(object, name);
-            const auto* asset = value ? value->as_object() : nullptr;
-            auto item = asset ? read_sticker_item(*asset, media::StickerSetKind::Regular) : std::nullopt;
-            if (!item && asset) {
-                item = read_sticker_item(*asset, media::StickerSetKind::CustomEmoji);
-            }
-            return item;
-        };
         for (const auto& entry : *owned->as_array()) {
             const auto* object = entry.as_object();
-            if (!object) {
+            const auto item = object ? read_status_collectible(*object) : std::nullopt;
+            if (!item) {
                 return result;
             }
-            media::OwnedEmojiStatusCollectible item;
-            for (const auto& [name, output] : {std::pair{"id", &item.id}, {"title", &item.title},
-                                             {"slug", &item.slug}}) {
-                const auto* value = find_member(*object, name);
-                if (!value || !std::holds_alternative<std::string>(value->storage)) {
-                    return result;
-                }
-                *output = extract_string(*object, name);
-            }
-            const auto model = read_asset(*object, "model");
-            const auto pattern = read_asset(*object, "pattern");
-            if (!model || !pattern) {
-                return result;
-            }
-            item.model = *model;
-            item.pattern = *pattern;
-            for (const auto& [name, output] : {std::pair{"center_color", &item.center_color},
-                    {"edge_color", &item.edge_color}, {"pattern_color", &item.pattern_color},
-                    {"text_color", &item.text_color}}) {
-                long long color = 0;
-                if (!domain_nonnegative_integer(*object, name, color) || color > 0xFFFFFF) {
-                    return result;
-                }
-                *output = static_cast<std::uint32_t>(color);
-            }
-            result.collectibles.push_back(std::move(item));
+            result.collectibles.push_back(*item);
         }
         result.collectibles_revision = static_cast<std::uint64_t>(owned_revision);
     }
     if (!media::valid_emoji_status_collectibles(result.collectibles, result.lists)) {
+        return result;
+    }
+    const auto owned_matches = [&](const media::OwnedEmojiStatusCollectible& item) {
+        return std::any_of(result.collectibles.begin(), result.collectibles.end(), [&](const auto& candidate) {
+            return same_status_collectible(item, candidate);
+        });
+    };
+    if (result.status.collectible && !owned_matches(*result.status.collectible)) {
+        return result;
+    }
+    if (const auto* recent = find_member(*body, "recent_statuses")) {
+        if (!recent->is_array() || recent->as_array()->size() > 40) {
+            return result;
+        }
+        std::set<std::pair<bool, std::string>> seen;
+        for (const auto& value : *recent->as_array()) {
+            const auto* entry = value.as_object();
+            if (!entry || entry->size() != 1) {
+                return result;
+            }
+            media::EmojiStatusRecentEntry item;
+            if (const auto* value = find_member(*entry, "collectible")) {
+                const auto* object = value->as_object();
+                item.collectible = object ? read_status_collectible(*object) : std::nullopt;
+                if (!item.collectible || !owned_matches(*item.collectible)
+                        || !seen.emplace(true, item.collectible->id).second) {
+                    return result;
+                }
+            } else {
+                if (!read_status_document(*entry, item.document) || !item.document
+                        || !seen.emplace(false, item.document->id).second) {
+                    return result;
+                }
+            }
+            result.recent_statuses.push_back(std::move(item));
+        }
+    }
+    if (!media::valid_emoji_status_recent(result.recent_statuses, result.collectibles, result.lists)) {
         return result;
     }
     result.scope = scope;

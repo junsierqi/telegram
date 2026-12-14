@@ -19,7 +19,7 @@ from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_emoji_status import publish_status_documents
 from scripts.validate_emoji_status_effects import publish_effect_documents
 from scripts.validate_sticker_library import WEBP, rejected
-from server.server.app import create_app
+from server.server.app import ServerApplication, create_app
 from server.server.protocol import ErrorCode, MessageType as T, ServiceError
 from server.server.services.emoji_status import EmojiStatusCatalogConfig
 from server.server.services.emoji_status_collectibles import (
@@ -160,7 +160,9 @@ def verify(root: Path, storage_kind: str, sdk: Path | None) -> dict:
             original = app.emoji_status.catalog
             malformed = ["null", "object", "revision-bool", "missing-revision", "missing-list", "zero-revision",
                          "oversized", "duplicate", "id", "title", "slug", "color-bool", "color-range",
-                         "model-mask", "pattern-mask", "model-format", "cross-role", "shared-alias", "favorite"]
+                         "model-mask", "pattern-mask", "model-format", "cross-role", "shared-alias", "favorite",
+                         "recent-null", "recent-oversized", "recent-mixed", "recent-duplicate",
+                         "recent-foreign", "recent-alias", "current-unowned", "current-mixed"]
             for case in malformed:
                 def invalid(*args, **kwargs):
                     value = deepcopy(original(*args, **kwargs))
@@ -203,6 +205,31 @@ def verify(root: Path, storage_kind: str, sdk: Path | None) -> dict:
                         items[1]["model"]["filename"] = "wrong-shared.tgs"
                     elif case == "favorite":
                         items[0]["model"]["favorite"] = "yes"
+                    elif case == "recent-null":
+                        value["recent_statuses"] = None
+                    elif case == "recent-oversized":
+                        value["recent_statuses"] = [{"collectible": deepcopy(items[0])}] * 41
+                    elif case == "recent-mixed":
+                        value["recent_statuses"] = [{"collectible": deepcopy(items[0]),
+                                                     "document": deepcopy(items[0]["model"])}]
+                    elif case == "recent-duplicate":
+                        value["recent_statuses"] = [{"collectible": deepcopy(items[0])}] * 2
+                    elif case == "recent-foreign":
+                        entry = deepcopy(items[0])
+                        entry["id"] = "foreign-owned"
+                        value["recent_statuses"] = [{"collectible": entry}]
+                    elif case == "recent-alias":
+                        entry = deepcopy(items[0]["model"])
+                        entry["filename"] = "contradictory.tgs"
+                        value["recent_statuses"] = [{"document": entry}]
+                    elif case in ("current-unowned", "current-mixed"):
+                        value["status"]["collectible"] = deepcopy(items[0])
+                        value["status"]["document"] = deepcopy(items[0]["model"])
+                        value["status"]["text"] = ""
+                        if case == "current-unowned":
+                            items.pop(0)
+                        else:
+                            value["current_item"] = deepcopy(items[0]["model"])
                     return value
                 app.emoji_status.catalog = invalid
                 print("[case] " + case)
@@ -212,6 +239,7 @@ def verify(root: Path, storage_kind: str, sdk: Path | None) -> dict:
                 value = original(*args, **kwargs)
                 value.pop("collectibles")
                 value.pop("collectibles_revision")
+                value.pop("recent_statuses")
                 return value
 
             app.emoji_status.catalog = legacy
@@ -223,7 +251,7 @@ def verify(root: Path, storage_kind: str, sdk: Path | None) -> dict:
             app.emoji_status.catalog = unsupported
             run_sdk(sdk, address, "old", root)
             app.emoji_status.catalog = original
-            print(f"[ok ] {storage_kind} actual portable SDK rejects19 malformed inventories; legacy/unsupported remain honest")
+            print(f"[ok ] {storage_kind} actual portable SDK rejects27 malformed inventory/current/Recent payloads; legacy/unsupported remain honest")
         set_ids = {item["document_media"]["sticker"]["set_id"] for item in media}
         for identifier in set_ids:
             response = bob.request(T.STICKER_SET_WITHDRAW_REQUEST, {
@@ -264,6 +292,162 @@ def verify(root: Path, storage_kind: str, sdk: Path | None) -> dict:
             "sdk_malformed_cases": malformed, "withdraw_reload_export_delete": True}
 
 
+def verify_status_writes(root: Path, storage_kind: str, sdk: Path | None = None) -> dict:
+    root.mkdir()
+    storage = {("state_file" if storage_kind == "json" else "db_file"): str(root / "state"),
+               "attachment_dir": str(root / "blobs")}
+    now = [1_800_000_000]
+    app = ServerApplication(clock=lambda: now[0], **storage)
+    app.state.account_features["u_alice"] = {"premium": True}
+    with local_server(app) as address, Peer(address) as alice, Peer(address) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        grants, media = publish_collectible_documents(bob, alice, "write")
+        for item in media:
+            (root / item["filename"]).write_bytes(original_bytes(item))
+        app.emoji_status_collectibles.apply_grants(grants)
+        for identifier in {item["document_media"]["sticker"]["set_id"] for item in media}:
+            response = bob.request(T.STICKER_SET_WITHDRAW_REQUEST,
+                                   {"actor": "u_bob", "set_id": identifier, "revision": 1})
+            assert response["type"] == "sticker_set_withdraw_response", response
+        get = T.EMOJI_STATUS_GET_REQUEST
+        write = T.EMOJI_STATUS_COLLECTIBLE_SET_REQUEST
+
+        def payload(index: int, revision: int, seconds: int = 0) -> dict:
+            return {"collectible_id": grants[index].collectible_id,
+                    "duration_seconds": seconds, "revision": revision}
+
+        before = deepcopy(app.state.account_features)
+        error(alice, write, payload(3, 0), "conversation_permission_denied")
+        error(bob, write, payload(3, 0), "conversation_permission_denied")
+        for invalid in ({**payload(0, 0), "text": "☕"},
+                        {**payload(0, 0), "document_id": grants[0].model_id},
+                        {**payload(0, 0), "duration_seconds": True},
+                        {**payload(0, 0), "collectible_id": []}):
+            error(alice, write, invalid, "invalid_input_payload")
+        error(alice, T.EMOJI_STATUS_SET_REQUEST, payload(0, 0), "invalid_input_payload")
+        error(alice, T.EMOJI_STATUS_DOCUMENT_SET_REQUEST,
+              {"document_id": grants[2].model_id, "revision": 0}, "invalid_input_payload")
+        assert app.state.account_features == before
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("Collectible status save")):
+            error(alice, write, payload(0, 0), "unknown")
+        assert app.state.account_features == before
+        first = alice.request(write, payload(0, 0))["payload"]
+        assert first["revision"] == 1 and first["collectible"]["id"] == grants[0].collectible_id
+        assert first["document"] == first["collectible"]["model"]
+        assert bob.request(T.ATTACHMENT_FETCH_REQUEST,
+                           {"attachment_id": grants[0].model_id})["type"] == "attachment_fetch_response"
+        error(bob, T.ATTACHMENT_FETCH_REQUEST,
+              {"attachment_id": grants[0].pattern_id}, "unknown_attachment")
+        error(bob, T.ATTACHMENT_FETCH_REQUEST,
+              {"attachment_id": grants[2].model_id}, "unknown_attachment")
+        app.state.account_features["u_alice"]["premium"] = False
+        hidden = bob.request(T.PEER_PROFILE_DETAILS_REQUEST,
+                             {"conversation_id": "conv_alice_bob"})["payload"]["emoji_status"]
+        assert hidden == {"text": "", "expires_at_ms": 0}
+        error(bob, T.ATTACHMENT_FETCH_REQUEST,
+              {"attachment_id": grants[0].model_id}, "unknown_attachment")
+        error(alice, write, payload(0, 1), "conversation_permission_denied")
+        app.state.account_features["u_alice"]["premium"] = True
+        with patch.object(app.state, "save_runtime_state", side_effect=AssertionError("No-op saved")):
+            assert alice.request(write, payload(0, 1))["payload"] == first
+        second = alice.request(write, payload(1, 1))["payload"]
+        assert second["revision"] == 2 and second["document"] == first["document"]
+        assert second["collectible"]["id"] != first["collectible"]["id"]
+        error(alice, write, payload(0, 1), "emoji_status_conflict")
+        recent = catalog(alice)["recent_statuses"]
+        assert [item["collectible"]["id"] for item in recent] == [
+            grants[1].collectible_id, grants[0].collectible_id]
+        assert not catalog(alice)["recent"] and catalog(alice)["current_item"] is None
+        assert app.state.account_features["u_alice"].get("emoji_status_recent", []) == []
+        peer = bob.request(T.PEER_PROFILE_DETAILS_REQUEST,
+                           {"conversation_id": "conv_alice_bob"})["payload"]["emoji_status"]
+        assert peer["collectible"] == second["collectible"]
+        regular = alice.request(write, payload(2, 2, 3600))["payload"]
+        assert regular["revision"] == 3
+        assert regular["document"]["document_media"]["sticker"]["set_kind"] == "regular"
+        assert regular["expires_at_ms"] == (now[0] + 3600) * 1000
+        assert bob.request(T.ATTACHMENT_FETCH_REQUEST,
+                           {"attachment_id": grants[2].model_id})["type"] == "attachment_fetch_response"
+        error(bob, T.ATTACHMENT_FETCH_REQUEST,
+              {"attachment_id": grants[0].model_id}, "unknown_attachment")
+        app.state.save_runtime_state()
+        print(f"[ok ] {storage_kind} owned writes reject foreign/nonpremium/mixed/Regular ordinary/stale; rollback/no-op/shared model/typed Recent/publication")
+    restored = ServerApplication(clock=lambda: now[0], **storage)
+    with local_server(restored) as address, Peer(address) as alice, Peer(address) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert alice.request(get, {})["payload"] == regular
+        now[0] += 3601
+        expired = alice.request(get, {})["payload"]
+        assert expired["revision"] == 3 and "collectible" not in expired and "document" not in expired
+        error(bob, T.ATTACHMENT_FETCH_REQUEST,
+              {"attachment_id": grants[2].model_id}, "unknown_attachment")
+        assert len(catalog(alice)["recent_statuses"]) == 3
+        cleared = alice.request(T.EMOJI_STATUS_SET_REQUEST, {"revision": 3})["payload"]
+        assert cleared["revision"] == 4 and "collectible" not in cleared
+        assert len(catalog(alice)["recent_statuses"]) == 3
+        published = bob.request(T.PEER_PROFILE_DETAILS_REQUEST,
+                                {"conversation_id": "conv_alice_bob"})["payload"]["emoji_status"]
+        assert published == {"text": "", "expires_at_ms": 0}
+        print(f"[ok ] {storage_kind} real collectible status reconstruction/expiry/Clear preserves typed Recent")
+        if sdk:
+            run_sdk(sdk, address, "write", root)
+            original_get = restored.emoji_status.get
+            malformed = ("null", "missing-document", "model-mismatch", "color-bool", "identity",
+                         "regular-without-owned", "revision-bool", "expiry-bool", "premium-type", "text")
+            for case in malformed:
+                def corrupted(actor: str, now_ms: int, case: str = case) -> dict:
+                    result = deepcopy(regular)
+                    if case == "null":
+                        result["collectible"] = None
+                    elif case == "missing-document":
+                        result.pop("document")
+                    elif case == "model-mismatch":
+                        result["document"] = deepcopy(first["document"])
+                    elif case == "color-bool":
+                        result["collectible"]["center_color"] = True
+                    elif case == "identity":
+                        result["collectible"]["id"] = ""
+                    elif case == "regular-without-owned":
+                        result.pop("collectible")
+                    elif case == "revision-bool":
+                        result["revision"] = True
+                    elif case == "expiry-bool":
+                        result["expires_at_ms"] = True
+                    elif case == "premium-type":
+                        result["premium"] = "yes"
+                    elif case == "text":
+                        result["text"] = "\u2615"
+                    return result
+                with patch.object(restored.emoji_status, "get", corrupted):
+                    run_sdk(sdk, address, "invalid-status", root)
+            assert restored.emoji_status.get == original_get
+            print(f"[ok ] {storage_kind} fresh SDK writes and ten malformed collectible current payloads")
+
+        revision = alice.request(get, {})["payload"]["revision"]
+        ordinary = alice.request(T.EMOJI_STATUS_DOCUMENT_SET_REQUEST,
+                                 {"document_id": grants[0].model_id, "revision": revision})["payload"]
+        assert ordinary["revision"] == revision + 1 and "collectible" not in ordinary
+        recent = catalog(alice)["recent_statuses"]
+        assert len(recent) == 4 and recent[0]["document"]["id"] == grants[0].model_id
+        assert all("collectible" in item for item in recent[1:])
+        owned_again = alice.request(write, payload(0, revision + 1))["payload"]
+        assert owned_again["revision"] == revision + 2
+        assert owned_again["document"] == ordinary["document"]
+        recent = catalog(alice)["recent_statuses"]
+        assert recent[0]["collectible"]["id"] == grants[0].collectible_id
+        assert recent[1]["document"]["id"] == grants[0].model_id and len(recent) == 4
+        final = alice.request(T.EMOJI_STATUS_SET_REQUEST, {"revision": revision + 2})["payload"]
+        assert final["revision"] == revision + 3 and "collectible" not in final
+        print(f"[ok ] {storage_kind} ordinary and owned same-model statuses retain four ordered typed identities")
+
+    return {"api_status_revision": 4, "sdk_final_revision": 8 if sdk else None,
+            "mixed_final_revision": revision + 3, "mixed_typed_recent": 4,
+            "typed_recent": 3, "shared_model_identities": 2,
+            "regular_owned_model": True, "rollback_noop_reload_expiry_clear": True}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path)
@@ -276,9 +460,12 @@ def main() -> int:
         root = Path(directory)
         verify_file_schema(root)
         cases = {kind: verify(root / kind, kind, args.sdk) for kind in ("json", "sqlite")}
+        writes = {kind: verify_status_writes(root / (kind + "-writes"), kind, args.sdk)
+                  for kind in ("json", "sqlite")}
     if args.evidence_dir:
         args.evidence_dir.mkdir(parents=True, exist_ok=True)
-        (args.evidence_dir / "proof.json").write_text(json.dumps({"passed": True, "cases": cases}, indent=2) + "\n")
+        (args.evidence_dir / "proof.json").write_text(
+            json.dumps({"passed": True, "cases": cases, "writes": writes}, indent=2) + "\n")
     return 0
 
 

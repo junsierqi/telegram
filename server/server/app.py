@@ -2094,17 +2094,28 @@ class ServerApplication:
                                             actor_user_id=session.user_id, message=exc)
 
         if message_type in (MessageType.EMOJI_STATUS_GET_REQUEST, MessageType.EMOJI_STATUS_SET_REQUEST,
-                            MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST):
+                            MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST,
+                            MessageType.EMOJI_STATUS_COLLECTIBLE_SET_REQUEST):
             try:
                 now = int(self.clock() * 1000)
                 if message_type != MessageType.EMOJI_STATUS_GET_REQUEST:
                     assert isinstance(payload, EmojiStatusSetRequestPayload)
-                    if message_type == MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST:
+                    if message_type == MessageType.EMOJI_STATUS_COLLECTIBLE_SET_REQUEST:
+                        if (not isinstance(payload.collectible_id, str) or not payload.collectible_id
+                                or payload.document_id != "" or payload.text != ""):
+                            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD,
+                                               "Choose an owned collectible status.")
+                    elif payload.collectible_id != "":
+                        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD,
+                                           "Choose a collectible status operation.")
+                    elif message_type == MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST:
                         if not isinstance(payload.document_id, str) or not payload.document_id:
                             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a custom emoji.")
                     elif payload.document_id != "":
                         raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a custom emoji status operation.")
                     options = {} if payload.document_id == "" else {"document_id": payload.document_id}
+                    if payload.collectible_id:
+                        options["collectible_id"] = payload.collectible_id
                     result = self.emoji_status.update(session.user_id, payload.text, payload.duration_seconds,
                                                      payload.revision, now, **options)
                     self._publish_emoji_status(session.user_id, session_id, result)

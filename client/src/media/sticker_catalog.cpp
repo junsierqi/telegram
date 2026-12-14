@@ -141,6 +141,57 @@ bool valid_emoji_status_collectibles(const std::vector<OwnedEmojiStatusCollectib
     return true;
 }
 
+bool valid_emoji_status_recent(const std::vector<EmojiStatusRecentEntry>& recent,
+        const std::vector<OwnedEmojiStatusCollectible>& owned, const EmojiStatusLists& lists) {
+    if (recent.size() > 40 || !valid_emoji_status_collectibles(owned, lists)) {
+        return false;
+    }
+    std::map<std::string, StickerItem> canonical;
+    const auto accept = [&](StickerItem item) {
+        item.favorite = false;
+        const auto [position, inserted] = canonical.emplace(item.id, item);
+        return inserted || position->second == item;
+    };
+    for (const auto* items : {&lists.colored, &lists.recent, &lists.defaults, &lists.generic_effects}) {
+        for (const auto& item : *items) {
+            if (!accept(item)) {
+                return false;
+            }
+        }
+    }
+    if (lists.current && !accept(*lists.current)) {
+        return false;
+    }
+    for (const auto& item : owned) {
+        if (!accept(item.model) || !accept(item.pattern)) {
+            return false;
+        }
+    }
+    std::set<std::pair<bool, std::string>> seen;
+    for (const auto& entry : recent) {
+        if (entry.document.has_value() == entry.collectible.has_value()) {
+            return false;
+        }
+        if (entry.document) {
+            if (!valid_sticker_item(*entry.document, StickerSetKind::CustomEmoji)
+                    || !accept(*entry.document) || !seen.emplace(false, entry.document->id).second) {
+                return false;
+            }
+        } else {
+            auto item = *entry.collectible;
+            item.model.favorite = item.pattern.favorite = false;
+            const bool matches = std::any_of(owned.begin(), owned.end(), [&](auto candidate) {
+                candidate.model.favorite = candidate.pattern.favorite = false;
+                return candidate == item;
+            });
+            if (!matches || !seen.emplace(true, item.id).second) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 std::optional<std::vector<StickerItem>> compose_emoji_status_items(const EmojiStatusLists& lists) {
     if (!valid_emoji_status_lists(lists)) {
         return {};

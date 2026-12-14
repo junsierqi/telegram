@@ -1312,6 +1312,7 @@ struct PeerProfileDetails : AckResult {
     std::string bio;
     std::optional<PersonalChannel> personal_channel;
     std::optional<media::StickerItem> emoji_document;
+    std::optional<media::OwnedEmojiStatusCollectible> emoji_collectible;
 };
 
 struct BusinessTimezone {
@@ -1393,6 +1394,7 @@ struct EmojiStatus : AckResult {
     int revision {0};
     bool premium {false};
     std::optional<media::StickerItem> document;
+    std::optional<media::OwnedEmojiStatusCollectible> collectible;
 };
 
 struct EmojiStatusUpdate {
@@ -1400,6 +1402,7 @@ struct EmojiStatusUpdate {
     int duration_seconds {0};
     int revision {0};
     std::string document_id;
+    std::string collectible_id;
 };
 
 struct EmojiStatusCatalog : AckResult {
@@ -1409,6 +1412,7 @@ struct EmojiStatusCatalog : AckResult {
     media::EmojiStatusLists lists;
     std::vector<media::OwnedEmojiStatusCollectible> collectibles;
     std::uint64_t collectibles_revision = 0;
+    std::vector<media::EmojiStatusRecentEntry> recent_statuses;
 };
 
 struct PollActionResult {

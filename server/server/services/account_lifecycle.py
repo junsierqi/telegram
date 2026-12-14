@@ -298,6 +298,7 @@ class AccountLifecycleService:
                 profile["emoji_status"] = {
                     "current": deepcopy(features.get("emoji_status_v2", {})),
                     "recent_document_ids": status_recent_sticker_ids(features),
+                    "recent_statuses": deepcopy(features.get("emoji_status_recent_typed", [])),
                 }
             installed_ids = list(library.installed_set_ids) if library else []
             published_ids = [key for key, pack in catalog.sets.items() if pack.owner_user_id == user_id]

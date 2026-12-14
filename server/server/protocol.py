@@ -558,6 +558,7 @@ class MessageType(StrEnum):
     EMOJI_STATUS_CATALOG_RESPONSE = "emoji_status_catalog_response"
     EMOJI_STATUS_SET_REQUEST = "emoji_status_set_request"
     EMOJI_STATUS_DOCUMENT_SET_REQUEST = "emoji_status_document_set_request"
+    EMOJI_STATUS_COLLECTIBLE_SET_REQUEST = "emoji_status_collectible_set_request"
     EMOJI_STATUS_RESPONSE = "emoji_status_response"
     EMOJI_STATUS_CHANGED = "emoji_status_changed"
     PEER_EMOJI_STATUS_CHANGED = "peer_emoji_status_changed"
@@ -1460,6 +1461,7 @@ class EmojiStatusSetRequestPayload:
     duration_seconds: int
     revision: int
     document_id: str = ""
+    collectible_id: str = ""
 
 
 @dataclass(slots=True)
@@ -3380,10 +3382,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.EMOJI_STATUS_CATALOG_REQUEST:
         return EmojiStatusCatalogRequestPayload(payload.get("actor", ""))
     if message_type in (MessageType.EMOJI_STATUS_SET_REQUEST,
-                        MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST):
+                        MessageType.EMOJI_STATUS_DOCUMENT_SET_REQUEST,
+                        MessageType.EMOJI_STATUS_COLLECTIBLE_SET_REQUEST):
         return EmojiStatusSetRequestPayload(
             payload.get("text", ""), payload.get("duration_seconds", 0), payload.get("revision", -1),
             payload.get("document_id", ""),
+            payload.get("collectible_id", ""),
         )
     if message_type == MessageType.NOTIFICATION_ACTIVITY_LIST_REQUEST:
         return NotificationActivityListRequestPayload(payload.get("cursor", ""), payload.get("limit", 100))

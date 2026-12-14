@@ -19,6 +19,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSettings>
+#include <QScrollArea>
 #include <QThread>
 #include <QTextEdit>
 #include <QVariant>
@@ -148,10 +149,287 @@ void verify_badge(QWidget* badge, const media::StickerItem& item) {
     }
 }
 
+void click_widget(QWidget* widget) {
+    require(widget && widget->isVisible(), "Actual primary trigger is not visible");
+    const QPointF local(widget->rect().center());
+    const QPointF global(widget->mapToGlobal(local.toPoint()));
+    QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
+        Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton,
+        Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(widget, &press);
+    QApplication::sendEvent(widget, &release);
+}
+
+void run_owned_status_workflow(const RealEmojiStatusWorkflow& actions) {
+    const auto inventory = actions.service->emoji_status_catalog("u_alice");
+    require(inventory.ok && inventory.collectibles.size() == 3, "Owned write inventory missing");
+    QPointer<QWidget> drawer;
+    QPointer<QWidget> primary;
+    const auto open_owned = [&] {
+        if (!drawer || !drawer->isVisible()) {
+            drawer = actions.open_drawer();
+        }
+        require(wait_for([&] {
+            for (auto* animation : actions.host->findChildren<QVariantAnimation*>("drawerSlideAnimation")) {
+                if (animation->state() == QAbstractAnimation::Running) {
+                    return false;
+                }
+            }
+            return drawer && drawer->isVisible() && drawer->findChild<QLabel*>("drawerStatus");
+        }), "Owned drawer did not settle");
+        click_widget(drawer->findChild<QLabel*>("drawerStatus"));
+        require(wait_for([&] {
+            for (auto* widget : QApplication::allWidgets()) {
+                if (widget->property("emojiStatusPrimary").toBool() && widget->isVisible()
+                        && !widget->property("emojiStatusPrimaryClosed").toBool()) {
+                    primary = widget;
+                    return primary->findChild<QPushButton*>("emojiStatusCollectiblesTab") != nullptr;
+                }
+            }
+            return false;
+        }), "Owned primary did not load");
+        button(primary, "emojiStatusCollectiblesTab")->click();
+        require(wait_for([&] {
+            const auto cells = primary->findChildren<QPushButton*>("emojiStatusCollectibleItem");
+            return cells.size() == 3 && std::all_of(cells.begin(), cells.end(), [](auto* cell) {
+                return cell->isVisible() && cell->isEnabled() && cell->property("stickerLoaded").toBool();
+            });
+        }), "Owned cells did not decode or enable");
+    };
+    bool captured_grid = false;
+    const auto choose = [&](int index, int seconds = -1) -> QPointer<QDialog> {
+        open_owned();
+        const auto cells = primary->findChildren<QPushButton*>("emojiStatusCollectibleItem");
+        require(cells[index]->property("emojiStatusCollectibleId").toString()
+            == QString::fromStdString(inventory.collectibles[index].id), "Owned cell identity changed");
+        if (!captured_grid) {
+            capture(actions, "collectible-status-grid");
+            captured_grid = true;
+        }
+        if (!seconds) {
+            cells[index]->click();
+            return {};
+        }
+        require(QMetaObject::invokeMethod(cells[index], "customContextMenuRequested", Qt::DirectConnection,
+            Q_ARG(QPoint, QPoint(10, 10))), "Owned source duration menu did not open");
+        const QPointer<QMenu> menu(cells[index]->findChild<QMenu*>("stickerCatalogMenu"));
+        require(menu, "Owned source context menu missing");
+        for (const auto preset : {3600, 28800, 86400, 604800, -1}) {
+            require(menu->findChild<QAction*>("stickerStatusDuration" + QString::number(preset)),
+                "Owned source duration action missing");
+        }
+        menu->findChild<QAction*>("stickerStatusDuration" + QString::number(seconds))->trigger();
+        if (menu) {
+            menu->close();
+        }
+        if (seconds != -1) {
+            return {};
+        }
+        QPointer<QDialog> page;
+        require(wait_for([&] {
+            page = visible_dialog("emojiStatusCollectibleModal");
+            auto* save = page ? page->findChild<QPushButton*>("emojiStatusCollectibleSave") : nullptr;
+            return save && save->isEnabled()
+                && page->property("emojiStatusCollectibleId").toString()
+                    == QString::fromStdString(inventory.collectibles[index].id);
+        }), "Owned source Custom duration did not open");
+        return page;
+    };
+    auto page = choose(0);
+    capture(actions, "collectible-status-preview");
+    button(page, "emojiStatusDurationCancel")->click();
+    require(actions.service->emoji_status().revision == 0, "Owned cancel wrote status");
+    page = choose(0);
+    button(page, "emojiStatusCollectibleSave")->click();
+    require(wait_for([&] {
+        auto* error = page ? page->findChild<QLabel*>("emojiStatusDurationMessage") : nullptr;
+        return error && error->isVisible() && error->text().contains("could not be saved");
+    }), "Owned save failure did not remain actionable");
+    require(actions.service->emoji_status().revision == 0, "Failed owned Save changed current");
+    capture(actions, "collectible-status-error");
+    button(page, "emojiStatusCollectibleSave")->click();
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Owned retry did not close");
+    for (int index = 0; index != 3; ++index) {
+        if (index) {
+            choose(index, index == 1 ? 3600 : 0);
+            require(wait_for([&] { return actions.service->emoji_status().revision == index + 1; }),
+                "Owned source direct/preset did not save");
+        }
+        const auto saved = actions.service->emoji_status();
+        require(saved.ok && saved.revision == index + 1 && saved.collectible && saved.document
+            && saved.collectible->id == inventory.collectibles[index].id
+            && saved.document->id == inventory.collectibles[index].model.id
+            && (index == 2 ? saved.expires_at_ms == 0 : saved.expires_at_ms > QDateTime::currentMSecsSinceEpoch()),
+            "Native owned source Custom/preset/direct lost identity/model/duration");
+        require(wait_for([&] {
+            auto* badge = drawer ? drawer->findChild<QLabel*>("drawerEmojiStatusDocument") : nullptr;
+            return badge && badge->property("emojiStatusDocumentLoaded").toBool()
+                && badge->property("emojiStatusCollectibleId").toString()
+                    == QString::fromStdString(saved.collectible->id);
+        }), "Saved owned badge did not render canonical theme/model");
+        require(wait_for([&] {
+            for (auto* flight : actions.host->findChildren<QWidget*>("nativeEmojiStatusFlight")) {
+                if (flight->isVisible()) {
+                    return false;
+                }
+            }
+            return true;
+        }), "Owned flight did not finish before steady badge inspection");
+        capture(actions, "collectible-status-saved-" + QString::number(index));
+    }
+    transport::ControlPlaneClient peer;
+    require(peer.connect("127.0.0.1", actions.port) && peer.login("bob", "bob_pw", "owned-native-peer").ok,
+        "Owned peer login failed");
+    const auto published = peer.peer_profile_details("conv_alice_bob");
+    require(published.ok && published.emoji_collectible && published.emoji_document
+        && published.emoji_collectible->id == inventory.collectibles[2].id,
+        "Actual peer SDK lost published collectible");
+    open_owned();
+    auto* source_catalog = primary->findChild<QWidget*>("nativeStickerCatalog");
+    require(source_catalog && source_catalog->property("emojiStatusCollectibleChoiceCount").toInt() == 3
+        && !primary->findChild<QLabel*>("emojiStatusTypedRecentHeader"),
+        "Typed Recent did not reuse the source grid");
+    std::vector<std::pair<bool, std::string>> source_order;
+    for (auto* cell : primary->findChildren<QPushButton*>()) {
+        if (cell->property("statusFeatured").toBool()) {
+            const auto owned_id = cell->property("emojiStatusCollectibleId").toString();
+            source_order.emplace_back(!owned_id.isEmpty(), (owned_id.isEmpty()
+                ? cell->property("stickerId").toString() : owned_id).toStdString());
+        }
+    }
+    require(source_order.size() == 12 && inventory.lists.colored.size() == 9,
+        "Owned source grid lost seven-color/typed Recent/default composition");
+    for (int index = 0; index != 7; ++index) {
+        require(source_order[index] == std::pair(false, inventory.lists.colored[index].id),
+            "Owned source grid moved the first seven colored choices");
+    }
+    for (int index = 0; index != 3; ++index) {
+        require(source_order[index + 7] == std::pair(true, inventory.collectibles[2 - index].id),
+            "Owned typed Recent flattened shared models or changed source order");
+    }
+    const auto recent_cells = primary->findChildren<QPushButton*>("emojiStatusTypedRecentItem");
+    require(recent_cells.size() == 3, "Typed Recent collapsed shared-model collectibles");
+    for (int index = 0; index != 3; ++index) {
+        require(recent_cells[index]->property("emojiStatusCollectibleId").toString()
+            == QString::fromStdString(inventory.collectibles[2 - index].id), "Typed Recent order changed");
+    }
+    if (auto* scroll = primary->findChild<QScrollArea*>("stickerCatalogScroll")) {
+        scroll->ensureWidgetVisible(primary->findChild<QLabel*>("stickerCatalogHeader"), 0, 0);
+    }
+    capture(actions, "collectible-status-recent");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(primary, &escape);
+    page = choose(0);
+    telegram_like::client::backend::EmojiStatusUpdate external{"\xE2\x98\x95", 0, 3, {}};
+    require(actions.service->emoji_status(external).revision == 4, "External owned conflict setup failed");
+    button(page, "emojiStatusCollectibleSave")->click();
+    require(wait_for([&] {
+        auto* error = page ? page->findChild<QLabel*>("emojiStatusDurationMessage") : nullptr;
+        auto* save = page ? page->findChild<QPushButton*>("emojiStatusCollectibleSave") : nullptr;
+        return error && !error->text().isEmpty() && save && save->isEnabled();
+    }), "Owned stale Save did not show recoverable conflict");
+    require(actions.service->emoji_status().revision == 4, "Stale owned Save overwrote current");
+    capture(actions, "collectible-status-conflict");
+    button(page, "emojiStatusCollectibleSave")->click();
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Owned conflict retry did not close");
+    require(actions.service->emoji_status().revision == 5, "Owned conflict retry lost revision");
+    open_owned();
+    button(primary, "emojiStatusCatalogClear")->click();
+    require(wait_for([&] { return actions.service->emoji_status().revision == 6; }), "Owned Clear did not save");
+    const auto cleared = actions.service->emoji_status();
+    require(!cleared.document && !cleared.collectible
+        && actions.service->emoji_status_catalog("u_alice").recent_statuses.size() == 3,
+        "Owned Clear lost typed history or kept current");
+    require(wait_for([&] {
+        auto* badge = drawer ? drawer->findChild<QLabel*>("drawerEmojiStatusDocument") : nullptr;
+        return (!primary || !primary->isVisible()) && badge
+            && !badge->property("emojiStatusDocumentActive").toBool()
+            && badge->property("emojiStatusCollectibleId").toString().isEmpty();
+    }), "Owned Clear did not reach the actual primary and current badge");
+    capture(actions, "collectible-status-clear");
+    auto editor = open_ready(actions);
+    button(editor, "liveEmojiStatusChooseDocument")->click();
+    QPointer<QDialog> picker;
+    require(wait_for([&] {
+        picker = visible_dialog("emojiStatusCatalogModal");
+        return picker && picker->findChild<QPushButton*>("emojiStatusCollectiblesTab");
+    }), "Existing editor owned catalogue did not load");
+    button(picker, "emojiStatusCollectiblesTab")->click();
+    QPointer<QPushButton> regular_choice;
+    require(wait_for([&] {
+        for (auto* cell : picker->findChildren<QPushButton*>("emojiStatusCollectibleItem")) {
+            if (cell->property("emojiStatusCollectibleId").toString()
+                    == QString::fromStdString(inventory.collectibles[2].id)
+                    && cell->isEnabled() && cell->property("stickerLoaded").toBool()) {
+                regular_choice = cell;
+                return true;
+            }
+        }
+        return false;
+    }), "Existing editor regular owned choice missing");
+    regular_choice->click();
+    require(wait_for([&] {
+        auto* preview = editor ? editor->findChild<QLabel*>("liveEmojiStatusDocumentPreview") : nullptr;
+        return (!picker || !picker->isVisible()) && preview
+            && preview->property("emojiStatusCollectibleId").toString()
+                == QString::fromStdString(inventory.collectibles[2].id)
+            && preview->property("emojiStatusDocumentLoaded").toBool();
+    }), "Existing editor lost typed regular owned draft or theme");
+    require(actions.service->emoji_status().revision == 6, "Existing editor draft wrote owned status");
+    capture(actions, "collectible-status-editor-draft");
+    button(editor, "liveEmojiStatusSave")->click();
+    require(wait_for([&] { return !editor || !editor->isVisible(); }), "Existing editor owned Save did not close");
+    require(actions.service->emoji_status().revision == 7 && actions.service->emoji_status().collectible,
+        "Existing editor did not submit dedicated collectible operation");
+    editor = open_ready(actions);
+    require(wait_for([&] {
+        auto* preview = editor ? editor->findChild<QLabel*>("liveEmojiStatusDocumentPreview") : nullptr;
+        return preview && preview->property("emojiStatusDocumentLoaded").toBool()
+            && preview->property("emojiStatusCollectibleId").toString()
+                == QString::fromStdString(inventory.collectibles[2].id);
+    }), "Existing editor reopened current owned model as ordinary CustomEmoji");
+    capture(actions, "collectible-status-editor-current");
+    button(editor, "liveEmojiStatusClear")->click();
+    require(wait_for([&] { return !editor || !editor->isVisible(); }), "Existing editor owned Clear did not close");
+    require(actions.service->emoji_status().revision == 8 && !actions.service->emoji_status().collectible,
+        "Existing editor Clear kept owned current");
+    page = choose(1);
+    actions.retire_primary_scope();
+    button(page, "emojiStatusCollectibleSave")->click();
+    require(actions.service->emoji_status().revision == 8, "Retired owned scope wrote a status");
+    page->reject();
+    const auto peer_inventory = peer.emoji_status_catalog("u_bob");
+    require(peer_inventory.ok && peer_inventory.collectibles.size() == 1, "Peer own grant missing");
+    telegram_like::client::backend::EmojiStatusUpdate peer_update;
+    peer_update.collectible_id = peer_inventory.collectibles.front().id;
+    peer_update.revision = peer.emoji_status().revision;
+    require(peer.emoji_status(peer_update).ok, "Peer owned status Save failed");
+    actions.close_drawer();
+    actions.show_peer();
+    require(wait_for([&] {
+        for (auto* widget : actions.host->findChildren<QWidget*>()) {
+            if (widget->isVisible() && widget->property("emojiStatusDocumentLoaded").toBool()
+                    && widget->property("emojiStatusCollectibleId").toString()
+                        == QString::fromStdString(peer_update.collectible_id)) {
+                return true;
+            }
+        }
+        return false;
+    }), "Actual peer title did not render canonical collectible theme/model");
+    capture(actions, "collectible-status-peer");
+    peer.disconnect();
+    std::cout << "[owned-status] saved=3 shared-model=2 revision=8 recent=3 source-direct/context cancel/error/conflict/editor/retired/Clear passed" << std::endl;
+}
+
 } // namespace
 
 void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     QDir().mkpath(actions.output_directory);
+    if (qEnvironmentVariableIntValue("TELEGRAM_TEST_COLLECTIBLE_WRITES")) {
+        run_owned_status_workflow(actions);
+        return;
+    }
     const auto original = actions.service->emoji_status();
     require(original.ok && original.premium && !original.document, "Fresh status fixture is not empty Premium");
     const auto catalogue = actions.service->sticker_catalog_query(
@@ -601,17 +879,6 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     clear_from_catalog(16);
     QPointer<QWidget> primary;
     QPointer<QWidget> primary_drawer;
-    const auto click_widget = [](QWidget* widget) {
-        require(widget && widget->isVisible(), "Actual primary trigger is not visible");
-        const QPointF local(widget->rect().center());
-        const QPointF global(widget->mapToGlobal(local.toPoint()));
-        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
-            Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton,
-            Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(widget, &press);
-        QApplication::sendEvent(widget, &release);
-    };
     const auto find_primary = []() -> QWidget* {
         for (auto* widget : QApplication::allWidgets()) {
             if (widget->property("emojiStatusPrimary").toBool() && widget->isVisible()
@@ -1065,12 +1332,11 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
             "Sparse owned inventory lost the source eight-column cell alignment");
         for (int index = 0; index != 3; ++index) {
             const auto& item = inventory.collectibles[index];
-            require(!cells[index]->isEnabled() && cells[index]->property("emojiStatusCollectiblePreview").toBool()
+            require(cells[index]->isEnabled() && !cells[index]->property("emojiStatusCollectiblePreview").toBool()
                 && cells[index]->property("emojiStatusCollectibleId").toString() == QString::fromStdString(item.id)
                 && cells[index]->property("stickerId").toString() == QString::fromStdString(item.model.id)
                 && cells[index]->accessibleName().contains(QString::fromStdString(item.title)),
-                "Owned identity/title or honest disabled preview state changed");
-            cells[index]->click();
+                "Owned identity/title or actual selection availability changed");
         }
         require(cells[0]->property("stickerId") == cells[1]->property("stickerId")
             && cells[0]->property("emojiStatusCollectibleId") != cells[1]->property("emojiStatusCollectibleId"),
@@ -1108,7 +1374,7 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
         QApplication::sendEvent(primary, &escape);
         require(wait_for([&] { return !primary || !primary->isVisible(); }),
             "Owned preview did not retire with its actual selector");
-        std::cout << "[owned-collectibles] preview=3 shared-model=2 revision=1 writes=0" << std::endl;
+        std::cout << "[owned-collectibles] browse=3 shared-model=2 revision=1 writes=0" << std::endl;
     }
     actions.close_drawer();
     owner_device.disconnect();

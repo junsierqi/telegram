@@ -10,7 +10,7 @@ from ..protocol import ErrorCode, ServiceError
 from ..state import InMemoryState
 from ..sticker_library import (
     MAX_STATUS_RECENT, active_status_document_id, prune_sticker_assets,
-    status_recent_sticker_ids, status_sticker_ids,
+    status_recent_entries, status_recent_sticker_ids, status_sticker_ids,
 )
 from .sticker_library import StickerLibraryService
 from .emoji_status_collectibles import EmojiStatusCollectibleService
@@ -58,6 +58,14 @@ class EmojiStatusService:
             owned, revision = self._collectibles.snapshot(viewer) if self._collectibles else ([], 0)
             result["collectibles"] = owned
             result["collectibles_revision"] = revision
+            recent = []
+            for entry in status_recent_entries(self._state.account_features.get(viewer, {})):
+                if "collectible_id" in entry:
+                    if self._collectibles is not None:
+                        recent.append({"collectible": self._collectibles.resolve(viewer, entry["collectible_id"])})
+                else:
+                    recent.append({"document": self._stickers.resolve_status_document(viewer, entry["document_id"])})
+            result["recent_statuses"] = recent
             return result
 
     def get(self, viewer: str, now_ms: int) -> dict:
@@ -69,7 +77,16 @@ class EmojiStatusService:
             result = {"text": status.get("text", "") if active else "", "expires_at_ms": expiry if active else 0,
                       "revision": status.get("revision", 0), "premium": bool(features.get("premium", False))}
             identifier = active_status_document_id(features, now_ms)
-            if identifier:
+            collectible_id = status.get("collectible_id", "") if active else ""
+            if collectible_id:
+                if self._collectibles is None:
+                    raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT, "Collectible status is unavailable.")
+                collectible = self._collectibles.resolve(viewer, collectible_id)
+                if collectible["model"]["id"] != identifier:
+                    raise ServiceError(ErrorCode.UNKNOWN, "The collectible status could not be loaded.")
+                result["collectible"] = collectible
+                result["document"] = collectible["model"]
+            elif identifier:
                 if self._stickers is None:
                     raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT, "Custom emoji status is unavailable.")
                 result["document"] = self._stickers.resolve_status_document(viewer, identifier)
@@ -82,6 +99,8 @@ class EmojiStatusService:
         result = {"text": status["text"], "expires_at_ms": status["expires_at_ms"]}
         if "document" in status:
             result["document"] = status["document"]
+        if "collectible" in status:
+            result["collectible"] = status["collectible"]
         return result
 
     @staticmethod
@@ -108,35 +127,53 @@ class EmojiStatusService:
 
     def prepare_update(
         self, previous: dict | None, text: str, duration_seconds: int, revision: int, now_ms: int,
-        document_id: str = "", *, viewer: str = "",
+        document_id: str = "", *, viewer: str = "", collectible_id: str = "",
     ) -> tuple[dict, bool]:
         """Prepare a feature copy without saving; the caller owns account_settings_lock."""
         if (not isinstance(text, str) or not isinstance(document_id, str)
                 or not StickerLibraryService._valid_text(document_id, 512)
+                or not isinstance(collectible_id, str)
+                or not StickerLibraryService._valid_text(collectible_id, 512)
+                or (collectible_id and (text or document_id))
                 or (text and document_id) or type(duration_seconds) is not int
                 or not 0 <= duration_seconds <= 8_035_200 or type(revision) is not int
-                or (text and not self._emoji(text)) or (not (text or document_id) and duration_seconds)):
+                or (text and not self._emoji(text))
+                or (not (text or document_id or collectible_id) and duration_seconds)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose an emoji and a valid duration.")
         features = dict(previous or {})
         status = self._stored(features)
         if status.get("revision", 0) != revision:
             raise ServiceError(ErrorCode.EMOJI_STATUS_CONFLICT)
-        if (text or document_id) and not features.get("premium", False):
+        if (text or document_id or collectible_id) and not features.get("premium", False):
             raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Setting an emoji status requires Premium.")
-        if document_id:
+        if collectible_id:
+            if self._collectibles is None:
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT, "Collectible status is unavailable.")
+            collectible = self._collectibles.resolve(viewer, collectible_id, verify_bytes=True)
+            document_id = collectible["model"]["id"]
+        elif document_id:
             if self._stickers is None:
                 raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT, "Custom emoji status is unavailable.")
             document = self._stickers.resolve_status_document(viewer, document_id, verify_bytes=True)
             alt = document["document_media"]["sticker"]["alt"]
             text = alt if self._emoji(alt) else ""
         expires = now_ms + duration_seconds * 1000 if duration_seconds else 0
-        changed = (text, document_id, expires) != (
-            status.get("text", ""), status.get("document_id", ""), status.get("expires_at_ms", 0),
+        changed = (text, document_id, collectible_id, expires) != (
+            status.get("text", ""), status.get("document_id", ""),
+            status.get("collectible_id", ""), status.get("expires_at_ms", 0),
         )
         if changed:
             features["emoji_status_v2"] = {"text": text, "expires_at_ms": expires, "revision": revision + 1}
             if document_id:
                 features["emoji_status_v2"]["document_id"] = document_id
+                if collectible_id:
+                    features["emoji_status_v2"]["collectible_id"] = collectible_id
+                identity = ({"collectible_id": collectible_id} if collectible_id
+                            else {"document_id": document_id})
+                features["emoji_status_recent_typed"] = [identity, *(
+                    entry for entry in status_recent_entries(features) if entry != identity
+                )][:MAX_STATUS_RECENT]
+            if document_id and not collectible_id:
                 features["emoji_status_recent"] = [document_id, *(
                     identifier for identifier in status_recent_sticker_ids(features)
                     if identifier != document_id
@@ -144,7 +181,7 @@ class EmojiStatusService:
         return features, changed
 
     def update(self, viewer: str, text: str, duration_seconds: int, revision: int, now_ms: int,
-               document_id: str = "") -> dict:
+               document_id: str = "", *, collectible_id: str = "") -> dict:
         discarded = []
         library_guard = self._state.sticker_libraries_lock if self._stickers else nullcontext()
         # Status history eviction can detach media. Use the existing catalogue
@@ -152,7 +189,8 @@ class EmojiStatusService:
         with library_guard, self._state.account_settings_lock:
             before = self._state.account_features.get(viewer)
             features, changed = self.prepare_update(
-                before, text, duration_seconds, revision, now_ms, document_id, viewer=viewer,
+                before, text, duration_seconds, revision, now_ms, document_id,
+                viewer=viewer, collectible_id=collectible_id,
             )
             if changed:
                 before_catalog = self._state.sticker_catalog

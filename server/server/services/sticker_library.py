@@ -16,7 +16,7 @@ from ..state import InMemoryState
 from ..sticker_library import (
     StickerAssetRecord, StickerCatalogRecord, StickerLibraryRecord, StickerSetRecord,
     account_sticker_ids, active_status_document_id, prune_sticker_assets,
-    quick_reply_sticker_ids, status_recent_sticker_ids, status_sticker_ids,
+    quick_reply_sticker_ids, status_recent_entries, status_recent_sticker_ids, status_sticker_ids,
 )
 from .attachment_store import AttachmentBlobStore
 from .chat import ChatService
@@ -178,6 +178,8 @@ class StickerLibraryService:
 
             features = self._state.account_features.get(actor, {})
             identifier = active_status_document_id(features, now_ms)
+            if features.get("emoji_status_v2", {}).get("collectible_id"):
+                identifier = ""
             current = items([identifier]) if identifier else []
             return {"user_id": actor, "scope": self._scope(actor, "custom_emoji"),
                     "revision": library.revision, "colored": configured(colored_short_name),
@@ -352,6 +354,11 @@ class StickerLibraryService:
                 if identifier in recent:
                     features = dict(previous)
                     features["emoji_status_recent"] = [item for item in recent if item != identifier]
+                    if "emoji_status_recent_typed" in features:
+                        features["emoji_status_recent_typed"] = [
+                            item for item in status_recent_entries(previous)
+                            if item != {"document_id": identifier}
+                        ]
                     feature_updates[actor] = features
             changed = library != current or bool(feature_updates)
             if changed:

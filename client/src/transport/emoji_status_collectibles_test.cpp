@@ -27,6 +27,13 @@ int main(int argc, char** argv) {
         require(client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login("alice", "alice_pw", "owned-collectible-sdk").ok, "Owner login failed");
         const std::string mode = argv[2];
+        if (mode == "invalid-status") {
+            const auto status = client.emoji_status();
+            require(!status.ok && status.error_code == "bad_response", "Malformed collectible current accepted");
+            client.disconnect();
+            std::cout << "[ok ] portable owned status malformed current rejected\n";
+            return 0;
+        }
         const auto catalog = client.emoji_status_catalog("u_alice");
         if (mode == "invalid") {
             require(!catalog.ok && catalog.error_code == "bad_response", "Malformed owned inventory accepted");
@@ -41,7 +48,8 @@ int main(int argc, char** argv) {
                 require(catalog.collectibles.empty() && !catalog.collectibles_revision,
                     "Old missing fields invented owned inventory");
             } else {
-                require(mode == "read" && catalog.collectibles.size() == 3 && catalog.collectibles_revision == 1,
+                require((mode == "read" || mode == "write")
+                    && catalog.collectibles.size() == 3 && catalog.collectibles_revision == 1,
                     "Expected actual three-item private inventory");
                 require(catalog.collectibles[0].id != catalog.collectibles[1].id
                     && catalog.collectibles[0].model == catalog.collectibles[1].model,
@@ -68,6 +76,37 @@ int main(int argc, char** argv) {
                     }
                 }
                 require(formats.size() == 3 && kinds.size() == 2, "Owned three-format/two-role coverage missing");
+                if (mode == "write") {
+                    auto previous = client.emoji_status();
+                    require(previous.ok, "Initial owned status get failed");
+                    for (const auto& item : catalog.collectibles) {
+                        telegram_like::client::backend::EmojiStatusUpdate update;
+                        update.collectible_id = item.id;
+                        update.revision = previous.revision;
+                        const auto saved = client.emoji_status(update);
+                        require(saved.ok && saved.collectible && saved.collectible->id == item.id
+                            && saved.document && saved.document->id == item.model.id
+                            && saved.revision == previous.revision + 1 && !saved.expires_at_ms,
+                            "SDK owned status did not preserve identity/model/revision");
+                        require(client.emoji_status().collectible == saved.collectible,
+                            "SDK owned current readback changed canonical metadata");
+                        previous = saved;
+                    }
+                    const auto history = client.emoji_status_catalog("u_alice");
+                    require(history.ok && history.recent_statuses.size() == 3
+                        && history.status.collectible && !history.lists.current,
+                        "SDK typed Recent/current confused ordinary media role");
+                    for (std::size_t index = 0; index != 3; ++index) {
+                        require(history.recent_statuses[index].collectible
+                            && history.recent_statuses[index].collectible->id == catalog.collectibles[2 - index].id,
+                            "SDK typed Recent order or distinct identity changed");
+                    }
+                    telegram_like::client::backend::EmojiStatusUpdate clear;
+                    clear.revision = previous.revision;
+                    const auto cleared = client.emoji_status(clear);
+                    require(cleared.ok && !cleared.document && !cleared.collectible,
+                        "SDK owned status Clear failed");
+                }
             }
         }
         client.disconnect();

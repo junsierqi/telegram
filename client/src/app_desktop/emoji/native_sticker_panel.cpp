@@ -6,6 +6,7 @@
 #include "app_desktop/desktop_animation_policy.h"
 #include <QApplication>
 #include <QDialog>
+#include <QDateTime>
 #include <QGridLayout>
 #include <QHideEvent>
 #include <QLabel>
@@ -49,6 +50,40 @@ void record_recent_selection(std::shared_ptr<backend::ChatBackend> backend, std:
                 // Sending has already been queued; recent-selection metadata is a separate write.
             }
         });
+}
+
+// Typed history comes from the shared service; Desktop owns the seven-color grid placement.
+std::vector<media::EmojiStatusRecentEntry> compose_status_choices(const backend::EmojiStatusCatalog& status) {
+    std::vector<media::EmojiStatusRecentEntry> result;
+    std::set<std::pair<bool, std::string>> seen;
+    const auto append = [&](media::EmojiStatusRecentEntry entry) {
+        const auto key = entry.collectible ? std::pair(true, entry.collectible->id)
+            : std::pair(false, entry.document->id);
+        if (seen.insert(key).second) {
+            result.push_back(std::move(entry));
+        }
+    };
+    for (std::size_t index = 0; index < std::min<std::size_t>(7, status.lists.colored.size()); ++index) {
+        append({status.lists.colored[index], std::nullopt});
+    }
+    if (status.recent_statuses.empty()) {
+        for (const auto& item : status.lists.recent) {
+            append({item, std::nullopt});
+        }
+    } else {
+        for (const auto& entry : status.recent_statuses) {
+            append(entry);
+        }
+    }
+    for (const auto& item : status.lists.defaults) {
+        append({item, std::nullopt});
+    }
+    if (status.status.collectible) {
+        append({std::nullopt, status.status.collectible});
+    } else if (status.lists.current) {
+        append({status.lists.current, std::nullopt});
+    }
+    return result;
 }
 
 class StickerScrollArea final : public QScrollArea {
@@ -104,6 +139,7 @@ class StickerCell final : public QPushButton {
 public:
     media::StickerItem item;
     QImage frame;
+    std::optional<media::OwnedEmojiStatusCollectible> collectible;
     QString error;
     int maximum_frame_side = 0;
     explicit StickerCell(QWidget* parent) : QPushButton(parent) {
@@ -131,7 +167,10 @@ public:
         if (!frame.isNull()) {
             const auto size = logical_frame_size();
             p.drawImage(QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size),
-                color_custom_emoji_frame(frame, item.document, palette().color(QPalette::WindowText)));
+                collectible ? collectible_emoji_frame(frame, *collectible, palette().color(QPalette::WindowText),
+                    native_animation_allowed(NativeAnimationCategory::EmojiStatus)
+                        ? QDateTime::currentMSecsSinceEpoch() : 0)
+                    : color_custom_emoji_frame(frame, item.document, palette().color(QPalette::WindowText)));
         } else {
             p.setPen(palette().color(QPalette::PlaceholderText));
             const auto pending = item.document.sticker->set_kind == media::StickerSetKind::CustomEmoji
@@ -168,6 +207,7 @@ struct NativeStickerPanel::Impl {
     std::map<std::string, QImage> generic_frames;
     std::string requested_generic_effect;
     std::vector<media::OwnedEmojiStatusCollectible> owned_collectibles;
+    std::vector<media::EmojiStatusRecentEntry> status_choices;
     explicit Impl(NativeStickerPanel* o) : owner(o) {
         auto* layout = new QVBoxLayout(o);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -245,6 +285,11 @@ struct NativeStickerPanel::Impl {
                        observed_change_sequence != change_sequence()) {
                 load(false);
             } else if (now) {
+                for (const auto& cell : cells) {
+                    if (cell && cell->collectible) {
+                        cell->update();
+                    }
+                }
                 sync();
                 paginate();
             }
@@ -345,7 +390,7 @@ struct NativeStickerPanel::Impl {
         return QSize(side, side);
     }
     std::string playback_key(const StickerCell* cell) const {
-        return cell->property("emojiStatusCollectiblePreview").toBool()
+        return cell->property("emojiStatusCollectibleId").isValid()
             ? "collectible-preview:" + cell->item.id : cell->item.id;
     }
     void clear_status_metadata() {
@@ -353,9 +398,11 @@ struct NativeStickerPanel::Impl {
         generic_frames.clear();
         requested_generic_effect.clear();
         owned_collectibles.clear();
+        status_choices.clear();
         owner->setProperty("emojiStatusGenericEffectCount", 0);
         owner->setProperty("emojiStatusGenericEffectLoaded", false);
         owner->setProperty("emojiStatusCollectibleCount", 0);
+        owner->setProperty("emojiStatusCollectibleChoiceCount", 0);
         owner->setProperty("emojiStatusCollectibleRevision", QVariant());
     }
     // Retire covered work too: a dropped debounce/reply must be reloadable
@@ -407,6 +454,7 @@ struct NativeStickerPanel::Impl {
             media::EmojiStatusLists effects;
             effects.generic_effects = inherited_effects;
             std::vector<media::OwnedEmojiStatusCollectible> owned;
+            std::vector<media::EmojiStatusRecentEntry> recent_entries;
             std::uint64_t owned_revision = 0;
             try {
                 const auto statuses = status_feed ? backend->emoji_status_catalog(request.actor)
@@ -419,7 +467,9 @@ struct NativeStickerPanel::Impl {
                 }
                 if (status_feed) {
                     const auto composed = statuses.ok ? media::compose_emoji_status_items(statuses.lists) : std::nullopt;
-                    if (!composed || !media::valid_emoji_status_collectibles(statuses.collectibles, statuses.lists)
+                    if (!composed || !media::valid_emoji_status_recent(statuses.recent_statuses, statuses.collectibles, statuses.lists)
+                            || (statuses.status.collectible && !media::valid_emoji_status_recent(
+                                {{std::nullopt, statuses.status.collectible}}, statuses.collectibles, statuses.lists))
                             || (!statuses.collectibles.empty() && !statuses.collectibles_revision)
                             || statuses.collectibles_revision > 9007199254740991ULL
                             || result.state != media::StickerCatalogState::Ready
@@ -431,6 +481,7 @@ struct NativeStickerPanel::Impl {
                     } else {
                         effects.generic_effects = statuses.lists.generic_effects;
                         owned = statuses.collectibles;
+                        recent_entries = compose_status_choices(statuses);
                         owned_revision = statuses.collectibles_revision;
                         status_revision = statuses.status.revision;
                         for (const auto& item : statuses.lists.recent) {
@@ -439,6 +490,12 @@ struct NativeStickerPanel::Impl {
                         auto featured = *composed;
                         const auto query = QString::fromStdString(request.query).trimmed();
                         if (!query.isEmpty()) {
+                            std::erase_if(recent_entries, [&](const auto& entry) {
+                                const auto text = entry.collectible
+                                    ? entry.collectible->title + " " + entry.collectible->slug
+                                    : entry.document->filename + " " + entry.document->document.sticker->alt;
+                                return !QString::fromStdString(text).contains(query, Qt::CaseInsensitive);
+                            });
                             std::erase_if(owned, [&](const auto& item) {
                                 const auto text = QString::fromStdString(item.title + " " + item.slug
                                     + " " + item.model.document.sticker->alt);
@@ -449,7 +506,7 @@ struct NativeStickerPanel::Impl {
                                 return !text.contains(query, Qt::CaseInsensitive);
                             });
                         }
-                        if (query.isEmpty() || !featured.empty()) {
+                        if (query.isEmpty() || !recent_entries.empty()) {
                             result.groups.insert(result.groups.begin(), {media::StickerGroupKind::Recent, {},
                                 "Recent emoji", false, std::move(featured)});
                         }
@@ -471,6 +528,7 @@ struct NativeStickerPanel::Impl {
                 qApp,
                 [life, gen, status_feed, status_revision, append, effects = std::move(effects.generic_effects),
                     owned_recent = std::move(owned_recent), owned = std::move(owned), owned_revision,
+                    recent_entries = std::move(recent_entries),
                     result = std::move(result)] {
                     if (!life) {
                         return;
@@ -501,6 +559,11 @@ struct NativeStickerPanel::Impl {
                         if (s.catalog->page().state == media::StickerCatalogState::Ready) {
                             s.generic_effects = std::move(effects);
                             s.owned_collectibles = std::move(owned);
+                            s.status_choices = std::move(recent_entries);
+                            s.owner->setProperty("emojiStatusCollectibleChoiceCount", int(std::count_if(
+                                s.status_choices.begin(), s.status_choices.end(), [](const auto& entry) {
+                                    return entry.collectible.has_value();
+                                })));
                             s.owner->setProperty("emojiStatusGenericEffectCount", int(s.generic_effects.size()));
                             s.owner->setProperty("emojiStatusCollectibleCount", int(s.owned_collectibles.size()));
                             s.owner->setProperty("emojiStatusCollectibleRevision", QVariant::fromValue<qulonglong>(owned_revision));
@@ -510,6 +573,59 @@ struct NativeStickerPanel::Impl {
                 },
                 Qt::QueuedConnection);
         });
+    }
+    StickerCell* make_collectible_cell(QWidget* section, const media::OwnedEmojiStatusCollectible& item) {
+        auto* cell = new StickerCell(section);
+        cell->item = item.model;
+        cell->collectible = item;
+        cell->maximum_frame_side = 28;
+        cell->setObjectName("emojiStatusCollectibleItem");
+        cell->setProperty("stickerId", QString::fromStdString(item.model.id));
+        cell->setProperty("emojiStatusCollectibleId", QString::fromStdString(item.id));
+        cell->setProperty("emojiStatusCollectiblePreview", !bool(provider.collectible_selected));
+        cell->setAccessibleName(QString::fromStdString(item.title));
+        cell->setToolTip(cell->accessibleName());
+        cell->setEnabled(bool(provider.collectible_selected));
+        const auto gen = generation;
+        const auto select_owned = [this, gen, cell = QPointer<StickerCell>(cell), item](std::optional<int> duration) {
+            if (!cell || gen != generation || !valid() || busy || action_busy || status_pending
+                    || cell->frame.isNull() || !provider.collectible_selected) {
+                return;
+            }
+            auto intent = provider.prepare_send ? provider.prepare_send(NativeStickerSendMode::Normal)
+                : std::optional<NativeStickerSendIntent>(NativeStickerSendIntent{});
+            if (!intent) {
+                return;
+            }
+            const auto size = cell->logical_frame_size();
+            intent->status_origin_global = QRect(cell->mapToGlobal(
+                QPoint((cell->width() - size.width()) / 2, (cell->height() - size.height()) / 2)), size);
+            intent->status_duration_seconds = duration;
+            provider.collectible_selected(item, cell->frame, std::move(*intent));
+        };
+        QObject::connect(cell, &QPushButton::clicked, owner, [select_owned] { select_owned(std::nullopt); });
+        if (provider.status_context && provider.collectible_selected) {
+            cell->setContextMenuPolicy(Qt::CustomContextMenu);
+            QObject::connect(cell, &QWidget::customContextMenuRequested, owner,
+                    [this, cell = QPointer<StickerCell>(cell), gen, select_owned](QPoint position) {
+                if (!cell || gen != generation || !valid() || busy || action_busy || status_pending) {
+                    return;
+                }
+                auto* menu = new QMenu(cell);
+                menu->setObjectName("stickerCatalogMenu");
+                menu->setAttribute(Qt::WA_DeleteOnClose);
+                for (const auto& [seconds, label] : {
+                        std::pair{3600, "Set Status for 1 hour"}, {28800, "Set Status for 8 hours"},
+                        {86400, "Set Status for 1 day"}, {604800, "Set Status for 1 week"}, {-1, "Custom"}}) {
+                    auto* action = menu->addAction(QObject::tr(label));
+                    action->setObjectName("stickerStatusDuration" + QString::number(seconds));
+                    QObject::connect(action, &QAction::triggered, owner,
+                        [select_owned, seconds] { select_owned(seconds); });
+                }
+                menu->popup(cell->mapToGlobal(position));
+            });
+        }
+        return cell;
     }
     void render() {
         clear();
@@ -555,7 +671,25 @@ struct NativeStickerPanel::Impl {
                     }
                 });
             }
-            for (const auto& item : group.items) {
+            std::vector<media::EmojiStatusRecentEntry> choices;
+            if (featured) {
+                choices = status_choices;
+            } else {
+                for (const auto& item : group.items) {
+                    choices.push_back({item, std::nullopt});
+                }
+            }
+            for (const auto& choice : choices) {
+                if (choice.collectible) {
+                    auto* c = make_collectible_cell(section, *choice.collectible);
+                    c->setObjectName("emojiStatusTypedRecentItem");
+                    c->setProperty("statusFeatured", true);
+                    c->setProperty("emojiStatusTypedRecent", true);
+                    cells.push_back(c);
+                    members.push_back(c);
+                    continue;
+                }
+                const auto& item = *choice.document;
                 auto* c = new StickerCell(section);
                 c->item = item;
                 c->setObjectName("stickerCatalogItem");
@@ -694,16 +828,7 @@ struct NativeStickerPanel::Impl {
             grid->addWidget(section, row++, 0);
             std::vector<QWidget*> members;
             for (const auto& item : owned_collectibles) {
-                auto* cell = new StickerCell(section);
-                cell->item = item.model;
-                cell->maximum_frame_side = 28;
-                cell->setObjectName("emojiStatusCollectibleItem");
-                cell->setProperty("stickerId", QString::fromStdString(item.model.id));
-                cell->setProperty("emojiStatusCollectibleId", QString::fromStdString(item.id));
-                cell->setProperty("emojiStatusCollectiblePreview", true);
-                cell->setAccessibleName(QObject::tr("%1 (preview)").arg(QString::fromStdString(item.title)));
-                cell->setToolTip(cell->accessibleName());
-                cell->setEnabled(false);
+                auto* cell = make_collectible_cell(section, item);
                 cells.push_back(cell);
                 members.push_back(cell);
             }
@@ -765,7 +890,7 @@ struct NativeStickerPanel::Impl {
                 }
                 for (const auto& c : cells) {
                     if (c && c->item.id == id.toStdString()
-                            && c->property("emojiStatusCollectiblePreview").toBool()
+                            && c->property("emojiStatusCollectibleId").isValid()
                                 == (button->objectName() == "emojiStatusCollectiblesTab")) {
                         visible.push_back(
                             {playback_key(c), c->item.attachment_id, c->item.mime_type, c->item.document, render_size(c)});

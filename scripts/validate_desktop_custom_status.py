@@ -34,6 +34,7 @@ def main() -> int:
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
     parser.add_argument("--generic-effects", choices=("configured", "none"), default="configured")
     parser.add_argument("--collectibles", choices=("configured", "none"), default="none")
+    parser.add_argument("--collectible-writes-only", action="store_true")
     args = parser.parse_args()
     assert args.binary.is_file() and (args.qt_bin / "Qt6Core.dll").is_file()
     output = args.evidence_dir.resolve()
@@ -81,13 +82,14 @@ def main() -> int:
             primary_failed = False
 
             def update(viewer: str, text: str, duration_seconds: int, revision: int, now_ms: int,
-                       document_id: str = "") -> dict:
-                entry = {"actor": viewer, "document_id": document_id, "duration": duration_seconds,
+                       document_id: str = "", *, collectible_id: str = "") -> dict:
+                entry = {"actor": viewer, "document_id": document_id, "collectible_id": collectible_id,
+                         "duration": duration_seconds,
                          "revision": revision, "before": deepcopy(app.state.account_features[viewer])}
                 attempts.append(entry)
                 try:
                     result = original_update(viewer, text, duration_seconds, revision, now_ms,
-                                             document_id=document_id)
+                                             document_id=document_id, collectible_id=collectible_id)
                     entry["result"] = result
                     return result
                 finally:
@@ -113,6 +115,13 @@ def main() -> int:
                 nonlocal failed, history_failed, preset_failed, context_custom_failed, primary_failed
                 features = app.state.account_features["u_alice"]
                 status = features.get("emoji_status_v2", {})
+                if args.collectible_writes_only:
+                    if status.get("collectible_id") and status.get("revision") == 1 and not failed:
+                        failed = True
+                        raise OSError("Collectible status could not be saved")
+                    original_save()
+                    return
+
                 if status.get("document_id") and not failed:
                     failed = True
                     raise OSError("Owned native document persistence interruption")
@@ -141,6 +150,11 @@ def main() -> int:
                 encoding="utf-8",
             )
             env = os.environ.copy()
+            if args.collectible_writes_only:
+                assert args.collectibles == "configured" and args.generic_effects == "configured"
+                env["TELEGRAM_TEST_COLLECTIBLE_WRITES"] = "1"
+            else:
+                env.pop("TELEGRAM_TEST_COLLECTIBLE_WRITES", None)
             env["XDG_CONFIG_HOME"] = str(root)
             env["APPDATA"] = str(root)
             env["LOCALAPPDATA"] = str(root)
@@ -182,6 +196,37 @@ def main() -> int:
                 "binary_sha256": binary_hash, "theme": args.theme, "scale": args.scale,
             }, indent=2) + "\n", encoding="utf-8")
             assert result.returncode == 0, "Actual native document workflow failed"
+            if args.collectible_writes_only:
+                assert result.returncode == 0, transcript
+                assert "[owned-status] saved=3 shared-model=2 revision=8 recent=3 source-direct/context cancel/error/conflict/editor/retired/Clear passed" in transcript
+                names = ["grid", "preview", "error", "saved-0", "saved-1", "saved-2", "recent", "conflict", "clear", "peer", "editor-draft", "editor-current"]
+                images = ["collectible-status-" + name + "-host.png" for name in names]
+                for name in images:
+                    assert (output / name).is_file() and (output / name).stat().st_mtime_ns >= started_ns
+                own = [entry for entry in attempts if entry["actor"] == "u_alice"]
+                assert len(own) == 10 and failed and not history_attempts, own
+                assert own[0]["before"] == own[0]["after"] and "result" not in own[0]
+                assert [entry["result"]["revision"] for entry in own if "result" in entry] == [1, 2, 3, 4, 5, 6, 7, 8]
+                assert own[5]["before"] == own[5]["after"] and "result" not in own[5]
+                assert own[1]["result"]["document"] == own[2]["result"]["document"]
+                assert own[1]["result"]["collectible"]["id"] != own[2]["result"]["collectible"]["id"]
+                restored = ServerApplication(**storage, emoji_status_catalog=config)
+                current = restored.emoji_status.get("u_alice", int(time.time() * 1000))
+                recent = restored.emoji_status.catalog("u_alice", int(time.time() * 1000))["recent_statuses"]
+                assert current["revision"] == 8 and "document" not in current and "collectible" not in current
+                assert [item["collectible"]["id"] for item in recent] == [owned_inventory[index]["id"] for index in (2, 0, 1)]
+                assert restored.state.account_features["u_alice"].get("emoji_status_recent", []) == []
+                version = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", transcript)
+                assert version and version.group(1) == version.group(2) == "6.11.3"
+                proof = {"passed": True, "collectible_writes_only": True, "owned_collectibles": 3,
+                    "final_revision": 8, "typed_recent": 3, "attempts": len(own), "rollback_and_conflict": True,
+                    "reconstructed_sqlite": True, "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
+                    "compiled_qt": version.group(1), "runtime_qt": version.group(2),
+                    "process_timeout_seconds": 60, "process_elapsed_seconds": elapsed,
+                    "theme": args.theme, "scale": args.scale, "images": images}
+                (output / "proof.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
+                print("[ok ] real native owned Save/current/typed Recent/peer/error/conflict/Clear/retired and SQLite reconstruction")
+                return 0
             assert ("[status-flight] actual-origin source300ms parabolic-midpoint "
                     "target-retirement policy-no-motion-save passed") in transcript
             assert (f"[status-effects] generic={len(effects)} canonical seven-copies "
@@ -209,7 +254,7 @@ def main() -> int:
                                 "document-status-effect-live-custom", "document-status-effect-live-set",
                                 "document-status-primary-clear-23", "document-status-primary-clear-25"]
             if owned_inventory:
-                assert "[owned-collectibles] preview=3 shared-model=2 revision=1 writes=0" in transcript
+                assert "[owned-collectibles] browse=3 shared-model=2 revision=1 writes=0" in transcript
                 required_images += ["document-status-owned-collectibles", "document-status-owned-search",
                                     "document-status-owned-search-empty"]
             for name in required_images:
@@ -309,7 +354,7 @@ def main() -> int:
         "generic_effect_documents": len(effects), "generic_effect_mode": args.generic_effects,
         "generic_effect_document_id": effects[0]["id"] if effects else None,
         "owned_collectibles": len(owned_inventory), "owned_collectibles_mode": args.collectibles,
-        "owned_collectibles_preview_only": True, "owned_collectibles_status_writes": 0,
+        "owned_collectibles_preview_only": False, "owned_collectibles_status_writes": 0,
         "effect_continuation": "actual canonical frame; real generic media; seven copies; live Custom/set; immediate Clear",
         "primary_custom_survives_actual_selector_destruction": True,
         "primary_actual_drawer_events_and_badge_geometry": True,
