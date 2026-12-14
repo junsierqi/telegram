@@ -1407,6 +1407,8 @@ struct EmojiStatusCatalog : AckResult {
     std::uint64_t revision = 0;
     EmojiStatus status;
     media::EmojiStatusLists lists;
+    std::vector<media::OwnedEmojiStatusCollectible> collectibles;
+    std::uint64_t collectibles_revision = 0;
 };
 
 struct PollActionResult {

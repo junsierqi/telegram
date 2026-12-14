@@ -292,6 +292,8 @@ class AccountLifecycleService:
             library = self._state.sticker_libraries.get(user_id)
             catalog = self._state.sticker_catalog
             features = self._state.account_features.get(user_id, {})
+            if features.get("emoji_status_collectibles"):
+                profile["emoji_status_collectibles"] = deepcopy(features["emoji_status_collectibles"])
             if status_sticker_ids(features):
                 profile["emoji_status"] = {
                     "current": deepcopy(features.get("emoji_status_v2", {})),

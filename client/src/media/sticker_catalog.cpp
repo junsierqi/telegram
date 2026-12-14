@@ -102,6 +102,45 @@ bool valid_emoji_status_lists(const EmojiStatusLists& lists) {
     return true;
 }
 
+bool valid_emoji_status_collectibles(const std::vector<OwnedEmojiStatusCollectible>& items,
+        const EmojiStatusLists& lists) {
+    if (items.size() > 120 || !valid_emoji_status_lists(lists)) {
+        return false;
+    }
+    std::map<std::string, StickerItem> canonical;
+    const auto accept = [&](const StickerItem& item) {
+        if (!item.document.sticker || !valid_sticker_item(item, item.document.sticker->set_kind)) {
+            return false;
+        }
+        const auto [position, inserted] = canonical.emplace(item.id, item);
+        return inserted || position->second == item;
+    };
+    for (const auto* list : {&lists.colored, &lists.recent, &lists.defaults, &lists.generic_effects}) {
+        for (const auto& item : *list) {
+            if (!accept(item)) {
+                return false;
+            }
+        }
+    }
+    if (lists.current && !accept(*lists.current)) {
+        return false;
+    }
+    std::set<std::string> identifiers;
+    for (const auto& item : items) {
+        if (!valid_catalog_token(item.id) || !valid_catalog_token(item.title, 256)
+                || !valid_catalog_token(item.slug, 128) || !identifiers.insert(item.id).second
+                || !std::all_of(item.slug.begin(), item.slug.end(), [](unsigned char ch) {
+                    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                        || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+                }) || item.center_color > 0xFFFFFF || item.edge_color > 0xFFFFFF
+                || item.pattern_color > 0xFFFFFF || item.text_color > 0xFFFFFF
+                || !accept(item.model) || !accept(item.pattern)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::optional<std::vector<StickerItem>> compose_emoji_status_items(const EmojiStatusLists& lists) {
     if (!valid_emoji_status_lists(lists)) {
         return {};

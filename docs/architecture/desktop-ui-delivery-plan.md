@@ -3338,3 +3338,60 @@ fixtures: native generic is TGS, other formats have actual SDK-byte coverage.
 Production/reaction-specific artwork, collectible inventory/ownership and full
 pages/platform/provider/PostgreSQL/stages remain mandatory open. Evidence:
 `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-295/final-proof.json`.
+
+### TASK-296: actual owned collectible inventory browse (bounded verification passed)
+
+Trusted typed grants enter through an optional version1 JSON file using actual
+CLI/environment/factory. Existing feature snapshots hold globally active unique
+collectible identities, ownership, title/slug, real model/pattern references and
+four colors with a per-owner revision. Bounded atomic batches validate existing
+owners/media, reject conflicts, replay identically without writes and roll back
+on failure. No public grant RPC, database, decoder or status writer was added.
+Existing own asset references/ACL/pruning/export/delete preserve withdrawn media;
+only the authenticated actor receives its inventory in the atomic status catalogue.
+Regular and CustomEmoji model/pattern kinds retain actual metadata; Masks fail.
+
+Qt-free canonical owned data and strict optional paired SDK fields preserve two
+collectibles sharing a model, metadata consistency across normal/generic/owned
+roles, bounded colors/identity/revision and older missing-field compatibility.
+Native Collectibles rows/footer use actual decoded model frames and independent
+collectible IDs/titles. Role-specific playback keys keep28px owned previews apart
+from the same ordinary or64px generic effect media. This is read-only preview:
+cells are disabled and no collectible status write is implemented here. Themed
+selection/Save/current/Recent/publication must follow continuously; acquisition,
+transfer/revoke runtime and complete collectible/Gifts support remain open.
+
+Both actual/candidate passed38 status/2 storage/14 quick reply/11 lifecycle/6 tone/
+13 actual CLI-entry groups. Both complete fresh no-Qt builds, catalogue units and
+fresh old/new SDK callers passed; six SDK executable dependency checks have no Qt.
+New inventory SDK tests passed JSON/SQLite, actual three-format/two-kind bytes,
+shared identity,19 malformed cases, old absence/unsupported, atomic rollback,
+withdrawn private ACL, export and delete/reconstruction. The preceding generic
+SDK retained ten malformed/legacy/media cases; original source SDK retained nine
+symbols, eleven malformed/unsupported/byte/reload cases. Actual optimized full Qt and final two-unit rebuild/link, with independent six
+candidate objects plus explicit final two-unit recompilation, passed separately; no candidate Qt runtime
+is claimed. C++ sources stayed frozen through compiler batches. Initial owned fixture reused
+the legacy pack title and failed the original one-pack query before any write;
+its title was isolated, original assertions retained, affected SDK/CLI rerun and
+owned light passed in distinct r2 evidence on the same binary. Dark r2 exposed
+unfiltered owned search rows; manual frames also showed sparse-row spreading.
+With old compiler batches finished, corrected owned query/empty states and
+source-column alignment, then froze and explicitly rebuilt both small CPP units
+in actualv2/candidatev2. Added actual sibling-coordinate/search hit/miss/reset
+checks. Final seven native cases and both overall regressions usev2. Eleven previous
+verification programs preserved and exact2623 indexed actual/candidate files.
+
+Seven native cases passed: preceding light/dark/2x/configured/none cases plus owned
+preview light/dark/2x, all within original60 seconds. All old status25/history4/
+Recent7/29-attempt assertions remain. Owned cases display3 actual private records,
+two sharing the ordinary model, another sharing generic media, distinct peer
+inventory, revision1, disabled clicks/no writes and selector retirement. The seven
+cases rendered50/53 raw images; directly viewed40 final originals, including all
+owned section/source frames. Prior center/post clocks are actual animations paused
+at150/100ms for inspection, then resumed; live child frames are early motion and
+clear25 images are pre-click. Runtime/SQLite assertions supply durable and Clear
+results. Both themes passed130/130 Qt6.11.3, required native audio and original300
+seconds. Media are explicit owned fixtures and Windows offscreen only; production
+artwork, remaining pages/platform/provider/PostgreSQL and entire stages remain
+unaccepted. Evidence:
+`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-296/final-proof.json`.

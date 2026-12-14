@@ -20,6 +20,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QThread>
+#include <QTextEdit>
 #include <QVariant>
 #include <QVariantAnimation>
 
@@ -1038,6 +1039,77 @@ void run_real_emoji_status_workflow(const RealEmojiStatusWorkflow& actions) {
     require(actions.service->emoji_status().revision == 25 && !flight(), "Final effect Clear did not retire cleanly");
     std::cout << "[status-effects] generic=" << generic_count
         << " canonical seven-copies live-custom22 set24 clear25 passed" << std::endl;
+    const auto inventory = actions.service->emoji_status_catalog("u_alice");
+    require(inventory.ok, "Final owned inventory catalogue could not be read");
+    if (!inventory.collectibles.empty()) {
+        require(inventory.collectibles.size() == 3 && inventory.collectibles_revision == 1,
+            "Owned inventory fixture identity or revision changed");
+        open_primary();
+        auto* catalog = primary->findChild<QWidget*>("nativeStickerCatalog");
+        require(catalog && catalog->property("emojiStatusCollectibleCount").toInt() == 3
+            && catalog->property("emojiStatusCollectibleRevision").toULongLong() == 1,
+            "Actual primary lost its authoritative private inventory");
+        button(primary, "emojiStatusCollectiblesTab")->click();
+        require(wait_for([&] {
+            const auto cells = primary->findChildren<QPushButton*>("emojiStatusCollectibleItem");
+            return cells.size() == 3 && std::all_of(cells.begin(), cells.end(), [](auto* cell) {
+                return cell->isVisible() && cell->property("stickerLoaded").toBool();
+            });
+        }), "Owned model previews did not decode through the actual scoped player");
+        const auto cells = primary->findChildren<QPushButton*>("emojiStatusCollectibleItem");
+        auto* clear_cell = button(primary, "emojiStatusCatalogClear");
+        require(cells[0]->width() == clear_cell->width()
+            && cells[0]->mapToGlobal(QPoint()).x() == clear_cell->mapToGlobal(QPoint()).x()
+            && cells[1]->mapToGlobal(QPoint()).x() == primary_cell(colored[0].id)->mapToGlobal(QPoint()).x()
+            && cells[2]->mapToGlobal(QPoint()).x() == primary_cell(colored[1].id)->mapToGlobal(QPoint()).x(),
+            "Sparse owned inventory lost the source eight-column cell alignment");
+        for (int index = 0; index != 3; ++index) {
+            const auto& item = inventory.collectibles[index];
+            require(!cells[index]->isEnabled() && cells[index]->property("emojiStatusCollectiblePreview").toBool()
+                && cells[index]->property("emojiStatusCollectibleId").toString() == QString::fromStdString(item.id)
+                && cells[index]->property("stickerId").toString() == QString::fromStdString(item.model.id)
+                && cells[index]->accessibleName().contains(QString::fromStdString(item.title)),
+                "Owned identity/title or honest disabled preview state changed");
+            cells[index]->click();
+        }
+        require(cells[0]->property("stickerId") == cells[1]->property("stickerId")
+            && cells[0]->property("emojiStatusCollectibleId") != cells[1]->property("emojiStatusCollectibleId"),
+            "Two owned collectibles sharing a model collapsed into one identity");
+        require(actions.service->emoji_status().revision == 25 && primary->isVisible() && !flight(),
+            "Read-only owned preview issued an unsupported status write");
+        capture_primary("document-status-owned-collectibles");
+        auto* search = primary->findChild<QTextEdit*>("stickerPanelSearch");
+        require(search, "Actual owned inventory search missing");
+        search->setPlainText(QString::fromStdString(inventory.collectibles[0].slug));
+        require(wait_for([&] {
+            const auto results = primary->findChildren<QPushButton*>("emojiStatusCollectibleItem");
+            const auto* message = catalog->findChild<QLabel*>("stickerCatalogState");
+            return results.size() == 1 && results.front()->property("stickerLoaded").toBool()
+                && results.front()->property("emojiStatusCollectibleId").toString()
+                    == QString::fromStdString(inventory.collectibles[0].id)
+                && message && !message->isVisible();
+        }), "Owned search did not filter by real slug or retained a false empty state");
+        capture_primary("document-status-owned-search");
+        search->setPlainText("owned-inventory-no-matching-record");
+        require(wait_for([&] {
+            const auto* message = catalog->findChild<QLabel*>("stickerCatalogState");
+            return catalog->property("emojiStatusCollectibleCount").toInt() == 0
+                && catalog->property("emojiStatusCollectibleRevision").toULongLong() == 1
+                && primary->findChildren<QPushButton*>("emojiStatusCollectibleItem").empty()
+                && message && message->isVisible() && message->text().contains("No stickers found");
+        }), "Unrelated search leaked owned preview rows or hid the honest empty state");
+        capture_primary("document-status-owned-search-empty");
+        search->setPlainText({});
+        require(wait_for([&] {
+            return catalog->property("emojiStatusCollectibleCount").toInt() == 3
+                && primary->findChildren<QPushButton*>("emojiStatusCollectibleItem").size() == 3;
+        }) && actions.service->emoji_status().revision == 25,
+            "Cleared owned search did not restore inventory without a status write");
+        QApplication::sendEvent(primary, &escape);
+        require(wait_for([&] { return !primary || !primary->isVisible(); }),
+            "Owned preview did not retire with its actual selector");
+        std::cout << "[owned-collectibles] preview=3 shared-model=2 revision=1 writes=0" << std::endl;
+    }
     actions.close_drawer();
     owner_device.disconnect();
     peer.disconnect();

@@ -13,6 +13,7 @@ from .server.screen_source import make_test_pattern_source
 from .server.services.phone_otp import configured_sender
 from .server.services.email_registration import configured_email_sender
 from .server.services.emoji_status import EmojiStatusCatalogConfig
+from .server.services.emoji_status_collectibles import read_collectible_grants
 from .server.services.conference import conference_media_grant
 from .server.services.call_session import call_sessions_active
 from .server.state import InMemoryState
@@ -158,6 +159,11 @@ def main() -> None:
         help="Existing public regular sticker set for generic status effects; empty uses custom-frame copies.",
     )
     parser.add_argument(
+        "--emoji-status-collectibles-file",
+        default=os.getenv("TELEGRAM_EMOJI_STATUS_COLLECTIBLES_FILE", ""),
+        help="Trusted version1 JSON collectible ownership grants; empty imports no inventory.",
+    )
+    parser.add_argument(
         "--call-relay-endpoint",
         default=os.getenv("TELEGRAM_CALL_RELAY_ENDPOINT", ""),
         help="Reachable host:port to advertise to callers when binding UDP to a wildcard address.",
@@ -251,6 +257,12 @@ def main() -> None:
         redis_cache = RedisCacheBridge()  # FakeRedisTransport default
         print("[server] Redis cache wired to in-memory FakeRedisTransport (dev only)")
 
+    try:
+        collectible_grants = (read_collectible_grants(Path(args.emoji_status_collectibles_file))
+                              if args.emoji_status_collectibles_file else ())
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
     app = create_app(
         state_file=None if (args.pg_dsn or args.db_file) else args.state_file,
         db_file=None if args.pg_dsn else (args.db_file or None),
@@ -269,6 +281,7 @@ def main() -> None:
         emoji_status_catalog=EmojiStatusCatalogConfig(args.emoji_status_catalog_owner_user_id,
             args.emoji_status_default_set_short_name, args.emoji_status_colored_set_short_name,
             args.emoji_status_generic_set_short_name),
+        emoji_status_collectible_grants=collectible_grants,
     )
 
     screen_source = None

@@ -8424,7 +8424,59 @@ backend::EmojiStatusCatalog ControlPlaneClient::emoji_status_catalog(const std::
             return result;
         }
     }
-    if (!media::valid_emoji_status_lists(result.lists)) {
+    const auto* owned = find_member(*body, "collectibles");
+    const auto* owned_revision_value = find_member(*body, "collectibles_revision");
+    long long owned_revision = 0;
+    if (owned || owned_revision_value) {
+        if (!owned || !owned->is_array() || owned->as_array()->size() > 120
+                || !domain_nonnegative_integer(*body, "collectibles_revision", owned_revision)
+                || owned_revision > 9007199254740991LL || (!owned->as_array()->empty() && !owned_revision)) {
+            return result;
+        }
+        const auto read_asset = [&](const JsonObject& object, const char* name) {
+            const auto* value = find_member(object, name);
+            const auto* asset = value ? value->as_object() : nullptr;
+            auto item = asset ? read_sticker_item(*asset, media::StickerSetKind::Regular) : std::nullopt;
+            if (!item && asset) {
+                item = read_sticker_item(*asset, media::StickerSetKind::CustomEmoji);
+            }
+            return item;
+        };
+        for (const auto& entry : *owned->as_array()) {
+            const auto* object = entry.as_object();
+            if (!object) {
+                return result;
+            }
+            media::OwnedEmojiStatusCollectible item;
+            for (const auto& [name, output] : {std::pair{"id", &item.id}, {"title", &item.title},
+                                             {"slug", &item.slug}}) {
+                const auto* value = find_member(*object, name);
+                if (!value || !std::holds_alternative<std::string>(value->storage)) {
+                    return result;
+                }
+                *output = extract_string(*object, name);
+            }
+            const auto model = read_asset(*object, "model");
+            const auto pattern = read_asset(*object, "pattern");
+            if (!model || !pattern) {
+                return result;
+            }
+            item.model = *model;
+            item.pattern = *pattern;
+            for (const auto& [name, output] : {std::pair{"center_color", &item.center_color},
+                    {"edge_color", &item.edge_color}, {"pattern_color", &item.pattern_color},
+                    {"text_color", &item.text_color}}) {
+                long long color = 0;
+                if (!domain_nonnegative_integer(*object, name, color) || color > 0xFFFFFF) {
+                    return result;
+                }
+                *output = static_cast<std::uint32_t>(color);
+            }
+            result.collectibles.push_back(std::move(item));
+        }
+        result.collectibles_revision = static_cast<std::uint64_t>(owned_revision);
+    }
+    if (!media::valid_emoji_status_collectibles(result.collectibles, result.lists)) {
         return result;
     }
     result.scope = scope;

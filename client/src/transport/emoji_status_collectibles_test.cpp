@@ -1,0 +1,80 @@
+#include "transport/control_plane_client.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <set>
+#include <stdexcept>
+
+namespace transport = telegram_like::client::transport;
+namespace media = telegram_like::client::media;
+
+namespace {
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 4, "Expected owned port, mode and original-byte directory");
+        const int port = std::stoi(argv[1]);
+        require(port > 0 && port <= 65535, "Invalid owned port");
+        transport::ControlPlaneClient client;
+        require(client.connect("127.0.0.1", static_cast<unsigned short>(port))
+            && client.login("alice", "alice_pw", "owned-collectible-sdk").ok, "Owner login failed");
+        const std::string mode = argv[2];
+        const auto catalog = client.emoji_status_catalog("u_alice");
+        if (mode == "invalid") {
+            require(!catalog.ok && catalog.error_code == "bad_response", "Malformed owned inventory accepted");
+        } else if (mode == "old") {
+            require(!catalog.ok, "Unsupported inventory synthesized success");
+        } else {
+            require(catalog.ok && catalog.status.ok && catalog.user_id == "u_alice"
+                && media::valid_emoji_status_collectibles(catalog.collectibles, catalog.lists),
+                "Typed owned inventory failed");
+            require(!client.emoji_status_catalog("u_bob").ok, "Foreign inventory actor accepted");
+            if (mode == "legacy") {
+                require(catalog.collectibles.empty() && !catalog.collectibles_revision,
+                    "Old missing fields invented owned inventory");
+            } else {
+                require(mode == "read" && catalog.collectibles.size() == 3 && catalog.collectibles_revision == 1,
+                    "Expected actual three-item private inventory");
+                require(catalog.collectibles[0].id != catalog.collectibles[1].id
+                    && catalog.collectibles[0].model == catalog.collectibles[1].model,
+                    "Shared model collapsed distinct collectible identities");
+                std::set<std::string> identities;
+                std::set<media::StickerFormat> formats;
+                std::set<media::StickerSetKind> kinds;
+                for (const auto& item : catalog.collectibles) {
+                    require(identities.insert(item.id).second && item.center_color == 0x226699
+                        && item.edge_color == 0x113355 && item.pattern_color == 0x88BBDD
+                        && item.text_color == 0xFFFFFF, "Owned identity or colors changed");
+                    for (const auto* asset : {&item.model, &item.pattern}) {
+                        formats.insert(asset->document.sticker->format);
+                        kinds.insert(asset->document.sticker->set_kind);
+                        const auto filename = std::filesystem::path(asset->filename);
+                        require(!filename.is_absolute() && filename == filename.filename(),
+                            "Expected an owned original-byte filename");
+                        std::ifstream source(std::filesystem::path(argv[3]) / filename, std::ios::binary);
+                        require(source.good(), "Original owned media bytes missing");
+                        const std::string original(std::istreambuf_iterator<char>(source), {});
+                        const auto fetched = client.fetch_attachment(asset->attachment_id);
+                        require(fetched.ok && fetched.content == original && fetched.size_bytes == asset->size_bytes
+                            && fetched.mime_type == asset->mime_type, "Owned media bytes or metadata changed");
+                    }
+                }
+                require(formats.size() == 3 && kinds.size() == 2, "Owned three-format/two-role coverage missing");
+            }
+        }
+        client.disconnect();
+        std::cout << "[ok ] portable owned collectible SDK " << mode << '\n';
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "Owned collectible SDK failed: " << error.what() << '\n';
+        return 1;
+    }
+}

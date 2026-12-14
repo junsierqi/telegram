@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from copy import deepcopy
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ sys.path.insert(0, str(REPO))
 from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_emoji_status import publish_status_documents
 from scripts.validate_emoji_status_effects import publish_effect_documents
+from scripts.validate_emoji_status_collectibles import publish_collectible_documents
 from server.server.app import ServerApplication
 from server.server.services.emoji_status import EmojiStatusCatalogConfig
 
@@ -31,6 +33,7 @@ def main() -> int:
     parser.add_argument("--theme", choices=("light", "dark"), required=True)
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
     parser.add_argument("--generic-effects", choices=("configured", "none"), default="configured")
+    parser.add_argument("--collectibles", choices=("configured", "none"), default="none")
     args = parser.parse_args()
     assert args.binary.is_file() and (args.qt_bin / "Qt6Core.dll").is_file()
     output = args.evidence_dir.resolve()
@@ -55,6 +58,16 @@ def main() -> int:
                                                title="Default status symbols")
             effects = (publish_effect_documents(publisher, reader, "native_status_effects", count=1)
                        if args.generic_effects == "configured" else [])
+            owned_inventory = []
+            if args.collectibles == "configured":
+                grants, _ = publish_collectible_documents(publisher, reader, "native_owned")
+                grants = (replace(grants[0], model_id=curated[1]["id"]),
+                          replace(grants[1], model_id=curated[1]["id"]),
+                          replace(grants[2], model_id=(effects[0] if effects else curated[2])["id"]),
+                          grants[3])
+                app.emoji_status_collectibles.apply_grants(grants)
+                owned_inventory, inventory_revision = app.emoji_status_collectibles.snapshot("u_alice")
+                assert len(owned_inventory) == 3 and inventory_revision == 1
             app.state.save_runtime_state()
             original_update = app.emoji_status.update
             original_history_update = app.sticker_library.update
@@ -195,6 +208,10 @@ def main() -> int:
             required_images += ["document-status-effect-center", "document-status-effect-continuation",
                                 "document-status-effect-live-custom", "document-status-effect-live-set",
                                 "document-status-primary-clear-23", "document-status-primary-clear-25"]
+            if owned_inventory:
+                assert "[owned-collectibles] preview=3 shared-model=2 revision=1 writes=0" in transcript
+                required_images += ["document-status-owned-collectibles", "document-status-owned-search",
+                                    "document-status-owned-search-empty"]
             for name in required_images:
                 image = output / (name + "-host.png")
                 assert image.is_file() and image.stat().st_mtime_ns >= started_ns, image
@@ -262,6 +279,12 @@ def main() -> int:
                                                   curated[0]["id"], curated[2]["id"], curated[1]["id"],
                                                   items[0]["id"], items[1]["id"]]
         assert restored.emoji_status.catalog("u_alice", int(time.time() * 1000))["generic_effects"] == effects
+        owned_restored, owned_revision = restored.emoji_status_collectibles.snapshot("u_alice")
+        assert owned_restored == owned_inventory and owned_revision == (1 if owned_inventory else 0)
+        if owned_inventory:
+            peer_owned, peer_revision = restored.emoji_status_collectibles.snapshot("u_bob")
+            assert len(peer_owned) == 1 and peer_revision == 1
+            assert not {item["id"] for item in peer_owned} & {item["id"] for item in owned_inventory}
         library = restored.state.sticker_libraries.get("u_alice")
         assert library is not None and not library.recent_ids and library.revision == 4
         assert features["preserved"] == "Owner preference"
@@ -285,6 +308,8 @@ def main() -> int:
         "effects_final_revision": 25, "effects_recent_documents": 7,
         "generic_effect_documents": len(effects), "generic_effect_mode": args.generic_effects,
         "generic_effect_document_id": effects[0]["id"] if effects else None,
+        "owned_collectibles": len(owned_inventory), "owned_collectibles_mode": args.collectibles,
+        "owned_collectibles_preview_only": True, "owned_collectibles_status_writes": 0,
         "effect_continuation": "actual canonical frame; real generic media; seven copies; live Custom/set; immediate Clear",
         "primary_custom_survives_actual_selector_destruction": True,
         "primary_actual_drawer_events_and_badge_geometry": True,

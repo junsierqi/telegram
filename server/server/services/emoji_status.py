@@ -13,6 +13,7 @@ from ..sticker_library import (
     status_recent_sticker_ids, status_sticker_ids,
 )
 from .sticker_library import StickerLibraryService
+from .emoji_status_collectibles import EmojiStatusCollectibleService
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,12 +37,14 @@ class EmojiStatusCatalogConfig:
 
 class EmojiStatusService:
     def __init__(self, state: InMemoryState, stickers: StickerLibraryService | None = None, *,
-                 catalog: EmojiStatusCatalogConfig | None = None) -> None:
+                 catalog: EmojiStatusCatalogConfig | None = None,
+                 collectibles: EmojiStatusCollectibleService | None = None) -> None:
         self._state = state
         self._stickers = stickers
         if catalog is not None and not isinstance(catalog, EmojiStatusCatalogConfig):
             raise ValueError("Invalid status catalogue configuration.")
         self._catalog_config = catalog if catalog is not None else EmojiStatusCatalogConfig()
+        self._collectibles = collectibles
 
     def catalog(self, viewer: str, now_ms: int) -> dict:
         if self._stickers is None:
@@ -52,6 +55,9 @@ class EmojiStatusService:
                 config.default_set_short_name, config.colored_set_short_name, now_ms,
                 generic_short_name=config.generic_set_short_name)
             result["status"] = self.get(viewer, now_ms)
+            owned, revision = self._collectibles.snapshot(viewer) if self._collectibles else ([], 0)
+            result["collectibles"] = owned
+            result["collectibles_revision"] = revision
             return result
 
     def get(self, viewer: str, now_ms: int) -> dict:

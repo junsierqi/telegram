@@ -19,7 +19,15 @@ struct EmojiStatusLists {
     std::optional<StickerItem> current;
     std::vector<StickerItem> generic_effects;
 };
+struct OwnedEmojiStatusCollectible {
+    std::string id, title, slug;
+    StickerItem model, pattern;
+    std::uint32_t center_color = 0, edge_color = 0, pattern_color = 0, text_color = 0;
+    bool operator==(const OwnedEmojiStatusCollectible&) const = default;
+};
 [[nodiscard]] bool valid_emoji_status_lists(const EmojiStatusLists&);
+[[nodiscard]] bool valid_emoji_status_collectibles(const std::vector<OwnedEmojiStatusCollectible>&,
+    const EmojiStatusLists& = {});
 [[nodiscard]] std::optional<std::vector<StickerItem>> compose_emoji_status_items(const EmojiStatusLists&);
 enum class StickerGroupKind { Favorites, Recent, Pack };
 struct StickerGroup {

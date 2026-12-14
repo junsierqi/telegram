@@ -205,6 +205,47 @@ int main() {
     invalid_lists = lists;
     invalid_lists.generic_effects.resize(121, effect);
     check(!valid_emoji_status_lists(invalid_lists));
+    const OwnedEmojiStatusCollectible collectible{"owned-one", "Owned model", "OwnedModel-1",
+        status_items[0], lists.generic_effects.front(), 0x123456, 0x234567, 0x345678, 0xFFFFFF};
+    auto second_collectible = collectible;
+    second_collectible.id = "owned-two";
+    auto owned = std::vector{collectible, second_collectible};
+    check(valid_emoji_status_collectibles(owned, lists));
+    check(compose_emoji_status_items(lists)->size() == 10);
+    owned[1].id = owned[0].id;
+    check(!valid_emoji_status_collectibles(owned, lists));
+    owned = {collectible};
+    owned[0].model = a;
+    owned[0].pattern = custom;
+    owned[0].pattern.id = "owned-custom-pattern";
+    owned[0].pattern.attachment_id = "owned-pattern-attachment";
+    check(valid_emoji_status_collectibles(owned));
+    owned[0].model.document.sticker->set_kind = StickerSetKind::Masks;
+    check(!valid_emoji_status_collectibles(owned));
+    owned = {collectible};
+    owned[0].pattern.document.sticker.reset();
+    check(!valid_emoji_status_collectibles(owned));
+    owned = {collectible};
+    owned[0].center_color = 0x1000000;
+    check(!valid_emoji_status_collectibles(owned));
+    owned = {collectible};
+    owned[0].slug = "invalid slug";
+    check(!valid_emoji_status_collectibles(owned));
+    owned = {collectible};
+    owned[0].title.assign(257, 'x');
+    check(!valid_emoji_status_collectibles(owned));
+    owned = {collectible};
+    owned[0].model.filename = "contradictory.webp";
+    check(!valid_emoji_status_collectibles(owned, lists));
+    owned.clear();
+    for (int index = 0; index != 120; ++index) {
+        auto item = collectible;
+        item.id = "owned-" + std::to_string(index);
+        owned.push_back(std::move(item));
+    }
+    check(valid_emoji_status_collectibles(owned, lists));
+    owned.push_back(second_collectible);
+    check(!valid_emoji_status_collectibles(owned, lists));
     std::cout << "portable sticker catalogue "
-                 "atomic/stale/canonical/scope/revision/opaque-cycle/set/status-source-order/generic-role tests passed\n";
+                 "atomic/stale/canonical/scope/revision/opaque-cycle/set/status-source-order/generic-role/owned-collectibles tests passed\n";
 }

@@ -228,6 +228,7 @@ from .services.gif_library import GifLibraryService
 from .services.sticker_library import StickerLibraryService
 from .services.stories import StoriesService
 from .services.emoji_status import EmojiStatusCatalogConfig, EmojiStatusService
+from .services.emoji_status_collectibles import EmojiStatusCollectibleGrant, EmojiStatusCollectibleService
 from .services.voice_privacy import VoicePrivacyService
 from .services.business_hours import BusinessHoursService
 from .services.quick_replies import QuickReplyService
@@ -301,6 +302,7 @@ class ServerApplication:
         notification_audio_decoder: str = "",
         notification_tone_limits: NotificationToneLimits | None = None,
         emoji_status_catalog: EmojiStatusCatalogConfig | None = None,
+        emoji_status_collectible_grants: tuple[EmojiStatusCollectibleGrant, ...] = (),
     ) -> None:
         if not isinstance(support_user_id, str) or len(support_user_id) > 256 or "\0" in support_user_id:
             raise ValueError("Support account must be a bounded service user ID.")
@@ -363,7 +365,11 @@ class ServerApplication:
         self.sticker_library = StickerLibraryService(
             self.state, attachments, self.chat_service, clock=self.clock,
         )
-        self.emoji_status = EmojiStatusService(self.state, self.sticker_library, catalog=emoji_status_catalog)
+        self.emoji_status_collectibles = EmojiStatusCollectibleService(
+            self.state, self.sticker_library, grants=emoji_status_collectible_grants,
+        )
+        self.emoji_status = EmojiStatusService(self.state, self.sticker_library, catalog=emoji_status_catalog,
+                                             collectibles=self.emoji_status_collectibles)
         self.quick_reply_media = QuickReplyMediaService(
             self.state, attachments, source_reader=self.gif_library.source_for_template,
         )
@@ -5856,6 +5862,7 @@ def create_app(
     notification_audio_decoder: str = "",
     notification_tone_limits: NotificationToneLimits | None = None,
     emoji_status_catalog: EmojiStatusCatalogConfig | None = None,
+    emoji_status_collectible_grants: tuple[EmojiStatusCollectibleGrant, ...] = (),
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -5874,4 +5881,5 @@ def create_app(
         notification_audio_decoder=notification_audio_decoder,
         notification_tone_limits=notification_tone_limits,
         emoji_status_catalog=emoji_status_catalog,
+        emoji_status_collectible_grants=emoji_status_collectible_grants,
     )

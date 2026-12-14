@@ -5,6 +5,7 @@ import argparse
 import base64
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import asdict
 import hashlib
 import json
 import os
@@ -22,10 +23,12 @@ from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_notification_tones import audio_fixture, reject, upload
 from scripts.validate_emoji_status import publish_status_documents
 from scripts.validate_emoji_status_effects import publish_effect_documents
+from scripts.validate_emoji_status_collectibles import original_bytes, publish_collectible_documents
 from server.server.app import create_app
 from server.server.notification_tones import NotificationToneLimits
 from server.server.protocol import MessageType as T
 from server.server.services.emoji_status import EmojiStatusCatalogConfig
+from server.server.services.emoji_status_collectibles import read_collectible_grants
 
 
 def catalog(peer: Peer) -> dict:
@@ -78,7 +81,8 @@ def verify_factory(root: Path, decoder: str, content: bytes) -> None:
 def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str | None,
                *, no_seed: bool = False,
                status_catalog: bool = False,
-               generic_catalog: bool = False) -> Iterator[tuple[subprocess.Popen, tuple[str, int]]]:
+               generic_catalog: bool = False, collectibles_file: Path | None = None,
+               collectibles_environment: bool = False) -> Iterator[tuple[subprocess.Popen, tuple[str, int]]]:
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -100,6 +104,11 @@ def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str
     if generic_catalog:
         command += ["--emoji-status-generic-set-short-name", "cli_status_effects"]
     environment = {key: value for key, value in os.environ.items() if not key.startswith("TELEGRAM_")}
+    if collectibles_file is not None:
+        if collectibles_environment:
+            environment["TELEGRAM_EMOJI_STATUS_COLLECTIBLES_FILE"] = str(collectibles_file)
+        else:
+            command += ["--emoji-status-collectibles-file", str(collectibles_file)]
     log_path = evidence / (name + ".log")
     with log_path.open("wb") as log:
         child = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
@@ -221,6 +230,63 @@ def verify_cli_generic_source(root: Path, evidence: Path, storage: str) -> dict:
     return {"first_pid": first_pid, "second_pid": second_pid, "real_documents": len(items)}
 
 
+def verify_cli_collectibles(root: Path, evidence: Path, storage: str) -> dict:
+    root.mkdir()
+    with cli_server(root, evidence, "collectibles-" + storage + "-seed", storage, None) as (seed, address):
+        with Peer(address) as alice, Peer(address) as bob:
+            alice.login("alice")
+            bob.login("bob")
+            grants, media = publish_collectible_documents(bob, alice, "cli_owned")
+            empty = alice.request(T.EMOJI_STATUS_CATALOG_REQUEST, {})
+            assert empty["type"] == "emoji_status_catalog_response" and not empty["payload"]["collectibles"]
+        seed_pid = seed.pid
+    grant_file = root / "grants.json"
+    grant_file.write_text(json.dumps({"version": 1, "grants": [asdict(item) for item in grants]}), encoding="utf-8")
+    with cli_server(root, evidence, "collectibles-" + storage + "-flag", storage, None,
+                    collectibles_file=grant_file) as (first, address):
+        with Peer(address) as alice, Peer(address) as bob:
+            alice.login("alice")
+            bob.login("bob")
+            selected = alice.request(T.EMOJI_STATUS_CATALOG_REQUEST, {})["payload"]
+            peer = bob.request(T.EMOJI_STATUS_CATALOG_REQUEST, {})["payload"]
+            assert len(selected["collectibles"]) == 3 and selected["collectibles_revision"] == 1
+            assert len(peer["collectibles"]) == 1 and peer["collectibles_revision"] == 1
+            assert selected["collectibles"][0]["model"] == selected["collectibles"][1]["model"]
+            assert selected["status"]["revision"] == empty["payload"]["status"]["revision"]
+            for item in selected["collectibles"]:
+                for asset in (item["model"], item["pattern"]):
+                    fetched = alice.request(T.ATTACHMENT_FETCH_REQUEST, {"attachment_id": asset["id"]})
+                    assert fetched["type"] == "attachment_fetch_response", fetched
+                    assert base64.b64decode(fetched["payload"]["content_b64"]) == original_bytes(asset)
+        first_pid = first.pid
+    with cli_server(root, evidence, "collectibles-" + storage + "-environment", storage, None,
+                    collectibles_file=grant_file, collectibles_environment=True) as (second, address):
+        assert second.pid != first_pid and first.poll() is not None and seed.poll() is not None
+        with Peer(address) as alice, Peer(address) as bob:
+            alice.login("alice")
+            bob.login("bob")
+            assert alice.request(T.EMOJI_STATUS_CATALOG_REQUEST, {})["payload"] == selected
+            assert bob.request(T.EMOJI_STATUS_CATALOG_REQUEST, {})["payload"] == peer
+        second_pid = second.pid
+    factory = create_app(state_file=str(root / "state.json"),
+                         db_file=str(root / "state.sqlite3") if storage == "sqlite" else None,
+                         attachment_dir=str(root / "blobs"),
+                         emoji_status_collectible_grants=read_collectible_grants(grant_file))
+    assert factory.emoji_status.catalog("u_alice", int(time.time() * 1000)) == selected
+    invalid = root / "invalid-grants.json"
+    invalid.write_text(json.dumps({"version": 1, "grants": [{**asdict(grants[0]), "center_color": True}]}))
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("TELEGRAM_")}
+    failed = subprocess.run([sys.executable, "-m", "server.main", "--emoji-status-collectibles-file", str(invalid),
+        "--udp-port", "0", "--web-port", "0", "--metrics-port", "0", "--redis-url", "", "--redis-token", "",
+        "--state-file", str(root / "invalid-state.json"), "--db-file", "", "--pg-dsn", ""],
+        cwd=ROOT, env=environment, capture_output=True, text=True, timeout=15)
+    (evidence / ("collectibles-" + storage + "-invalid.log")).write_text(failed.stdout + failed.stderr)
+    assert failed.returncode == 2 and "Collectible colors" in failed.stderr
+    print(f"[ok ] actual CLI {storage} owned file/env/factory, private real media, idempotent PID restart and invalid input")
+    return {"seed_pid": seed_pid, "first_pid": first_pid, "second_pid": second_pid,
+            "real_documents": len(media), "owned": 3, "peer": 1, "revision": 1, "invalid_exit": 2}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", required=True, type=Path)
@@ -255,11 +321,14 @@ def main() -> int:
                         for storage in ("json", "sqlite")}
         generic_cases = {storage: verify_cli_generic_source(root / ("generic-" + storage), evidence, storage)
                          for storage in ("json", "sqlite")}
+        collectible_cases = {storage: verify_cli_collectibles(root / ("collectibles-" + storage), evidence, storage)
+                             for storage in ("json", "sqlite")}
     (evidence / "proof.json").write_text(json.dumps({"passed": True, "cli_storage": cases,
         "factory_defaults_and_explicit_limits": True, "missing_decoder": True,
         "no_seed_default_decoder": True, "startup_deadline_seconds": 15,
         "socket_deadline_seconds": 5, "owned_processes_only": True,
-        "status_source": source_cases, "generic_source": generic_cases}, indent=2) + "\n", encoding="utf-8")
+        "status_source": source_cases, "generic_source": generic_cases,
+        "collectible_source": collectible_cases}, indent=2) + "\n", encoding="utf-8")
     return 0
 
 

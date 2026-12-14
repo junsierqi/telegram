@@ -167,6 +167,7 @@ struct NativeStickerPanel::Impl {
     std::vector<media::StickerItem> generic_effects;
     std::map<std::string, QImage> generic_frames;
     std::string requested_generic_effect;
+    std::vector<media::OwnedEmojiStatusCollectible> owned_collectibles;
     explicit Impl(NativeStickerPanel* o) : owner(o) {
         auto* layout = new QVBoxLayout(o);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -218,7 +219,7 @@ struct NativeStickerPanel::Impl {
                      });
                  }
                  return std::any_of(cells.begin(), cells.end(), [&](const auto& c) {
-                     return c && c->item.id == item.message && c->item.attachment_id == item.attachment &&
+                     return c && playback_key(c) == item.message && c->item.attachment_id == item.attachment &&
                             c->item.document == item.document && render_size(c) == item.render_size;
                  });
              },
@@ -278,7 +279,7 @@ struct NativeStickerPanel::Impl {
             return;
         }
         for (const auto& c : cells) {
-            if (c && c->item.id == item.message && c->item.attachment_id == item.attachment &&
+            if (c && playback_key(c) == item.message && c->item.attachment_id == item.attachment &&
                 c->item.document == item.document && render_size(c) == item.render_size) {
                 c->frame = image;
                 c->error = error;
@@ -336,19 +337,26 @@ struct NativeStickerPanel::Impl {
         }
         clear();
         status_recent_ids.clear();
-        clear_generic_effects();
+        clear_status_metadata();
         owner->setProperty("emojiStatusCatalogRevision", QVariant());
     }
     QSize generic_render_size() const {
         const int side = std::clamp(qRound(64 * owner->devicePixelRatioF()), 1, 512);
         return QSize(side, side);
     }
-    void clear_generic_effects() {
+    std::string playback_key(const StickerCell* cell) const {
+        return cell->property("emojiStatusCollectiblePreview").toBool()
+            ? "collectible-preview:" + cell->item.id : cell->item.id;
+    }
+    void clear_status_metadata() {
         generic_effects.clear();
         generic_frames.clear();
         requested_generic_effect.clear();
+        owned_collectibles.clear();
         owner->setProperty("emojiStatusGenericEffectCount", 0);
         owner->setProperty("emojiStatusGenericEffectLoaded", false);
+        owner->setProperty("emojiStatusCollectibleCount", 0);
+        owner->setProperty("emojiStatusCollectibleRevision", QVariant());
     }
     // Retire covered work too: a dropped debounce/reply must be reloadable
     // when selection becomes valid again, without weakening actor ownership.
@@ -381,7 +389,7 @@ struct NativeStickerPanel::Impl {
         if (!append) {
             ++generation;
             clear();
-            clear_generic_effects();
+            clear_status_metadata();
         }
         const auto gen = generation;
         const auto backend = provider.backend;
@@ -398,6 +406,8 @@ struct NativeStickerPanel::Impl {
             int status_revision = -1;
             media::EmojiStatusLists effects;
             effects.generic_effects = inherited_effects;
+            std::vector<media::OwnedEmojiStatusCollectible> owned;
+            std::uint64_t owned_revision = 0;
             try {
                 const auto statuses = status_feed ? backend->emoji_status_catalog(request.actor)
                     : telegram_like::client::backend::EmojiStatusCatalog{};
@@ -409,7 +419,10 @@ struct NativeStickerPanel::Impl {
                 }
                 if (status_feed) {
                     const auto composed = statuses.ok ? media::compose_emoji_status_items(statuses.lists) : std::nullopt;
-                    if (!composed || result.state != media::StickerCatalogState::Ready
+                    if (!composed || !media::valid_emoji_status_collectibles(statuses.collectibles, statuses.lists)
+                            || (!statuses.collectibles.empty() && !statuses.collectibles_revision)
+                            || statuses.collectibles_revision > 9007199254740991ULL
+                            || result.state != media::StickerCatalogState::Ready
                             || statuses.scope != result.scope || statuses.revision != result.revision) {
                         result.state = media::StickerCatalogState::Unavailable;
                         result.groups.clear();
@@ -417,6 +430,8 @@ struct NativeStickerPanel::Impl {
                         result.error = "The emoji status catalogue could not be loaded. Open the panel again.";
                     } else {
                         effects.generic_effects = statuses.lists.generic_effects;
+                        owned = statuses.collectibles;
+                        owned_revision = statuses.collectibles_revision;
                         status_revision = statuses.status.revision;
                         for (const auto& item : statuses.lists.recent) {
                             owned_recent.insert(item.id);
@@ -424,6 +439,11 @@ struct NativeStickerPanel::Impl {
                         auto featured = *composed;
                         const auto query = QString::fromStdString(request.query).trimmed();
                         if (!query.isEmpty()) {
+                            std::erase_if(owned, [&](const auto& item) {
+                                const auto text = QString::fromStdString(item.title + " " + item.slug
+                                    + " " + item.model.document.sticker->alt);
+                                return !text.contains(query, Qt::CaseInsensitive);
+                            });
                             std::erase_if(featured, [&](const auto& item) {
                                 const auto text = QString::fromStdString(item.filename + " " + item.document.sticker->alt);
                                 return !text.contains(query, Qt::CaseInsensitive);
@@ -450,7 +470,8 @@ struct NativeStickerPanel::Impl {
             QMetaObject::invokeMethod(
                 qApp,
                 [life, gen, status_feed, status_revision, append, effects = std::move(effects.generic_effects),
-                    owned_recent = std::move(owned_recent), result = std::move(result)] {
+                    owned_recent = std::move(owned_recent), owned = std::move(owned), owned_revision,
+                    result = std::move(result)] {
                     if (!life) {
                         return;
                     }
@@ -465,7 +486,7 @@ struct NativeStickerPanel::Impl {
                     s.busy = false;
                     if (!s.catalog->accept(result)) {
                         s.catalog->invalidate();
-                        s.clear_generic_effects();
+                        s.clear_status_metadata();
                         s.clear();
                         s.state->setText(QObject::tr("Sticker results changed. Search again."));
                         s.state->show();
@@ -476,10 +497,13 @@ struct NativeStickerPanel::Impl {
                         s.owner->setProperty("emojiStatusCatalogRevision", status_revision);
                     }
                     if (!append) {
-                        s.clear_generic_effects();
+                        s.clear_status_metadata();
                         if (s.catalog->page().state == media::StickerCatalogState::Ready) {
                             s.generic_effects = std::move(effects);
+                            s.owned_collectibles = std::move(owned);
                             s.owner->setProperty("emojiStatusGenericEffectCount", int(s.generic_effects.size()));
+                            s.owner->setProperty("emojiStatusCollectibleCount", int(s.owned_collectibles.size()));
+                            s.owner->setProperty("emojiStatusCollectibleRevision", QVariant::fromValue<qulonglong>(owned_revision));
                         }
                     }
                     s.render();
@@ -491,7 +515,7 @@ struct NativeStickerPanel::Impl {
         clear();
         const auto& page = catalog->page();
         const bool ready = page.state == media::StickerCatalogState::Ready;
-        state->setVisible(!ready || page.groups.empty() || !status_message.isEmpty());
+        state->setVisible(!ready || (page.groups.empty() && owned_collectibles.empty()) || !status_message.isEmpty());
         state->setText(!status_message.isEmpty() ? status_message
                        : !ready         ? QObject::tr("Stickers are unavailable for this account service.")
                        : !set_id.empty() ? QObject::tr("Sticker set not found.")
@@ -656,6 +680,49 @@ struct NativeStickerPanel::Impl {
                 }
             });
         }
+        if (provider.status_catalog_mode && set_id.empty() && !owned_collectibles.empty()) {
+            auto* header = new QLabel(QObject::tr("Collectibles"), body);
+            header->setObjectName("emojiStatusCollectiblesHeader");
+            header->setFixedHeight(33);
+            header->setContentsMargins(3, 0, 0, 0);
+            grid->addWidget(header, row++, 0);
+            auto* section = new QWidget(body);
+            auto* local = new QGridLayout(section);
+            local->setContentsMargins(0, 0, 0, 0);
+            local->setSpacing(0);
+            local->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+            grid->addWidget(section, row++, 0);
+            std::vector<QWidget*> members;
+            for (const auto& item : owned_collectibles) {
+                auto* cell = new StickerCell(section);
+                cell->item = item.model;
+                cell->maximum_frame_side = 28;
+                cell->setObjectName("emojiStatusCollectibleItem");
+                cell->setProperty("stickerId", QString::fromStdString(item.model.id));
+                cell->setProperty("emojiStatusCollectibleId", QString::fromStdString(item.id));
+                cell->setProperty("emojiStatusCollectiblePreview", true);
+                cell->setAccessibleName(QObject::tr("%1 (preview)").arg(QString::fromStdString(item.title)));
+                cell->setToolTip(cell->accessibleName());
+                cell->setEnabled(false);
+                cells.push_back(cell);
+                members.push_back(cell);
+            }
+            sections.push_back({section, std::move(members)});
+            auto* button = new StickerFooterButton(footer);
+            button->setObjectName("emojiStatusCollectiblesTab");
+            button->setFixedSize(30, 28);
+            button->setFlat(true);
+            button->setAccessibleName(QObject::tr("Collectibles"));
+            button->setToolTip(button->accessibleName());
+            button->setProperty("stickerCover", QString::fromStdString(owned_collectibles.front().model.id));
+            covers["collectible-preview:" + owned_collectibles.front().model.id] = button;
+            footer_layout->addWidget(button);
+            QObject::connect(button, &QPushButton::clicked, owner, [this, header = QPointer<QWidget>(header)] {
+                if (header) {
+                    scroll->ensureWidgetVisible(header, 0, 0);
+                }
+            });
+        }
         footer_layout->addStretch();
         relayout();
         QTimer::singleShot(0, owner, [this] {
@@ -683,23 +750,25 @@ struct NativeStickerPanel::Impl {
                 if (c &&
                     QRect(c->mapTo(scroll->viewport(), QPoint()), c->size()).intersects(scroll->viewport()->rect())) {
                     visible.push_back(
-                        {c->item.id, c->item.attachment_id, c->item.mime_type, c->item.document, render_size(c)});
+                        {playback_key(c), c->item.attachment_id, c->item.mime_type, c->item.document, render_size(c)});
                 }
             }
         }
         // Footer covers are visible media too, even when their pack is far
         // below the viewport. Reuse the same owned frame and bounded player.
         if (valid() && footer_scroll->isVisible()) {
-            for (auto* button : footer->findChildren<QPushButton*>("stickerCatalogSection")) {
+            for (auto* button : footer->findChildren<QPushButton*>()) {
                 const auto id = button->property("stickerCover").toString();
                 if (id.isEmpty() || !QRect(button->mapTo(footer_scroll->viewport(), QPoint()), button->size())
                                          .intersects(footer_scroll->viewport()->rect())) {
                     continue;
                 }
                 for (const auto& c : cells) {
-                    if (c && c->item.id == id.toStdString()) {
+                    if (c && c->item.id == id.toStdString()
+                            && c->property("emojiStatusCollectiblePreview").toBool()
+                                == (button->objectName() == "emojiStatusCollectiblesTab")) {
                         visible.push_back(
-                            {c->item.id, c->item.attachment_id, c->item.mime_type, c->item.document, render_size(c)});
+                            {playback_key(c), c->item.attachment_id, c->item.mime_type, c->item.document, render_size(c)});
                         break;
                     }
                 }

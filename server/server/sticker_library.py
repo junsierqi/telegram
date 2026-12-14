@@ -80,8 +80,18 @@ def active_status_document_id(features: dict, now_ms: int) -> str:
                           and (expiry == 0 or expiry > now_ms)) else ""
 
 
+def collectible_sticker_ids(features: dict) -> set[str]:
+    inventory = features.get("emoji_status_collectibles", {})
+    items = inventory.get("items", []) if isinstance(inventory, dict) else []
+    if not isinstance(items, list):
+        return set()
+    return {identifier for item in items if isinstance(item, dict)
+            for identifier in (item.get("model_id"), item.get("pattern_id"))
+            if isinstance(identifier, str) and identifier}
+
+
 def account_sticker_ids(features: dict) -> set[str]:
-    return quick_reply_sticker_ids(features) | status_sticker_ids(features)
+    return quick_reply_sticker_ids(features) | status_sticker_ids(features) | collectible_sticker_ids(features)
 
 
 def prune_sticker_assets(
