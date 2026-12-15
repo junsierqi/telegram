@@ -337,6 +337,7 @@ def snapshot_rollback(directory: Path) -> None:
 
 
 def concurrent_account_update(**storage) -> None:
+    # Exercise account-update serialization without unrelated status catalog assets.
     app = ServerApplication(**storage)
     seed(app)
     reached, release, deletion_done = threading.Event(), threading.Event(), threading.Event()
@@ -369,7 +370,7 @@ def concurrent_account_update(**storage) -> None:
         def update():
             try:
                 responses["update"] = editor.request(
-                    MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST, {"emoji_status": "busy"},
+                    MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST, {"story_title": "busy"},
                 )
             except Exception as error:
                 failures.append(type(error).__name__)
@@ -403,15 +404,15 @@ def concurrent_account_update(**storage) -> None:
             "Account update raced deletion: completed before release="
             f"{completed_before_release}, receipt retained={retained}"
         )
-        assert app.state.account_features["u_alice"]["emoji_status"] == "busy"
+        assert app.state.account_features["u_alice"]["last_story_title"] == "busy"
         before_failure = copy.deepcopy(app.state.account_features["u_alice"])
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned account save failure")):
-            failed = editor.request(MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST, {"emoji_status": "away"})
+            failed = editor.request(MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST, {"story_title": "away"})
         assert failed["type"] == "error" and failed["payload"]["code"] == "unknown"
         assert app.state.account_features["u_alice"] == before_failure
     restored = ServerApplication(**storage)
     assert FEATURE_KEY in restored.state.account_features["u_alice"]
-    assert restored.state.account_features["u_alice"]["emoji_status"] == "busy"
+    assert restored.state.account_features["u_alice"]["last_story_title"] == "busy"
     print("[ok] actual concurrent account update and deletion preserve both durable values")
 
 
