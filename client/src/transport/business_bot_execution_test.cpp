@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
                         && result.events.front().message.text == text("expected_text"), "Actual text event differs");
                 }
             }
-        } else if (mode == "delete") {
+        } else if (mode == "delete" || mode == "delete-received") {
             backend::BusinessBotDeleteRequest request{text("owner_user_id"), text("connection_id"),
                 text("conversation_id"), text("request_id"), {}, number("pause_revision")};
             if (const auto* entry = transport::find_member(input, "message_ids")) {
@@ -81,7 +81,8 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            const auto result = client.business_bot_delete_messages(request);
+            const auto result = mode == "delete-received"
+                ? client.business_bot_delete_received_messages(request) : client.business_bot_delete_messages(request);
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
                     && result.connection.owner_user_id.empty() && result.deleted_message_ids.empty()
@@ -219,11 +220,14 @@ int main(int argc, char** argv) {
             backend::BusinessBotDeleteRequest deletion{text("owner_user_id"), text("connection_id"),
                 "conv_alice_bob", std::string(32, 'a'), {}, 0};
             require(!client.business_bot_delete_messages(deletion).ok, "Empty local deletion sent");
+            require(!client.business_bot_delete_received_messages(deletion).ok, "Empty local received deletion sent");
             deletion.message_ids = {"msg_1", "msg_1"};
             require(!client.business_bot_delete_messages(deletion).ok, "Duplicate local deletion sent");
+            require(!client.business_bot_delete_received_messages(deletion).ok, "Duplicate local received deletion sent");
             deletion.message_ids = {"msg_1"};
             deletion.request_id = std::string(32, 'A');
             require(!client.business_bot_delete_messages(deletion).ok, "Invalid local deletion nonce sent");
+            require(!client.business_bot_delete_received_messages(deletion).ok, "Invalid local received deletion nonce sent");
             const auto read = client.business_bot_mark_read({text("owner_user_id"), text("connection_id"),
                 "conv_alice_bob", "", 0});
             require(!read.ok && read.error_code == "invalid_input_payload", "Empty local read target sent");

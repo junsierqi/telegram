@@ -168,7 +168,11 @@ void verify_business_bot_deletion(const BusinessBotsSmokeActions& actions, const
     const QDir directory(actions.evidence);
     const auto scenario = parameters.value("case").toString();
     const bool only_delete = scenario == "delete-only";
-    const uint expected_mask = only_delete ? 9 : 15;
+    const bool received = parameters.value("received").toBool();
+    const uint expected_mask = only_delete ? (received ? 17 : 9) : (received ? 31 : 15);
+    const QString capability = received ? "Deletion of received messages is enabled."
+        : "Deletion of this bot's sent messages is enabled.";
+    const QString bar_capability = received ? "Can delete received messages" : "Can delete this bot's messages";
     require(design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
         && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
         "Actual deletion theme or scale differs");
@@ -194,7 +198,7 @@ void verify_business_bot_deletion(const BusinessBotsSmokeActions& actions, const
                 auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
                 return caption && caption->text().contains(step == 0
                     ? "Change and save permissions" : "Mark as read is enabled.")
-                    && !caption->text().contains("Deletion of this bot's sent messages is enabled.");
+                    && !caption->text().contains(capability);
             }), "Actual legacy deletion activation boundary differs");
             capture(step == 0 ? "deletion-upgrade-pending" : "deletion-upgrade-disabled");
             if (step == 0) {
@@ -203,7 +207,7 @@ void verify_business_bot_deletion(const BusinessBotsSmokeActions& actions, const
                     "Actual legacy deletion denial missing");
             }
             click(page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_messages"));
-            auto* permission = page->findChild<QCheckBox*>("businessBotPermission_8");
+            auto* permission = page->findChild<QCheckBox*>(received ? "businessBotPermission_16" : "businessBotPermission_8");
             require(wait_for([&] { return permission && permission->isVisible() && permission->isEnabled(); }),
                 "Actual Delete Sent permission control unavailable");
             require(permission->isChecked() == (step == 0), "Actual requested Delete Sent differs");
@@ -216,7 +220,7 @@ void verify_business_bot_deletion(const BusinessBotsSmokeActions& actions, const
     }
     require(wait_for([&] { return bar->isVisible() && settled()
         && bar->property("executionPermissions").toUInt() == expected_mask
-        && status->text().contains("Can delete this bot's messages"); }),
+        && status->text().contains(bar_capability); }),
         "Actual Delete Sent capability absent");
     const auto target_row = [&]() -> QModelIndex {
         for (auto* view : actions.host->findChildren<BubbleListView*>()) {
@@ -234,9 +238,14 @@ void verify_business_bot_deletion(const BusinessBotsSmokeActions& actions, const
         }
         return {};
     };
-    require(wait_for([&] { return target_row().isValid(); }), "Actual Bot sent target row absent");
-    require(target_row().data(BubbleMessageModel::BusinessBotAuthorRole).toMap().value("id").toString()
-        == parameters.value("bot_id").toString(), "Deletion target lost trusted Bot author");
+    require(wait_for([&] { return target_row().isValid(); }), "Actual Bot deletion target row absent");
+    if (received) {
+        require(!target_row().data(BubbleMessageModel::OutgoingRole).toBool(),
+            "Actual received deletion target is not incoming");
+    } else {
+        require(target_row().data(BubbleMessageModel::BusinessBotAuthorRole).toMap().value("id").toString()
+            == parameters.value("bot_id").toString(), "Deletion target lost trusted Bot author");
+    }
     capture("deletion-before");
     if (only_delete) {
         require(!toggle->isVisible(), "Delete-only connection invented a source Stop control");
@@ -264,7 +273,7 @@ void verify_business_bot_deletion(const BusinessBotsSmokeActions& actions, const
     require(page, "Actual deletion settings page absent");
     require(wait_for([&] {
         auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
-        return caption && caption->text().contains("Deletion of this bot's sent messages is enabled.");
+        return caption && caption->text().contains(capability);
     }), "Actual deletion settings capability missing");
     capture("deletion-settings");
     leave_page(page);
@@ -290,7 +299,8 @@ void verify_business_bot_deletion(const BusinessBotsSmokeActions& actions, const
     require(wait_for([&] { return QFile::exists(directory.filePath("deletion-removed-checked")); }),
         "Actual removed deletion replay denial missing");
     signal("deletion-native-done");
-    std::cout << "[bots-deletion] actual native sent row deletion/upgrade/pause/revoke ok\n";
+    std::cout << (received ? "[bots-received-deletion] actual native incoming row deletion/upgrade/pause/revoke ok\n"
+                           : "[bots-deletion] actual native sent row deletion/upgrade/pause/revoke ok\n");
 }
 
 void verify_business_bot_execution(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {

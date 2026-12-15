@@ -5562,7 +5562,7 @@ backend::BusinessBotConfiguration canonical_bot_configuration(backend::BusinessB
 bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t& permissions, bool& reconnect,
                         std::uint32_t& pending) {
     const auto* entry = find_member(object, "execution_permissions");
-    const auto parsed = entry ? read_nonnegative_integer(object, "execution_permissions", 15) : std::optional<long long>(0);
+    const auto parsed = entry ? read_nonnegative_integer(object, "execution_permissions", 31) : std::optional<long long>(0);
     if (!parsed || (*parsed != 0 && !(*parsed & 1)) || available != (*parsed != 0)) {
         return false;
     }
@@ -5571,8 +5571,8 @@ bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t&
         return false;
     }
     const auto waiting = find_member(object, "pending_execution_permissions")
-        ? read_nonnegative_integer(object, "pending_execution_permissions", 12) : std::optional<long long>(0);
-    if (!waiting || (*waiting & ~12LL) || (*waiting & *parsed)
+        ? read_nonnegative_integer(object, "pending_execution_permissions", 28) : std::optional<long long>(0);
+    if (!waiting || (*waiting & ~28LL) || (*waiting & *parsed)
         || (*waiting && reconnect)) {
         return false;
     }
@@ -5587,7 +5587,7 @@ bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t&
 bool read_bot_connection(const JsonObject& object, const std::string& actor, backend::BusinessBotConnection& result) {
     const auto revision = read_nonnegative_integer(object, "configuration_revision");
     const auto paused = read_nonnegative_integer(object, "pause_revision");
-    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 15);
+    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 31);
     if (!read_bot_text(object, "owner_user_id", result.owner_user_id, 1024) || result.owner_user_id == actor
         || !read_bot_text(object, "owner_name", result.owner_name, 256)
         || !read_bot_text(object, "connection_id", result.connection_id, 512)
@@ -5930,6 +5930,19 @@ backend::BusinessBotEvents ControlPlaneClient::business_bot_events(const backend
 
 backend::BusinessBotDeletion ControlPlaneClient::business_bot_delete_messages(
         const backend::BusinessBotDeleteRequest& request) {
+    return request_business_bot_deletion(request, 8,
+        "business_bot_delete_messages_request", "business_bot_delete_messages_response");
+}
+
+backend::BusinessBotDeletion ControlPlaneClient::business_bot_delete_received_messages(
+        const backend::BusinessBotDeleteRequest& request) {
+    return request_business_bot_deletion(request, 16,
+        "business_bot_delete_received_messages_request", "business_bot_delete_received_messages_response");
+}
+
+backend::BusinessBotDeletion ControlPlaneClient::request_business_bot_deletion(
+        const backend::BusinessBotDeleteRequest& request, std::uint32_t permission,
+        const std::string& operation, const std::string& response_type) {
     backend::BusinessBotDeletion failed;
     const auto actor = user_id();
     const auto session = session_id();
@@ -5949,12 +5962,12 @@ backend::BusinessBotDeletion ControlPlaneClient::business_bot_delete_messages(
         failed.error_code = "invalid_input_payload";
         return failed;
     }
-    const auto body = request_business_bots("business_bot_delete_messages_request",
+    const auto body = request_business_bots(operation,
         "{\"owner_user_id\":" + quote(request.owner_user_id) + ",\"connection_id\":" + quote(request.connection_id)
             + ",\"conversation_id\":" + quote(request.conversation_id) + ",\"request_id\":" + quote(request.request_id)
             + ",\"message_ids\":" + quote_string_array(request.message_ids)
             + ",\"pause_revision\":" + std::to_string(request.pause_revision) + '}',
-        "business_bot_delete_messages_response", failed);
+        response_type, failed);
     if (!body) {
         return failed;
     }
@@ -5965,7 +5978,7 @@ backend::BusinessBotDeletion ControlPlaneClient::business_bot_delete_messages(
         || !read_bot_connection(*body, actor, parsed.connection)
         || parsed.connection.owner_user_id != request.owner_user_id
         || parsed.connection.connection_id != request.connection_id
-        || parsed.connection.pause_revision != request.pause_revision || !(parsed.connection.execution_permissions & 8)
+        || parsed.connection.pause_revision != request.pause_revision || !(parsed.connection.execution_permissions & permission)
         || !read_bot_text(*body, "conversation_id", parsed.conversation_id, 128)
         || parsed.conversation_id != request.conversation_id
         || !read_bot_text(*body, "request_id", parsed.request_id, 32) || parsed.request_id != request.request_id

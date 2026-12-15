@@ -1,8 +1,8 @@
 # Business bot connection configuration
 
 TASK-306 / REQ-60 supplies the connection prerequisite within desktop stage one
-and Python service stage two. The current task's accepted evidence remains in
-the idea-to-code ledger. Automated delegated actions remain unavailable.
+and Python service stage two. Accepted evidence remains in the idea-to-code ledger. Execution is disabled
+by default; current opt-in consumers are described in the later sections.
 
 The service owns one private, revisioned configuration per account under
 `account_features.business_bots`. `business_bots_get_request`,
@@ -28,8 +28,8 @@ must also remain valid. Lookup returns at most three identities, ordered by
 exact username, owned results and then other registered results. This registry
 is a trusted local service source, not Telegram Bot API discovery.
 
-Every settings response explicitly reports `configuration_available=true` and
-`execution_available=false`. The stored permission bits are requested policy;
+Without execution opt-in, settings explicitly report `configuration_available=true`
+and `execution_available=false`. The stored permission bits are requested policy;
 they grant no chat access, message sending, gifts, Stars or account actions.
 Delegated event delivery/action execution, per-chat pause/remove controls and
 all permission consumers are required subsequent work. External providers,
@@ -137,8 +137,9 @@ disconnect/reconnect the configuration to establish explicit consent.
 
 The requested 15-bit configuration remains canonical. Effective
 `execution_permissions` is zero when unavailable, otherwise includes mandatory
-plaintext ViewMessages1 and implemented requested bits Reply2, MarkAsRead4 and
-DeleteSent8. Effective masks are therefore 1/3/5/7/9/11/13/15. Per-chat permissions also require eligible ordinary private peers,
+plaintext ViewMessages1 and implemented requested bits Reply2, MarkAsRead4,
+DeleteSent8 and DeleteReceived16. Effective masks are odd subsets of31, subject to
+current policy and deployment activation. Per-chat permissions also require eligible ordinary private peers,
 current recipient rules and an unpaused connection. Replies require incoming
 non-Bot text/history in the last 24 hours. The project's agreed owner Premium
 gate remains; current public Telegram documentation is not a replacement for
@@ -185,7 +186,7 @@ font acceptance. Final task verification and its exact frozen inputs live in the
 idea-to-code ledger; these commands or
 source changes alone do not establish acceptance.
 
-The remaining 11 right consumers, media/ViewMessages completion, business edit
+The remaining 10 right consumers, media/ViewMessages completion, business edit
 and delete events, external providers, full-page/platform/hardware acceptance,
 MB-7/MB-8 and complete desktop1/Python2 remain open. Mobile3 and Wallet4 retain
 their later order.
@@ -246,8 +247,9 @@ This operation reuses canonical owner-sent batch deletion and its existing rules
 Reply and an extra 24h activity gate are not required. Current public HTTP Bot API
 broader all-message rights/time rules are supplementary, not substituted for the
 pinned744 permission mapping or claimed as external-provider interoperability.
-DeleteReceived16 remains a separate mandatory consumer. Current actual Bot send
-producer is plaintext; full media/ViewMessages and business edit/delete event
+At the TASK-311 milestone DeleteReceived16 remained a separate consumer,
+described below for the current implementation. The actual Bot send producer
+is plaintext; full media/ViewMessages and business edit/delete event
 streams remain open even though the owner sees ordinary canonical delete pushes.
 
 Private runtime now adds `deletions`: per-incarnation keys map to conversation,
@@ -263,9 +265,10 @@ new key is refused unchanged. Target IDs remain reserved across history compacti
 and restart. Canonical cleanup prunes or retires receipts with their conversation.
 
 Genuine legacy six-field runtime keeps ceiling3; seven-field TASK-310 runtime
-keeps3/7. Both receive an empty deletion map in memory without a GET write. Current
-eight-field runtime has `activation_permissions`3/7/15 and strict `deletions`.
-Ceiling15 is captured only by a genuinely changed owner configuration. No-op saves,
+keeps3/7. Both receive an empty deletion map in memory without a GET write. At
+the TASK-311 milestone eight-field runtime allowed `activation_permissions`3/7/15
+and strict `deletions`; genuine owner edits created15. Current31 evolution is
+described below. No-op saves,
 internal restrictions and account cleanup preserve the old ceiling. Pending rights
 may be4/8/12 and are not automatically activated. Existing text/read abilities
 remain usable. Native settings and the chat bar show actual deletion or pending
@@ -278,3 +281,59 @@ and the Bot's typed SDK through deletion, upgrade, Pause/Resume and Revoke. Setu
 uses named trusted registration/Premium/legacy/fault fixtures, not a fake author
 or local deletion. Exact frozen source, builds and original evidence live in the
 idea-to-code ledger; commands or source alone do not establish task acceptance.
+
+## Received private-message deletion (TASK-313 / REQ-67)
+
+`business_bot_delete_received_messages_request` uses the same six intent fields
+as the sent-only request and returns `business_bot_delete_received_messages_response`.
+The optional Qt-free method is `business_bot_delete_received_messages`; existing
+request/result models are reused. It requires current activated DeleteReceived16,
+not DeleteSent8, Reply2 or MarkAsRead4. View1+Received16 (17) is sufficient and adds
+neither an incoming-message24h nor an activity24h gate. Known earlier-incarnation
+message IDs may be used under current consent, without a history/content grant.
+
+Only currently visible nonscheduled nondeleted ordinary private messages whose
+actual sender is the resolved managed peer are eligible. Ordinary attachments
+and legitimate peer output attributed to the peer's Bot remain peer-sent. Owner
+output, including this or another Bot's owner-sent output, does not become received
+output. Hidden/foreign/group/channel/self/bot chats and call/pin service actions
+are outside this operation. Every selected row is checked before mutation.
+
+The trusted service supplies a narrowly restricted received-peer context to the
+canonical batch transaction together with the existing Bot receipt context. It
+must resolve to the other member of a two-party ordinary user conversation and
+permits only that sender. It is not a wire field or general ownership bypass.
+Normal public owner deletion and the existing sent8 route retain their contracts;
+the public ordinary private-inbox revoke policy/UI remains separate unfinished work.
+
+Canonical tombstones/change pruning, attachment reference cleanup after commit,
+atomic save/rollback, private participant unread pushes, owner drafts and sticky
+shared-store history/delta/cache behavior are reused. No Bot membership, owner
+credentials, preferences or message body is returned. Received deletion of known
+attachment IDs does not supply a full media ViewMessages/event producer.
+
+Sent and received deletion share the bounded4096 per-incarnation deletion key map.
+Each receipt requires exactly8 or16 and its sorted target fingerprint. Cross-action
+or different-target key reuse conflicts; matching current-authority replay has no
+second save/push or content resurrection. Normal owner deletion and Bot-send keys
+remain separate. Mixed sent/received batches are not accepted by either typed
+intent. Runtime accepts historical6/7/8 fields with ceilings3/7/15 without GET
+writes; current eight-field data also allows31. Receipt rights must fit its ceiling.
+Only a genuine owner configuration change creates31. No-op/internal restriction
+or account cleanup preserves older ceilings. Pending requested rights can combine
+4/8/16; missing runtime still has its distinct reconnect meaning.
+
+Native settings/bar describe received execution and pending activation. Only17
+keeps source Stop hidden while Revoke is available; actual Pause and Revoke fence
+the new operation and its retries. Maintained checks are
+`scripts/validate_business_bot_received_deletion.py` and
+`scripts/validate_desktop_business_bot_received_deletion.py`. The ledger records
+actual frozen source/build/runtime/SDK/store/original-image acceptance; commands
+and implementation alone do not accept the complete feature or stage.
+
+The pinned7.4.4 `DeleteReceived` flag and current MTProto constructor concern
+received private messages. Current HTTP Bot API `can_delete_all_messages` is a
+broader contract; no implicit all-owner-output grant or external interoperability
+is claimed. Other10 right consumers, full media View/event feed, business edit/delete
+events, whole-page/platform/hardware/provider coverage and full desktop/service
+checkpoints remain open. Mobile3 and Wallet4 follow later user discussion.

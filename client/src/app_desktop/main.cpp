@@ -34664,12 +34664,17 @@ protected:
             if (live->snapshot.pending_execution_permissions & 8) {
                 pending_bot_actions.push_back("delete this bot's messages");
             }
+            if (live->snapshot.pending_execution_permissions & 16) {
+                pending_bot_actions.push_back("delete received messages");
+            }
             execution->setText(live->enabled && live->snapshot.execution_available
                 ? (QString(live->snapshot.execution_permissions & 2
                     ? "Text access and replies are enabled. " : "Text access is enabled. ")
                     + (live->snapshot.execution_permissions & 4 ? "Mark as read is enabled. " : "")
                     + (live->snapshot.execution_permissions & 8
                         ? "Deletion of this bot's sent messages is enabled. " : "")
+                    + (live->snapshot.execution_permissions & 16
+                        ? "Deletion of received messages is enabled. " : "")
                     + (pending_bot_actions.isEmpty() ? QString()
                         : "Change and save permissions to enable: " + pending_bot_actions.join(", ") + ". ")
                     + "Other bot actions are unavailable.")
@@ -34762,7 +34767,7 @@ protected:
                     live->loading = false;
                     const bool valid_reply = reply.ok && reply.user_id == actor
                         && reply.configuration_available
-                        && !(reply.execution_permissions & ~15U)
+                        && !(reply.execution_permissions & ~31U)
                         && (!reply.execution_permissions || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {

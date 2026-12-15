@@ -1,4 +1,4 @@
-"""Actual opt-in bot-session plaintext events/replies, without owner impersonation."""
+"""Opt-in Bot sessions and scoped canonical actions without owner impersonation."""
 
 from __future__ import annotations
 
@@ -168,6 +168,14 @@ class BusinessBotExecutionService:
 
     def delete_messages(self, actor: str, request: BusinessBotDeleteMessagesRequestPayload
                         ) -> tuple[dict, MessageDeleteBatchResponsePayload | None]:
+        return self._delete_messages(actor, request, 8)
+
+    def delete_received_messages(self, actor: str, request: BusinessBotDeleteMessagesRequestPayload
+                                 ) -> tuple[dict, MessageDeleteBatchResponsePayload | None]:
+        return self._delete_messages(actor, request, 16)
+
+    def _delete_messages(self, actor: str, request: BusinessBotDeleteMessagesRequestPayload,
+                         permission: int) -> tuple[dict, MessageDeleteBatchResponsePayload | None]:
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
             if (not valid_runtime_text(request.conversation_id, 128)
@@ -182,7 +190,7 @@ class BusinessBotExecutionService:
             if request.pause_revision != policy["pause_revision"]:
                 raise ServiceError(ErrorCode.BUSINESS_BOTS_CONFLICT,
                                    "Bot chat controls changed on another device.")
-            if not policy["execution_permissions"] & 8:
+            if not policy["execution_permissions"] & permission:
                 raise self._denied()
             fingerprint = MessageDeletionReceipts.fingerprint(
                 request.conversation_id, request.message_ids, True)
@@ -191,7 +199,7 @@ class BusinessBotExecutionService:
             if previous is not None:
                 if (previous["fingerprint"] != fingerprint
                         or previous["conversation_id"] != request.conversation_id
-                        or previous["message_ids"] != selected or previous["permissions"] != 8):
+                        or previous["message_ids"] != selected or previous["permissions"] != permission):
                     raise ServiceError(ErrorCode.BUSINESS_BOTS_CONFLICT,
                                        "This bot request was already used for another deletion.")
                 return self._deletion_value(actor, settings, policy, request, True), None
@@ -199,9 +207,11 @@ class BusinessBotExecutionService:
                 raise ServiceError(ErrorCode.RATE_LIMITED,
                                    "Too many deletions in this bot connection. Reconnect to continue.")
             for identifier in request.message_ids:
-                if self._chat.business_sent_message(
-                    request.conversation_id, request.owner_user_id, identifier, actor
-                ) is None:
+                target = (self._chat.business_received_message(
+                    request.conversation_id, request.owner_user_id, identifier, policy["peer_user_id"]
+                ) if permission == 16 else self._chat.business_sent_message(
+                    request.conversation_id, request.owner_user_id, identifier, actor))
+                if target is None:
                     raise self._denied()
 
             @contextmanager
@@ -213,7 +223,7 @@ class BusinessBotExecutionService:
                 updated = deepcopy(active)
                 updated["deletions"][request.request_id] = {
                     "conversation_id": request.conversation_id, "message_ids": selected,
-                    "fingerprint": fingerprint, "permissions": 8,
+                    "fingerprint": fingerprint, "permissions": permission,
                 }
                 self._state.account_features[request.owner_user_id] = {
                     **features, BUSINESS_BOT_RUNTIME_FEATURE: updated}
@@ -225,7 +235,8 @@ class BusinessBotExecutionService:
 
             deleted = self._chat.delete_messages(conversation_id=request.conversation_id,
                 actor_user_id=request.owner_user_id, message_ids=request.message_ids,
-                for_everyone=True, request_id=request.request_id, _receipt_scope=receipt_scope)
+                for_everyone=True, request_id=request.request_id, _receipt_scope=receipt_scope,
+                _received_sender_user_id=policy["peer_user_id"] if permission == 16 else None)
             return self._deletion_value(actor, settings, policy, request, False), deleted
 
     def _deletion_value(self, actor: str, settings: dict, policy: dict,

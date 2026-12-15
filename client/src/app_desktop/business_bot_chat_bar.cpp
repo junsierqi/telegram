@@ -292,12 +292,18 @@ void BusinessBotChatBar::render() {
         if (!snapshot_.paused && (snapshot_.execution_permissions & 8)) {
             status_->setText(status_->text() + " · Can delete this bot's messages");
         }
+        if (!snapshot_.paused && (snapshot_.execution_permissions & 16)) {
+            status_->setText(status_->text() + " · Can delete received messages");
+        }
         QStringList pending_actions;
         if (snapshot_.pending_execution_permissions & 4) {
             pending_actions.push_back("mark as read");
         }
         if (snapshot_.pending_execution_permissions & 8) {
             pending_actions.push_back("deletion of this bot's messages");
+        }
+        if (snapshot_.pending_execution_permissions & 16) {
+            pending_actions.push_back("deletion of received messages");
         }
         if (!pending_actions.isEmpty()) {
             status_->setText(status_->text() + " · Save changed permissions to enable " + pending_actions.join(", "));

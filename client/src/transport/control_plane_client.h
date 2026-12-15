@@ -434,6 +434,7 @@ public:
         const backend::BusinessBotConnectionsQuery& query = {}) override;
     [[nodiscard]] backend::BusinessBotEvents business_bot_events(const backend::BusinessBotEventsQuery& query) override;
     [[nodiscard]] backend::BusinessBotDeletion business_bot_delete_messages(const backend::BusinessBotDeleteRequest& request) override;
+    [[nodiscard]] backend::BusinessBotDeletion business_bot_delete_received_messages(const backend::BusinessBotDeleteRequest& request) override;
     [[nodiscard]] backend::BusinessBotRead business_bot_mark_read(const backend::BusinessBotReadRequest& request) override;
     [[nodiscard]] backend::BusinessBotReply business_bot_reply(const backend::BusinessBotTextReply& reply) override;
     [[nodiscard]] backend::BusinessBotLookup lookup_business_bots(const std::string& query) override;
@@ -643,6 +644,9 @@ public:
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
 private:
+    [[nodiscard]] backend::BusinessBotDeletion request_business_bot_deletion(
+        const backend::BusinessBotDeleteRequest& request, std::uint32_t permission,
+        const std::string& operation, const std::string& response_type);
     [[nodiscard]] std::optional<JsonObject> request_business_bots(const std::string& operation,
         const std::string& payload, const std::string& response_type, backend::AckResult& result);
     [[nodiscard]] backend::QuickReplyPhotoBatchUploadResult upload_quick_reply_photo_batch(

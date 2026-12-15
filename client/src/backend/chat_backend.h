@@ -1025,6 +1025,12 @@ public:
         result.error_message = "Reliable media sends are unavailable for this provider.";
         return result;
     }
+    virtual BusinessBotDeletion business_bot_delete_received_messages(const BusinessBotDeleteRequest&) {
+        BusinessBotDeletion result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot received-message deletion is unavailable.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

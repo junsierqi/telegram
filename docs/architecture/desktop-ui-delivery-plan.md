@@ -3746,3 +3746,25 @@ counts above: DeleteReceived16 and other10 rights (11 consumers), full media/
 ViewMessages, business edit/delete event streams, MB7/MB8/full-page/platform/
 hardware/performance and complete desktop1/Python2 remain open. Mobile3 and Wallet4
 follow later; no external-provider or full-stage acceptance is implied by source.
+
+### TASK-313 / REQ-67: delegated received private-message deletion
+
+Desktop1/Python2 implement the distinct DeleteReceived16 vertical using a new
+optional received-only intent, existing Qt-free request/result models and the
+canonical transaction/shared-store path. Current Bot source/Premium/owner/CID/
+pause/recipient/activated16 and actual peer sender are checked; only17 works
+without Reply/Read or their recency gates. A trusted service-only received-peer
+scope is restricted to the other two-party user member, never a public authority
+flag. Normal public owner and Sent8 rules remain unchanged; public inbox-revoke
+policy/UI remains separate. Ordinary attachment deletion does not accept full
+media View/event production.
+
+The connection receipt map is shared by sent/received deletion with fixed8/16
+action tags; kind/intent conflicts, matching retry/rollback/quota/counter/lifecycle
+reuse canonical data. Old3/7/15 ceilings survive GET/no-op/internal restriction
+and account cleanup; genuine owner edits create31 with truthful pending4/8/16.
+Actual native owner grant/only17/Pause/Revoke and SDK-driven incoming row removal,
+separate actual/candidate builds/store/SDK proof,27 prior programs and retained
+original regressions are required in the ledger. Source presence or mock preview
+does not establish acceptance. Other10 rights/fullView/events/whole pages/platforms/
+hardware/providers/MB7/MB8/full first checkpoints remain open; mobile3/Wallet4 later.

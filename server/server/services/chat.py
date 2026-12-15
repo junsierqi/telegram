@@ -842,6 +842,22 @@ class ChatService:
             return None
         return message
 
+    def business_received_message(self, conversation_id: str, owner: str,
+                                  message_id: str, peer: str) -> dict | None:
+        conversation = self._require_participant(conversation_id, owner)
+        if (conversation.effective_peer_kind != "user" or len(conversation.participant_user_ids) != 2
+                or peer == owner or peer not in conversation.participant_user_ids):
+            return None
+        try:
+            message = self._find_visible_message(conversation, message_id, owner)
+        except ServiceError:
+            return None
+        if (message.get("scheduled") or message.get("deleted") or message["sender_user_id"] != peer
+                or message.get("call_action") is not None or message.get("pin_action") is not None):
+            return None
+        stored_bot_author(message.get("business_bot"))
+        return message
+
     def business_chat_recent(self, conversation_id: str, actor: str) -> bool:
         conversation = self._require_participant(conversation_id, actor)
         now = self._now_ms()
@@ -3768,6 +3784,7 @@ class ChatService:
                         message_ids: list[str], for_everyone: bool,
                         request_id: str,
                         _receipt_scope: Callable[[], AbstractContextManager[None]] | None = None,
+                        _received_sender_user_id: str | None = None,
                         ) -> MessageDeleteBatchResponsePayload:
         def valid_identifier(value: object) -> bool:
             if not isinstance(value, str) or not value or "\0" in value:
@@ -3784,6 +3801,10 @@ class ChatService:
                 or not isinstance(request_id, str)
                 or re.fullmatch(r"[0-9a-f]{32}", request_id) is None):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose valid messages to delete.")
+        if (_received_sender_user_id is not None
+                and (not valid_identifier(_received_sender_user_id) or not for_everyone
+                     or _receipt_scope is None)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         fingerprint = self._deletion_receipts.fingerprint(conversation_id, message_ids, for_everyone)
         result = MessageDeleteBatchResponsePayload(
             conversation_id, list(message_ids), for_everyone, request_id,
@@ -3794,6 +3815,12 @@ class ChatService:
         with self._membership_lock, self._delivery_lock, self._state.account_settings_lock:
             with self._state.persistence_guard():
                 conversation = self._require_participant(conversation_id, actor_user_id)
+                received_scope = _received_sender_user_id is not None
+                if (received_scope and (conversation.effective_peer_kind != "user"
+                        or len(conversation.participant_user_ids) != 2
+                        or _received_sender_user_id == actor_user_id
+                        or _received_sender_user_id not in conversation.participant_user_ids)):
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
                 now_ms = self._now_ms()
                 if (_receipt_scope is None
                         and self._deletion_receipts.replayed(actor_user_id, request_id, fingerprint, now_ms)):
@@ -3806,7 +3833,11 @@ class ChatService:
                 for message in messages:
                     if message.get("scheduled"):
                         raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
-                    if (for_everyone and message["sender_user_id"] != actor_user_id
+                    if (received_scope and (message["sender_user_id"] != _received_sender_user_id
+                            or message.get("deleted") or message.get("call_action") is not None
+                            or message.get("pin_action") is not None)):
+                        raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
+                    if (for_everyone and message["sender_user_id"] != actor_user_id and not received_scope
                             and conversation.effective_peer_kind != "channel"
                             and not call_message_participant(self._state, conversation, message, actor_user_id)):
                         raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
