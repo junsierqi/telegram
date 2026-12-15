@@ -1979,7 +1979,8 @@ class ServerApplication:
 
         if message_type in (MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST,
                             MessageType.BUSINESS_BOT_EVENTS_REQUEST, MessageType.BUSINESS_BOT_REPLY_REQUEST,
-                            MessageType.BUSINESS_BOT_MARK_READ_REQUEST):
+                            MessageType.BUSINESS_BOT_MARK_READ_REQUEST,
+                            MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST):
             try:
                 if message_type == MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST:
                     result = self.business_bot_execution.connections(session.user_id, payload)
@@ -1987,6 +1988,16 @@ class ServerApplication:
                 elif message_type == MessageType.BUSINESS_BOT_EVENTS_REQUEST:
                     result = self.business_bot_execution.events(session.user_id, payload)
                     response_type = MessageType.BUSINESS_BOT_EVENTS_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST:
+                    result, deleted = self.business_bot_execution.delete_messages(session.user_id, payload)
+                    if deleted is not None:
+                        for identifier in deleted.deleted_message_ids:
+                            self._fanout_to_conversation(conversation_id=deleted.conversation_id,
+                                origin_session_id=session_id, actor_user_id=payload.owner_user_id,
+                                message_type=MessageType.MESSAGE_DELETED,
+                                payload=MessageDeletedPayload(deleted.conversation_id, identifier, payload.owner_user_id),
+                                correlation_id=f"push_bot_delete_{deleted.request_id}_{identifier}")
+                    response_type = MessageType.BUSINESS_BOT_DELETE_MESSAGES_RESPONSE
                 elif message_type == MessageType.BUSINESS_BOT_MARK_READ_REQUEST:
                     result, update = self.business_bot_execution.mark_read(session.user_id, payload)
                     self._fanout_to_conversation(conversation_id=payload.conversation_id,

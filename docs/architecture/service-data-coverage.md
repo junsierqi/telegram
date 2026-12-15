@@ -2343,3 +2343,19 @@ status. Internal restrictions/no-op/cleanup cannot upgrade it. See business-bots
 for schema and local scope. Remaining12 right consumers, media/full ViewMessages,
 business edit/delete events, MB-7/MB-8, full-page/platform/hardware and whole
 desktop1/Python2 acceptance remain open; mobile3 and Wallet4 follow later.
+
+### TASK-311 / REQ-65: same-Bot sent batch deletion
+
+Desktop1/Python2 implement the opt-in own-session DeleteSent8 vertical through an
+optional Qt-free typed API and the canonical owner-sent batch transaction. Current
+owner/CID/pause/recipient/source/Premium and immutable same-Bot author plus owner
+sender are mandatory. Independent per-CID deletion receipts share the canonical
+save/rollback, provide current-policy replay and preserve target IDs. Normal owner
+deletion authorization and nonce bookkeeping retain their behavior. Legacy3/7
+ceilings remain; genuine owner change captures15, with pending4/8/12 status and
+actual native owner deletion/control integration. See business-bots.md for precise
+schema, limits and local semantics. This supersedes historical remaining-consumer
+counts above: DeleteReceived16 and other10 rights (11 consumers), full media/
+ViewMessages, business edit/delete event streams, MB7/MB8/full-page/platform/
+hardware/performance and complete desktop1/Python2 remain open. Mobile3 and Wallet4
+follow later; no external-provider or full-stage acceptance is implied by source.

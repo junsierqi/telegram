@@ -56,6 +56,7 @@ def run_case(args) -> dict:
             owner.login("alice")
             connect(owner, identities["studio"], permissions=7)
         app.state.account_features["u_alice"]["business_bot_runtime"].pop("activation_permissions")
+        app.state.account_features["u_alice"]["business_bot_runtime"].pop("deletions", None)
         app.state.save_runtime_state()
     if args.case == "reconnect":
         assert app.business_bots.get("u_alice")["execution_reconnect_required"]
@@ -195,6 +196,7 @@ def run_case(args) -> dict:
             connect(owner, identities["studio"], permissions=7 if args.case in ("mark-read", "read-upgrade") else 3)
             if args.case == "read-upgrade":
                 app.state.account_features["u_alice"]["business_bot_runtime"].pop("activation_permissions", None)
+                app.state.account_features["u_alice"]["business_bot_runtime"].pop("deletions", None)
                 app.state.save_runtime_state()
             incoming(bob, "Actual incoming request for native Bot reply")
         before = len(app.state.conversations[CHAT].messages)

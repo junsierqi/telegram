@@ -136,8 +136,9 @@ does not activate automatically. A no-op settings save stays a no-op; change or
 disconnect/reconnect the configuration to establish explicit consent.
 
 The requested 15-bit configuration remains canonical. Effective
-`execution_permissions` is 0, 1 (plaintext events), 3 (events and text replies),
-5 (events and mark-read), or 7 (all three implemented text capabilities). Per-chat permissions also require eligible ordinary private peers,
+`execution_permissions` is zero when unavailable, otherwise includes mandatory
+plaintext ViewMessages1 and implemented requested bits Reply2, MarkAsRead4 and
+DeleteSent8. Effective masks are therefore 1/3/5/7/9/11/13/15. Per-chat permissions also require eligible ordinary private peers,
 current recipient rules and an unpaused connection. Replies require incoming
 non-Bot text/history in the last 24 hours. The project's agreed owner Premium
 gate remains; current public Telegram documentation is not a replacement for
@@ -184,7 +185,7 @@ font acceptance. Final task verification and its exact frozen inputs live in the
 idea-to-code ledger; these commands or
 source changes alone do not establish acceptance.
 
-The remaining 12 right consumers, media/ViewMessages completion, business edit
+The remaining 11 right consumers, media/ViewMessages completion, business edit
 and delete events, external providers, full-page/platform/hardware acceptance,
 MB-7/MB-8 and complete desktop1/Python2 remain open. Mobile3 and Wallet4 retain
 their later order.
@@ -210,7 +211,8 @@ only connection/target/effective-marker identifiers and a `changed` flag, never
 owner preferences, membership or credentials. There is no second read ledger.
 
 Runtime adds `activation_permissions`: old six-field records have ceiling3 without
-a GET write; newly established owner-edited connections have ceiling7. Effective
+a GET write; at the TASK-310 milestone newly established owner-edited connections had
+ceiling7. The current ceiling evolution is described below. Effective
 rights are canonical requested rights intersected with this ceiling and implemented
 rights. `pending_execution_permissions=4` tells the owner a newly implemented
 requested right awaits a genuine configuration change. Existing text access stays
@@ -225,3 +227,54 @@ restart plus optional strict SDK. Native `mark-read` and `read-upgrade` scenario
 hold the target chat unselected, observe unread first, run the actual Bot SDK read,
 and observe the owner badge clear before selecting it. Named fixture boundaries
 and original evidence remain in the task ledger; source alone is not acceptance.
+
+## Same-Bot sent deletion (TASK-311 / REQ-65)
+
+`business_bot_delete_messages_request` accepts `owner_user_id`, `connection_id`,
+`pause_revision`, `conversation_id`, 1-100 unique `message_ids` and a caller-chosen
+32-character lowercase hex `request_id`. Deletion is for everyone. Actual Bot
+session/registration, current owner selection, Premium/source, private recipient,
+pause and effective DeleteSent8 are checked under the canonical message lock.
+Every target must currently be visible, nonscheduled and not deleted, retain the
+owner as original sender and have immutable server-created `business_bot.id`
+matching this Bot. Other owner output, forwarded copies and incoming/other-Bot
+messages do not acquire authority from the owner's sender ID. Known messages sent
+by the same Bot before the current configuration may be deleted under new current
+consent. No owner credentials, membership or history-read grant is provided.
+
+This operation reuses canonical owner-sent batch deletion and its existing rules;
+Reply and an extra 24h activity gate are not required. Current public HTTP Bot API
+broader all-message rights/time rules are supplementary, not substituted for the
+pinned744 permission mapping or claimed as external-provider interoperability.
+DeleteReceived16 remains a separate mandatory consumer. Current actual Bot send
+producer is plaintext; full media/ViewMessages and business edit/delete event
+streams remain open even though the owner sees ordinary canonical delete pushes.
+
+Private runtime now adds `deletions`: per-incarnation keys map to conversation,
+sorted target IDs, fingerprint and required permission8, without message content.
+These keys are independent from owner `message_deletions` and Bot send `receipts`.
+A private receipt scope stages metadata inside the same canonical deletion save;
+failure restores messages/changes/attachments and owner features together. Blob
+cleanup follows successful commit. Current-policy retry returns identifiers with
+`for_everyone=true` and `replayed=true`; no deleted author or payload is resurrected,
+and replay does not publish another deletion. Conflicting intent is rejected.
+Each incarnation holds at most4096 deletion keys; replay works at capacity and a
+new key is refused unchanged. Target IDs remain reserved across history compaction
+and restart. Canonical cleanup prunes or retires receipts with their conversation.
+
+Genuine legacy six-field runtime keeps ceiling3; seven-field TASK-310 runtime
+keeps3/7. Both receive an empty deletion map in memory without a GET write. Current
+eight-field runtime has `activation_permissions`3/7/15 and strict `deletions`.
+Ceiling15 is captured only by a genuinely changed owner configuration. No-op saves,
+internal restrictions and account cleanup preserve the old ceiling. Pending rights
+may be4/8/12 and are not automatically activated. Existing text/read abilities
+remain usable. Native settings and the chat bar show actual deletion or pending
+permissions; source Stop/Start visibility remains `canReply || paused`, including
+DeleteSent-only9 where Revoke remains available.
+
+`scripts/validate_business_bot_deletion.py` is the maintained actual TCP/store/SDK
+check. `scripts/validate_desktop_business_bot_deletion.py` drives real owner widgets
+and the Bot's typed SDK through deletion, upgrade, Pause/Resume and Revoke. Setup
+uses named trusted registration/Premium/legacy/fault fixtures, not a fake author
+or local deletion. Exact frozen source, builds and original evidence live in the
+idea-to-code ledger; commands or source alone do not establish task acceptance.

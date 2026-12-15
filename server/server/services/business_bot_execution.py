@@ -7,16 +7,18 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Iterator
 
 from ..business_bot_runtime import (
-    BUSINESS_BOT_RUNTIME_FEATURE, MAX_RUNTIME_REVISION, bot_runtime,
-    connection_scope, stored_bot_author, valid_runtime_text,
+    BUSINESS_BOT_RUNTIME_FEATURE, MAX_BOT_DELETION_RECEIPTS, MAX_RUNTIME_REVISION, bot_runtime,
+    connection_scope, stored_bot_author, valid_deletion_request_id, valid_runtime_text,
 )
 from ..message_sends import intent_fingerprint, validate_send_request_id
 from ..protocol import (
     BusinessBotConnectionsRequestPayload, BusinessBotEventsRequestPayload,
-    BusinessBotMarkReadRequestPayload, BusinessBotReplyRequestPayload, ErrorCode,
+    BusinessBotDeleteMessagesRequestPayload, BusinessBotMarkReadRequestPayload,
+    BusinessBotReplyRequestPayload, ErrorCode, MessageDeleteBatchResponsePayload,
     MessageDeliverPayload, MessageReadUpdatePayload, ServiceError,
 )
 from ..state import ConversationRecord, InMemoryState
+from .message_deletion_receipts import MessageDeletionReceipts
 
 if TYPE_CHECKING:
     from .business_bots import BusinessBotsService
@@ -163,6 +165,75 @@ class BusinessBotExecutionService:
             for owner, features in previous.items():
                 self._state.account_features[owner] = features
             raise
+
+    def delete_messages(self, actor: str, request: BusinessBotDeleteMessagesRequestPayload
+                        ) -> tuple[dict, MessageDeleteBatchResponsePayload | None]:
+        with self._chat.message_mutation():
+            settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
+            if (not valid_runtime_text(request.conversation_id, 128)
+                    or not valid_deletion_request_id(request.request_id)
+                    or type(request.pause_revision) is not int
+                    or not 0 <= request.pause_revision <= MAX_RUNTIME_REVISION
+                    or not isinstance(request.message_ids, list) or not 1 <= len(request.message_ids) <= 100
+                    or any(not valid_runtime_text(identifier, 256) for identifier in request.message_ids)
+                    or len(set(request.message_ids)) != len(request.message_ids)):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            policy = self._chats.get(request.owner_user_id, request.conversation_id)
+            if request.pause_revision != policy["pause_revision"]:
+                raise ServiceError(ErrorCode.BUSINESS_BOTS_CONFLICT,
+                                   "Bot chat controls changed on another device.")
+            if not policy["execution_permissions"] & 8:
+                raise self._denied()
+            fingerprint = MessageDeletionReceipts.fingerprint(
+                request.conversation_id, request.message_ids, True)
+            selected = sorted(request.message_ids)
+            previous = runtime["deletions"].get(request.request_id)
+            if previous is not None:
+                if (previous["fingerprint"] != fingerprint
+                        or previous["conversation_id"] != request.conversation_id
+                        or previous["message_ids"] != selected or previous["permissions"] != 8):
+                    raise ServiceError(ErrorCode.BUSINESS_BOTS_CONFLICT,
+                                       "This bot request was already used for another deletion.")
+                return self._deletion_value(actor, settings, policy, request, True), None
+            if len(runtime["deletions"]) >= MAX_BOT_DELETION_RECEIPTS:
+                raise ServiceError(ErrorCode.RATE_LIMITED,
+                                   "Too many deletions in this bot connection. Reconnect to continue.")
+            for identifier in request.message_ids:
+                if self._chat.business_sent_message(
+                    request.conversation_id, request.owner_user_id, identifier, actor
+                ) is None:
+                    raise self._denied()
+
+            @contextmanager
+            def receipt_scope() -> Iterator[None]:
+                features = self._state.account_features.get(request.owner_user_id, {})
+                active = bot_runtime(features, actor, settings["revision"])
+                if active is None:
+                    raise self._denied()
+                updated = deepcopy(active)
+                updated["deletions"][request.request_id] = {
+                    "conversation_id": request.conversation_id, "message_ids": selected,
+                    "fingerprint": fingerprint, "permissions": 8,
+                }
+                self._state.account_features[request.owner_user_id] = {
+                    **features, BUSINESS_BOT_RUNTIME_FEATURE: updated}
+                try:
+                    yield
+                except BaseException:
+                    self._state.account_features[request.owner_user_id] = features
+                    raise
+
+            deleted = self._chat.delete_messages(conversation_id=request.conversation_id,
+                actor_user_id=request.owner_user_id, message_ids=request.message_ids,
+                for_everyone=True, request_id=request.request_id, _receipt_scope=receipt_scope)
+            return self._deletion_value(actor, settings, policy, request, False), deleted
+
+    def _deletion_value(self, actor: str, settings: dict, policy: dict,
+                        request: BusinessBotDeleteMessagesRequestPayload, replayed: bool) -> dict:
+        return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
+            "conversation_id": request.conversation_id, "peer_user_id": policy["peer_user_id"],
+            "request_id": request.request_id, "deleted_message_ids": list(request.message_ids),
+            "for_everyone": True, "replayed": replayed}
 
     def mark_read(self, actor: str, request: BusinessBotMarkReadRequestPayload
                   ) -> tuple[dict, MessageReadUpdatePayload]:

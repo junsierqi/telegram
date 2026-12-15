@@ -5562,7 +5562,7 @@ backend::BusinessBotConfiguration canonical_bot_configuration(backend::BusinessB
 bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t& permissions, bool& reconnect,
                         std::uint32_t& pending) {
     const auto* entry = find_member(object, "execution_permissions");
-    const auto parsed = entry ? read_nonnegative_integer(object, "execution_permissions", 7) : std::optional<long long>(0);
+    const auto parsed = entry ? read_nonnegative_integer(object, "execution_permissions", 15) : std::optional<long long>(0);
     if (!parsed || (*parsed != 0 && !(*parsed & 1)) || available != (*parsed != 0)) {
         return false;
     }
@@ -5571,8 +5571,8 @@ bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t&
         return false;
     }
     const auto waiting = find_member(object, "pending_execution_permissions")
-        ? read_nonnegative_integer(object, "pending_execution_permissions", 4) : std::optional<long long>(0);
-    if (!waiting || (*waiting != 0 && *waiting != 4) || (*waiting & *parsed)
+        ? read_nonnegative_integer(object, "pending_execution_permissions", 12) : std::optional<long long>(0);
+    if (!waiting || (*waiting & ~12LL) || (*waiting & *parsed)
         || (*waiting && reconnect)) {
         return false;
     }
@@ -5587,7 +5587,7 @@ bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t&
 bool read_bot_connection(const JsonObject& object, const std::string& actor, backend::BusinessBotConnection& result) {
     const auto revision = read_nonnegative_integer(object, "configuration_revision");
     const auto paused = read_nonnegative_integer(object, "pause_revision");
-    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 7);
+    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 15);
     if (!read_bot_text(object, "owner_user_id", result.owner_user_id, 1024) || result.owner_user_id == actor
         || !read_bot_text(object, "owner_name", result.owner_name, 256)
         || !read_bot_text(object, "connection_id", result.connection_id, 512)
@@ -5924,6 +5924,71 @@ backend::BusinessBotEvents ControlPlaneClient::business_bot_events(const backend
         return failed;
     }
     parsed.next_event_id = *next;
+    parsed.ok = true;
+    return parsed;
+}
+
+backend::BusinessBotDeletion ControlPlaneClient::business_bot_delete_messages(
+        const backend::BusinessBotDeleteRequest& request) {
+    backend::BusinessBotDeletion failed;
+    const auto actor = user_id();
+    const auto session = session_id();
+    const bool valid_key = request.request_id.size() == 32
+        && std::all_of(request.request_id.begin(), request.request_id.end(), [](const char value) {
+            return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+        });
+    const std::set<std::string> expected(request.message_ids.begin(), request.message_ids.end());
+    if (!valid_business_bot_identifier(request.owner_user_id) || request.owner_user_id == actor
+        || !valid_business_bot_identifier(request.connection_id, 512)
+        || !valid_business_bot_identifier(request.conversation_id, 128) || !valid_key
+        || request.message_ids.empty() || request.message_ids.size() > 100
+        || expected.size() != request.message_ids.size()
+        || !std::all_of(request.message_ids.begin(), request.message_ids.end(), [](const std::string& value) {
+            return valid_business_bot_identifier(value, 256);
+        }) || request.pause_revision < 0 || request.pause_revision > 9007199254740991LL) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    const auto body = request_business_bots("business_bot_delete_messages_request",
+        "{\"owner_user_id\":" + quote(request.owner_user_id) + ",\"connection_id\":" + quote(request.connection_id)
+            + ",\"conversation_id\":" + quote(request.conversation_id) + ",\"request_id\":" + quote(request.request_id)
+            + ",\"message_ids\":" + quote_string_array(request.message_ids)
+            + ",\"pause_revision\":" + std::to_string(request.pause_revision) + '}',
+        "business_bot_delete_messages_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotDeletion parsed;
+    const auto* entry = find_member(*body, "deleted_message_ids");
+    const auto* values = entry ? entry->as_array() : nullptr;
+    if (!read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
+        || !read_bot_connection(*body, actor, parsed.connection)
+        || parsed.connection.owner_user_id != request.owner_user_id
+        || parsed.connection.connection_id != request.connection_id
+        || parsed.connection.pause_revision != request.pause_revision || !(parsed.connection.execution_permissions & 8)
+        || !read_bot_text(*body, "conversation_id", parsed.conversation_id, 128)
+        || parsed.conversation_id != request.conversation_id
+        || !read_bot_text(*body, "request_id", parsed.request_id, 32) || parsed.request_id != request.request_id
+        || !read_bot_text(*body, "peer_user_id", parsed.peer_user_id, 1024)
+        || !valid_business_bot_identifier(parsed.peer_user_id)
+        || parsed.peer_user_id == actor || parsed.peer_user_id == request.owner_user_id
+        || !read_bot_flag(*body, "for_everyone", parsed.for_everyone) || !parsed.for_everyone
+        || !read_bot_flag(*body, "replayed", parsed.replayed)
+        || !values || values->size() != expected.size()) {
+        return failed;
+    }
+    std::set<std::string> actual;
+    for (const auto& value : *values) {
+        const auto* identifier = value.as_string();
+        if (!identifier || !valid_business_bot_identifier(*identifier, 256)
+            || !actual.insert(*identifier).second) {
+            return failed;
+        }
+        parsed.deleted_message_ids.push_back(*identifier);
+    }
+    if (actual != expected || user_id() != actor || session_id() != session) {
+        return failed;
+    }
     parsed.ok = true;
     return parsed;
 }

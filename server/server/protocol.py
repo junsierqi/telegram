@@ -621,6 +621,8 @@ class MessageType(StrEnum):
     BUSINESS_BOT_REPLY_RESPONSE = "business_bot_reply_response"
     BUSINESS_BOT_MARK_READ_REQUEST = "business_bot_mark_read_request"
     BUSINESS_BOT_MARK_READ_RESPONSE = "business_bot_mark_read_response"
+    BUSINESS_BOT_DELETE_MESSAGES_REQUEST = "business_bot_delete_messages_request"
+    BUSINESS_BOT_DELETE_MESSAGES_RESPONSE = "business_bot_delete_messages_response"
     BUSINESS_BOT_CONNECTION_CHANGED = "business_bot_connection_changed"
     BUSINESS_LOCATION_GET_REQUEST = "business_location_get_request"
     BUSINESS_LOCATION_UPDATE_REQUEST = "business_location_update_request"
@@ -1411,6 +1413,16 @@ class BusinessBotEventsRequestPayload:
     connection_id: str
     after_event_id: int
     limit: int
+
+
+@dataclass(slots=True)
+class BusinessBotDeleteMessagesRequestPayload:
+    owner_user_id: str
+    connection_id: str
+    pause_revision: int
+    conversation_id: str
+    message_ids: list[str]
+    request_id: str
 
 
 @dataclass(slots=True)
@@ -3484,6 +3496,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 "owner_user_id", "connection_id", "after_event_id", "limit"}:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return BusinessBotEventsRequestPayload(**payload)
+    if message_type == MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {
+                "owner_user_id", "connection_id", "pause_revision", "conversation_id",
+                "message_ids", "request_id"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return BusinessBotDeleteMessagesRequestPayload(**payload)
     if message_type == MessageType.BUSINESS_BOT_MARK_READ_REQUEST:
         if not isinstance(payload, dict) or set(payload) != {
                 "owner_user_id", "connection_id", "pause_revision", "conversation_id", "message_id"}:

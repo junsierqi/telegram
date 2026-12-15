@@ -12,6 +12,7 @@
 #include <QStyle>
 #include <QStyleOption>
 #include <QPushButton>
+#include <QStringList>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <thread>
@@ -288,8 +289,18 @@ void BusinessBotChatBar::render() {
         if (!snapshot_.paused && (snapshot_.execution_permissions & 4)) {
             status_->setText(status_->text() + " · Mark as read enabled");
         }
+        if (!snapshot_.paused && (snapshot_.execution_permissions & 8)) {
+            status_->setText(status_->text() + " · Can delete this bot's messages");
+        }
+        QStringList pending_actions;
         if (snapshot_.pending_execution_permissions & 4) {
-            status_->setText(status_->text() + " · Save changed permissions to enable mark as read");
+            pending_actions.push_back("mark as read");
+        }
+        if (snapshot_.pending_execution_permissions & 8) {
+            pending_actions.push_back("deletion of this bot's messages");
+        }
+        if (!pending_actions.isEmpty()) {
+            status_->setText(status_->text() + " · Save changed permissions to enable " + pending_actions.join(", "));
         }
     }
     // Pinned history_view_contact_status.cpp: source buttons are Stop / Start.

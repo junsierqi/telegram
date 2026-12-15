@@ -188,6 +188,7 @@ def verify_store(label: str, directory: Path, sdk_binary: Path | None) -> dict:
         # A persisted old six-field runtime must not activate a newly supported requested bit.
         runtime = app.state.account_features["u_alice"]["business_bot_runtime"]
         runtime.pop("activation_permissions")
+        runtime.pop("deletions", None)
         app.state.save_runtime_state()
         before = deepcopy(app.state.account_features)
         current = payload(owner.request(MessageType.BUSINESS_BOTS_GET_REQUEST, {}))

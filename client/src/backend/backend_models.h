@@ -1389,6 +1389,26 @@ struct BusinessBotTextReply {
     long long pause_revision = 0;
 };
 
+struct BusinessBotDeleteRequest {
+    std::string owner_user_id;
+    std::string connection_id;
+    std::string conversation_id;
+    std::string request_id;
+    std::vector<std::string> message_ids;
+    long long pause_revision = 0;
+};
+
+struct BusinessBotDeletion : AckResult {
+    std::string bot_user_id;
+    BusinessBotConnection connection;
+    std::string conversation_id;
+    std::string peer_user_id;
+    std::string request_id;
+    std::vector<std::string> deleted_message_ids;
+    bool for_everyone = false;
+    bool replayed = false;
+};
+
 struct BusinessBotReadRequest {
     std::string owner_user_id;
     std::string connection_id;

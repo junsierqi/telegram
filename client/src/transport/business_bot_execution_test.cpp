@@ -71,6 +71,30 @@ int main(int argc, char** argv) {
                         && result.events.front().message.text == text("expected_text"), "Actual text event differs");
                 }
             }
+        } else if (mode == "delete") {
+            backend::BusinessBotDeleteRequest request{text("owner_user_id"), text("connection_id"),
+                text("conversation_id"), text("request_id"), {}, number("pause_revision")};
+            if (const auto* entry = transport::find_member(input, "message_ids")) {
+                if (const auto* values = entry->as_array()) {
+                    for (const auto& value : *values) {
+                        request.message_ids.push_back(value.as_string() ? *value.as_string() : std::string());
+                    }
+                }
+            }
+            const auto result = client.business_bot_delete_messages(request);
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
+                    && result.connection.owner_user_id.empty() && result.deleted_message_ids.empty()
+                    && result.request_id.empty() && !result.for_everyone && !result.replayed,
+                    "Deletion failure retained partial data");
+            } else {
+                auto expected = request.message_ids;
+                auto actual = result.deleted_message_ids;
+                std::sort(expected.begin(), expected.end());
+                std::sort(actual.begin(), actual.end());
+                require(result.ok && result.for_everyone && expected == actual
+                    && result.replayed == (number("expected_replayed") != 0), "Actual Bot deletion acknowledgement differs");
+            }
         } else if (mode == "mark-read") {
             backend::BusinessBotReadRequest request{text("owner_user_id"), text("connection_id"),
                 text("conversation_id"), text("message_id"), number("pause_revision")};
@@ -104,7 +128,45 @@ int main(int argc, char** argv) {
             const auto settings = client.business_bot_settings();
             const auto policy = client.business_bot_chat(text("conversation_id"));
             require(settings.ok && policy.ok && settings.execution_permissions == number("expected_mask")
-                && policy.execution_permissions == number("expected_chat_mask"), "Actual owner effective text policy differs");
+                && policy.execution_permissions == number("expected_chat_mask")
+                && settings.pending_execution_permissions == number("expected_pending_mask")
+                && policy.pending_execution_permissions == number("expected_pending_mask"),
+                "Actual owner effective and pending policy differs");
+        } else if (mode == "owner-deleted") {
+            const auto sync = client.conversation_sync();
+            require(sync.ok, "Actual post-delete sync failed");
+            chat::ChatStore store;
+            store.set_account_scope("owned-bot-deletion");
+            store.set_current_user(client.user_id());
+            store.apply_sync(sync);
+            store.set_selected_conversation(text("conversation_id"));
+            const auto verify = [&](const chat::ChatStore& value) {
+                const auto* conversation = value.selected_conversation();
+                require(conversation, "Post-delete conversation absent");
+                const auto found = std::find_if(conversation->messages.begin(), conversation->messages.end(),
+                    [&](const auto& message) { return message.message_id == text("message_id"); });
+                require(found != conversation->messages.end() && found->deleted && found->text.empty(),
+                        "Bot deletion did not remain a content-free tombstone");
+            };
+            verify(store);
+            const auto history = client.conversation_history_page(text("conversation_id"));
+            require(history.ok, "Actual post-delete history failed");
+            store.apply_history_page(history);
+            verify(store);
+            const auto delta = client.conversation_sync_since({backend::SyncCursor{
+                text("conversation_id"), "", 0, 0}});
+            require(delta.ok, "Actual post-delete delta failed");
+            store.apply_incremental_sync(delta);
+            verify(store);
+            store.apply_message_deleted(text("conversation_id"), text("message_id"));
+            store.apply_message_edited(text("conversation_id"), text("message_id"), "Stale local edit fixture");
+            verify(store);
+            std::stringstream cache;
+            require(store.save_to_stream(cache), "Deleted shared cache save failed");
+            chat::ChatStore reopened;
+            require(reopened.load_from_stream(cache), "Deleted shared cache load failed");
+            reopened.set_selected_conversation(text("conversation_id"));
+            verify(reopened);
         } else if (mode == "owner-history") {
             const auto sync = client.conversation_sync();
             if (!expected_error.empty()) {
@@ -154,6 +216,14 @@ int main(int argc, char** argv) {
             }
         } else if (mode == "local") {
             require(!client.business_bot_connections({"", 0}).ok, "Invalid local page limit sent");
+            backend::BusinessBotDeleteRequest deletion{text("owner_user_id"), text("connection_id"),
+                "conv_alice_bob", std::string(32, 'a'), {}, 0};
+            require(!client.business_bot_delete_messages(deletion).ok, "Empty local deletion sent");
+            deletion.message_ids = {"msg_1", "msg_1"};
+            require(!client.business_bot_delete_messages(deletion).ok, "Duplicate local deletion sent");
+            deletion.message_ids = {"msg_1"};
+            deletion.request_id = std::string(32, 'A');
+            require(!client.business_bot_delete_messages(deletion).ok, "Invalid local deletion nonce sent");
             const auto read = client.business_bot_mark_read({text("owner_user_id"), text("connection_id"),
                 "conv_alice_bob", "", 0});
             require(!read.ok && read.error_code == "invalid_input_payload", "Empty local read target sent");

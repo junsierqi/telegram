@@ -34657,12 +34657,21 @@ protected:
             QString status;if(!*expected)status=live->enabled && live->loading ? QString("Loading bot settings…") : live->enabled && !live->error.isEmpty() ? live->error : QString("Business bots are unavailable for this account.");else if(selected && !usable)status=*candidate ? desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported") : QString("Selected bot details are unavailable.");else if(!selected){if(lookup->state==LookupState::Loading)status="Loading…";else if(lookup->state==LookupState::Unavailable)status=lookup->error;else if(lookup->state==LookupState::Unsupported)status=desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported");else if(lookup->state==LookupState::Ready && lookup->bots.empty())status=desktop_ui::nativeBusinessLabel("lng_chatbots_not_found");}if (live->enabled && *expected && !(**expected).can_edit && !selected) { status = "Business bot settings require Premium."; }if (live->enabled && !*expected && !live->error.isEmpty()) { status.clear(); }lookupStatus->setText(status);lookupStatus->setVisible(!status.isEmpty());results->setVisible(resultRows->count()>0);
             retry->setVisible(live->enabled && !live->loading && !live->busy
                 && (live->awaiting_readback || (!live->snapshot.ok && !live->error.isEmpty())));
+            QStringList pending_bot_actions;
+            if (live->snapshot.pending_execution_permissions & 4) {
+                pending_bot_actions.push_back("mark as read");
+            }
+            if (live->snapshot.pending_execution_permissions & 8) {
+                pending_bot_actions.push_back("delete this bot's messages");
+            }
             execution->setText(live->enabled && live->snapshot.execution_available
                 ? (QString(live->snapshot.execution_permissions & 2
                     ? "Text access and replies are enabled. " : "Text access is enabled. ")
                     + (live->snapshot.execution_permissions & 4 ? "Mark as read is enabled. " : "")
-                    + (live->snapshot.pending_execution_permissions & 4
-                        ? "Change and save permissions to enable mark as read. " : "")
+                    + (live->snapshot.execution_permissions & 8
+                        ? "Deletion of this bot's sent messages is enabled. " : "")
+                    + (pending_bot_actions.isEmpty() ? QString()
+                        : "Change and save permissions to enable: " + pending_bot_actions.join(", ") + ". ")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -34753,9 +34762,8 @@ protected:
                     live->loading = false;
                     const bool valid_reply = reply.ok && reply.user_id == actor
                         && reply.configuration_available
-                        && (reply.execution_permissions == 0 || reply.execution_permissions == 1
-                            || reply.execution_permissions == 3 || reply.execution_permissions == 5
-                            || reply.execution_permissions == 7)
+                        && !(reply.execution_permissions & ~15U)
+                        && (!reply.execution_permissions || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
                         live->error = reply.ok ? QString("The service returned invalid bot settings.")

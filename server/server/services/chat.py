@@ -829,6 +829,19 @@ class ChatService:
             return None
         return message if self.is_business_text(message) else None
 
+    def business_sent_message(self, conversation_id: str, owner: str,
+                              message_id: str, bot_id: str) -> dict | None:
+        conversation = self._require_participant(conversation_id, owner)
+        try:
+            message = self._find_visible_message(conversation, message_id, owner)
+        except ServiceError:
+            return None
+        author = stored_bot_author(message.get("business_bot"))
+        if (message.get("scheduled") or message.get("deleted")
+                or message["sender_user_id"] != owner or author is None or author["id"] != bot_id):
+            return None
+        return message
+
     def business_chat_recent(self, conversation_id: str, actor: str) -> bool:
         conversation = self._require_participant(conversation_id, actor)
         now = self._now_ms()
@@ -3753,7 +3766,9 @@ class ChatService:
 
     def delete_messages(self, *, conversation_id: str, actor_user_id: str,
                         message_ids: list[str], for_everyone: bool,
-                        request_id: str) -> MessageDeleteBatchResponsePayload:
+                        request_id: str,
+                        _receipt_scope: Callable[[], AbstractContextManager[None]] | None = None,
+                        ) -> MessageDeleteBatchResponsePayload:
         def valid_identifier(value: object) -> bool:
             if not isinstance(value, str) or not value or "\0" in value:
                 return False
@@ -3780,7 +3795,8 @@ class ChatService:
             with self._state.persistence_guard():
                 conversation = self._require_participant(conversation_id, actor_user_id)
                 now_ms = self._now_ms()
-                if self._deletion_receipts.replayed(actor_user_id, request_id, fingerprint, now_ms):
+                if (_receipt_scope is None
+                        and self._deletion_receipts.replayed(actor_user_id, request_id, fingerprint, now_ms)):
                     return result
                 if for_everyone:
                     self.require_post_management(conversation_id, actor_user_id)
@@ -3796,7 +3812,7 @@ class ChatService:
                         raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
                 receipt = self._deletion_receipts.prepare(
                     actor_user_id, request_id, fingerprint, now_ms,
-                )
+                ) if _receipt_scope is None else None
                 sequence, changes = conversation.change_seq, list(conversation.changes)
                 previous_messages = [(message, dict(message)) for message in messages]
                 key = (actor_user_id, conversation_id)
@@ -3846,8 +3862,10 @@ class ChatService:
                             hidden | set(message_ids),
                         )
                         self._record_change(conversation, kind="conversation_updated")
-                    self._deletion_receipts.apply(actor_user_id, receipt)
-                    self._state.save_runtime_state()
+                    if receipt is not None:
+                        self._deletion_receipts.apply(actor_user_id, receipt)
+                    with _receipt_scope() if _receipt_scope is not None else nullcontext():
+                        self._state.save_runtime_state()
                 except Exception:
                     for message, previous in previous_messages:
                         message.clear()
@@ -3858,7 +3876,8 @@ class ChatService:
                     else:
                         self._state.history_views[key] = previous_view
                     self._state.attachments.update(previous_attachments)
-                    self._deletion_receipts.rollback(actor_user_id, receipt)
+                    if receipt is not None:
+                        self._deletion_receipts.rollback(actor_user_id, receipt)
                     raise ServiceError(
                         ErrorCode.UNKNOWN, "Could not delete the selected messages. Try again.",
                     ) from None

@@ -10,7 +10,8 @@ from .protocol import ErrorCode, ServiceError
 
 
 BUSINESS_BOT_RUNTIME_FEATURE = "business_bot_runtime"
-TEXT_EXECUTION_PERMISSIONS = 7
+TEXT_EXECUTION_PERMISSIONS = 15
+MAX_BOT_DELETION_RECEIPTS = 4096
 MAX_RUNTIME_REVISION = (1 << 53) - 1
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", re.ASCII)
 
@@ -19,6 +20,10 @@ def valid_runtime_text(value: object, maximum: int, *, empty: bool = False) -> b
     return (isinstance(value, str) and (empty or bool(value)) and len(value) <= maximum
             and value == value.strip()
             and not any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in value))
+
+
+def valid_deletion_request_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value, re.ASCII) is not None
 
 
 def connection_scope(owner: str, revision: int) -> str:
@@ -32,6 +37,7 @@ def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str],
         "bot_id": bot_id, "configuration_revision": revision,
         "existing_users": sorted(set(existing_users)), "next_event_id": 0,
         "events": [], "receipts": {}, "activation_permissions": activation_permissions,
+        "deletions": {},
     }
 
 
@@ -43,9 +49,15 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
     if (not isinstance(value, dict) or set(value) not in (
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts"},
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts",
-             "activation_permissions"})
+             "activation_permissions"},
+            {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts",
+             "activation_permissions", "deletions"})
             or type(value.get("activation_permissions", 3)) is not int
-            or value.get("activation_permissions", 3) not in (3, TEXT_EXECUTION_PERMISSIONS)
+            or value.get("activation_permissions", 3) not in (3, 7, TEXT_EXECUTION_PERMISSIONS)
+            or ("deletions" not in value and value.get("activation_permissions", 3) not in (3, 7))
+            or not isinstance(value.get("deletions", {}), dict)
+            or len(value.get("deletions", {})) > MAX_BOT_DELETION_RECEIPTS
+            or (value.get("deletions") and not value.get("activation_permissions", 3) & 8)
             or value["bot_id"] != bot_id or not valid_runtime_text(bot_id, 256)
             or type(value["configuration_revision"]) is not int
             or value["configuration_revision"] != revision or not 1 <= revision <= MAX_RUNTIME_REVISION
@@ -75,7 +87,20 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
                 or re.fullmatch(r"[0-9a-f]{64}", receipt["fingerprint"], re.ASCII) is None):
             raise invalid
     # Legacy connections keep only previously implemented rights; GET never writes.
-    return {**value, "activation_permissions": value.get("activation_permissions", 3)}
+    for key, receipt in value.get("deletions", {}).items():
+        if (not valid_deletion_request_id(key) or not isinstance(receipt, dict)
+                or set(receipt) != {"conversation_id", "message_ids", "fingerprint", "permissions"}
+                or not valid_runtime_text(receipt["conversation_id"], 128)
+                or not isinstance(receipt["message_ids"], list)
+                or not 1 <= len(receipt["message_ids"]) <= 100
+                or any(not valid_runtime_text(identifier, 256) for identifier in receipt["message_ids"])
+                or receipt["message_ids"] != sorted(set(receipt["message_ids"]))
+                or not isinstance(receipt["fingerprint"], str)
+                or re.fullmatch(r"[0-9a-f]{64}", receipt["fingerprint"], re.ASCII) is None
+                or type(receipt["permissions"]) is not int or receipt["permissions"] != 8):
+            raise invalid
+    return {**value, "activation_permissions": value.get("activation_permissions", 3),
+            "deletions": value.get("deletions", {})}
 
 
 def runtime_after_configuration(
@@ -108,8 +133,15 @@ def retained_bot_message_ids(features: dict) -> list[str]:
     value = features.get(BUSINESS_BOT_RUNTIME_FEATURE)
     if not isinstance(value, dict) or not isinstance(value.get("receipts"), dict):
         return []
-    return [receipt["message_id"] for receipt in value["receipts"].values()
-            if isinstance(receipt, dict) and valid_runtime_text(receipt.get("message_id"), 256)]
+    result = [receipt["message_id"] for receipt in value["receipts"].values()
+              if isinstance(receipt, dict) and valid_runtime_text(receipt.get("message_id"), 256)]
+    deletions = value.get("deletions", {})
+    if isinstance(deletions, dict):
+        for receipt in deletions.values():
+            if isinstance(receipt, dict) and isinstance(receipt.get("message_ids"), list):
+                result.extend(identifier for identifier in receipt["message_ids"]
+                              if valid_runtime_text(identifier, 256))
+    return result
 
 
 def prune_bot_runtime(
@@ -133,6 +165,9 @@ def prune_bot_runtime(
                            if event["conversation_id"] in conversation_ids]
         value["receipts"] = {key: receipt for key, receipt in value["receipts"].items()
                              if receipt["conversation_id"] in conversation_ids}
+        if "deletions" in value:
+            value["deletions"] = {key: receipt for key, receipt in value["deletions"].items()
+                                  if receipt["conversation_id"] in conversation_ids}
     if value != previous:
         features[BUSINESS_BOT_RUNTIME_FEATURE] = value
         return True
