@@ -273,6 +273,7 @@ struct MessageResult {
     std::optional<bool> media_unread;
     std::optional<PinMessageAction> pin_action;
     std::optional<MessageMentionStatus> mention_status;
+    std::string grouped_id;
 };
 
 struct MessageReactionResult {
@@ -376,6 +377,7 @@ struct SyncedMessage {
     std::optional<bool> media_unread;
     std::optional<PinMessageAction> pin_action;
     std::optional<MessageMentionStatus> mention_status;
+    std::string grouped_id;
 };
 
 struct ReadMarker {
@@ -409,6 +411,7 @@ struct SyncedChange {
     std::optional<bool> media_unread;
     std::optional<PinMessageAction> pin_action;
     std::optional<MessageMentionStatus> mention_status;
+    std::string grouped_id;
 };
 
 struct GroupPolicy {
@@ -1346,6 +1349,7 @@ struct QuickReplyMessage {
     std::optional<media::AttachmentItem> file;
     std::optional<media::VoiceItem> voice;
     std::optional<media::VideoNoteItem> video_note;
+    std::string grouped_id;
 };
 
 struct QuickReply : AckResult {
@@ -1373,6 +1377,7 @@ struct QuickReplyPhotoUploadPart {
 struct QuickReplyPhotoBatchUploadResult : QuickReply {
     std::string upload_request_id;
     std::vector<std::string> uploaded_photo_ids;
+    std::vector<std::string> uploaded_group_ids;
     bool replayed = false;
 };
 

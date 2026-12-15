@@ -1,5 +1,6 @@
 #include "transport/control_plane_client.h"
 #include "backend/contact_selection.h"
+#include "media/media_group.h"
 #include "chat/pinned_messages.h"
 #include "shared/protocol/errors.h"
 #include "transport/mutation_request_cache.h"
@@ -206,8 +207,24 @@ std::string text_preview(std::string_view content, std::size_t limit = 80) {
     return out;
 }
 
+bool read_grouped_id(const JsonObject& fields, std::string& result) {
+    const auto* value = find_member(fields, "grouped_id");
+    if (!value) {
+        result.clear();
+        return true;
+    }
+    const auto* identifier = value->as_string();
+    if (!identifier || !media::valid_media_group_id(*identifier)) {
+        return false;
+    }
+    result = *identifier;
+    return true;
+}
+
 void fill_message_result(MessageResult& result, const JsonObject& payload) {
-    if (!valid_pin_action_message(payload)) {
+    if (!valid_pin_action_message(payload) || !read_grouped_id(payload, result.grouped_id)
+            || (!result.grouped_id.empty() && (extract_string(payload, "mime_type") != "image/png"
+                || extract_string(payload, "attachment_id").empty()))) {
         result = {};
         result.error_code = "bad_response";
         return;
@@ -389,6 +406,9 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
                 return std::nullopt;
             }
             SyncedMessage m;
+            if (!read_grouped_id(*m_obj, m.grouped_id)) {
+                return std::nullopt;
+            }
             m.message_id = extract_string(*m_obj, "message_id");
             m.sender_user_id = extract_string(*m_obj, "sender_user_id");
             m.text = extract_string(*m_obj, "text");
@@ -445,6 +465,9 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
                 return std::nullopt;
             }
             SyncedChange change;
+            if (!read_grouped_id(*change_obj, change.grouped_id)) {
+                return std::nullopt;
+            }
             change.version = static_cast<int>(extract_number(*change_obj, "version"));
             change.kind = extract_string(*change_obj, "kind");
             change.message_id = extract_string(*change_obj, "message_id");
@@ -474,6 +497,11 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
             change.checklist = read_checklist(*change_obj);
             c.changes.push_back(std::move(change));
         }
+    }
+    if (!media::valid_media_groups(c.messages, [](const auto& message) {
+            return message.deleted || (message.mime_type == "image/png" && !message.attachment_id.empty());
+        })) {
+        return std::nullopt;
     }
     return c;
 }
@@ -5811,8 +5839,17 @@ static backend::QuickReply read_quick_reply(const JsonObject& body, const std::s
                 [&](const auto& previous) { return previous.id == message_id; })) {
             return result;
         }
+        std::string grouped_id;
+        if (!read_grouped_id(*item, grouped_id) || (!grouped_id.empty() && !photo)) {
+            return result;
+        }
         result.messages.push_back({std::move(message_id), std::move(message_text), read_text_formatting(*item),
-            std::move(sticker), std::move(gif), std::move(photo), std::move(file), std::move(voice), std::move(video_note)});
+            std::move(sticker), std::move(gif), std::move(photo), std::move(file), std::move(voice), std::move(video_note), std::move(grouped_id)});
+    }
+    if (!media::valid_media_groups(result.messages, [](const auto& message) {
+            return message.photo.has_value();
+        })) {
+        return result;
     }
     result.ok = true;
     result.error_code.clear();
@@ -5845,6 +5882,22 @@ backend::QuickReplyPhotoUploadResult ControlPlaneClient::upload_quick_reply_phot
 
 backend::QuickReplyPhotoBatchUploadResult ControlPlaneClient::upload_quick_reply_photos(
     const std::string& id, const backend::QuickReplyUpdate& update,
+    const std::vector<backend::QuickReplyPhotoUploadPart>& photos, const std::string& request_id,
+    ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    return upload_quick_reply_photo_batch(false, id, update, photos, request_id,
+        std::move(progress), chunk_size);
+}
+
+backend::QuickReplyPhotoBatchUploadResult ControlPlaneClient::upload_quick_reply_photo_album(
+    const std::string& id, const backend::QuickReplyUpdate& update,
+    const std::vector<backend::QuickReplyPhotoUploadPart>& photos, const std::string& request_id,
+    ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    return upload_quick_reply_photo_batch(true, id, update, photos, request_id,
+        std::move(progress), chunk_size);
+}
+
+backend::QuickReplyPhotoBatchUploadResult ControlPlaneClient::upload_quick_reply_photo_batch(
+    bool grouped, const std::string& id, const backend::QuickReplyUpdate& update,
     const std::vector<backend::QuickReplyPhotoUploadPart>& photos, const std::string& request_id,
     ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
     backend::QuickReplyPhotoBatchUploadResult result;
@@ -5905,16 +5958,23 @@ backend::QuickReplyPhotoBatchUploadResult ControlPlaneClient::upload_quick_reply
     manifest += ']';
     // All payload bytes and acknowledgement expectations precede progress callbacks.
     ChunkedUploadRequest request;
-    request.init_type = "quick_reply_photo_batch_upload_init_request";
+    request.init_type = grouped ? "quick_reply_photo_album_upload_init_request"
+        : "quick_reply_photo_batch_upload_init_request";
     request.init_payload = "{" + quick_reply_fields(frozen_id, &update)
         + ",\"files\":" + manifest + ",\"request_id\":" + quote(frozen_key) + '}';
-    request.complete_type = "quick_reply_photo_batch_upload_complete_request";
+    request.complete_type = grouped ? "quick_reply_photo_album_upload_complete_request"
+        : "quick_reply_photo_batch_upload_complete_request";
     request.request_id = frozen_key;
     request.expected_actor = user_id_;
     request.expected_session = session_id_;
     request.require_binding = true;
     const auto response = upload_content(request, content, std::move(progress), chunk_size, result);
     if (!response) {
+        if (grouped && result.error_code == "unknown"
+                && result.error_message == "'quick_reply_photo_album_upload_init_request' is not a valid MessageType") {
+            result.error_code = "unsupported_provider";
+            result.error_message = "Saving template photo albums is unavailable for this account service.";
+        }
         return result;
     }
     const auto body = parse_domain_response(response, "quick_reply_response", result);
@@ -5933,6 +5993,7 @@ backend::QuickReplyPhotoBatchUploadResult ControlPlaneClient::upload_quick_reply
         result.messages.clear();
         result.upload_request_id.clear();
         result.uploaded_photo_ids.clear();
+        result.uploaded_group_ids.clear();
         result.replayed = false;
         return result;
     };
@@ -5976,6 +6037,25 @@ backend::QuickReplyPhotoBatchUploadResult ControlPlaneClient::upload_quick_reply
         }
         result.uploaded_photo_ids.push_back(*identifier);
     }
+    if (grouped) {
+        const auto* groups = find_member(*body, "uploaded_group_ids");
+        const auto expected_groups = expected.size() / media::media_group_max_items
+            + (expected.size() % media::media_group_max_items >= 2 ? 1 : 0);
+        if (!groups || !groups->is_array() || groups->as_array()->size() != expected_groups) {
+            return invalid();
+        }
+        for (const auto& value : *groups->as_array()) {
+            const auto* identifier = value.as_string();
+            if (!identifier || identifier->empty() || !media::valid_media_group_id(*identifier)
+                || std::find(result.uploaded_group_ids.begin(), result.uploaded_group_ids.end(), *identifier)
+                    != result.uploaded_group_ids.end()) {
+                return invalid();
+            }
+            result.uploaded_group_ids.push_back(*identifier);
+        }
+    } else if (find_member(*body, "uploaded_group_ids")) {
+        return invalid();
+    }
     if (!result.replayed) {
         if (!result.premium || result.revision != frozen_revision + 1
             || result.messages.size() < expected.size()
@@ -5986,6 +6066,17 @@ backend::QuickReplyPhotoBatchUploadResult ControlPlaneClient::upload_quick_reply
         for (std::size_t index = 0; index < expected.size(); ++index) {
             const auto& message = result.messages[offset + index];
             const auto& photo = expected[index];
+            const bool single_tail = expected.size() % media::media_group_max_items == 1
+                && index + 1 == expected.size();
+            const auto expected_group = grouped && !single_tail
+                ? result.uploaded_group_ids[index / media::media_group_max_items] : std::string{};
+            if (message.grouped_id != expected_group
+                || (!expected_group.empty() && std::any_of(result.messages.begin(),
+                    result.messages.begin() + offset, [&](const auto& previous) {
+                        return previous.grouped_id == expected_group;
+                    }))) {
+                return invalid();
+            }
             if (!message.photo || message.photo->id != result.uploaded_photo_ids[index]
                 || message.photo->attachment_id != result.uploaded_photo_ids[index]
                 || message.photo->filename != photo.filename || message.photo->mime_type != "image/png"

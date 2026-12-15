@@ -62,6 +62,7 @@
 #include "app_desktop/tests/template_voice_smoke.h"
 #include "app_desktop/tests/template_video_note_smoke.h"
 #include "app_desktop/tests/template_photo_batch_smoke.h"
+#include "app_desktop/tests/template_photo_album_smoke.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
 #include "app_desktop/tests/scheduled_snapshot_smoke.h"
 #include "app_desktop/tests/recurring_schedule_smoke.h"
@@ -529,6 +530,7 @@ struct Args {
     bool ui_template_voice_smoke = false;
     bool ui_template_video_note_smoke = false;
     bool ui_template_photo_batch_smoke = false;
+    bool ui_template_photo_album_smoke = false;
     bool ui_gif_runtime_smoke = false;
     bool ui_scheduled_snapshot_smoke = false;
     bool ui_recurring_schedule_smoke = false;
@@ -3862,6 +3864,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-channel-creation-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_channel_creation_smoke = true;
+        } else if (arg == "--ui-template-photo-album-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_template_photo_album_smoke = true;
         } else if (arg == "--ui-template-photo-batch-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_template_photo_batch_smoke = true;
@@ -8486,14 +8491,14 @@ public:
         template_as_document_ = as_document;
         {
             const QSignalBlocker blocker(groupFiles_);
-            groupFiles_->setChecked(false);
+            groupFiles_->setChecked(!as_document && files_.size() > 1);
         }
         setAcceptDrops(false);
         add->hide();
         send->setText("Save");
         for (auto& file : files_) {
             file.as_document = as_document;
-            file.group_files = false;
+            file.group_files = !as_document && files_.size() > 1;
         }
         refreshFiles();
     }
@@ -8503,9 +8508,15 @@ public:
         setPreparing(preparing_);
     }
     void setPreparing(bool value) {
-        preparing_=value; if(titleMenu) titleMenu->setEnabled(!value); asDocuments_->setEnabled(!value); groupFiles_->setEnabled(!value && !template_mode_); remember_->setEnabled(!value);
+        preparing_=value; if(titleMenu) titleMenu->setEnabled(!value); asDocuments_->setEnabled(!value); groupFiles_->setEnabled(!value && !intent_locked_ && (!template_mode_ || !template_as_document_)); remember_->setEnabled(!value);
         if(auto* content=scroll_->widget()) for(auto* button:content->findChildren<QToolButton*>()) button->setEnabled(!value && !intent_locked_);
-        if(auto* content=scroll_->widget()) for(auto* album:content->findChildren<QWidget*>("sendAlbumPreview")) album->setEnabled(!value);
+        if (auto* content = scroll_->widget()) {
+            for (const auto& name : {QStringLiteral("sendAlbumPreview"), QStringLiteral("sendPhotoPreview")}) {
+                for (auto* media : content->findChildren<QWidget*>(name)) {
+                    media->setEnabled(!value && !intent_locked_);
+                }
+            }
+        }
     }
     void cancelDeferredPreparation() { deferred_=Deferred::None; }
     void finishPreparation(bool successful=true) {
@@ -8663,9 +8674,9 @@ public:
             asDocuments_->hide();
             remember_->hide();
             groupFiles_->setVisible(independent_photos);
-            groupFiles_->setEnabled(false);
-            groupFiles_->setToolTip("Photos are saved as separate messages.");
-            groupFiles_->setAccessibleDescription("Photos are saved as separate messages.");
+            groupFiles_->setEnabled(!preparing_ && !intent_locked_);
+            groupFiles_->setToolTip("Save photos as albums, with up to 10 photos in each group.");
+            groupFiles_->setAccessibleDescription("Choose grouped albums or separate photo messages.");
         }
         { const QSignalBlocker blocker(asDocuments_); asDocuments_->setChecked(hasMedia && media->as_document); asDocuments_->setText(files_.size()==1 ? "Send as a document" : "Send as documents"); }
         const auto photos=std::count_if(files_.begin(),files_.end(),prepared_desktop_photo);
@@ -10715,6 +10726,8 @@ public:
                         run_gif_runtime_workflow_smoke();
                     } else if (args_.ui_channel_creation_smoke) {
                         run_channel_creation_workflow_smoke();
+                    } else if (args_.ui_template_photo_album_smoke) {
+                        run_template_photo_album_workflow_smoke();
                     } else if (args_.ui_template_photo_batch_smoke) {
                         run_template_photo_batch_workflow_smoke();
                     } else if (args_.ui_template_video_note_smoke) {
@@ -32745,7 +32758,7 @@ protected:
         snapshot.max_text_length = 4096;
         for (const auto& message : reply.messages) {
             auto body = project_contact_note_editor({message.text, message.formatting.spans, message.formatting.blocks});
-            snapshot.messages.push_back({message.id, std::move(body), message.sticker, message.gif, message.photo, message.file, message.voice, message.video_note});
+            snapshot.messages.push_back({message.id, std::move(body), message.sticker, message.gif, message.photo, message.file, message.voice, message.video_note, message.grouped_id});
         }
         return snapshot;
     }
@@ -32851,6 +32864,7 @@ protected:
             std::string content;
             std::string key;
             std::vector<backend::QuickReplyPhotoUploadPart> photos;
+            bool grouped = false;
         };
         const auto intent = std::make_shared<std::optional<Intent>>();
         dialog->commit = [this, owner = QPointer<NativeSendFilesDialog>(dialog), valid, saved = std::move(saved),
@@ -32867,6 +32881,8 @@ protected:
                 frozen.update.name = revision == 1 ? str(name) : std::string();
                 const auto caption = desktop_ui::native_apply_typed_markdown(
                     owner->captionField()->editor()->richState());
+                frozen.grouped = !as_file && files.size() > 1 && files.front().group_files.value_or(false);
+                const auto caption_index = frozen.grouped ? ((files.size() - 1) / 10) * 10 : files.size() - 1;
                 qint64 total_bytes = 0;
                 for (std::size_t index = 0; index < files.size(); ++index) {
                     const auto& file = files[index];
@@ -32884,7 +32900,7 @@ protected:
                         show_native_toast("Choose photos up to 64 MB in total.", owner);
                         return false;
                     }
-                    const auto body = index + 1 == files.size() ? caption
+                    const auto body = index == caption_index && !caption.text.isEmpty() ? caption
                         : desktop_ui::native_apply_typed_markdown(NativeSendFilesDialog::fileCaptionState(file));
                     if (files.size() == 1) {
                         frozen.update.text = str(body.text);
@@ -32905,7 +32921,9 @@ protected:
             owner->send->setEnabled(false);
             run_project_invite_task(owner, [id = str(id), frozen = **intent, as_file](auto& provider) -> backend::QuickReply {
                 if (!frozen.photos.empty()) {
-                    return provider.upload_quick_reply_photos(id, frozen.update, frozen.photos, frozen.key);
+                    return frozen.grouped
+                        ? provider.upload_quick_reply_photo_album(id, frozen.update, frozen.photos, frozen.key)
+                        : provider.upload_quick_reply_photos(id, frozen.update, frozen.photos, frozen.key);
                 }
                 if (as_file) {
                     return provider.upload_quick_reply_file(id, frozen.update, frozen.filename,
@@ -32927,6 +32945,9 @@ protected:
                 const bool uncertain = result.error_code == "transport_error" || result.error_code == "bad_response"
                     || result.error_code == "invalid_session";
                 const bool multiple = *intent && !(**intent).photos.empty();
+                const bool unsupported_album = *intent && (**intent).grouped
+                    && (result.error_code == "unknown_message_type" || result.error_code == "unsupported_provider"
+                        || result.error_code == "invalid_message_type");
                 if (!uncertain) {
                     intent->reset();
                 }
@@ -32936,6 +32957,7 @@ protected:
                 show_native_toast(uncertain ? (as_file ? "The save result is unknown. Retry to check this same file."
                     : multiple ? "The save result is unknown. Retry to check these same photos."
                     : "The save result is unknown. Retry to check this same photo.")
+                    : unsupported_album ? QString("This service cannot save photo albums yet. You can turn off Group items to save separate photos.")
                     : qstr(result.error_message.empty() ? result.error_code : result.error_message), owner);
             });
             return false;
@@ -33075,7 +33097,7 @@ protected:
             if(current->snapshot&&snapshot.revision<current->snapshot->revision)return false;
             QVector<desktop_ui::NativeTemplateMessage> messages;
             for (const auto& message : snapshot.messages) {
-                messages.push_back({qstr(message.id), message.body, message.sticker, message.gif, message.photo, message.file, message.voice, message.video_note});
+                messages.push_back({qstr(message.id), message.body, message.sticker, message.gif, message.photo, message.file, message.voice, message.video_note, message.grouped_id});
             }
             if(!editor->setMessages(std::move(messages)))return false;
             if(current->name!=snapshot.name){current->name=snapshot.name;editor->setTemplateName(snapshot.name);}
@@ -33590,14 +33612,17 @@ protected:
                     show_native_promo_feature_preview("quick_replies");
                     return;
                 }
-                const auto selected_photos = args_.ui_template_photo_batch_smoke
+                const auto selected_photos = (args_.ui_template_photo_batch_smoke || args_.ui_template_photo_album_smoke)
                     ? attach->property("businessTemplatePhotoPaths").toStringList() : QStringList();
                 attach->setProperty("businessTemplatePhotoPaths", QVariant());
+                const auto submitted_draft = field->richState();
                 show_business_template_attachment(page, id, current->name, current->snapshot->revision,
-                    field->richState(), valid, [this, valid, state, id, field, applySnapshot, sync](const auto& reply) {
+                    submitted_draft, valid, [this, valid, state, id, field, submitted_draft, applySnapshot, sync](const auto& reply) {
                         if (valid() && applySnapshot(project_quick_reply_snapshot(*state, reply))) {
-                            field->clear();
-                            state->drafts.remove(id);
+                            if (field->richState() == submitted_draft) {
+                                field->clear();
+                                state->drafts.remove(id);
+                            }
                             sync();
                         }
                     }, selected_photos);
@@ -50462,6 +50487,74 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             };
             actions.retire_context = [this] { ++session_generation_; };
             desktop_ui::verify_template_photo_batch(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop template photo batch workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
+    void run_template_photo_album_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::TemplatePhotoAlbumSmokeActions album;
+            auto& actions = album.templates;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.service = client_;
+            actions.open_template = [this](const QString& id, const QString& name) -> QDialog* {
+                const auto state = business_replies_state();
+                reload_project_quick_replies(state);
+                if (!state->quick_reply_service) {
+                    throw std::runtime_error("Actual template photo service is unavailable");
+                }
+                if (std::none_of(state->shortcuts.begin(), state->shortcuts.end(),
+                        [&](const auto& shortcut) { return shortcut.id == id; })) {
+                    state->shortcuts.push_back({id, name, 0});
+                }
+                return show_native_business_template(id, name);
+            };
+            actions.viewer_state = [this] {
+                desktop_ui::TemplatePhotoBatchViewerState result;
+                if (photo_viewer_ && !photo_viewer_->closed() && photo_viewer_->currentItem()) {
+                    result.image = photo_viewer_->currentImage();
+                    result.message_id = photo_viewer_->currentItem()->id;
+                    result.count = photo_viewer_->item_count();
+                }
+                return result;
+            };
+            actions.retire_context = [this] { ++session_generation_; };
+            album.history = messages_;
+            album.viewer_window = [this]() -> QWidget* { return photo_viewer_.data(); };
+            album.delete_selected = [this] {
+                if (message_selection_bar_ && message_selection_bar_->remove->isEnabled()) {
+                    message_selection_bar_->remove->click();
+                }
+            };
+            album.open_peer = [this] {
+                const auto sync = client_->conversation_sync();
+                if (!sync.ok) {
+                    throw std::runtime_error("Actual recipient conversation sync failed");
+                }
+                store_.apply_sync(sync);
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+            };
+            album.preview_tiles = [](QWidget* widget) {
+                QVector<QRect> result;
+                if (auto* preview = dynamic_cast<NativeSendAlbumPreview*>(widget)) {
+                    for (int index = 0; index < 10; ++index) {
+                        const auto tile = preview->tileRect(index);
+                        if (tile.isEmpty()) {
+                            break;
+                        }
+                        result.push_back(tile);
+                    }
+                }
+                return result;
+            };
+            desktop_ui::verify_template_photo_album(album);
             qApp->exit(0);
         } catch (const std::exception& error) {
             std::cerr << "Desktop template photo batch workflow failed: " << error.what() << '\n';
@@ -67408,6 +67501,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto source=sourcePeer.isEmpty() ? origin : str(sourcePeer);
         if (movingToken && !captured) {
             captured = composer_forward_rows_;
+        }
+        if (const auto rows = forward_source_rows(qstr(source), captured)) {
+            QSet<QString> groups;
+            for (const auto& message : rows->messages) {
+                if (!message.grouped_id.empty() && ids.contains(qstr(message.message_id))) {
+                    const auto group = qstr(message.grouped_id);
+                    if (groups.contains(group)) {
+                        show_native_toast("Forwarding photo albums is not available yet. Your selection has been kept.");
+                        return;
+                    }
+                    groups.insert(group);
+                }
+            }
         }
         const auto retained_comment = movingToken ? composer_forward_comment_ : std::shared_ptr<ForwardCommentState>{};
         const auto valid=[this,owner,generation,user,source,origin,ids,movingToken,captured] {

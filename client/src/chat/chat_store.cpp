@@ -1,4 +1,5 @@
 #include "chat/chat_store.h"
+#include "media/media_group.h"
 
 #include "transport/contact_card_codec.h"
 #include "transport/call_message_codec.h"
@@ -492,6 +493,33 @@ void preserve_media_read(Message& incoming, const MediaReadIndex& previous) {
     }
 }
 
+bool read_grouped_id(const transport::JsonObject& fields, std::string& result) {
+    const auto* value = transport::find_member(fields, "grouped_id");
+    if (!value) {
+        result.clear();
+        return true;
+    }
+    const auto* identifier = value->as_string();
+    if (!identifier || !media::valid_media_group_id(*identifier)) {
+        return false;
+    }
+    result = *identifier;
+    return true;
+}
+
+bool valid_sync_groups(const backend::SyncResult& sync) {
+    for (const auto& conversation : sync.conversations) {
+        if (!media::valid_media_groups(conversation.messages, [](const auto& message) {
+                return message.deleted || (!message.attachment_id.empty() && message.mime_type == "image/png");
+            }) || std::any_of(conversation.changes.begin(), conversation.changes.end(), [](const auto& change) {
+                return !media::valid_media_group_id(change.grouped_id);
+            })) {
+            return false;
+        }
+    }
+    return true;
+}
+
 Message message_from_synced(const std::string& conversation_id,
                                    const backend::SyncedMessage& source) {
     Message message;
@@ -508,6 +536,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.mime_type = source.mime_type;
     message.document_media = media::normalized_document_media(source.document_media);
     message.media_unread = source.media_unread;
+    message.grouped_id = source.grouped_id;
     message.call_action = calls::normalized_call_message(source.call_action);
     message.pin_action = source.pin_action;
     message.mention_status = source.mention_status;
@@ -545,6 +574,7 @@ Message message_from_result(const std::string& conversation_id,
     message.mime_type = source.mime_type;
     message.document_media = media::normalized_document_media(source.document_media);
     message.media_unread = source.media_unread;
+    message.grouped_id = source.grouped_id;
     message.call_action = calls::normalized_call_message(source.call_action);
     message.pin_action = source.pin_action;
     message.mention_status = source.mention_status;
@@ -809,7 +839,8 @@ bool ChatStore::apply_message_mentions(const backend::MessageMentionsResult& res
 }
 
 void ChatStore::apply_sync(const backend::SyncResult& sync) {
-    if (!valid_sync_mentions(sync, account_data().conversations, current_user_id())) {
+    if (!valid_sync_groups(sync)
+            || !valid_sync_mentions(sync, account_data().conversations, current_user_id())) {
         return;
     }
     std::unordered_map<std::string, std::vector<Message>> local_pending;
@@ -935,7 +966,8 @@ bool ChatStore::apply_media_read(const backend::MessageMediaReadResult& result) 
 }
 
 void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
-    if (!valid_sync_mentions(sync, account_data().conversations, current_user_id())) {
+    if (!valid_sync_groups(sync)
+            || !valid_sync_mentions(sync, account_data().conversations, current_user_id())) {
         return;
     }
     if (sync.full_snapshot) {
@@ -1144,7 +1176,10 @@ void ChatStore::apply_scheduled_snapshot(const backend::ScheduledMessagesResult&
 
 void ChatStore::apply_sent_message(const std::string& conversation_id,
                                           const backend::MessageResult& message) {
-    if (!message.ok) return;
+    if (!message.ok || !media::valid_media_group_id(message.grouped_id)
+            || (!message.grouped_id.empty() && (message.mime_type != "image/png" || message.attachment_id.empty()))) {
+        return;
+    }
     upsert_message(message_from_result(conversation_id, message), false);
 }
 
@@ -1736,6 +1771,10 @@ void ChatStore::apply_push_payload(const std::string& type, const std::string& e
         message.mime_type = string_or_empty(*fields, "mime_type");
         message.document_media = transport::read_document_media(*fields);
         message.media_unread = transport::read_media_unread(*fields);
+        if (!read_grouped_id(*fields, message.grouped_id)
+                || (!message.grouped_id.empty() && (message.mime_type != "image/png" || message.attachment_id.empty()))) {
+            return;
+        }
         message.call_action = transport::read_call_message(*fields);
         message.pin_action = transport::read_pin_action(*fields);
         if (!transport::read_message_mention_status(*fields, message.mention_status)
@@ -2245,6 +2284,10 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
                     out << ",\"document_media\":" << encoded;
                 }
             }
+            if (!message.grouped_id.empty()) {
+                out << ",\"grouped_id\":";
+                write_string(out, message.grouped_id);
+            }
             out << ",\"size_bytes\":" << message.size_bytes;
             if (message.media_unread) {
                 out << ",\"media_unread\":" << (*message.media_unread ? "true" : "false");
@@ -2608,6 +2651,14 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.mime_type = string_or_empty(msg_object, "mime_type");
                     message.document_media = transport::read_document_media(msg_object);
                     message.media_unread = transport::read_media_unread(msg_object);
+                    if (!read_grouped_id(msg_object, message.grouped_id)
+                            || (!message.grouped_id.empty() && !message.deleted
+                                && (message.mime_type != "image/png" || message.attachment_id.empty()))) {
+                        if (error) {
+                            *error = "invalid_media_group";
+                        }
+                        return false;
+                    }
                     if (!transport::read_message_mention_status(msg_object, message.mention_status)
                             || (message.mention_status && !valid_mention_status(*message.mention_status, saved_user))) {
                         if (error) {
@@ -2716,6 +2767,14 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     decoded.preserve_message_deletion(message);
                     conversation.messages.push_back(std::move(message));
                 }
+            }
+            if (!media::valid_media_groups(conversation.messages, [](const auto& message) {
+                    return message.deleted || (!message.attachment_id.empty() && message.mime_type == "image/png");
+                })) {
+                if (error) {
+                    *error = "invalid_media_group";
+                }
+                return false;
             }
             if (conversation.last_message_id.empty() && !conversation.messages.empty()) {
                 conversation.last_message_id = conversation.messages.back().message_id;

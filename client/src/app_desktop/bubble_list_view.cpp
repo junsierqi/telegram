@@ -1,4 +1,5 @@
 #include "app_desktop/bubble_list_view.h"
+#include "app_desktop/native_photo_group.h"
 #include "app_desktop/history/pin_service_text.h"
 #include "presentation/message_media_summary.h"
 
@@ -178,7 +179,26 @@ bool native_gif(const QModelIndex& index) {
         && index.data(BubbleMessageModel::GifKindRole).toInt()!=0;
 }
 
+QVector<QSize> photo_group_sizes(const QModelIndex& index) {
+    QVector<QSize> result;
+    for (const auto& value : index.data(BubbleMessageModel::PhotoGroupRole).toList()) {
+        result.push_back(value.toMap().value("size").toSize());
+    }
+    return result;
+}
+
+QVector<QRect> photo_group_tiles(const QModelIndex& index, const QRect& bounds) {
+    auto layout = native_photo_group_layout(photo_group_sizes(index), bounds.width());
+    for (auto& tile : layout.tiles) {
+        tile.translate(bounds.topLeft());
+    }
+    return layout.tiles;
+}
+
 bool native_media(const QModelIndex& index) {
+    if (index.data(BubbleMessageModel::PhotoGroupRole).toList().size() >= 2) {
+        return true;
+    }
     if(index.data(BubbleMessageModel::StickerDocumentRole).toBool())return false;
     if(native_video(index)||native_gif(index)) return true;
     return !index.data(BubbleMessageModel::DeletedRole).toBool()
@@ -760,6 +780,7 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
     store_ = store;
     current_user_id_ = current_user_id;
     messages_.clear();
+    photo_groups_.clear();
     message_rows_.clear();
     cached_message_rows_.clear();
     conversation_id_.clear();
@@ -809,8 +830,40 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
                 }
             }
             if(scheduled_mode_) std::stable_sort(visible.begin(),visible.end(),[](const auto* a,const auto* b) { return a->scheduled_at_ms<b->scheduled_at_ms; });
+            QHash<QString, QString> group_leaders;
+            for (std::size_t first = 0; first < visible.size();) {
+                const auto* source = visible[first];
+                std::size_t end = first + 1;
+                if (!source->grouped_id.empty() && source->mime_type == "image/png"
+                        && !source->attachment_id.empty()) {
+                    while (end < visible.size() && end - first < 10) {
+                        const auto* next = visible[end];
+                        if (next->grouped_id != source->grouped_id || next->sender_user_id != source->sender_user_id
+                                || next->created_at_ms != source->created_at_ms || next->mime_type != "image/png"
+                                || next->attachment_id.empty() || next->reply_to_message_id != source->reply_to_message_id
+                                || next->forwarded_from_conversation_id != source->forwarded_from_conversation_id) {
+                            break;
+                        }
+                        ++end;
+                    }
+                }
+                if (end - first >= 2) {
+                    const auto lead = QString::fromStdString(visible[end - 1]->message_id);
+                    std::vector<DesktopMessage> members;
+                    for (auto position = first; position < end; ++position) {
+                        group_leaders.insert(QString::fromStdString(visible[position]->message_id), lead);
+                        members.push_back(*visible[position]);
+                    }
+                    photo_groups_.insert(lead, std::move(members));
+                }
+                first = end;
+            }
             QDate day;
             for(const auto* selected:visible) {
+                const auto member_id = QString::fromStdString(selected->message_id);
+                if (group_leaders.contains(member_id) && group_leaders.value(member_id) != member_id) {
+                    continue;
+                }
                 const auto& message=*selected;
                 const auto shownTime=scheduled_mode_ ? message.scheduled_at_ms : message.created_at_ms;
                 const auto next_day=QDateTime::fromMSecsSinceEpoch(shownTime).date();
@@ -821,15 +874,36 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
                     chip.created_at_ms=shownTime;
                     messages_.push_back(std::move(chip)); day=next_day;
                 }
-                if(!unread_anchor_.empty() && message.message_id==unread_anchor_) {
+                const auto members = photo_groups_.value(member_id);
+                const bool unread_group = std::any_of(members.begin(), members.end(), [&](const auto& member) {
+                    return member.message_id == unread_anchor_;
+                });
+                if(!unread_anchor_.empty() && (message.message_id==unread_anchor_ || unread_group)) {
                     unread_row_=static_cast<int>(messages_.size());
                     messages_.push_back({});
                 }
-                messages_.push_back(message);
+                auto projected = message;
+                if (!members.empty()) {
+                    QVector<QString> captions;
+                    for (const auto& member : members) {
+                        captions.push_back(QString::fromStdString(member.text));
+                    }
+                    const int caption = native_photo_group_caption(captions);
+                    projected.text = caption >= 0 ? members[caption].text : std::string{};
+                    projected.edited = caption >= 0 ? members[caption].edited : message.edited;
+                    projected.formatting = caption >= 0 ? members[caption].formatting : backend::TextFormatting{};
+                }
+                messages_.push_back(std::move(projected));
             }
         }
     }
     for(int row=0;row<static_cast<int>(messages_.size());++row) if(!messages_[row].message_id.empty()) message_rows_.insert(QString::fromStdString(messages_[row].message_id),row);
+    for (auto it = photo_groups_.cbegin(); it != photo_groups_.cend(); ++it) {
+        const int row = message_rows_.value(it.key(), -1);
+        for (const auto& member : it.value()) {
+            message_rows_.insert(QString::fromStdString(member.message_id), row);
+        }
+    }
     for(auto it=gif_frames_.begin();it!=gif_frames_.end();){
         const int row=message_rows_.value(it.key(),-1);
         if(row<0||messages_[row].deleted||!media::is_animation(messages_[row].document_media,messages_[row].mime_type)||QString::fromStdString(messages_[row].attachment_id)!=it->attachment)it=gif_frames_.erase(it);else ++it;
@@ -924,7 +998,7 @@ void BubbleMessageModel::setThumbnailCache(const QHash<QString, QPixmap>& thumbn
     video_durations_ = videoDurations;
     if (!messages_.empty()) {
         emit dataChanged(index(0), index(static_cast<int>(messages_.size()) - 1),
-                         {ThumbnailRole,VideoDurationRole,GifKindRole,GifLoadedRole,MediaDimensionsRole,PollBodyRole});
+                         {ThumbnailRole,VideoDurationRole,GifKindRole,GifLoadedRole,MediaDimensionsRole,PollBodyRole,PhotoGroupRole});
     }
 }
 
@@ -1185,10 +1259,14 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         }
         case FocusedRole:
             return !focused_message_id_.isEmpty()
-                && focused_message_id_ == QString::fromStdString(m.message_id);
+                && contains_message_at(index.row(), focused_message_id_);
         case MatchRole: {
             if (m.deleted || search_query_.isEmpty()) return false;
-            return QString::fromStdString(m.text).contains(search_query_, Qt::CaseInsensitive);
+            const auto members = photo_groups_.value(QString::fromStdString(m.message_id));
+            return QString::fromStdString(m.text).contains(search_query_, Qt::CaseInsensitive)
+                || std::any_of(members.begin(), members.end(), [&](const auto& member) {
+                    return QString::fromStdString(member.text).contains(search_query_, Qt::CaseInsensitive);
+                });
         }
         case AttachmentIdRole: return m.deleted ? QString() : QString::fromStdString(m.attachment_id);
         case AttachmentMimeRole: return m.deleted || media::is_sent_as_file(m.document_media)
@@ -1268,6 +1346,29 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case GifErrorRole: {const auto state=gif_frames_.value(QString::fromStdString(m.message_id));return !m.deleted&&state.attachment==QString::fromStdString(m.attachment_id)?state.error:QString();}
         case MediaDimensionsRole: {if(m.deleted)return QSize();if(media::is_sticker(m.document_media,m.mime_type))return QSize(m.document_media->width,m.document_media->height);const auto info=gif_infos_.value(QString::fromStdString(m.attachment_id));if(!info.dimensions.isEmpty())return info.dimensions;if(m.document_media&&m.document_media->width>0&&m.document_media->height>0)return QSize(m.document_media->width,m.document_media->height);return thumbnails_.value(QString::fromStdString(m.attachment_id)).size();}
         case VideoDurationRole: {if(m.deleted||media::is_sticker(m.document_media,m.mime_type))return qint64(-1);const auto decoded=video_durations_.value(QString::fromStdString(m.attachment_id),-1);return decoded>=0?decoded:m.document_media&&m.document_media->duration_ms>0?qint64(m.document_media->duration_ms):qint64(-1);}
+        case PhotoGroupRole: {
+            QVariantList result;
+            const auto found = photo_groups_.constFind(QString::fromStdString(m.message_id));
+            if (found != photo_groups_.cend()) {
+                for (const auto& member : *found) {
+                    const auto frame = thumbnails_.value(QString::fromStdString(member.attachment_id));
+                    result.push_back(QVariantMap{{"id", QString::fromStdString(member.message_id)},
+                        {"attachment", QString::fromStdString(member.attachment_id)}, {"frame", frame},
+                        {"size", frame.isNull() ? QSize(4, 3) : frame.size()}});
+                }
+            }
+            return result;
+        }
+        case PhotoGroupCaptionIdRole: {
+            const auto members = photo_groups_.value(QString::fromStdString(m.message_id));
+            QVector<QString> captions;
+            for (const auto& member : members) {
+                captions.push_back(QString::fromStdString(member.text));
+            }
+            const int caption = native_photo_group_caption(captions);
+            return caption >= 0 ? QString::fromStdString(members[caption].message_id)
+                : QString::fromStdString(m.message_id);
+        }
         case ThumbnailRole: {
             if (media::is_sent_as_file(m.document_media)) return QVariant::fromValue(QPixmap());
             if(m.deleted) return QVariant::fromValue(QPixmap());
@@ -1327,6 +1428,8 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {ContactAvatarRole, "contactAvatar"},
         {PinServiceRole, "pinService"},
         {PinServiceHtmlRole, "pinServiceHtml"},
+        {PhotoGroupRole, "photoGroup"},
+        {PhotoGroupCaptionIdRole, "photoGroupCaptionId"},
         {CallMessageRole, "callMessage"},
         {CallKindRole, "callKind"},
         {CallOutcomeRole, "callOutcome"},
@@ -1347,6 +1450,26 @@ QString BubbleMessageModel::messageIdAt(int row) const {
     return QString::fromStdString(messages_[static_cast<std::size_t>(row)].message_id);
 }
 
+
+QStringList BubbleMessageModel::member_ids_at(int row) const {
+    QStringList result;
+    const auto id = messageIdAt(row);
+    const auto found = photo_groups_.constFind(id);
+    if (found == photo_groups_.cend()) {
+        if (!id.isEmpty()) {
+            result.push_back(id);
+        }
+    } else {
+        for (const auto& message : *found) {
+            result.push_back(QString::fromStdString(message.message_id));
+        }
+    }
+    return result;
+}
+
+bool BubbleMessageModel::contains_message_at(int row, const QString& id) const {
+    return row >= 0 && !id.isEmpty() && message_rows_.value(id, -1) == row;
+}
 
 // ============================================================
 // BubbleDelegate
@@ -1496,6 +1619,17 @@ QRect BubbleDelegate::photoRect(const QStyleOptionViewItem& original,const QMode
     const int inset=standalone_media(index) || layout.senderHeight+layout.forwardedHeight+layout.replyHeight==0 ? 0 : kBubblePaddingY;
     const int y=option.rect.top()+message_top_padding(index)+inset+layout.senderHeight+layout.forwardedHeight+layout.replyHeight;
     return QRect(x,y,layout.thumbnailWidth,layout.thumbnailHeight-(layout.textHeight>0 ? 5 : 0));
+}
+
+QString BubbleDelegate::photo_member_at(const QStyleOptionViewItem& option,
+        const QModelIndex& index, QPoint point) const {
+    const auto members = index.data(BubbleMessageModel::PhotoGroupRole).toList();
+    const auto tiles = photo_group_tiles(index, photoRect(option, index));
+    const int hit = native_photo_group_hit(tiles, point);
+    if (hit >= 0 && hit < members.size()) {
+        return members[hit].toMap().value("id").toString();
+    }
+    return {};
 }
 
 QRect BubbleDelegate::attachmentCardRect(const QStyleOptionViewItem& original,const QModelIndex& index) const {
@@ -1711,6 +1845,11 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         const int minimum=std::min(available,std::max(100,footer_info_width(index,stamp,outgoing)+8));
         m.thumbnailWidth=std::max(minimum,desired.width()); m.thumbnailHeight=std::max(std::min(100,available),desired.height()); m.footerHeight=0;
         m.reactionsHeight=native_reaction_size(reactions,m.thumbnailWidth).height();
+        if (const auto sizes = photo_group_sizes(index); sizes.size() >= 2) {
+            const auto group = native_photo_group_layout(sizes, available);
+            m.thumbnailWidth = group.size.width();
+            m.thumbnailHeight = group.size.height();
+        }
         m.bubbleSize=QSize(m.thumbnailWidth,m.thumbnailHeight+m.reactionsHeight); return m;
     }
     if(photo) {
@@ -1730,6 +1869,11 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         else if(photo_resize_may_expand({m.thumbnailWidth,m.thumbnailHeight},thumb.size())) m.thumbnailHeight=std::max(m.thumbnailHeight,m.thumbnailWidth*thumb.height()/thumb.width());
         if(m.thumbnailWidth>=optimalWidth) m.thumbnailHeight=std::min(m.thumbnailHeight,optimalHeight);
         if(videoNote) m.thumbnailHeight=m.thumbnailWidth;
+        if (const auto sizes = photo_group_sizes(index); sizes.size() >= 2) {
+            const auto group = native_photo_group_layout(sizes, available);
+            m.thumbnailWidth = group.size.width();
+            m.thumbnailHeight = group.size.height();
+        }
         contentMax=std::max(1,m.thumbnailWidth-2*kBubblePaddingX);
     } else if (!thumb.isNull()&&!sticker) {
         const int maxW = std::min(240, contentMax);
@@ -2174,7 +2318,7 @@ void BubbleDelegate::paint(QPainter* painter,
         const QPixmap thumb = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
         const bool sticker=index.data(BubbleMessageModel::StickerDocumentRole).toBool();
         const bool video=native_video(index),gif=native_gif(index);
-        if (!thumb.isNull() || video || gif || sticker) {
+        if (!thumb.isNull() || video || gif || sticker || !photo_group_sizes(index).isEmpty()) {
             const bool photo=native_media(index);
             const QSize target(layout.thumbnailWidth,layout.thumbnailHeight-(layout.textHeight>0 ? (photo ? 5 : sticker ? 0 : 6) : 0));
             const int imageLeft=embeddedPhoto ? bubbleRect.left() : sticker&&outgoing?content.right()+1-target.width():content.left();
@@ -2190,7 +2334,18 @@ void BubbleDelegate::paint(QPainter* painter,
                 }
                 painter->setClipRect(media,Qt::IntersectClip);
             }
-            if(thumb.isNull()&&sticker){
+            const auto group_members = index.data(BubbleMessageModel::PhotoGroupRole).toList();
+            if (group_members.size() >= 2) {
+                QVector<QImage> frames;
+                QVector<bool> member_selection;
+                for (const auto& value : group_members) {
+                    const auto member = value.toMap();
+                    frames.push_back(member.value("frame").value<QPixmap>().toImage());
+                    member_selection.push_back(selected_ids_.contains(member.value("id").toString()));
+                }
+                paint_native_photo_group(*painter, photo_group_tiles(index, media), frames,
+                    member_selection, selection_palette_.overlay);
+            } else if(thumb.isNull()&&sticker){
                 painter->setPen(QColor(palette_.text_muted));painter->setFont(base_font(13));
                 const auto error=index.data(BubbleMessageModel::StickerErrorRole).toString();
                 painter->drawText(media,Qt::AlignCenter|Qt::TextWordWrap,error.isEmpty()?index.data(BubbleMessageModel::StickerAltRole).toString():error);
@@ -2204,7 +2359,7 @@ void BubbleDelegate::paint(QPainter* painter,
                     painter->drawPixmap(imageLeft,y,scaled);
                 }
             }
-            if(selected) painter->fillRect(media,selection_palette_.overlay);
+            if(selected && group_members.isEmpty()) painter->fillRect(media,selection_palette_.overlay);
             if(sticker)imageInfoBounds=QRect(bubbleRect.left(),media.bottom()+2,bubbleRect.width(),24);
             const bool gifInfo=gif&&(hovered||index.data(BubbleMessageModel::PendingRole).toBool()
                 ||(!embeddedPhoto&&outgoing&&index.row()+1==index.model()->rowCount()));
@@ -2634,7 +2789,7 @@ void BubbleListView::activateCornerNavigation() {
 void BubbleListView::pruneReplyReturns() {
     while(!reply_returns_.isEmpty()) {
         QModelIndex target;
-        for(int row=0;row<model_->rowCount();++row) if(model_->messageIdAt(row)==reply_returns_.back() && !model_->index(row,0).data(BubbleMessageModel::DeletedRole).toBool()) { target=model_->index(row,0); break; }
+        for(int row=0;row<model_->rowCount();++row) if(model_->contains_message_at(row,reply_returns_.back()) && !model_->index(row,0).data(BubbleMessageModel::DeletedRole).toBool()) { target=model_->index(row,0); break; }
         if(!target.isValid() || verticalScrollBar()->value()>=verticalScrollBar()->maximum() || visualRect(target).top()<viewport()->height()/2) reply_returns_.removeLast();
         else break;
     }
@@ -2670,17 +2825,17 @@ static bool selectable_timeline_message(const QModelIndex& index) {
 
 bool BubbleListView::selectMessage(const QString& id,bool toggle) {
     if(id.isEmpty()) return false;
-    QModelIndex chosen; for(int row=0;row<model_->rowCount();++row) if(model_->messageIdAt(row)==id) { const auto index=model_->index(row,0); if(selectable_timeline_message(index)) chosen=index; break; }
+    QModelIndex chosen; for(int row=0;row<model_->rowCount();++row) if(model_->contains_message_at(row,id)) { const auto index=model_->index(row,0); if(selectable_timeline_message(index)) chosen=index; break; }
     if(!chosen.isValid()) return false; if(toggle && selected_ids_.contains(id)) selected_ids_.remove(id); else { if(selected_ids_.size()>=100 && !selected_ids_.contains(id)) return false; selected_ids_.insert(id); } selection_anchor_=id; setCurrentIndex(chosen); setInteractionRows(-1,-1); animateMessageSelection(); return true;
 }
 
 bool BubbleListView::selectRangeToMessage(const QString& id) {
     if(selected_ids_.isEmpty()) return selectMessage(id);
-    int first=-1,last=-1; for(int row=0;row<model_->rowCount();++row) { const auto key=model_->messageIdAt(row); if(key==selection_anchor_) first=row; if(key==id) last=row; } if(first<0 || last<0 || !selectable_timeline_message(model_->index(last,0))) return false;
-    auto result=selected_ids_; for(int row=std::min(first,last);row<=std::max(first,last);++row) { const auto index=model_->index(row,0); const auto key=model_->messageIdAt(row); if(!selectable_timeline_message(index)) continue; result.insert(key); if(result.size()>100) return false; } selected_ids_=std::move(result); setCurrentIndex(model_->index(last,0)); animateMessageSelection(); return true;
+    int first=-1,last=-1; for(int row=0;row<model_->rowCount();++row) { const auto key=model_->messageIdAt(row); if(model_->contains_message_at(row,selection_anchor_)) first=row; if(model_->contains_message_at(row,id)) last=row; } if(first<0 || last<0 || !selectable_timeline_message(model_->index(last,0))) return false;
+    auto result=selected_ids_; for(int row=std::min(first,last);row<=std::max(first,last);++row) { const auto index=model_->index(row,0); const auto key=model_->messageIdAt(row); if(!selectable_timeline_message(index)) continue; for(const auto& member:model_->member_ids_at(row)) result.insert(member); if(result.size()>100) return false; } selected_ids_=std::move(result); setCurrentIndex(model_->index(last,0)); animateMessageSelection(); return true;
 }
 
-QStringList BubbleListView::selectedMessageIds() const { QStringList result; for(int row=0;row<model_->rowCount();++row) { const auto id=model_->messageIdAt(row); if(selected_ids_.contains(id)) result.push_back(id); } return result; }
+QStringList BubbleListView::selectedMessageIds() const { QStringList result; for(int row=0;row<model_->rowCount();++row) { for(const auto& id:model_->member_ids_at(row)) if(selected_ids_.contains(id)) result.push_back(id); } return result; }
 void BubbleListView::clearMessageSelection(bool animated) { const bool changed=!selected_ids_.isEmpty(); selected_ids_.clear(); selection_pressed_id_.clear(); selection_anchor_.clear(); selection_click_ms_=0; if(animated && changed) animateMessageSelection(); else if(!animated) { selection_animation_->stop(); selection_levels_.clear(); selection_from_.clear(); selection_to_.clear(); selection_progress_=0.; delegate_->setMessageSelection({}, {},0.); viewport()->update(); if(changed) emit messageSelectionChanged(); } }
 
 void BubbleListView::setStore(const DesktopChatStore* store,const std::string& user) {
@@ -2713,7 +2868,7 @@ void BubbleListView::setStore(const DesktopChatStore* store,const std::string& u
         }
     }
     restoring_viewport_=true; setInteractionRows(-1,-1); model_->setData(store,user); doItemsLayout();
-    if(!selected_ids_.isEmpty()) { QSet<QString> live; for(int row=0;row<model_->rowCount();++row) if(!model_->index(row,0).data(BubbleMessageModel::DeletedRole).toBool()) live.insert(model_->messageIdAt(row)); bool pruned=false; for(auto it=selected_ids_.begin();it!=selected_ids_.end();) { if(live.contains(*it)) ++it; else { it=selected_ids_.erase(it); pruned=true; } } if(pruned) animateMessageSelection(); }
+    if(!selected_ids_.isEmpty()) { QSet<QString> live; for(int row=0;row<model_->rowCount();++row) if(!model_->index(row,0).data(BubbleMessageModel::DeletedRole).toBool()) for(const auto& member:model_->member_ids_at(row)) live.insert(member); bool pruned=false; for(auto it=selected_ids_.begin();it!=selected_ids_.end();) { if(live.contains(*it)) ++it; else { it=selected_ids_.erase(it); pruned=true; } } if(pruned) animateMessageSelection(); }
     if(follow) scrollToBottom();
     else {
         bool found=false;
@@ -2794,7 +2949,7 @@ void BubbleListView::setSearchHighlight(const QString& query, const QString& foc
     model_->setSearchHighlight(query, effective);
     if (changed && !effective.isEmpty()) {
         for (int row = 0; row < model_->rowCount(); ++row) {
-            if (model_->messageIdAt(row) != effective) {
+            if (!model_->contains_message_at(row, effective)) {
                 continue;
             }
             const bool restoring = restoring_viewport_;
@@ -2813,7 +2968,7 @@ void BubbleListView::setSearchHighlight(const QString& query, const QString& foc
 
 bool BubbleListView::focusMessage(const QString& id) {
     for (int row = 0; row < model_->rowCount(); ++row) {
-        if (model_->messageIdAt(row) != id) {
+        if (!model_->contains_message_at(row, id)) {
             continue;
         }
         while (!reply_returns_.isEmpty() && reply_returns_.back() == id) {
@@ -3084,10 +3239,23 @@ QString BubbleListView::messageIdAtRow(int row) const {
     return model_->messageIdAt(row);
 }
 
+QString BubbleListView::message_id_at_position(QPoint point) const {
+    const auto index = indexAt(point);
+    QStyleOptionViewItem option;
+    initViewItemOption(&option);
+    option.rect = visualRect(index);
+    const auto member = delegate_->photo_member_at(option, index, point);
+    if (!member.isEmpty()) {
+        return member;
+    }
+    const auto caption = index.data(BubbleMessageModel::PhotoGroupCaptionIdRole).toString();
+    return caption.isEmpty() ? model_->messageIdAt(index.row()) : caption;
+}
+
 void BubbleListView::contextMenuEvent(QContextMenuEvent* event) {
     const auto idx = indexAt(event->pos());
     if (!idx.isValid()) return;
-    const auto id = model_->messageIdAt(idx.row());
+    const auto id = message_id_at_position(event->pos());
     if (id.isEmpty()) return;
     setCurrentIndex(idx);
     emit messageContextMenuRequested(id, event->globalPos());
@@ -3177,7 +3345,7 @@ void BubbleListView::mousePressEvent(QMouseEvent* event) {
         const auto index=indexAt(event->pos()); QStyleOptionViewItem option; initViewItemOption(&option); option.rect=visualRect(index);
         for(const auto& reaction:delegate_->reactionRects(option,index)) if(reaction.second.contains(event->pos())) { reaction_pressed_id_=model_->messageIdAt(index.row()); reaction_pressed_token_=reaction.first; event->accept(); return; }
     }
-    if(event->button()==Qt::LeftButton) { selection_press_consumed_=!selected_ids_.isEmpty(); if(selection_press_consumed_) { const auto index=indexAt(event->pos()); selection_pressed_id_=index.isValid() ? model_->messageIdAt(index.row()) : QString(); event->accept(); return; } }
+    if(event->button()==Qt::LeftButton) { selection_press_consumed_=!selected_ids_.isEmpty(); if(selection_press_consumed_) { const auto index=indexAt(event->pos()); selection_pressed_id_=index.isValid() ? message_id_at_position(event->pos()) : QString(); event->accept(); return; } }
     if (event->button() == Qt::LeftButton) {
         const auto idx = indexAt(event->pos());
         setInteractionRows(idx.isValid() ? idx.row() : -1,
@@ -3233,7 +3401,7 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
         if(selected_ids_.isEmpty() && !scheduled_mode_ && index.isValid() && model_->messageIdAt(index.row())==id) for(const auto& reaction:delegate_->reactionRects(option,index)) if(reaction.first==token && reaction.second.contains(event->pos())) { emit messageReactionRequested(id,token); break; }
         event->accept(); return;
     }
-    if(event->button()==Qt::LeftButton && selection_press_consumed_) { selection_press_consumed_=false; selection_click_ms_=QDateTime::currentMSecsSinceEpoch(); const auto pressed=std::exchange(selection_pressed_id_,{}); const auto index=indexAt(event->pos()); if(!pressed.isEmpty() && index.isValid() && model_->messageIdAt(index.row())==pressed) { if(event->modifiers() & Qt::ShiftModifier) selectRangeToMessage(pressed); else selectMessage(pressed,true); } event->accept(); return; }
+    if(event->button()==Qt::LeftButton && selection_press_consumed_) { selection_press_consumed_=false; selection_click_ms_=QDateTime::currentMSecsSinceEpoch(); const auto pressed=std::exchange(selection_pressed_id_,{}); const auto index=indexAt(event->pos()); if(!pressed.isEmpty() && index.isValid() && message_id_at_position(event->pos())==pressed) { if(event->modifiers() & Qt::ShiftModifier) selectRangeToMessage(pressed); else selectMessage(pressed,true); } event->accept(); return; }
     const auto idx = indexAt(event->pos());
     if (event->button() == Qt::LeftButton && idx.isValid()) {
         QStyleOptionViewItem option;
@@ -3277,7 +3445,7 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
             event->accept();
             return;
         }
-        if(delegate_->photoRect(option,idx).contains(event->pos())) { emit attachmentDownloadRequested(model_->messageIdAt(idx.row())); event->accept(); return; }
+        if(delegate_->photoRect(option,idx).contains(event->pos())) { emit attachmentDownloadRequested(message_id_at_position(event->pos())); event->accept(); return; }
         const auto media=delegate_->attachmentCardRect(option,idx);
         if (media.contains(event->pos()) && idx.data(BubbleMessageModel::DocumentDownloadingRole).toBool()) {
             if (QRect(media.topLeft(), QSize(44, 44)).contains(event->pos())) {

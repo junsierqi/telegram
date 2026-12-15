@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 from dataclasses import dataclass
 
 from .protocol import ErrorCode, ServiceError
@@ -13,6 +14,37 @@ _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", re.ASCII)
 SCHEDULE_REPEAT_PERIODS = frozenset(
     (0, 86400, 604800, 1209600, 2592000, 7862400, 15724800, 31536000)
 )
+
+
+MEDIA_GROUP_MAX_ITEMS = 10
+_MEDIA_GROUP_ID = re.compile(r"media_group_[0-9a-f]{32}", re.ASCII)
+
+
+def new_media_group_id() -> str:
+    return "media_group_" + secrets.token_hex(16)
+
+
+def optional_media_group_id(value: object) -> str:
+    if not isinstance(value, str) or (value and not _MEDIA_GROUP_ID.fullmatch(value)):
+        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid photo group identity.")
+    return value
+
+
+def photo_group_sizes(messages: list[dict]) -> dict[str, int]:
+    """Validate stored photo membership, including surviving single members."""
+    result: dict[str, int] = {}
+    previous = ""
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid photo group member.")
+        identifier = optional_media_group_id(message.get("grouped_id", ""))
+        if identifier:
+            if (not message.get("photo") or (identifier != previous and identifier in result)
+                    or result.get(identifier, 0) >= MEDIA_GROUP_MAX_ITEMS):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid photo group members.")
+            result[identifier] = result.get(identifier, 0) + 1
+        previous = identifier
+    return result
 
 
 def validate_schedule_repeat_period(value: object) -> int:

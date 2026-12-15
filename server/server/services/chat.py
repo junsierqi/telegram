@@ -81,6 +81,7 @@ from ..protocol import (
     conversation_scope_ids,
 )
 from ..message_sends import (
+    new_media_group_id, optional_media_group_id, photo_group_sizes,
     MessageSendReceipt,
     forward_intent_fingerprint,
     intent_fingerprint,
@@ -1110,6 +1111,17 @@ class ChatService:
         messages = []
         attachments = []
         pending_blob = ""
+        counts = photo_group_sizes(templates)
+        used = set(counts) | {message.get("grouped_id", "") for message in conversation.messages}
+        group_ids = {}
+        for identifier, count in counts.items():
+            if count < 2:
+                continue
+            replacement = optional_media_group_id(new_media_group_id())
+            if not replacement or replacement in used:
+                raise ServiceError(ErrorCode.UNKNOWN, "The photo group could not be copied.")
+            used.add(replacement)
+            group_ids[identifier] = replacement
         try:
             for item in templates:
                 message = {
@@ -1118,6 +1130,8 @@ class ChatService:
                         "quick_reply_id", "quick_reply_revision",
                     ) if key in item
                 }
+                if item.get("grouped_id") in group_ids:
+                    message["grouped_id"] = group_ids[item["grouped_id"]]
                 message.update(message_id=self._allocate_message_id(conversation),
                                sender_user_id=actor, created_at_ms=now_ms)
                 media_kind = next((kind for kind in ("sticker", "gif", "photo", "file", "voice", "video_note")
@@ -1509,6 +1523,7 @@ class ChatService:
     def _checklist_message(self, conversation_id: str, message: dict) -> MessageDeliverPayload:
         return MessageDeliverPayload(
             conversation_id=conversation_id, message_id=message["message_id"],
+                                             grouped_id=optional_media_group_id(message.get("grouped_id", "")),
             sender_user_id=message["sender_user_id"], text=message["text"], created_at_ms=message["created_at_ms"],
             silent=bool(message.get("silent")), scheduled=bool(message.get("scheduled")),
             scheduled_at_ms=message.get("scheduled_at_ms", 0), checklist=self._checklist_descriptor(message),
@@ -1663,6 +1678,7 @@ class ChatService:
         return MessageDeliverPayload(
             conversation_id=conversation_id,
             message_id=str(service_message["message_id"]),
+            grouped_id=optional_media_group_id(message.get("grouped_id", "")),
             sender_user_id="telegram",
             text=reply_text,
             created_at_ms=int(service_message["created_at_ms"]),
@@ -1945,6 +1961,7 @@ class ChatService:
                     MessageDeliverPayload(
                         conversation_id=conversation.conversation_id,
                         message_id=message["message_id"],
+                        grouped_id=optional_media_group_id(message.get("grouped_id", "")),
                         sender_user_id=message["sender_user_id"],
                         text=message["text"],
                         created_at_ms=timestamp,
@@ -3945,6 +3962,7 @@ class ChatService:
         return MessageDeliverPayload(
             conversation_id=conversation_id,
             message_id=message["message_id"],
+            grouped_id=optional_media_group_id(message.get("grouped_id", "")),
             sender_user_id=message["sender_user_id"],
             text=message["text"],
             created_at_ms=int(message.get("created_at_ms", 0)),
@@ -4423,6 +4441,7 @@ class ChatService:
                         conversation_id=conversation.conversation_id,
                         conversation_title=conversation.title,
                         message_id=str(message.get("message_id", "")),
+                        grouped_id=optional_media_group_id(message.get("grouped_id", "")),
                         sender_user_id=str(message.get("sender_user_id", "")),
                         text=text,
                         created_at_ms=int(message.get("created_at_ms", 0)),
@@ -4892,6 +4911,7 @@ class ChatService:
             messages=[
                 MessageDescriptor(
                     message_id=message["message_id"],
+                    grouped_id=optional_media_group_id(message.get("grouped_id", "")),
                     sender_user_id=message["sender_user_id"],
                     text=message["text"],
                     created_at_ms=int(message.get("created_at_ms", 0)),
@@ -4954,6 +4974,9 @@ class ChatService:
                         conversation, mention_rows.get(change.get("message_id"), {}), viewer_user_id,
                     ),
                     message_id=str(change.get("message_id", "")),
+                    grouped_id=optional_media_group_id(
+                        mention_rows.get(change.get("message_id"), {}).get("grouped_id", ""),
+                    ),
                     sender_user_id=str(change.get("sender_user_id", "")),
                     text=str(change.get("text", "")),
                     reader_user_id="" if change.get("kind") == "media_read"

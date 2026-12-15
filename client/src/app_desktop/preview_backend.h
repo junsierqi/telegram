@@ -438,6 +438,7 @@ struct PreviewBusinessTemplateMessage {
     std::optional<media::AttachmentItem> file;
     std::optional<media::VoiceItem> voice;
     std::optional<media::VideoNoteItem> video_note;
+    std::string grouped_id;
     bool operator==(const PreviewBusinessTemplateMessage&)const=default;
 };
 struct PreviewBusinessTemplateSnapshot {

@@ -575,6 +575,8 @@ class MessageType(StrEnum):
     QUICK_REPLY_PHOTO_UPLOAD_COMPLETE_REQUEST = "quick_reply_photo_upload_complete_request"
     QUICK_REPLY_PHOTO_BATCH_UPLOAD_INIT_REQUEST = "quick_reply_photo_batch_upload_init_request"
     QUICK_REPLY_PHOTO_BATCH_UPLOAD_COMPLETE_REQUEST = "quick_reply_photo_batch_upload_complete_request"
+    QUICK_REPLY_PHOTO_ALBUM_UPLOAD_INIT_REQUEST = "quick_reply_photo_album_upload_init_request"
+    QUICK_REPLY_PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST = "quick_reply_photo_album_upload_complete_request"
     QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST = "quick_reply_file_upload_init_request"
     QUICK_REPLY_FILE_UPLOAD_COMPLETE_REQUEST = "quick_reply_file_upload_complete_request"
     QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST = "quick_reply_voice_upload_init_request"
@@ -1453,6 +1455,16 @@ class QuickReplyPhotoBatchUploadCompleteRequestPayload(QuickReplyMediaUploadComp
 
 
 @dataclass(slots=True)
+class QuickReplyPhotoAlbumUploadInitRequestPayload(QuickReplyPhotoBatchUploadInitRequestPayload):
+    pass
+
+
+@dataclass(slots=True)
+class QuickReplyPhotoAlbumUploadCompleteRequestPayload(QuickReplyMediaUploadCompleteRequestPayload):
+    pass
+
+
+@dataclass(slots=True)
 class QuickReplyPhotoUploadInitRequestPayload(QuickReplyMediaUploadInitRequestPayload):
     pass
 
@@ -1824,6 +1836,7 @@ class MessageDescriptor:
     media_unread: bool | None = None
     pin_action: PinMessageActionPayload | None = None
     mention_status: dict[str, Any] | None = None
+    grouped_id: str = ""
 
 
 @dataclass(slots=True)
@@ -1853,6 +1866,7 @@ class ConversationChangeDescriptor:
     media_unread: bool | None = None
     pin_action: PinMessageActionPayload | None = None
     mention_status: dict[str, Any] | None = None
+    grouped_id: str = ""
 
 
 @dataclass(slots=True)
@@ -2295,6 +2309,7 @@ class MessageSearchResultDescriptor:
     attachment_id: str = ""
     filename: str = ""
     snippet: str = ""
+    grouped_id: str = ""
 
 
 @dataclass(slots=True)
@@ -2472,6 +2487,7 @@ class MessageDeliverPayload:
     media_unread: bool | None = None
     pin_action: PinMessageActionPayload | None = None
     mention_status: dict[str, Any] | None = None
+    grouped_id: str = ""
 
 
 @dataclass(slots=True)
@@ -3413,7 +3429,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                         MessageType.QUICK_REPLY_FILE_UPLOAD_INIT_REQUEST,
                         MessageType.QUICK_REPLY_VOICE_UPLOAD_INIT_REQUEST,
                         MessageType.QUICK_REPLY_VIDEO_NOTE_UPLOAD_INIT_REQUEST,
-                        MessageType.QUICK_REPLY_PHOTO_BATCH_UPLOAD_INIT_REQUEST):
+                        MessageType.QUICK_REPLY_PHOTO_BATCH_UPLOAD_INIT_REQUEST,
+                        MessageType.QUICK_REPLY_PHOTO_ALBUM_UPLOAD_INIT_REQUEST):
         mutation = QuickReplyRequestPayload(
             payload.get("id", ""), payload.get("operation", ""), payload.get("revision", 0),
             payload.get("name", ""), payload.get("message_id", ""), payload.get("message_ids", []), payload.get("text", ""),
@@ -3421,8 +3438,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             payload.get("photo_id", ""), payload.get("file_id", ""), payload.get("voice_id", ""),
             payload.get("video_note_id", ""),
         )
-        if message_type == MessageType.QUICK_REPLY_PHOTO_BATCH_UPLOAD_INIT_REQUEST:
-            return QuickReplyPhotoBatchUploadInitRequestPayload(
+        if message_type in (MessageType.QUICK_REPLY_PHOTO_BATCH_UPLOAD_INIT_REQUEST,
+                            MessageType.QUICK_REPLY_PHOTO_ALBUM_UPLOAD_INIT_REQUEST):
+            request_type = (QuickReplyPhotoAlbumUploadInitRequestPayload
+                            if message_type == MessageType.QUICK_REPLY_PHOTO_ALBUM_UPLOAD_INIT_REQUEST
+                            else QuickReplyPhotoBatchUploadInitRequestPayload)
+            return request_type(
                 mutation, payload.get("files", []), payload.get("request_id", ""),
             )
         if message_type in (MessageType.QUICK_REPLY_PHOTO_UPLOAD_INIT_REQUEST,
@@ -3440,6 +3461,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 payload.get("total_size_bytes", 0), payload.get("request_id", ""),
             )
         return mutation
+    if message_type == MessageType.QUICK_REPLY_PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST:
+        return QuickReplyPhotoAlbumUploadCompleteRequestPayload(
+            payload.get("upload_id", ""), payload.get("request_id", ""),
+        )
     if message_type == MessageType.QUICK_REPLY_PHOTO_BATCH_UPLOAD_COMPLETE_REQUEST:
         return QuickReplyPhotoBatchUploadCompleteRequestPayload(
             payload.get("upload_id", ""), payload.get("request_id", ""),

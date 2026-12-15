@@ -137,6 +137,8 @@ public:
         ContactAvatarRole,
         PinServiceRole,
         PinServiceHtmlRole,
+        PhotoGroupRole,
+        PhotoGroupCaptionIdRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -175,6 +177,8 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     QString messageIdAt(int row) const;
+    QStringList member_ids_at(int row) const;
+    bool contains_message_at(int row, const QString& id) const;
 
 private:
     QString active_voice_id_;
@@ -201,6 +205,7 @@ private:
     std::string unread_anchor_;
     int unread_row_ {-1};
     std::vector<DesktopMessage> messages_;
+    QHash<QString, std::vector<DesktopMessage>> photo_groups_;
     QString search_query_;
     QString focused_message_id_;
     QSet<QString> available_documents_;
@@ -254,6 +259,7 @@ public:
     bool revealSpoiler(const QStyleOptionViewItem& option,const QModelIndex& index,QPoint point);
     void clearRevealedSpoilers() { revealed_spoilers_.clear(); }
     QRect photoRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    QString photo_member_at(const QStyleOptionViewItem& option, const QModelIndex& index, QPoint point) const;
     QRect actionButtonRect(const QStyleOptionViewItem& option,
                            const QModelIndex& index) const;
 
@@ -349,6 +355,7 @@ public:
     void clearGifFrames();
     void set_sticker_frame(const QString& message,const QString& attachment,const media::DocumentMedia&,QPixmap,QString error={});
     QString messageIdAtRow(int row) const;
+    QString message_id_at_position(QPoint point) const;
 
 signals:
     void composeStashRequested();

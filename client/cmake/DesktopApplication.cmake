@@ -114,6 +114,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/channel_creation_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_video_note_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_video_note_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_photo_album_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_photo_album_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_photo_batch_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_photo_batch_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/template_voice_smoke.cpp"
@@ -258,6 +260,7 @@ target_sources(app_desktop PRIVATE
     app_desktop/desktop_rich_text.h
     app_desktop/desktop_rich_message.cpp app_desktop/desktop_rich_message.h
     app_desktop/desktop_message_bubble.h
+    app_desktop/native_photo_group.cpp app_desktop/native_photo_group.h
     app_desktop/desktop_template_history.cpp app_desktop/desktop_template_history.h
     app_desktop/desktop_rich_markdown.cpp app_desktop/desktop_rich_html.cpp
     app_desktop/preview_backend.cpp app_desktop/preview_backend.h)

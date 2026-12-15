@@ -136,7 +136,16 @@ void verify_template_photo_batch(const TemplatePhotoBatchSmokeActions& actions) 
         attach->setProperty("businessTemplatePhotoPaths", paths);
         attach->click();
         qApp->processEvents();
-        return qobject_cast<QDialog*>(visible_widget("businessTemplatePhotosModal"));
+        auto* preview = qobject_cast<QDialog*>(visible_widget("businessTemplatePhotosModal"));
+        if (preview) {
+            auto* grouping = preview->findChild<QCheckBox*>("sendFilesGroupItems");
+            require(grouping && grouping->isEnabled(), "Photo grouping choice missing");
+            if (grouping->isChecked()) {
+                grouping->click();
+                qApp->processEvents();
+            }
+        }
+        return preview;
     };
     if (scenario == "nonpremium") {
         require(!select_photos(), "NonPremium photo batch opened a save preview");
@@ -160,8 +169,8 @@ void verify_template_photo_batch(const TemplatePhotoBatchSmokeActions& actions) 
     require(preview && wait_for([&] { return photo_previews(preview).size() == 2; }),
         "Shared independent photo preview missing");
     auto* grouping = preview->findChild<QCheckBox*>("sendFilesGroupItems");
-    require(grouping && grouping->isVisible() && !grouping->isChecked() && !grouping->isEnabled()
-        && !grouping->accessibleDescription().isEmpty(), "Preview falsely offers grouped saving");
+    require(grouping && grouping->isVisible() && !grouping->isChecked() && grouping->isEnabled()
+        && !grouping->accessibleDescription().isEmpty(), "Explicit independent photo choice was not retained");
     require(preview->findChildren<QWidget*>("sendAlbumPreview").isEmpty(),
         "Independent photos were presented as a grouped album");
     capture("photo-batch-preview-cancel");

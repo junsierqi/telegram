@@ -62,6 +62,7 @@ struct Message {
     bool send_clear_draft{true};
     std::optional<bool> send_media_clear_draft;
     std::string send_body_key;
+    std::string grouped_id;
 };
 
 // A copy of one original text intent; retries never read the current composer.

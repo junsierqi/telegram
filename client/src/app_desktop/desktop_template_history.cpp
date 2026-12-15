@@ -1,5 +1,7 @@
 #include "app_desktop/desktop_template_history.h"
 #include "app_desktop/desktop_assets.h"
+#include "app_desktop/native_photo_group.h"
+#include "media/media_group.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/desktop_message_bubble.h"
 #include "app_desktop/desktop_history_navigation.h"
@@ -53,7 +55,14 @@ public:
         body_->viewport()->installEventFilter(this);
         body_->formattingContextValid=[this]{return valid();};
         body_->linkActivated=[this](QString target){
-            if(!valid())return;const auto callback=history_->linkActivated;const auto id=message_.id;
+            if(!valid())return;const auto callback=history_->linkActivated;
+            QString id=message_.id;
+            for (const auto& member : group_members_) {
+                if (member && !member->message_.body.text.isEmpty()) {
+                    id=member->message_.id;
+                    break;
+                }
+            }
             if(callback)callback(id,std::move(target));
         };
         body_->messageContextMenuRequested=[this](QPoint point){showContextMenu(point);};
@@ -265,7 +274,7 @@ public:
             }
             const auto* modal = QApplication::activeModalWidget();
             return history->isVisible() && (!modal || modal == history->window())
-                && QRect(life->mapTo(history->viewport(), QPoint()), life->size())
+                && QRect(life->visibility_bubble()->mapTo(history->viewport(), QPoint()), life->visibility_bubble()->size())
                 .intersects(history->viewport()->rect()) ? QString() : QString("viewport");
         };
         if (video_note) {
@@ -323,9 +332,43 @@ public:
             layoutChanged();
         }
     }
+    void set_photo_group(QVector<QPointer<TemplateBubble>> members) {
+        group_members_ = std::move(members);
+        QVector<QString> captions;
+        for (const auto& member : group_members_) {
+            captions.push_back(member ? member->message_.body.text : QString());
+        }
+        const int caption = native_photo_group_caption(captions);
+        group_body_ = caption >= 0 ? group_members_[caption]->message_.body : NativeRichTextState{};
+        body_->setMessageState(group_members_.isEmpty() ? message_.body : group_body_, true);
+        body_->setVisible(group_members_.isEmpty() ? !message_.body.text.isEmpty() : !group_body_.text.isEmpty());
+        setProperty("templatePhotoGroupCount", group_members_.size());
+    }
+    TemplateBubble* visibility_bubble() const {
+        return group_leader_ ? group_leader_.data() : const_cast<TemplateBubble*>(this);
+    }
+    QString photo_id_at(QPoint point) const {
+        const int index = native_photo_group_hit(group_tiles_, point);
+        return index >= 0 && group_members_.value(index) ? group_members_[index]->message_.id : message_.id;
+    }
+    void set_group_leader(TemplateBubble* leader) { group_leader_ = leader; }
     void setGrouping(bool previous,bool next){previous_=previous;next_=next;update();}
-    void setSelected(bool value){selected_=value;setProperty("templateMessageSelected",value);update();}
+    void setSelected(bool value){selected_=value;setProperty("templateMessageSelected",value);update();if(group_leader_)group_leader_->update();}
     QSize fittedSize(int available){
+        if (!group_members_.isEmpty()) {
+            QVector<QSize> sizes;
+            for (const auto& member : group_members_) {
+                sizes.push_back(member && member->message_.photo
+                    ? QSize(member->message_.photo->width, member->message_.photo->height) : QSize(4, 3));
+            }
+            const auto layout = native_photo_group_layout(sizes, std::max(1, available - 12));
+            group_tiles_ = layout.tiles;
+            gif_rect_ = QRect(QPoint(), layout.size);
+            setProperty("templatePhotoGroupTiles", QVariant::fromValue(group_tiles_));
+            const auto text = group_body_.text.isEmpty() ? QSize(0, 22)
+                : fitted_text(layout.size.width() + 12, layout.size.height());
+            return QSize(layout.size.width() + 12, layout.size.height() + text.height());
+        }
         if (message_.video_note) {
             const int side = std::max(1, std::min(224, available - 12));
             gif_rect_ = QRect(0, 0, side, side);
@@ -419,6 +462,26 @@ protected:
     }
     void paintEvent(QPaintEvent*)override{
         QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::TextAntialiasing);
+        if (!group_members_.isEmpty()) {
+            if (!group_body_.text.isEmpty()) {
+                paint_bubble(painter, QRect(0, 0, width() - 6, height() - 1));
+            }
+            QVector<QImage> frames;
+            QVector<bool> selected;
+            for (const auto& member : group_members_) {
+                frames.push_back(member ? member->frame_ : QImage());
+                selected.push_back(member && member->selected_);
+            }
+            painter.save();
+            QPainterPath clip;
+            clip.addRoundedRect(QRectF(gif_rect_), 12, 12);
+            painter.setClipPath(clip);
+            paint_native_photo_group(painter, group_tiles_, frames, selected, QColor(53, 140, 212, 76));
+            painter.restore();
+            paintNativeShortcutSent(painter, QPoint(width() - 30, height() - 19),
+                design::native_message_color(design::NativeMessageColor::OutgoingCheck));
+            return;
+        }
         if (message_.voice) {
             paint_bubble(painter, QRect(0, 0, std::max(1, width() - 6), std::max(1, height() - 1)));
             const auto accent = QColor(design::native_settings_colors().own_meta);
@@ -562,6 +625,15 @@ protected:
         if (selectionMouseEvent(event)) {
             return;
         }
+        if (!group_members_.isEmpty() && event->button() == Qt::LeftButton
+                && gif_rect_.contains(event->position().toPoint()) && valid()) {
+            const auto callback = history_->photoOpenRequested;
+            if (callback) {
+                event->accept();
+                callback(photo_id_at(event->position().toPoint()));
+                return;
+            }
+        }
         if (message_.video_note && event->button() == Qt::LeftButton
                 && gif_rect_.contains(event->position().toPoint()) && valid()) {
             const auto delta = event->position() - QPointF(gif_rect_.center());
@@ -644,7 +716,7 @@ private:
         if(event->type()==QEvent::MouseButtonRelease&&selectionGesture_){selectionGesture_=false;mouse->accept();return true;}
         if(!history_||history_->selectedMessageIds().isEmpty())return false;
         mouse->accept();
-        if(event->type()==QEvent::MouseButtonPress){selectionGesture_=true;history_->setMessageSelected(message_.id,!selected_);}
+        if(event->type()==QEvent::MouseButtonPress){selectionGesture_=true;const auto id=photo_id_at(mapFromGlobal(mouse->globalPosition().toPoint()));history_->setMessageSelected(id,!history_->selectedMessageIds().contains(id));}
         return true;
     }
     bool valid()const{
@@ -654,12 +726,16 @@ private:
         return self&&history&&allowed;
     }
     void showContextMenu(QPoint point){
-        if(!valid())return;const auto callback=history_->messageContextMenuRequested;const auto id=message_.id;
+        if(!valid())return;const auto callback=history_->messageContextMenuRequested;const auto id=photo_id_at(mapFromGlobal(point));
         if(callback)callback(id,point);
     }
     QPointer<NativeTemplateHistory> history_;
     NativeRichMessageBody* body_;
     NativeTemplateMessage message_;
+    QVector<QPointer<TemplateBubble>> group_members_;
+    QPointer<TemplateBubble> group_leader_;
+    QVector<QRect> group_tiles_;
+    NativeRichTextState group_body_;
     QRect file_rect_;
     bool voice_playing_ = false;
     bool voice_loading_ = false;
@@ -769,8 +845,8 @@ struct NativeTemplateHistory::Impl {
             if (!valid) {
                 bubble->clear_gif();
             } else {
-                const bool shown = owner->isVisible() && uncovered && QRect(bubble->mapTo(owner->viewport(), QPoint()),
-                    bubble->size()).intersects(owner->viewport()->rect());
+                const bool shown = owner->isVisible() && uncovered && QRect(bubble->visibility_bubble()->mapTo(owner->viewport(), QPoint()),
+                    bubble->visibility_bubble()->size()).intersects(owner->viewport()->rect());
                 bubble->sync_media(scope, shown, scope_current);
             }
             if (!life) {
@@ -841,7 +917,12 @@ struct NativeTemplateHistory::Impl {
         const int width=std::max(1,owner->viewport()->width());const int available=std::max(1,width-32);
         QVector<QSize> sizes;int total=0;
         for(int i=0;i<messages.size();++i){
-            auto* bubble=bubbles.value(messages[i].id);bubble->setGrouping(i>0,i+1<messages.size());
+            auto* bubble=bubbles.value(messages[i].id);
+            if (bubble->visibility_bubble() != bubble) {
+                sizes.push_back({});
+                continue;
+            }
+            bubble->setGrouping(i>0,i+1<messages.size());
             const auto size=bubble->fittedSize(available);sizes.push_back(size);
             total+=size.height()+1+(i?0:6);
         }
@@ -849,7 +930,12 @@ struct NativeTemplateHistory::Impl {
         canvas->setMinimumSize(width,height);canvas->resize(width,height);
         int y=std::max(0,height-total);
         for(int i=0;i<messages.size();++i){
-            y+=(i?0:6);const auto size=sizes[i];auto* bubble=bubbles.value(messages[i].id);
+            auto* bubble=bubbles.value(messages[i].id);
+            if (bubble->visibility_bubble() != bubble) {
+                bubble->hide();
+                continue;
+            }
+            y+=(i?0:6);const auto size=sizes[i];
             // Six extra pixels contain the source tail; one contains shadow.
             bubble->setGeometry(std::max(0,width-16-size.width()),y,size.width()+6,size.height()+1);
             bubble->show();y+=size.height()+1;
@@ -925,6 +1011,13 @@ bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages)
             return false;
         }
     }
+    if (!media::valid_media_groups(messages, [](const auto& message) { return message.photo.has_value(); })) {
+        return false;
+    }
+    for (auto* bubble : impl_->bubbles) {
+        bubble->set_group_leader(nullptr);
+        bubble->set_photo_group({});
+    }
     QSet<QString> ids;for(const auto& message:messages){if(message.id.isEmpty()||ids.contains(message.id))return false;ids.insert(message.id);}
     for(auto it=impl_->bubbles.begin();it!=impl_->bubbles.end();){
         if(!ids.contains(it.key())){delete it.value();it=impl_->bubbles.erase(it);}else ++it;
@@ -932,6 +1025,27 @@ bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages)
     for(const auto& message:messages){
         auto*& bubble=impl_->bubbles[message.id];if(!bubble){bubble=new TemplateBubble(this,impl_->canvas);bubble->layoutChanged=[this]{impl_->requestLayout();};}
         bubble->setMessage(message);
+    }
+    for (int first = 0; first < messages.size();) {
+        int end = first + 1;
+        if (!messages[first].grouped_id.empty()) {
+            while (end < messages.size() && messages[end].grouped_id == messages[first].grouped_id) {
+                ++end;
+            }
+        }
+        if (end - first >= 2) {
+            auto* leader = impl_->bubbles.value(messages[first].id);
+            QVector<QPointer<TemplateBubble>> members;
+            for (int index = first; index < end; ++index) {
+                auto* member = impl_->bubbles.value(messages[index].id);
+                members.push_back(member);
+                if (member != leader) {
+                    member->set_group_leader(leader);
+                }
+            }
+            leader->set_photo_group(std::move(members));
+        }
+        first = end;
     }
     const auto oldSelection=impl_->selected;impl_->selected.intersect(ids);
     impl_->messages=std::move(messages);impl_->layout();

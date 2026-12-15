@@ -2230,3 +2230,59 @@ PNG. Owned file-picker/PNG/Premium/fault fixtures, offscreen rendering and previ
 accept hardware, platforms, providers or whole-page pixel parity. Grouped/mixed media albums and
 other MB7 business/bot work, MB8 Gifts and complete stages1/2 remain open. Mobile3 and Wallet4 keep
 the agreed later order. This checkpoint accepts independent still-photo batches only.
+
+
+## Grouped still-photo shortcuts (REQ-59)
+
+Desktop1 and Python2 implement this feature together. A shortcut can save2..20
+normalized PNG photos as ordered albums: each group contains at most10 members,
+and a final single photo remains independent. The separate photo-batch API and
+explicit unchecked Group items choice retain independent-message behavior.
+This supersedes only REQ58's temporary disabled grouping presentation.
+
+`quick_reply_photo_album_upload_init_request` and
+`quick_reply_photo_album_upload_complete_request` use the existing authenticated
+upload registry, private media writer and transaction. Python owns permissions,
+Premium, quotas, revision, canonical group identities, one durable receipt and
+rollback. The album purpose/fingerprint is distinct from independent batches.
+An unsupported service cannot silently interpret an album as separate photos;
+the desktop reports the unsupported capability and permits an explicit separate
+photo choice. Unknown results retain the original route, bytes, order, captions
+and key, with preview editing locked until the result is resolved.
+
+Private `grouped_id` metadata and `uploaded_group_ids` receipts live in existing
+authoritative JSON/SQLite service data. Manual and automatic recipient copies
+receive fresh public group and attachment identities and independent bytes.
+Public descriptors, pushes and deltas carry group identity; portable Core
+retains it through sync and local cache. Existing batch change-marker and empty
+send-replay acknowledgement contracts remain intact. Private replay returns the
+original receipt identities plus current shortcut state, without resurrection.
+Caption edits preserve membership; unsafe grouped media replacement is refused.
+Partial removal is supported, and a remaining single member renders normally.
+
+Both private shortcut history and public conversation history reuse native photo
+loading, pinned grouped layout and the existing viewer. Each original member ID
+survives tile hit testing, focus, selection and deletion. A group displays a
+shared caption only when exactly one member has nonempty text; each member's
+caption remains available individually. The common chooser caption follows the
+pinned last prepared group's first photo rule. A tail singleton uses its own
+caption. Ordinary direct grouped upload/outbox, whole-album forwarding, mixed
+media and video/file albums remain outside this checkpoint; existing explicit
+refusals stay in place. Group identity grants no account or conversation rights.
+
+Reproducible project-native checks include `media_group_test`,
+`template_photo_album_sdk_test`, `scripts/validate_template_photo_albums.py`
+(optionally `--sdk <executable> --evidence-dir <new-directory>`) and
+`scripts/validate_desktop_template_photo_albums.py`. The latter runs the actual
+Qt program against an owned TCP/SQLite service, with optional serial recipient
+windows and a real member Delete confirmation. Picker results, PNG/Premium data,
+fault injection and malformed response replacement are explicit fixtures.
+Malformed SDK checks require healthy controls, witnessed replacement and the
+intended schema error. They do not infer success from unrelated request failure.
+
+Task evidence and its final acceptance state are recorded in the active
+idea-to-code ledger under TASK305/REQ59. Windows offscreen rendering, bounded
+owned conversations and candidate compile-only checks do not accept hardware,
+other platforms/providers, long-history performance or whole-page pixel parity.
+Other MB7 business/bot work, MB8 Gifts and complete desktop1/Python2 acceptance
+remain open. Mobile3 and Wallet4 keep their agreed later order.

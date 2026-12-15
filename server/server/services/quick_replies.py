@@ -11,7 +11,10 @@ from uuid import uuid4
 
 from ..protocol import ErrorCode, QuickReplyRequestPayload, ServiceError
 from ..state import InMemoryState
-from ..message_sends import validate_send_request_id
+from ..message_sends import (
+    MEDIA_GROUP_MAX_ITEMS, new_media_group_id, optional_media_group_id, photo_group_sizes,
+    validate_send_request_id,
+)
 from .attachment_uploads import MAX_CHUNKED_UPLOAD_BYTES
 from .rich_text import normalize_rich_text
 from .quick_reply_media import MEDIA_FEATURE, QuickReplyMediaService, quick_reply_media_ids
@@ -44,6 +47,7 @@ class PhotoBatchUploadCommit:
     photos: tuple[tuple[PhotoBatchPart, bytes], ...]
     request_id: str
     fingerprint: str
+    grouped: bool = False
 
 
 class QuickReplyService:
@@ -178,6 +182,18 @@ class QuickReplyService:
                 assert asset is not None
                 batch_messages.append(message)
                 prepared_media.append(asset)
+            if photo_batch.grouped:
+                used = set(photo_group_sizes(current["messages"] if current else []))
+                for start in range(0, len(batch_messages), MEDIA_GROUP_MAX_ITEMS):
+                    members = batch_messages[start:start + MEDIA_GROUP_MAX_ITEMS]
+                    if len(members) < 2:
+                        continue
+                    group_id = optional_media_group_id(new_media_group_id())
+                    if not group_id or group_id in used:
+                        raise ServiceError(ErrorCode.UNKNOWN, "The photo group could not be created.")
+                    used.add(group_id)
+                    for message in members:
+                        message["grouped_id"] = group_id
 
         if operation == "create":
             if batch_messages is None:
@@ -215,6 +231,7 @@ class QuickReplyService:
                     del replies[identifier]
                     reply["deleted"] = True
 
+        photo_group_sizes(reply["messages"])
         if (photo_batch is not None
                 and len(json.dumps(reply["messages"], ensure_ascii=False).encode("utf-8")) > 256_000):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "The shortcut is too large.")
@@ -226,6 +243,10 @@ class QuickReplyService:
             if photo_batch is not None:
                 assert batch_messages is not None
                 receipt["photo_ids"] = [message["photo"]["id"] for message in batch_messages]
+                if photo_batch.grouped:
+                    receipt["group_ids"] = list(dict.fromkeys(
+                        message["grouped_id"] for message in batch_messages if message.get("grouped_id")
+                    ))
             else:
                 assert media_upload is not None
                 receipt[media_upload.kind + "_id"] = reply["messages"][-1][media_upload.kind]["id"]
@@ -339,8 +360,18 @@ class QuickReplyService:
                     "replayed": replayed}
 
     def prepare_photo_batch_upload(
+        self, actor: str, request: QuickReplyRequestPayload, request_id: str, files: list[dict],
+    ) -> tuple[QuickReplyRequestPayload, tuple[PhotoBatchPart, ...]]:
+        return self._prepare_photo_batch_upload(actor, request, request_id, files, grouped=False)
+
+    def prepare_photo_album_upload(
+        self, actor: str, request: QuickReplyRequestPayload, request_id: str, files: list[dict],
+    ) -> tuple[QuickReplyRequestPayload, tuple[PhotoBatchPart, ...]]:
+        return self._prepare_photo_batch_upload(actor, request, request_id, files, grouped=True)
+
+    def _prepare_photo_batch_upload(
         self, actor: str, request: QuickReplyRequestPayload, request_id: str,
-        files: list[dict],
+        files: list[dict], *, grouped: bool,
     ) -> tuple[QuickReplyRequestPayload, tuple[PhotoBatchPart, ...]]:
         normalized = self._media_upload_request(request, request_id)
         if normalized.text or normalized.formatting != {"spans": [], "blocks": []}:
@@ -368,9 +399,12 @@ class QuickReplyService:
                 UPLOAD_RECEIPTS_FEATURE, {},
             ).get(request_id)
             if receipt is not None:
-                if receipt["id"] != normalized.id or "photo_ids" not in receipt:
+                if (receipt["id"] != normalized.id or "photo_ids" not in receipt
+                        or ("group_ids" in receipt) != grouped):
                     raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT,
                                        "This upload key belongs to another save.")
+                if grouped:
+                    self._photo_group_receipt_ids(receipt, len(parts))
             else:
                 _, _, _, current = self._update_context(actor, normalized)
                 self._require_append_capacity(current["messages"] if current else [], len(parts))
@@ -379,6 +413,18 @@ class QuickReplyService:
     def complete_photo_batch_upload(
         self, actor: str, request: QuickReplyRequestPayload, request_id: str,
         parts: tuple[PhotoBatchPart, ...], contents: bytes,
+    ) -> dict:
+        return self._complete_photo_batch_upload(actor, request, request_id, parts, contents, grouped=False)
+
+    def complete_photo_album_upload(
+        self, actor: str, request: QuickReplyRequestPayload, request_id: str,
+        parts: tuple[PhotoBatchPart, ...], contents: bytes,
+    ) -> dict:
+        return self._complete_photo_batch_upload(actor, request, request_id, parts, contents, grouped=True)
+
+    def _complete_photo_batch_upload(
+        self, actor: str, request: QuickReplyRequestPayload, request_id: str,
+        parts: tuple[PhotoBatchPart, ...], contents: bytes, *, grouped: bool,
     ) -> dict:
         normalized = self._media_upload_request(request, request_id)
         if not 2 <= len(parts) <= 20 or sum(part.size_bytes for part in parts) != len(contents):
@@ -395,7 +441,7 @@ class QuickReplyService:
                 "text": part.text, "formatting": part.formatting,
                 "sha256": hashlib.sha256(body).hexdigest(),
             })
-        identity = {"kind": "photo_batch", "id": normalized.id,
+        identity = {"kind": "photo_album" if grouped else "photo_batch", "id": normalized.id,
                     "operation": normalized.operation, "revision": normalized.revision,
                     "name": normalized.name, "photos": manifest}
         fingerprint = hashlib.sha256(json.dumps(
@@ -408,20 +454,35 @@ class QuickReplyService:
             ).get(request_id)
             replayed = receipt is not None
             if receipt is not None:
-                if receipt["fingerprint"] != fingerprint or "photo_ids" not in receipt:
+                if (receipt["fingerprint"] != fingerprint or "photo_ids" not in receipt
+                        or ("group_ids" in receipt) != grouped):
                     raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT,
                                        "This upload key has different content.")
                 reply = self.get(actor, normalized.id)
             else:
                 reply = self._update_locked(actor, normalized, photo_batch=PhotoBatchUploadCommit(
-                    tuple(photos), request_id, fingerprint,
+                    tuple(photos), request_id, fingerprint, grouped,
                 ))
                 receipt = self._state.account_features[actor][UPLOAD_RECEIPTS_FEATURE][request_id]
-            return {**reply, "upload_request_id": request_id,
-                    "uploaded_photo_ids": list(receipt["photo_ids"]), "replayed": replayed}
+            result = {**reply, "upload_request_id": request_id,
+                      "uploaded_photo_ids": list(receipt["photo_ids"]), "replayed": replayed}
+            if grouped:
+                result["uploaded_group_ids"] = self._photo_group_receipt_ids(receipt, len(parts))
+            return result
+
+    @staticmethod
+    def _photo_group_receipt_ids(receipt: dict, count: int) -> list[str]:
+        identifiers = receipt.get("group_ids")
+        expected = count // MEDIA_GROUP_MAX_ITEMS + int(count % MEDIA_GROUP_MAX_ITEMS >= 2)
+        if (not isinstance(identifiers, list) or len(identifiers) != expected
+                or any(not optional_media_group_id(identifier) for identifier in identifiers)
+                or len(set(identifiers)) != len(identifiers)):
+            raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "The photo group receipt is unavailable.")
+        return list(identifiers)
 
     @staticmethod
     def _descriptor(identifier: str, reply: dict, premium: bool) -> dict:
+        photo_group_sizes(reply["messages"])
         return {"id": identifier, "name": reply["name"], "revision": reply["revision"],
                 "messages": reply["messages"], "premium": premium, "deleted": reply.get("deleted", False)}
 
@@ -468,7 +529,13 @@ class QuickReplyService:
             index = next((i for i, item in enumerate(messages) if item["id"] == identifier), None)
             if index is None:
                 raise ServiceError(ErrorCode.QUICK_REPLY_NOT_FOUND, "Shortcut message not found.")
+        group_id = "" if operation == "append" else messages[index].get("grouped_id", "")
+        if group_id and request.photo_id != messages[index].get("photo", {}).get("id"):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD,
+                               "A grouped photo can change its caption; remove it to replace the media.")
         message, prepared_media = self._message(actor, request, identifier, media_upload)
+        if group_id:
+            message["grouped_id"] = group_id
         if operation == "append":
             messages.append(message)
         else:
