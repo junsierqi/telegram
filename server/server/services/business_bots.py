@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
 
+from ..business_bot_runtime import (
+    BUSINESS_BOT_RUNTIME_FEATURE, TEXT_EXECUTION_PERMISSIONS, bot_runtime, runtime_after_configuration,
+    prune_bot_runtime,
+)
 from ..protocol import BusinessBotsUpdateRequestPayload, ErrorCode, ServiceError
 from ..state import InMemoryState
 from .business_recipients import normalize_recipient_lists
@@ -66,41 +71,56 @@ def empty_bot_configuration() -> dict:
     }
 
 
-def remove_business_bot_references(features: dict, user_id: str) -> None:
-    pauses = features.get(BUSINESS_BOT_CHATS_FEATURE)
-    if pauses:
-        if pauses["bot_id"] == user_id:
-            features.pop(BUSINESS_BOT_CHATS_FEATURE, None)
-        elif user_id in pauses["paused_users"]:
-            pauses["paused_users"] = [peer for peer in pauses["paused_users"] if peer != user_id]
-            pauses["revision"] = min(MAX_REVISION, pauses["revision"] + 1)
-    stored = features.get(BUSINESS_BOTS_FEATURE)
-    if not stored:
-        return
-    configuration = stored["configuration"]
-    if configuration["bot_id"] == user_id:
-        stored["configuration"] = empty_bot_configuration()
-    else:
-        recipients = configuration["recipients"]
-        if not any(user_id in recipients[key] for key in ("include_users", "exclude_users")):
+def remove_business_bot_references(
+    features: dict, user_id: str, *, conversation_ids: Collection[str] | None = None,
+) -> None:
+    try:
+        pauses = features.get(BUSINESS_BOT_CHATS_FEATURE)
+        if pauses:
+            if pauses["bot_id"] == user_id:
+                features.pop(BUSINESS_BOT_CHATS_FEATURE, None)
+            elif user_id in pauses["paused_users"]:
+                pauses["paused_users"] = [peer for peer in pauses["paused_users"] if peer != user_id]
+                pauses["revision"] = min(MAX_REVISION, pauses["revision"] + 1)
+        stored = features.get(BUSINESS_BOTS_FEATURE)
+        if not stored:
             return
-        for key in ("include_users", "exclude_users"):
-            recipients[key] = [peer for peer in recipients[key] if peer != user_id]
-    stored["revision"] = min(MAX_REVISION, stored["revision"] + 1)
-
+        configuration = stored["configuration"]
+        if configuration["bot_id"] == user_id:
+            stored["configuration"] = empty_bot_configuration()
+        else:
+            recipients = configuration["recipients"]
+            if not any(user_id in recipients[key] for key in ("include_users", "exclude_users")):
+                return
+            for key in ("include_users", "exclude_users"):
+                recipients[key] = [peer for peer in recipients[key] if peer != user_id]
+        stored["revision"] = min(MAX_REVISION, stored["revision"] + 1)
+    finally:
+        stored = features.get(BUSINESS_BOTS_FEATURE)
+        prune_bot_runtime(features, user_id,
+            bot_id=stored["configuration"]["bot_id"] if stored else "",
+            revision=stored["revision"] if stored else 0, conversation_ids=conversation_ids)
 
 class BusinessBotsService:
     """Owner-private connection settings; requested policy never grants bot actions."""
 
     def __init__(
         self, state: InMemoryState, *, registrations: tuple[BusinessBotRegistration, ...] = (),
+        execution_enabled: bool = False,
     ) -> None:
         if (not isinstance(registrations, tuple) or len(registrations) > MAX_REGISTRATIONS
                 or any(not isinstance(entry, BusinessBotRegistration) for entry in registrations)
                 or len({entry.user_id for entry in registrations}) != len(registrations)):
             raise ValueError("Use unique typed business bot registrations.")
+        if type(execution_enabled) is not bool:
+            raise ValueError("Bot message execution option must be a bool.")
+        self.execution_enabled = execution_enabled
         self._state = state
         self._registrations = {entry.user_id: entry for entry in registrations}
+
+    def execution_identity(self, actor: str) -> dict | None:
+        identity = self._identity(actor, "") if self.execution_enabled else None
+        return identity if identity and identity["supports_business"] else None
 
     def registered_user(self, identifier: str) -> bool:
         return identifier in self._registrations
@@ -166,11 +186,19 @@ class BusinessBotsService:
     def get(self, actor: str) -> dict:
         with self._state.account_settings_lock:
             configuration, revision = self._stored(actor)
-            premium = self._state.account_features.get(actor, {}).get("premium") is True
+            features = self._state.account_features.get(actor, {})
+            premium = features.get("premium") is True
+            identity = self._identity(configuration["bot_id"], actor)
+            eligible = bool(self.execution_enabled and premium and identity
+                            and identity["supports_business"] and not self.registered_user(actor))
+            runtime = bot_runtime(features, configuration["bot_id"], revision) if eligible else None
+            execution = configuration["permissions"] & TEXT_EXECUTION_PERMISSIONS if runtime else 0
             return {
                 "user_id": actor, "revision": revision, "premium": premium,
                 "can_edit": premium, "can_disconnect": bool(configuration["bot_id"]),
-                "configuration_available": True, "execution_available": False,
+                "configuration_available": True, "execution_available": bool(execution),
+                "execution_permissions": execution,
+                "execution_reconnect_required": eligible and runtime is None,
                 "configuration": configuration,
                 "current_bot": self._identity(configuration["bot_id"], actor),
             }
@@ -199,7 +227,8 @@ class BusinessBotsService:
                     "bots": bots}
 
     def update(self, actor: str, request: BusinessBotsUpdateRequestPayload,
-               *, _revoked_peer: str = "") -> tuple[dict, bool]:
+               *, _revoked_peer: str = "",
+               _existing_users: list[str] | None = None) -> tuple[dict, bool]:
         with self._state.account_settings_lock, self._state.persistence_guard():
             current = self.get(actor)
             if type(request.revision) is not int or not 0 <= request.revision <= MAX_REVISION:
@@ -246,6 +275,15 @@ class BusinessBotsService:
                         **pauses, "revision": pauses["revision"] + 1,
                         "paused_users": [peer for peer in pauses["paused_users"] if peer != _revoked_peer],
                     }
+            runtime = runtime_after_configuration(
+                previous, current["configuration"]["bot_id"], current["revision"],
+                configuration["bot_id"], current["revision"] + 1,
+                existing_users=_existing_users if self.execution_enabled else None,
+            ) if self.execution_enabled else None
+            if runtime is None:
+                next_features.pop(BUSINESS_BOT_RUNTIME_FEATURE, None)
+            else:
+                next_features[BUSINESS_BOT_RUNTIME_FEATURE] = runtime
             self._state.account_features[actor] = {
                 **next_features, BUSINESS_BOTS_FEATURE: {
                     "configuration": configuration, "revision": current["revision"] + 1,

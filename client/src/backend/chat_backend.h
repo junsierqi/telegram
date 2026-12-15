@@ -566,6 +566,24 @@ public:
         result.error_message = "Business bot chat controls are unavailable.";
         return result;
     }
+    virtual BusinessBotConnections business_bot_connections(const BusinessBotConnectionsQuery& = {}) {
+        BusinessBotConnections result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot message connections are unavailable.";
+        return result;
+    }
+    virtual BusinessBotEvents business_bot_events(const BusinessBotEventsQuery&) {
+        BusinessBotEvents result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot text events are unavailable.";
+        return result;
+    }
+    virtual BusinessBotReply business_bot_reply(const BusinessBotTextReply&) {
+        BusinessBotReply result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot text replies are unavailable.";
+        return result;
+    }
     virtual BusinessBotLookup lookup_business_bots(const std::string&) {
         BusinessBotLookup result;
         result.error_code = "unsupported_provider";

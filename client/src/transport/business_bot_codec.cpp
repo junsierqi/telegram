@@ -1,0 +1,146 @@
+#include "transport/business_bot_codec.h"
+
+#include <cstdint>
+#include <utility>
+
+namespace telegram_like::client::transport {
+namespace {
+
+struct DecodedText {
+    std::size_t units = 0;
+    std::uint32_t first = 0;
+    std::uint32_t last = 0;
+    bool nonblank = false;
+};
+
+bool whitespace(std::uint32_t value) {
+    return value == 0x20 || (value >= 9 && value <= 13) || (value >= 0x1C && value <= 0x1F)
+        || value == 0x85 || value == 0xA0 || value == 0x1680 || (value >= 0x2000 && value <= 0x200A)
+        || value == 0x2028 || value == 0x2029 || value == 0x202F || value == 0x205F || value == 0x3000;
+}
+
+std::optional<DecodedText> decode(std::string_view text, bool multiline) {
+    DecodedText result;
+    for (std::size_t index = 0; index < text.size();) {
+        const auto lead = static_cast<unsigned char>(text[index++]);
+        std::uint32_t point = lead;
+        std::uint32_t minimum = 0;
+        int following = 0;
+        if (lead >= 0xC2 && lead <= 0xDF) {
+            point = lead & 0x1F;
+            minimum = 0x80;
+            following = 1;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+            point = lead & 0x0F;
+            minimum = 0x800;
+            following = 2;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+            point = lead & 7;
+            minimum = 0x10000;
+            following = 3;
+        } else if (lead >= 0x80) {
+            return std::nullopt;
+        }
+        for (int part = 0; part < following; ++part) {
+            if (index == text.size()) {
+                return std::nullopt;
+            }
+            const auto next = static_cast<unsigned char>(text[index++]);
+            if ((next & 0xC0) != 0x80) {
+                return std::nullopt;
+            }
+            point = (point << 6) | (next & 0x3F);
+        }
+        if (point < minimum || point > 0x10FFFF || (point >= 0xD800 && point <= 0xDFFF)
+            || (point < 32 && (!multiline || (point != 9 && point != 10 && point != 13)))) {
+            return std::nullopt;
+        }
+        if (result.units == 0) {
+            result.first = point;
+        }
+        result.last = point;
+        result.units += point >= 0x10000 ? 2 : 1;
+        result.nonblank = result.nonblank || !whitespace(point);
+    }
+    return result;
+}
+
+bool label(const JsonObject& object, const char* key, std::string& result, std::size_t maximum,
+           bool allow_empty = false) {
+    const auto* entry = find_member(object, key);
+    const auto* value = entry ? entry->as_string() : nullptr;
+    if (!value || !valid_business_bot_identifier(*value, maximum, allow_empty)) {
+        return false;
+    }
+    result = *value;
+    return true;
+}
+
+} // namespace
+
+bool valid_business_bot_text(std::string_view text) {
+    if (text.empty() || text.size() > 16384) {
+        return false;
+    }
+    const auto value = decode(text, true);
+    return value && value->nonblank && value->units <= 4096;
+}
+
+bool valid_business_bot_identifier(std::string_view text, std::size_t maximum, bool allow_empty) {
+    if (text.empty()) {
+        return allow_empty;
+    }
+    if (text.size() > maximum) {
+        return false;
+    }
+    const auto value = decode(text, false);
+    return value && !whitespace(value->first) && !whitespace(value->last);
+}
+
+bool valid_business_bot_author(const backend::BusinessBotAuthor& author, std::string_view sender) {
+    return valid_business_bot_identifier(sender) && valid_business_bot_identifier(author.id)
+        && author.id != sender && valid_business_bot_identifier(author.name, 256)
+        && valid_business_bot_identifier(author.username, 256);
+}
+
+bool read_business_bot_author(const JsonObject& object, std::optional<backend::BusinessBotAuthor>& author) {
+    const auto* entry = find_member(object, "business_bot");
+    if (!entry || std::holds_alternative<std::nullptr_t>(entry->storage)) {
+        author.reset();
+        return true;
+    }
+    const auto* fields = entry->as_object();
+    backend::BusinessBotAuthor parsed;
+    const auto* sender_entry = find_member(object, "sender_user_id");
+    const auto* sender = sender_entry ? sender_entry->as_string() : nullptr;
+    if (!fields || fields->size() != 3 || !sender || sender->empty()
+        || !label(*fields, "id", parsed.id, 1024) || parsed.id == *sender
+        || !label(*fields, "name", parsed.name, 256) || !label(*fields, "username", parsed.username, 256)
+        || !valid_business_bot_author(parsed, *sender)) {
+        return false;
+    }
+    author = std::move(parsed);
+    return true;
+}
+
+bool read_business_text_message(const JsonObject& object, backend::MessageResult& message) {
+    backend::MessageResult parsed;
+    const auto* text_entry = find_member(object, "text");
+    const auto* text = text_entry ? text_entry->as_string() : nullptr;
+    const auto created = read_nonnegative_integer(object, "created_at_ms", 253402300799999LL);
+    if (object.size() != 6 || !text || !valid_business_bot_text(*text) || !created
+        || !find_member(object, "business_bot")
+        || !label(object, "message_id", parsed.message_id, 1024)
+        || !label(object, "sender_user_id", parsed.sender_user_id, 1024)
+        || !label(object, "reply_to_message_id", parsed.reply_to_message_id, 1024, true)
+        || !read_business_bot_author(object, parsed.business_bot)) {
+        return false;
+    }
+    parsed.text = *text;
+    parsed.created_at_ms = *created;
+    parsed.ok = true;
+    message = std::move(parsed);
+    return true;
+}
+
+} // namespace telegram_like::client::transport

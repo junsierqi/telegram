@@ -34649,7 +34649,7 @@ protected:
         sheet.body->addStretch();
         const auto eligible=[](const Bot& bot){return bot.is_bot && bot.supports_business;};
         auto candidate=std::make_shared<std::optional<Bot>>();auto render=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weakRender=render;
-        *render=[this,page,valid,active,provider,actor,expected,draft,lookup,candidate,previewFlags,checks,groups,updateChecks,searchWrap,search,recipientWidget,results,resultRows,lookupStatus,permissions,remove,error,weakRender,eligible,currentSnapshot,live,retry,standalone_rows,service_status] {
+        *render=[this,page,valid,active,provider,actor,expected,draft,lookup,candidate,previewFlags,checks,groups,updateChecks,searchWrap,search,recipientWidget,results,resultRows,lookupStatus,permissions,remove,error,weakRender,eligible,currentSnapshot,live,retry,standalone_rows,service_status,execution] {
             if(!valid())return;while(auto* item=resultRows->takeAt(0)){if(auto* widget=item->widget())delete widget;delete item;}candidate->reset();const bool selected=!draft->bot_id.empty();const bool editable=*expected && (**expected).can_edit && (!live->enabled || (live->snapshot.can_edit && !live->loading && !live->busy && !live->awaiting_readback));searchWrap->setVisible(!selected);search->setEnabled(editable);recipientWidget->setEnabled(editable);remove->setVisible(selected);remove->setEnabled(live->enabled ? live->snapshot.ok && !live->loading && !live->busy && !live->awaiting_readback : editable);
             const auto latest=currentSnapshot();if(selected && latest){if(latest->current_bot && latest->current_bot->id==draft->bot_id)*candidate=*latest->current_bot;else for(const auto& bot:latest->catalog)if(bot.id==draft->bot_id){*candidate=bot;break;}if(*candidate){auto* row=new NativeSettingsRow((**candidate).name,"@"+(**candidate).username);row->setObjectName("businessBotSelected");resultRows->addWidget(row);}}else if(!selected && lookup->state==LookupState::Ready){for(const auto& bot:lookup->bots){if(!*candidate)*candidate=bot;auto* wrap=new QWidget();auto* layout=new QHBoxLayout(wrap);layout->setContentsMargins(22,4,14,4);auto* name=new QLabel(bot.name+"\n@"+bot.username);name->setTextFormat(Qt::PlainText);layout->addWidget(name,1);auto* add=new QPushButton(desktop_ui::nativeBusinessLabel("lng_chatbots_add"));add->setObjectName("businessBotAdd_"+qstr(bot.id));add->setEnabled(editable);layout->addWidget(add);resultRows->addWidget(wrap);QObject::connect(add,&QPushButton::clicked,page,[provider,actor,active,page,draft,previewFlags,weakRender,bot,error,eligible,currentSnapshot,live]{if(!active())return;auto now=currentSnapshot();if((live->enabled && (live->loading || live->busy || live->awaiting_readback)) || !now || !now->can_edit || !now->catalog_available || now->catalog_loading || std::none_of(now->catalog.begin(),now->catalog.end(),[&](const auto& item){return item.id==bot.id && eligible(item);})){error->setText(desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported"));return;}draft->bot_id=bot.id;draft->permissions=*previewFlags|1u;error->clear();if(auto render=weakRender.lock())QTimer::singleShot(0,page,[render]{(*render)();});});}}
             const bool usable=*candidate && eligible(**candidate);permissions->setVisible(usable);for(auto* row:standalone_rows){row->setEnabled(editable && usable);}for(const auto& [flag,check]:checks){QSignalBlocker block(check);check->setChecked((*previewFlags&flag)!=0 || flag==1);check->setEnabled(editable && usable && flag!=1);}
@@ -34657,6 +34657,13 @@ protected:
             QString status;if(!*expected)status=live->enabled && live->loading ? QString("Loading bot settings…") : live->enabled && !live->error.isEmpty() ? live->error : QString("Business bots are unavailable for this account.");else if(selected && !usable)status=*candidate ? desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported") : QString("Selected bot details are unavailable.");else if(!selected){if(lookup->state==LookupState::Loading)status="Loading…";else if(lookup->state==LookupState::Unavailable)status=lookup->error;else if(lookup->state==LookupState::Unsupported)status=desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported");else if(lookup->state==LookupState::Ready && lookup->bots.empty())status=desktop_ui::nativeBusinessLabel("lng_chatbots_not_found");}if (live->enabled && *expected && !(**expected).can_edit && !selected) { status = "Business bot settings require Premium."; }if (live->enabled && !*expected && !live->error.isEmpty()) { status.clear(); }lookupStatus->setText(status);lookupStatus->setVisible(!status.isEmpty());results->setVisible(resultRows->count()>0);
             retry->setVisible(live->enabled && !live->loading && !live->busy
                 && (live->awaiting_readback || (!live->snapshot.ok && !live->error.isEmpty())));
+            execution->setText(live->enabled && live->snapshot.execution_available
+                ? (live->snapshot.execution_permissions & 2
+                    ? "Text access and replies are enabled. Other bot actions are unavailable."
+                    : "Text access is enabled. Other bot actions are unavailable.")
+                : live->enabled && live->snapshot.execution_reconnect_required
+                    ? "Reconnect this bot to enable text access. Other actions are unavailable."
+                    : "Automated bot actions are not available on this service yet.");
             if (live->enabled) {
                 error->setText(live->busy ? QString("Saving bot settings…")
                     : live->awaiting_readback ? QString("Checking the save result… ") + live->error : live->error);
@@ -34742,7 +34749,10 @@ protected:
                     }
                     live->loading = false;
                     const bool valid_reply = reply.ok && reply.user_id == actor
-                        && reply.configuration_available && !reply.execution_available;
+                        && reply.configuration_available
+                        && (reply.execution_permissions == 0 || reply.execution_permissions == 1
+                            || reply.execution_permissions == 3)
+                        && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
                         live->error = reply.ok ? QString("The service returned invalid bot settings.")
                             : qstr(reply.error_message.empty() ? reply.error_code : reply.error_message);

@@ -236,6 +236,13 @@ struct MessageMentionsResult {
     std::string error_message;
 };
 
+struct BusinessBotAuthor {
+    std::string id;
+    std::string name;
+    std::string username;
+    bool operator==(const BusinessBotAuthor&) const = default;
+};
+
 struct MessageResult {
     bool ok {false};
     std::string message_id;
@@ -274,6 +281,7 @@ struct MessageResult {
     std::optional<PinMessageAction> pin_action;
     std::optional<MessageMentionStatus> mention_status;
     std::string grouped_id;
+    std::optional<BusinessBotAuthor> business_bot;
 };
 
 struct MessageReactionResult {
@@ -378,6 +386,7 @@ struct SyncedMessage {
     std::optional<PinMessageAction> pin_action;
     std::optional<MessageMentionStatus> mention_status;
     std::string grouped_id;
+    std::optional<BusinessBotAuthor> business_bot;
 };
 
 struct ReadMarker {
@@ -412,6 +421,7 @@ struct SyncedChange {
     std::optional<PinMessageAction> pin_action;
     std::optional<MessageMentionStatus> mention_status;
     std::string grouped_id;
+    std::optional<BusinessBotAuthor> business_bot;
 };
 
 struct GroupPolicy {
@@ -1286,6 +1296,8 @@ struct BusinessBots : AckResult {
     bool execution_available = false;
     BusinessBotConfiguration configuration;
     std::optional<BusinessBotIdentity> current_bot;
+    std::uint32_t execution_permissions = 0;
+    bool execution_reconnect_required = false;
 };
 
 enum class BusinessBotChatAction { Pause, Resume, Remove };
@@ -1309,6 +1321,8 @@ struct BusinessBotChat : AckResult {
     bool can_pause = false;
     bool can_remove = false;
     bool execution_available = false;
+    std::uint32_t execution_permissions = 0;
+    bool execution_reconnect_required = false;
 };
 
 enum class BusinessBotLookupState { Empty, Ready, Unsupported };
@@ -1318,6 +1332,70 @@ struct BusinessBotLookup : AckResult {
     std::string query;
     BusinessBotLookupState state = BusinessBotLookupState::Empty;
     std::vector<BusinessBotIdentity> bots;
+};
+
+struct BusinessBotConnection {
+    std::string owner_user_id;
+    std::string owner_name;
+    std::string connection_id;
+    long long configuration_revision = 0;
+    long long pause_revision = 0;
+    std::uint32_t execution_permissions = 0;
+};
+
+struct BusinessBotConnectionsQuery {
+    std::string after_owner_user_id;
+    int limit = 30;
+};
+
+struct BusinessBotConnections : AckResult {
+    std::string bot_user_id;
+    std::vector<BusinessBotConnection> connections;
+    std::string next_owner_user_id;
+    bool has_more = false;
+};
+
+struct BusinessBotEventsQuery {
+    std::string owner_user_id;
+    std::string connection_id;
+    long long after_event_id = 0;
+    int limit = 30;
+};
+
+struct BusinessBotEvent {
+    long long event_id = 0;
+    std::string conversation_id;
+    std::string peer_user_id;
+    MessageResult message;
+};
+
+struct BusinessBotEvents : AckResult {
+    std::string bot_user_id;
+    BusinessBotConnection connection;
+    std::vector<BusinessBotEvent> events;
+    long long next_event_id = 0;
+    bool has_more = false;
+};
+
+struct BusinessBotTextReply {
+    std::string owner_user_id;
+    std::string connection_id;
+    std::string conversation_id;
+    std::string request_id;
+    std::string text;
+    std::string reply_to_message_id;
+    long long pause_revision = 0;
+};
+
+struct BusinessBotReply : AckResult {
+    std::string bot_user_id;
+    BusinessBotConnection connection;
+    std::string conversation_id;
+    std::string peer_user_id;
+    std::string request_id;
+    std::string message_id;
+    bool replayed = false;
+    std::optional<MessageResult> message;
 };
 
 struct BusinessIntroFields {

@@ -613,6 +613,13 @@ class MessageType(StrEnum):
     BUSINESS_BOT_CHAT_UPDATE_REQUEST = "business_bot_chat_update_request"
     BUSINESS_BOT_CHAT_RESPONSE = "business_bot_chat_response"
     BUSINESS_BOT_CHAT_CHANGED = "business_bot_chat_changed"
+    BUSINESS_BOT_CONNECTIONS_REQUEST = "business_bot_connections_request"
+    BUSINESS_BOT_CONNECTIONS_RESPONSE = "business_bot_connections_response"
+    BUSINESS_BOT_EVENTS_REQUEST = "business_bot_events_request"
+    BUSINESS_BOT_EVENTS_RESPONSE = "business_bot_events_response"
+    BUSINESS_BOT_REPLY_REQUEST = "business_bot_reply_request"
+    BUSINESS_BOT_REPLY_RESPONSE = "business_bot_reply_response"
+    BUSINESS_BOT_CONNECTION_CHANGED = "business_bot_connection_changed"
     BUSINESS_LOCATION_GET_REQUEST = "business_location_get_request"
     BUSINESS_LOCATION_UPDATE_REQUEST = "business_location_update_request"
     BUSINESS_LOCATION_RESPONSE = "business_location_response"
@@ -1391,6 +1398,31 @@ class BusinessLinkRequestPayload:
 
 
 @dataclass(slots=True)
+class BusinessBotConnectionsRequestPayload:
+    after_owner_user_id: str
+    limit: int
+
+
+@dataclass(slots=True)
+class BusinessBotEventsRequestPayload:
+    owner_user_id: str
+    connection_id: str
+    after_event_id: int
+    limit: int
+
+
+@dataclass(slots=True)
+class BusinessBotReplyRequestPayload:
+    owner_user_id: str
+    connection_id: str
+    pause_revision: int
+    conversation_id: str
+    request_id: str
+    text: str
+    reply_to_message_id: str
+
+
+@dataclass(slots=True)
 class BusinessBotChatUpdateRequestPayload:
     conversation_id: str
     configuration_revision: int
@@ -1868,6 +1900,7 @@ class MessageDescriptor:
     pin_action: PinMessageActionPayload | None = None
     mention_status: dict[str, Any] | None = None
     grouped_id: str = ""
+    business_bot: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1898,6 +1931,7 @@ class ConversationChangeDescriptor:
     pin_action: PinMessageActionPayload | None = None
     mention_status: dict[str, Any] | None = None
     grouped_id: str = ""
+    business_bot: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -2519,6 +2553,7 @@ class MessageDeliverPayload:
     pin_action: PinMessageActionPayload | None = None
     mention_status: dict[str, Any] | None = None
     grouped_id: str = ""
+    business_bot: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -3429,6 +3464,21 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                                                 payload.get("description", ""), payload.get("version", -1))
     if message_type in (MessageType.PEER_BUSINESS_HOURS_REQUEST, MessageType.PEER_PROFILE_DETAILS_REQUEST):
         return PeerConversationRequestPayload(payload.get("conversation_id", ""))
+    if message_type == MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {"after_owner_user_id", "limit"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return BusinessBotConnectionsRequestPayload(**payload)
+    if message_type == MessageType.BUSINESS_BOT_EVENTS_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {
+                "owner_user_id", "connection_id", "after_event_id", "limit"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return BusinessBotEventsRequestPayload(**payload)
+    if message_type == MessageType.BUSINESS_BOT_REPLY_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {
+                "owner_user_id", "connection_id", "pause_revision", "conversation_id",
+                "request_id", "text", "reply_to_message_id"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return BusinessBotReplyRequestPayload(**payload)
     if message_type == MessageType.BUSINESS_BOT_CHAT_GET_REQUEST:
         if not isinstance(payload, dict) or set(payload) != {"conversation_id"}:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)

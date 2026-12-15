@@ -34,6 +34,7 @@ from ..sticker_library import (
     account_sticker_ids, prune_sticker_assets, status_recent_sticker_ids, status_sticker_ids,
 )
 from .attachment_store import message_attachment_ids
+from ..business_bot_runtime import BUSINESS_BOT_RUNTIME_FEATURE
 from .business_bots import (
     BUSINESS_BOTS_FEATURE, BUSINESS_BOT_CHATS_FEATURE, remove_business_bot_references,
 )
@@ -299,6 +300,8 @@ class AccountLifecycleService:
                 profile[BUSINESS_BOTS_FEATURE] = {
                     **deepcopy(features[BUSINESS_BOTS_FEATURE]), "execution_available": False,
                 }
+            if features.get(BUSINESS_BOT_RUNTIME_FEATURE):
+                profile[BUSINESS_BOT_RUNTIME_FEATURE] = deepcopy(features[BUSINESS_BOT_RUNTIME_FEATURE])
             if features.get(BUSINESS_BOT_CHATS_FEATURE):
                 profile[BUSINESS_BOT_CHATS_FEATURE] = deepcopy(features[BUSINESS_BOT_CHATS_FEATURE])
             if features.get("emoji_status_collectibles"):
@@ -634,18 +637,31 @@ class AccountLifecycleService:
                 if user_id in settings.get(key, ()):
                     settings[key] = [entry for entry in settings[key] if entry != user_id]
         features = state.account_features.pop(user_id, {})
+        deleted_bot = features.get(BUSINESS_BOTS_FEATURE, {}).get("configuration", {}).get("bot_id", "")
+        business_bot_connections_changed = [(user_id, deleted_bot)] if deleted_bot else []
         orphaned_media.extend(
             asset["storage_key"] for asset in features.get(MEDIA_FEATURE, {}).values()
             if asset.get("storage_key")
         )
         business_bot_owners = []
+        private_conversations = {identifier for identifier, conversation in state.conversations.items()
+                                 if conversation.effective_peer_kind == "user"
+                                 and len(conversation.participant_user_ids) == 2
+                                 and TOMBSTONE_USER_ID not in conversation.participant_user_ids}
         for owner, features in state.account_features.items():
             configuration = deepcopy(features.get(BUSINESS_BOTS_FEATURE))
             pauses = deepcopy(features.get(BUSINESS_BOT_CHATS_FEATURE))
-            remove_business_bot_references(features, user_id)
+            runtime = deepcopy(features.get(BUSINESS_BOT_RUNTIME_FEATURE))
+            remove_business_bot_references(features, user_id, conversation_ids=private_conversations)
             if (configuration != features.get(BUSINESS_BOTS_FEATURE)
-                    or pauses != features.get(BUSINESS_BOT_CHATS_FEATURE)):
+                    or pauses != features.get(BUSINESS_BOT_CHATS_FEATURE)
+                    or runtime != features.get(BUSINESS_BOT_RUNTIME_FEATURE)):
                 business_bot_owners.append(owner)
+                previous_bot = configuration.get("configuration", {}).get("bot_id", "") if configuration else ""
+                current_bot = features.get(BUSINESS_BOTS_FEATURE, {}).get("configuration", {}).get("bot_id", "")
+                for bot in {previous_bot, current_bot}:
+                    if bot:
+                        business_bot_connections_changed.append((owner, bot))
             for config in features.get("business_automation", {}).values():
                 rule = config["rule"]
                 if any(user_id in rule[key] for key in ("include_users", "exclude_users")):
@@ -709,6 +725,7 @@ class AccountLifecycleService:
             "contacts_removed": contacts_removed,
             "affected_conversations": affected_conversations,
             "business_bot_owners": business_bot_owners,
+            "business_bot_connections_changed": business_bot_connections_changed,
             "terminated_calls": terminated_calls,
             "call_owner_sessions": call_owner_sessions,
             "call_history_changes": call_history_changes,

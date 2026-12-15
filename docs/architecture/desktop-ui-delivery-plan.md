@@ -3700,3 +3700,20 @@ pixel parity remains an acceptance item rather than being inferred from this
 control integration. Runtime scenarios and original image scope live in task
 evidence; executor/events/all15 consumers, remaining MB-7/MB-8, platform and
 desktop/service stages remain open. Mobile3 and Wallet4 keep their later order.
+
+
+### Business Bot actual plaintext vertical (TASK-309 / REQ-63)
+
+Desktop1 and Python2 continue together: opt-in Bot-session new plaintext events
+and attributed text replies, with current owner authority, persisted cohort,
+pause/revision, recent-incoming and idempotency checks. Native status reflects
+effective text rights; the source-bounded Bot comma/date signature is fed by
+canonical push/history/delta through Qt-free shared state/cache. Default-off and
+legacy stored connections remain unavailable until explicit opt-in/reconnection.
+Earlier TASK-306/307 execution statements describe their milestones and default
+service behavior. Original affected pages are rerendered before final overall
+regression; source changes alone do not accept native behavior or pixel parity.
+Other 13 permission consumers, media/ViewMessages completion, business edit/delete
+events, external providers and full-page/platform/hardware acceptance stay open,
+as do MB-7/MB-8 and complete desktop/service stages. Mobile3 and Wallet4 retain
+their agreed later order. See [business Bots](../development/business-bots.md).

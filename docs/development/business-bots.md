@@ -115,3 +115,76 @@ Each image has a JSON geometry witness with its hash. The Python integration
 runner independently checks the bounds and requires both selected category and
 private-peer rows in the recipient scenarios. These checks support affected-page
 evidence, not full-page pixel parity or automated bot execution acceptance.
+
+
+## Opt-in plaintext execution (TASK-309 / REQ-63)
+
+The unavailable-execution statements above describe the default service and
+the TASK-306/307 milestones. Operators may now opt in with
+`--business-bots-execution` or `TELEGRAM_BUSINESS_BOTS_EXECUTION=1`, together
+with the existing trusted registrations. Factory callers use
+`business_bot_execution_enabled=True`. The flag defaults to false. A username
+suffix does not establish a Bot identity, and a connection ID grants no authority.
+
+After an explicit owner configuration change, the registered Bot's own ordinary
+service session can call `business_bot_connections_request`,
+`business_bot_events_request` and `business_bot_reply_request`. Connections and
+events page at most 30 entries. Connection IDs are `business:<owner>:<revision>`;
+every changed configuration retires the old event/receipt scope. Existing stored
+configuration without runtime reports `execution_reconnect_required=true` and
+does not activate automatically. A no-op settings save stays a no-op; change or
+disconnect/reconnect the configuration to establish explicit consent.
+
+The requested 15-bit configuration remains canonical. Effective
+`execution_permissions` is only 0, 1 (plaintext events), or 3 (events and text
+replies). Per-chat permissions also require eligible ordinary private peers,
+current recipient rules and an unpaused connection. Replies require incoming
+non-Bot text/history in the last 24 hours. The project's agreed owner Premium
+gate remains; current public Telegram documentation is not a replacement for
+the pinned project contract. Other rights are unavailable. ViewMessages is
+partial because media and edited/deleted business events remain open.
+
+`account_features.business_bot_runtime` stores the configuration revision, Bot,
+private-peer existing-chat cohort captured under the canonical message lock,
+monotonic event references, and request receipts. The cohort prevents the first
+incoming message from changing a NewChats connection into ExistingChats.
+Events reference canonical messages and expose only currently visible eligible
+plaintext created after connection. They do not grant arbitrary preconnection
+history. Revoked, hidden, deleted and paused content is filtered on every read.
+This local protocol is not external Bot API or MTProto interoperability.
+
+Replies use a caller request ID scoped to the current connection, with a
+fingerprint conflict check. Message, event and receipt are saved in the same
+canonical transaction and roll back together. Concurrent or lost-ack retries
+return the same message ID; replay returns `message:null`, never an old content
+snapshot. Current policy still gates replay. A fresh result and ordinary owner
+push/history/delta carry server-created `business_bot:{id,name,username}`.
+Bot replies retain the owner as sender, preserve owner drafts and never grant
+Bot conversation membership or trigger recursive Business automatic replies.
+The Qt-free shared store/cache preserves attribution. Native bubbles show the
+Bot name followed by comma/date with the pinned 144px signature bound and full
+identity tooltip; adjacent messages with different authors remain separate.
+
+Native settings and chat status show actual text capability, recent-incoming,
+paused, reconnect or unavailable state. Other actions are not inferred from
+requested policy. Export includes runtime metadata; the configuration export's
+`execution_available=false` describes portable exported data, not live authority.
+Account cleanup prunes Bot references, events/receipts and private-peer cohorts
+under the existing durable deletion transaction and publishes hints after commit.
+
+`scripts/validate_business_bot_execution.py` drives actual TCP memory/JSON/SQLite,
+separate-process restart and the optional `business_bot_execution_sdk_test`.
+`scripts/validate_desktop_business_bot_execution.py` drives real Bot-session SDK
+replies into native Qt widgets with original images. Trusted registry, Premium,
+clock, fault and bounded-peer setup are named fixtures. The offscreen long-name
+case explicitly registers an installed Windows CJK font and records its hash and
+actual nonmissing name glyphs. A separate native-Windows/offscreen diagnostic
+distinguishes system font discovery from that fixture; it is not whole-platform
+font acceptance. Final task verification and its exact frozen inputs live in the
+idea-to-code ledger; these commands or
+source changes alone do not establish acceptance.
+
+The remaining 13 right consumers, media/ViewMessages completion, business edit
+and delete events, external providers, full-page/platform/hardware acceptance,
+MB-7/MB-8 and complete desktop1/Python2 remain open. Mobile3 and Wallet4 retain
+their later order.

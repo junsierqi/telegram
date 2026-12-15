@@ -4,6 +4,7 @@
 #include "transport/contact_card_codec.h"
 #include "transport/call_message_codec.h"
 #include "transport/control_plane_client.h"
+#include "transport/business_bot_codec.h"
 #include "transport/text_formatting_codec.h"
 #include "transport/poll_codec.h"
 #include "transport/checklist_codec.h"
@@ -508,11 +509,15 @@ bool read_grouped_id(const transport::JsonObject& fields, std::string& result) {
 }
 
 bool valid_sync_groups(const backend::SyncResult& sync) {
+    const auto invalid_author = [](const auto& value) {
+        return value.business_bot && !transport::valid_business_bot_author(*value.business_bot, value.sender_user_id);
+    };
     for (const auto& conversation : sync.conversations) {
         if (!media::valid_media_groups(conversation.messages, [](const auto& message) {
                 return message.deleted || (!message.attachment_id.empty() && message.mime_type == "image/png");
-            }) || std::any_of(conversation.changes.begin(), conversation.changes.end(), [](const auto& change) {
-                return !media::valid_media_group_id(change.grouped_id);
+            }) || std::any_of(conversation.messages.begin(), conversation.messages.end(), invalid_author)
+            || std::any_of(conversation.changes.begin(), conversation.changes.end(), [&](const auto& change) {
+                return !media::valid_media_group_id(change.grouped_id) || invalid_author(change);
             })) {
             return false;
         }
@@ -537,6 +542,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.document_media = media::normalized_document_media(source.document_media);
     message.media_unread = source.media_unread;
     message.grouped_id = source.grouped_id;
+    message.business_bot = source.business_bot;
     message.call_action = calls::normalized_call_message(source.call_action);
     message.pin_action = source.pin_action;
     message.mention_status = source.mention_status;
@@ -575,6 +581,7 @@ Message message_from_result(const std::string& conversation_id,
     message.document_media = media::normalized_document_media(source.document_media);
     message.media_unread = source.media_unread;
     message.grouped_id = source.grouped_id;
+    message.business_bot = source.business_bot;
     message.call_action = calls::normalized_call_message(source.call_action);
     message.pin_action = source.pin_action;
     message.mention_status = source.mention_status;
@@ -1055,6 +1062,11 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
             conversation.unread_state_version = (std::max)(0, source.version);
         }
         for (const auto& change : source.changes) {
+            if (change.business_bot) {
+                if (auto* message = find_message(account_data().conversations, source.conversation_id, change.message_id)) {
+                    message->business_bot = change.business_bot;
+                }
+            }
             if (change.kind == "message_edited") {
                 apply_message_edited(source.conversation_id, change.message_id, change.text, change.formatting);
             } else if (change.kind == "message_deleted") {
@@ -1176,7 +1188,9 @@ void ChatStore::apply_scheduled_snapshot(const backend::ScheduledMessagesResult&
 
 void ChatStore::apply_sent_message(const std::string& conversation_id,
                                           const backend::MessageResult& message) {
-    if (!message.ok || !media::valid_media_group_id(message.grouped_id)
+    if (!message.ok || (message.business_bot
+            && !transport::valid_business_bot_author(*message.business_bot, message.sender_user_id))
+            || !media::valid_media_group_id(message.grouped_id)
             || (!message.grouped_id.empty() && (message.mime_type != "image/png" || message.attachment_id.empty()))) {
         return;
     }
@@ -1771,6 +1785,9 @@ void ChatStore::apply_push_payload(const std::string& type, const std::string& e
         message.mime_type = string_or_empty(*fields, "mime_type");
         message.document_media = transport::read_document_media(*fields);
         message.media_unread = transport::read_media_unread(*fields);
+        if (!transport::read_business_bot_author(*fields, message.business_bot)) {
+            return;
+        }
         if (!read_grouped_id(*fields, message.grouped_id)
                 || (!message.grouped_id.empty() && (message.mime_type != "image/png" || message.attachment_id.empty()))) {
             return;
@@ -2284,6 +2301,16 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
                     out << ",\"document_media\":" << encoded;
                 }
             }
+            if (message.business_bot) {
+                const auto& author = *message.business_bot;
+                out << ",\"business_bot\":{\"id\":";
+                write_string(out, author.id);
+                out << ",\"name\":";
+                write_string(out, author.name);
+                out << ",\"username\":";
+                write_string(out, author.username);
+                out << '}';
+            }
             if (!message.grouped_id.empty()) {
                 out << ",\"grouped_id\":";
                 write_string(out, message.grouped_id);
@@ -2651,6 +2678,12 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.mime_type = string_or_empty(msg_object, "mime_type");
                     message.document_media = transport::read_document_media(msg_object);
                     message.media_unread = transport::read_media_unread(msg_object);
+                    if (!transport::read_business_bot_author(msg_object, message.business_bot)) {
+                        if (error) {
+                            *error = "invalid_business_bot_author";
+                        }
+                        return false;
+                    }
                     if (!read_grouped_id(msg_object, message.grouped_id)
                             || (!message.grouped_id.empty() && !message.deleted
                                 && (message.mime_type != "image/png" || message.attachment_id.empty()))) {

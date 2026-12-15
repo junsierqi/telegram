@@ -2315,3 +2315,18 @@ chat membership or delegated action is granted. Execution is still unavailable;
 all15 action consumers and delegated event/action integration remain mandatory.
 Current task evidence records runtime/build/restart/malformed/native acceptance
 and its limits; the presence of fields or a passing fixture is not stage closure.
+
+
+### Opt-in Business Bot plaintext runtime (TASK-309 / REQ-63)
+
+The earlier unavailable-execution entries remain the default-off milestone
+contract. With explicit operator opt-in and a new owner configuration revision,
+registered Bot sessions can read new eligible plaintext events and send attributed,
+idempotent text replies. Python owns current consent, Premium, recipient/cohort,
+pause/recent-incoming checks and durable `business_bot_runtime` event references
+and receipts. Message/event/receipt share the canonical send transaction; restart
+does not grant history or membership. Shared core, cache and native owner bubbles
+preserve trusted author identity. Effective permission masks are only 0/1/3.
+See [runtime and verification contract](../development/business-bots.md#opt-in-plaintext-execution-task-309--req-63).
+Other rights/media/edit-delete events and complete stages remain open. Final
+runtime acceptance is recorded against frozen task evidence, not this source table.

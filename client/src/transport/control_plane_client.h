@@ -430,6 +430,10 @@ public:
     [[nodiscard]] backend::BusinessLinkResolution resolve_business_link(const std::string& id) override;
     [[nodiscard]] backend::BusinessBots business_bot_settings(
         const std::optional<backend::BusinessBotsUpdate>& update = {}) override;
+    [[nodiscard]] backend::BusinessBotConnections business_bot_connections(
+        const backend::BusinessBotConnectionsQuery& query = {}) override;
+    [[nodiscard]] backend::BusinessBotEvents business_bot_events(const backend::BusinessBotEventsQuery& query) override;
+    [[nodiscard]] backend::BusinessBotReply business_bot_reply(const backend::BusinessBotTextReply& reply) override;
     [[nodiscard]] backend::BusinessBotLookup lookup_business_bots(const std::string& query) override;
     [[nodiscard]] backend::BusinessBotChat business_bot_chat(const std::string& conversation_id,
         const std::optional<backend::BusinessBotChatUpdate>& update = {}) override;

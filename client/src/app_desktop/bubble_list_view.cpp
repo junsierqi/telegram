@@ -671,6 +671,22 @@ QString bottom_info_text(const QString& timeText,
     return out;
 }
 
+
+QString message_bottom_info(const QModelIndex& index, const QString& time_text, bool edited) {
+    auto stamp = bottom_info_text(time_text, QString(), edited,
+        index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt());
+    const auto author = index.data(BubbleMessageModel::BusinessBotAuthorRole).toMap();
+    if (!author.isEmpty()) {
+        // Telegram Desktop 7.4.4 chat.style maxSignatureSize / BottomInfo signature.
+        const QFontMetrics metrics(base_font(13));
+        const auto suffix = QStringLiteral(", ") + stamp;
+        const auto name = metrics.elidedText(author.value("name").toString(), Qt::ElideRight,
+            std::max(0, 144 - metrics.horizontalAdvance(suffix)));
+        stamp = name + suffix;
+    }
+    return stamp;
+}
+
 QString compact_count(int count) {
     if(count<1000) return QString::number(count);
     const double unit=count>=1000000 ? 1000000. : 1000.; const double value=count/unit;
@@ -1060,6 +1076,12 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
     const auto row = index.row();
     if (row < 0 || row >= static_cast<int>(messages_.size())) return {};
     const auto& m = messages_[static_cast<std::size_t>(row)];
+    if (role == Qt::ToolTipRole && m.business_bot && !m.deleted) {
+        // As with document names, remote identity text must not become tooltip markup.
+        return QStringLiteral("<qt>%1 (@%2)</qt>").arg(
+            QString::fromStdString(m.business_bot->name).toHtmlEscaped(),
+            QString::fromStdString(m.business_bot->username).toHtmlEscaped());
+    }
     const auto* conv=store_ ? store_->selected_conversation() : nullptr;
     const auto reply_target = [&]() -> const DesktopMessage* {
         if (!store_ || !conv || m.reply_to_message_id.empty() || conv->conversation_id != conversation_id_ ||
@@ -1076,6 +1098,10 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
     const auto adjacent=[&](int other_row) {
         if(!conv || conv->conversation_id!=conversation_id_ || conv->peer_kind=="channel" || other_row<0 || other_row>=static_cast<int>(messages_.size())) return false;
         const auto& other=messages_[other_row];
+        if (bool(m.business_bot) != bool(other.business_bot)
+            || (m.business_bot && m.business_bot->id != other.business_bot->id)) {
+            return false;
+        }
         if(m.pin_action || other.pin_action || m.message_id.empty() || other.message_id.empty() || m.deleted || other.deleted || m.sender_user_id.empty() || m.sender_user_id!=other.sender_user_id || m.created_at_ms<=0 || other.created_at_ms<=0) return false;
         if(sample_metadata_enabled_ && (m.text.rfind("[system]",0)==0 || other.text.rfind("[system]",0)==0 || m.text.rfind("[date]",0)==0 || other.text.rfind("[date]",0)==0)) return false;
         const auto time=scheduled_mode_ ? m.scheduled_at_ms : m.created_at_ms,otherTime=scheduled_mode_ ? other.scheduled_at_ms : other.created_at_ms;
@@ -1197,6 +1223,12 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case ChecklistMessageRole: return !m.deleted && m.checklist.has_value();
         case TextFormattingRole:
             return !m.deleted && !m.formatting.empty() ? QVariant::fromValue(m.formatting) : QVariant();
+        case BusinessBotAuthorRole:
+            return m.business_bot && !m.deleted ? QVariant(QVariantMap{
+                {"id", QString::fromStdString(m.business_bot->id)},
+                {"name", QString::fromStdString(m.business_bot->name)},
+                {"username", QString::fromStdString(m.business_bot->username)},
+            }) : QVariant();
         case ScheduleRepeatPeriodRole:
             return scheduled_mode_ && m.scheduled ? m.schedule_repeat_period : 0;
         case CreatedAtMsRole:  return static_cast<qlonglong>(scheduled_mode_ && !m.message_id.empty() ? m.scheduled_at_ms : m.created_at_ms);
@@ -1395,6 +1427,7 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {SenderRole,        "sender"},
         {TextRole,          "text"},
         {ScheduleRepeatPeriodRole, "scheduleRepeatPeriod"},
+        {BusinessBotAuthorRole, "businessBotAuthor"},
         {CreatedAtMsRole,   "createdAtMs"},
         {TickRole,          "tick"},
         {EditedRole,        "edited"},
@@ -1841,7 +1874,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         QSize desired=mediaSize;
         if(desired.width()>mediaMaximum || desired.height()>mediaMaximum) desired.scale(mediaMaximum,mediaMaximum,Qt::KeepAspectRatio);
         if(desired.width()>available || desired.height()>available) desired.scale(available,available,Qt::KeepAspectRatio);
-        const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool(),index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt());
+        const auto stamp=message_bottom_info(index, formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()), index.data(BubbleMessageModel::EditedRole).toBool());
         const int minimum=std::min(available,std::max(100,footer_info_width(index,stamp,outgoing)+8));
         m.thumbnailWidth=std::max(minimum,desired.width()); m.thumbnailHeight=std::max(std::min(100,available),desired.height()); m.footerHeight=0;
         m.reactionsHeight=native_reaction_size(reactions,m.thumbnailWidth).height();
@@ -1938,7 +1971,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
 
     m.reactionsHeight=native_reaction_size(reactions,photo && m.textHeight==0 && m.pollCardHeight==0 ? m.thumbnailWidth : contentMax).height();
 
-    const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool(),index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt());
+    const auto stamp=message_bottom_info(index, formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()), index.data(BubbleMessageModel::EditedRole).toBool());
     const int footer_width=footer_info_width(index,stamp,outgoing);
     if(m.textHeight>0 && m.textHeight<=fm.lineSpacing() && (m.thumbnailHeight==0 || photo) && m.fileCardHeight==0 && m.pollCardHeight==0 && m.linkPreviewHeight==0 && m.reactionsHeight==0 && m.systemHeight==0) {
         if(textWidth+footer_width+8<=contentMax) { textWidth+=footer_width+8; m.footerHeight=0; }
@@ -2444,8 +2477,7 @@ void BubbleDelegate::paint(QPainter* painter,
         }
         else { status=document&&sizeBytes>=0?native_media_file_size(sizeBytes):sizeBytes>0 ? QLocale().formattedDataSize(sizeBytes,1,QLocale::DataSizeTraditionalFormat) : QStringLiteral("File"); }
         const int reserve = layout.footerHeight == 0
-            ? footer_info_width(index, bottom_info_text(formatTime(createdMs), QString(), edited,
-                index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt()), outgoing) + 8 : 0;
+            ? footer_info_width(index, message_bottom_info(index, formatTime(createdMs), edited), outgoing) + 8 : 0;
         const int status_width = std::max(0, card.right() - left - reserve);
         const bool unread_media = voice && index.data(BubbleMessageModel::MediaUnreadRole).toBool();
         constexpr int unread_size = 7, unread_skip = 5, unread_top = 6;
@@ -2561,7 +2593,7 @@ void BubbleDelegate::paint(QPainter* painter,
 
     // Pinned bottom_info.cpp order from right: state,date,pin,views,replies.
     if(!native_gif(index)||layout.textHeight>0||!imageInfoBounds.isEmpty()) {
-        const QString stamp=bottom_info_text(formatTime(createdMs),QString(),edited,index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt());
+        const QString stamp=message_bottom_info(index, formatTime(createdMs), edited);
         const bool imageInfo=!imageInfoBounds.isEmpty();
         const auto footerInk=imageInfo ? design::native_image_info_color(design::NativeImageInfoColor::Foreground) : metaText;
         painter->setFont(base_font(13)); painter->setPen(footerInk);

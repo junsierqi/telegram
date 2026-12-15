@@ -139,6 +139,7 @@ public:
         PinServiceHtmlRole,
         PhotoGroupRole,
         PhotoGroupCaptionIdRole,
+        BusinessBotAuthorRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);

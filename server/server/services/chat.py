@@ -13,9 +13,10 @@ import secrets
 import threading
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Callable
 
+from ..business_bot_runtime import retained_bot_message_ids, stored_bot_author
 from ..contact_cards import ContactCardIntent
 from ..pin_actions import pin_action_payload, reject_pin_action_mutation
 from ..message_pins import (
@@ -175,12 +176,15 @@ class ChatService:
         notification_activity: NotificationActivityService | None = None,
         on_scheduled_queue_change: Callable[[str, str], None] | None = None,
         uploads: AttachmentUploads | None = None,
+        stage_business_bot_messages: Callable[
+            [ConversationRecord, list[dict]], AbstractContextManager[None]] | None = None,
     ) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
         self._archive_service = archive_service
         self._voice_privacy = voice_privacy or VoicePrivacyService(state)
         self._business_automation = business_automation
+        self._stage_business_bot_messages = stage_business_bot_messages
         self.forward_privacy = PeoplePrivacy(
             state,
             "forward_privacy",
@@ -804,6 +808,45 @@ class ChatService:
                 )
         return conversations
 
+    @staticmethod
+    def is_business_text(message: dict) -> bool:
+        text = message.get("text")
+        if (not isinstance(text, str) or not text.strip() or message.get("scheduled")
+                or message.get("deleted") or any(message.get(key) for key in (
+                    "attachment_id", "contact_card", "document_media", "poll", "checklist", "call_action", "pin_action"))):
+            return False
+        try:
+            return (len(text.encode("utf-16-le")) <= 8192
+                    and not any(ord(char) < 32 and char not in "\r\n\t" for char in text))
+        except UnicodeError:
+            return False
+
+    def business_text_message(self, conversation_id: str, actor: str, message_id: str) -> dict | None:
+        conversation = self._require_participant(conversation_id, actor)
+        try:
+            message = self._find_visible_message(conversation, message_id, actor)
+        except ServiceError:
+            return None
+        return message if self.is_business_text(message) else None
+
+    def business_reply_recent(self, conversation_id: str, actor: str, peer: str) -> bool:
+        conversation = self._require_participant(conversation_id, actor)
+        now = self._now_ms()
+        return any(message.get("sender_user_id") == peer and not message.get("scheduled")
+                   and not message.get("deleted") and not message.get("business_bot")
+                   and 0 <= now - int(message.get("created_at_ms", 0)) < 86400_000
+                   for message in self._visible_history(conversation, actor))
+
+    def send_business_text(self, conversation_id: str, owner: str, text: str, reply_to: str,
+                           author: dict, receipt_scope: Callable[[dict], AbstractContextManager[None]]
+                           ) -> MessageDeliverPayload:
+        delivery, _ = self._send_text(
+            conversation_id=conversation_id, sender_user_id=owner, text=text,
+            reply_to_message_id=reply_to, silent=False, scheduled_at_ms=0, formatting=None,
+            clear_draft=False, request_id="", _business_bot=author, _bot_receipt=receipt_scope,
+        )
+        return delivery
+
     def send_message(
         self,
         *,
@@ -875,11 +918,19 @@ class ChatService:
         request_id: str,
         schedule_repeat_period: int = 0,
         clear_draft: bool = True,
+        _business_bot: dict | None = None,
+        _bot_receipt: Callable[[dict], AbstractContextManager[None]] | None = None,
     ) -> tuple[MessageDeliverPayload, bool]:
         if not all(
             isinstance(value, str) for value in (conversation_id, text, reply_to_message_id)
         ):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        if (_business_bot is None) != (_bot_receipt is None):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        if _business_bot is not None:
+            _business_bot = stored_bot_author(_business_bot)
+            if _business_bot["id"] == sender_user_id or request_id:
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         clear_draft = validate_clear_draft(clear_draft)
         period = validate_schedule_repeat_period(schedule_repeat_period)
         if period and (
@@ -939,6 +990,8 @@ class ChatService:
                 "scheduled_at_ms": scheduled_at_ms if is_scheduled else 0,
                 "scheduled": is_scheduled,
             }
+            if _business_bot is not None:
+                message["business_bot"] = _business_bot
             if reply_to_message_id:
                 message["reply_to_message_id"] = reply_to_message_id
             if period:
@@ -955,7 +1008,8 @@ class ChatService:
                     message["message_id"],
                     fingerprint,
                 )
-            self._commit_new_message(conversation, message, now_ms, send_receipt=receipt)
+            with _bot_receipt(message) if _bot_receipt is not None else nullcontext():
+                self._commit_new_message(conversation, message, now_ms, send_receipt=receipt)
             return self._message_delivery(conversation_id, message), False
 
     def _receipt_message(
@@ -1236,7 +1290,8 @@ class ChatService:
                     if self._find_visible_message(source, forward_source[1], actor).get("deleted"):
                         raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
                 replies, reply_attachments = (
-                    ([], []) if scheduled else self._business_responses(conversation, actor, now_ms)
+                    ([], []) if scheduled or first.get("business_bot")
+                    else self._business_responses(conversation, actor, now_ms)
                 )
                 with self._staged_attachments(tuple(reply_attachments)):
                     messages = [*messages, *replies]
@@ -1283,26 +1338,28 @@ class ChatService:
                         previous_message_count = len(conversation.messages)
                         previous_sequence = conversation.change_seq
                         previous_changes = list(conversation.changes)
-                        try:
-                            if receipt_key is not None:
-                                self._state.message_send_receipts[receipt_key] = send_receipt
-                            conversation.messages.extend(messages)
-                            if next_scheduled is not None:
-                                conversation.messages.append(next_scheduled)
-                            if not scheduled:
-                                self._record_change(
-                                    conversation, kind="message_deliver",
-                                    message_id=first["message_id"], sender_user_id=actor,
-                                    text=first["text"],
-                                )
-                            self._save_message_batch()
-                        except Exception:
-                            del conversation.messages[previous_message_count:]
-                            conversation.change_seq = previous_sequence
-                            conversation.changes = previous_changes
-                            if receipt_key is not None:
-                                self._state.message_send_receipts.pop(receipt_key, None)
-                            raise
+                        with (self._stage_business_bot_messages(conversation, messages)
+                              if self._stage_business_bot_messages is not None else nullcontext()):
+                            try:
+                                if receipt_key is not None:
+                                    self._state.message_send_receipts[receipt_key] = send_receipt
+                                conversation.messages.extend(messages)
+                                if next_scheduled is not None:
+                                    conversation.messages.append(next_scheduled)
+                                if not scheduled:
+                                    self._record_change(
+                                        conversation, kind="message_deliver",
+                                        message_id=first["message_id"], sender_user_id=actor,
+                                        text=first["text"],
+                                    )
+                                self._save_message_batch()
+                            except Exception:
+                                del conversation.messages[previous_message_count:]
+                                conversation.change_seq = previous_sequence
+                                conversation.changes = previous_changes
+                                if receipt_key is not None:
+                                    self._state.message_send_receipts.pop(receipt_key, None)
+                                raise
                     for message in messages:
                         if scheduled:
                             self._schedule_revision += 1
@@ -3964,6 +4021,7 @@ class ChatService:
             message_id=message["message_id"],
             grouped_id=optional_media_group_id(message.get("grouped_id", "")),
             sender_user_id=message["sender_user_id"],
+            business_bot=stored_bot_author(message.get("business_bot")),
             text=message["text"],
             created_at_ms=int(message.get("created_at_ms", 0)),
             reply_to_message_id=message.get("reply_to_message_id", ""),
@@ -4913,6 +4971,7 @@ class ChatService:
                     message_id=message["message_id"],
                     grouped_id=optional_media_group_id(message.get("grouped_id", "")),
                     sender_user_id=message["sender_user_id"],
+                    business_bot=stored_bot_author(message.get("business_bot")),
                     text=message["text"],
                     created_at_ms=int(message.get("created_at_ms", 0)),
                     edited=bool(message.get("edited", False)),
@@ -4978,6 +5037,8 @@ class ChatService:
                         mention_rows.get(change.get("message_id"), {}).get("grouped_id", ""),
                     ),
                     sender_user_id=str(change.get("sender_user_id", "")),
+                    business_bot=stored_bot_author(
+                        mention_rows.get(change.get("message_id"), {}).get("business_bot")),
                     text=str(change.get("text", "")),
                     reader_user_id="" if change.get("kind") == "media_read"
                     else str(change.get("reader_user_id", "")),
@@ -5257,6 +5318,8 @@ class ChatService:
         known_ids = {message["message_id"] for record in self._state.conversations.values()
                      for message in record.messages if message.get("message_id")}
         known_ids.update(receipt.message_id for receipt in self._state.message_send_receipts.values())
+        for features in self._state.account_features.values():
+            known_ids.update(retained_bot_message_ids(features))
         for view in self._state.history_views.values():
             known_ids.update(view.hidden_message_ids)
         highest = 1

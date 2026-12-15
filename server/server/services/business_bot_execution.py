@@ -1,0 +1,236 @@
+"""Actual opt-in bot-session plaintext events/replies, without owner impersonation."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from copy import deepcopy
+from typing import TYPE_CHECKING, Iterator
+
+from ..business_bot_runtime import (
+    BUSINESS_BOT_RUNTIME_FEATURE, MAX_RUNTIME_REVISION, bot_runtime,
+    connection_scope, stored_bot_author, valid_runtime_text,
+)
+from ..message_sends import intent_fingerprint, validate_send_request_id
+from ..protocol import (
+    BusinessBotConnectionsRequestPayload, BusinessBotEventsRequestPayload,
+    BusinessBotReplyRequestPayload, ErrorCode, MessageDeliverPayload, ServiceError,
+)
+from ..state import ConversationRecord, InMemoryState
+
+if TYPE_CHECKING:
+    from .business_bots import BusinessBotsService
+    from .business_bot_chats import BusinessBotChatsService
+    from .chat import ChatService
+
+
+class BusinessBotExecutionService:
+    def __init__(self, state: InMemoryState, bots: BusinessBotsService,
+                 chats: BusinessBotChatsService, chat: ChatService) -> None:
+        self._state = state
+        self._bots = bots
+        self._chats = chats
+        self._chat = chat
+
+    @staticmethod
+    def _denied() -> ServiceError:
+        return ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
+                            "This bot message connection is not available.")
+
+    def _principal(self, actor: str) -> dict:
+        identity = self._bots.execution_identity(actor)
+        if identity is None:
+            raise self._denied()
+        return identity
+
+    def _connection(self, actor: str, owner: object, identifier: object) -> tuple[dict, dict]:
+        self._principal(actor)
+        if (not valid_runtime_text(owner, 256) or owner == actor or owner not in self._state.users
+                or self._bots.registered_user(owner)
+                or not valid_runtime_text(identifier, 512)):
+            raise self._denied()
+        settings = self._bots.get(owner)
+        if (settings["configuration"]["bot_id"] != actor or not settings["execution_available"]
+                or identifier != connection_scope(owner, settings["revision"])):
+            raise self._denied()
+        runtime = bot_runtime(self._state.account_features.get(owner, {}), actor, settings["revision"])
+        if runtime is None:
+            raise self._denied()
+        return settings, runtime
+
+    def _connection_value(self, owner: str, settings: dict) -> dict:
+        pauses = self._chats.pause_revision(owner, settings["configuration"]["bot_id"])
+        return {
+            "owner_user_id": owner, "owner_name": self._state.users[owner].public_display_name,
+            "connection_id": connection_scope(owner, settings["revision"]),
+            "configuration_revision": settings["revision"], "pause_revision": pauses,
+            "execution_permissions": settings["execution_permissions"],
+        }
+
+    def connections(self, actor: str, request: BusinessBotConnectionsRequestPayload) -> dict:
+        with self._chat.message_mutation():
+            self._principal(actor)
+            if (not valid_runtime_text(request.after_owner_user_id, 256, empty=True)
+                    or type(request.limit) is not int or not 1 <= request.limit <= 30):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            owners = []
+            for owner in sorted(self._state.account_features):
+                if owner <= request.after_owner_user_id or owner not in self._state.users:
+                    continue
+                configuration = self._state.account_features[owner].get("business_bots", {}).get("configuration", {})
+                if configuration.get("bot_id") != actor or self._bots.registered_user(owner):
+                    continue
+                settings = self._bots.get(owner)
+                if settings["execution_available"]:
+                    owners.append(self._connection_value(owner, settings))
+                if len(owners) > request.limit:
+                    break
+            page = owners[:request.limit]
+            return {"bot_user_id": actor, "connections": page, "has_more": len(owners) > request.limit,
+                    "next_owner_user_id": page[-1]["owner_user_id"] if len(owners) > request.limit else ""}
+
+    @staticmethod
+    def _message_value(message: dict) -> dict:
+        return {"message_id": message["message_id"], "sender_user_id": message["sender_user_id"],
+                "text": message["text"], "created_at_ms": int(message.get("created_at_ms", 0)),
+                "reply_to_message_id": message.get("reply_to_message_id", ""),
+                "business_bot": stored_bot_author(message.get("business_bot"))}
+
+    def events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+        with self._chat.message_mutation():
+            settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
+            if (type(request.after_event_id) is not int
+                    or not 0 <= request.after_event_id <= runtime["next_event_id"]
+                    or type(request.limit) is not int or not 1 <= request.limit <= 30):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            events = []
+            cursor = request.after_event_id
+            for event in runtime["events"]:
+                if event["event_id"] <= cursor:
+                    continue
+                cursor = event["event_id"]
+                try:
+                    policy = self._chats.get(request.owner_user_id, event["conversation_id"])
+                    if not policy["execution_permissions"] & 1:
+                        continue
+                    message = self._chat.business_text_message(
+                        event["conversation_id"], request.owner_user_id, event["message_id"])
+                except ServiceError:
+                    continue
+                if message is None:
+                    continue
+                events.append({"event_id": event["event_id"], "conversation_id": event["conversation_id"],
+                    "peer_user_id": policy["peer_user_id"], "message": self._message_value(message)})
+                if len(events) == request.limit:
+                    break
+            return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
+                    "events": events, "next_event_id": cursor, "has_more": cursor < runtime["next_event_id"]}
+
+    @contextmanager
+    def stage_messages(self, conversation: ConversationRecord, messages: list[dict]) -> Iterator[None]:
+        """Called only inside the canonical message transaction; never saves separately."""
+        previous = {}
+        if self._bots.execution_enabled and conversation.effective_peer_kind == "user":
+            for owner in conversation.participant_user_ids:
+                try:
+                    policy = self._chats.get(owner, conversation.conversation_id)
+                    if not policy["execution_permissions"] & 1:
+                        continue
+                    features = self._state.account_features.get(owner, {})
+                    current = bot_runtime(features, policy["bot_id"], policy["configuration_revision"])
+                    if current is None:
+                        continue
+                except ServiceError:
+                    # An unavailable bot connection never prevents an ordinary message.
+                    continue
+                selected = [message for message in messages if self._chat.is_business_text(message)]
+                if not selected:
+                    continue
+                previous[owner] = features
+                updated = deepcopy(current)
+                if updated["next_event_id"] > MAX_RUNTIME_REVISION - len(selected):
+                    self._state.account_features[owner] = {
+                        key: value for key, value in features.items() if key != BUSINESS_BOT_RUNTIME_FEATURE}
+                    continue
+                for message in selected:
+                    updated["next_event_id"] += 1
+                    updated["events"].append({"event_id": updated["next_event_id"],
+                        "conversation_id": conversation.conversation_id, "message_id": message["message_id"]})
+                self._state.account_features[owner] = {**features, BUSINESS_BOT_RUNTIME_FEATURE: updated}
+        try:
+            yield
+        except BaseException:
+            for owner, features in previous.items():
+                self._state.account_features[owner] = features
+            raise
+
+    def reply(self, actor: str, request: BusinessBotReplyRequestPayload) -> tuple[dict, MessageDeliverPayload | None]:
+        with self._chat.message_mutation():
+            settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
+            identifier = validate_send_request_id(request.request_id)
+            try:
+                text_size = len(request.text.encode("utf-16-le")) if isinstance(request.text, str) else 0
+            except UnicodeError:
+                text_size = 0
+            if (not identifier or not text_size or text_size > 8192 or not request.text.strip()
+                    or any(ord(char) < 32 and char not in "\r\n\t" for char in request.text)
+                    or not valid_runtime_text(request.reply_to_message_id, 256, empty=True)
+                    or type(request.pause_revision) is not int
+                    or not 0 <= request.pause_revision <= MAX_RUNTIME_REVISION):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            policy = self._chats.get(request.owner_user_id, request.conversation_id)
+            if request.pause_revision != policy["pause_revision"]:
+                raise ServiceError(ErrorCode.BUSINESS_BOTS_CONFLICT, "Bot chat controls changed on another device.")
+            if not policy["execution_permissions"] & 2:
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
+                    "Text replies require enabled chat access and an incoming message in the last 24 hours.")
+            fingerprint = intent_fingerprint({"conversation_id": request.conversation_id,
+                "text": request.text, "reply_to_message_id": request.reply_to_message_id})
+            previous = runtime["receipts"].get(identifier)
+            if previous is not None:
+                if (previous["fingerprint"] != fingerprint
+                        or previous["conversation_id"] != request.conversation_id):
+                    raise ServiceError(ErrorCode.BUSINESS_BOTS_CONFLICT,
+                                       "This bot request was already used for another message.")
+                message_id = previous["message_id"]
+                message = self._chat.business_text_message(
+                    request.conversation_id, request.owner_user_id, message_id)
+                return self._reply_value(actor, settings, policy, request, message_id, message, True), None
+            if request.reply_to_message_id and not any(
+                event["conversation_id"] == request.conversation_id
+                and event["message_id"] == request.reply_to_message_id for event in runtime["events"]
+            ):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            identity = self._principal(actor)
+            author = {key: identity[key] for key in ("id", "name", "username")}
+
+            @contextmanager
+            def receipt_scope(message: dict) -> Iterator[None]:
+                features = self._state.account_features.get(request.owner_user_id, {})
+                active = bot_runtime(features, actor, settings["revision"])
+                if active is None:
+                    raise self._denied()
+                updated = deepcopy(active)
+                updated["receipts"][identifier] = {"conversation_id": request.conversation_id,
+                    "message_id": message["message_id"], "fingerprint": fingerprint}
+                self._state.account_features[request.owner_user_id] = {
+                    **features, BUSINESS_BOT_RUNTIME_FEATURE: updated}
+                try:
+                    yield
+                except BaseException:
+                    self._state.account_features[request.owner_user_id] = features
+                    raise
+
+            delivery = self._chat.send_business_text(
+                request.conversation_id, request.owner_user_id, request.text,
+                request.reply_to_message_id, author, receipt_scope)
+            message = self._chat.business_text_message(
+                request.conversation_id, request.owner_user_id, delivery.message_id)
+            return self._reply_value(actor, settings, policy, request, delivery.message_id, message, False), delivery
+
+    def _reply_value(self, actor: str, settings: dict, policy: dict,
+                     request: BusinessBotReplyRequestPayload, message_id: str,
+                     message: dict | None, replayed: bool) -> dict:
+        return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
+            "conversation_id": request.conversation_id, "peer_user_id": policy["peer_user_id"],
+            "request_id": request.request_id, "message_id": message_id, "replayed": replayed,
+            "message": self._message_value(message) if message is not None and not replayed else None}

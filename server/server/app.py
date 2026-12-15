@@ -4,7 +4,7 @@ import hashlib
 import json
 import time
 from collections.abc import Iterable
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, replace
 from threading import Condition, RLock
@@ -245,6 +245,7 @@ from .services.business_links import BusinessLinkService
 from .services.business_intro import BusinessIntroService
 from .services.business_bots import BusinessBotRegistration, BusinessBotsService
 from .services.business_bot_chats import BusinessBotChatsService
+from .services.business_bot_execution import BusinessBotExecutionService
 from .services.business_location import BusinessLocationService
 from .services.birthday import BirthdayService
 from .services.notification_rules import NotificationRulesService
@@ -282,7 +283,7 @@ from .services.session_call_settings import SessionCallSettingsService
 from .services.conference import ConferenceService
 from .services.conversation_calls import ConversationCallsService, changes_conversation_calls
 from .services.remote_session import RemoteSessionService
-from .state import InMemoryState
+from .state import ConversationRecord, InMemoryState
 
 
 class ServerApplication:
@@ -311,6 +312,7 @@ class ServerApplication:
         emoji_status_catalog: EmojiStatusCatalogConfig | None = None,
         emoji_status_collectible_grants: tuple[EmojiStatusCollectibleGrant, ...] = (),
         business_bot_registrations: tuple[BusinessBotRegistration, ...] = (),
+        business_bot_execution_enabled: bool = False,
     ) -> None:
         if not isinstance(support_user_id, str) or len(support_user_id) > 256 or "\0" in support_user_id:
             raise ValueError("Support account must be a bounded service user ID.")
@@ -344,7 +346,8 @@ class ServerApplication:
         )
         self.business_links = BusinessLinkService(self.state)
         self.business_intro = BusinessIntroService(self.state)
-        self.business_bots = BusinessBotsService(self.state, registrations=business_bot_registrations)
+        self.business_bots = BusinessBotsService(self.state, registrations=business_bot_registrations,
+                                                 execution_enabled=business_bot_execution_enabled)
         self.business_location = BusinessLocationService(self.state)
         self.birthday = BirthdayService(self.state, self.clock)
         self.attachment_uploads = AttachmentUploads()
@@ -352,6 +355,7 @@ class ServerApplication:
             self.state, attachment_store=attachments, voice_privacy=self.voice_privacy,
             uploads=self.attachment_uploads,
             business_automation=self.business_automation,
+            stage_business_bot_messages=self._stage_business_bot_messages,
             is_online=lambda user_id: self.presence_service.is_user_online(user_id),
             on_business_reply=self._defer_business_reply,
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
@@ -363,6 +367,8 @@ class ServerApplication:
             notification_activity=self.notification_activity,
         )
         self.business_bot_chats = BusinessBotChatsService(self.state, self.business_bots, self.chat_service)
+        self.business_bot_execution = BusinessBotExecutionService(
+            self.state, self.business_bots, self.business_bot_chats, self.chat_service)
         self.notification_tones = NotificationTonesService(
             self.state, attachments, self.chat_service, decoder=NotificationAudioDecoder(notification_audio_decoder),
             limits=notification_tone_limits, clock=self.clock,
@@ -1971,6 +1977,30 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
+        if message_type in (MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST,
+                            MessageType.BUSINESS_BOT_EVENTS_REQUEST, MessageType.BUSINESS_BOT_REPLY_REQUEST):
+            try:
+                if message_type == MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST:
+                    result = self.business_bot_execution.connections(session.user_id, payload)
+                    response_type = MessageType.BUSINESS_BOT_CONNECTIONS_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_EVENTS_REQUEST:
+                    result = self.business_bot_execution.events(session.user_id, payload)
+                    response_type = MessageType.BUSINESS_BOT_EVENTS_RESPONSE
+                else:
+                    limited = self._rate_check(op="message_send", key=session_id,
+                        correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id)
+                    if limited is not None:
+                        return limited
+                    result, delivery = self.business_bot_execution.reply(session.user_id, payload)
+                    if delivery is not None:
+                        self._publish_sent_message(delivery, session_id)
+                    response_type = MessageType.BUSINESS_BOT_REPLY_RESPONSE
+                return make_response(response_type, correlation_id=correlation_id, session_id=session_id,
+                                     actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                           actor_user_id=session.user_id, message=exc)
+
         if message_type in (MessageType.BUSINESS_BOT_CHAT_GET_REQUEST,
                             MessageType.BUSINESS_BOT_CHAT_UPDATE_REQUEST):
             try:
@@ -1983,6 +2013,7 @@ class ServerApplication:
                             payload={"conversation_id": payload.conversation_id},
                             correlation_id="push_business_bot_chat",
                         )
+                        self._push_bot_connection_changed(session.user_id, {result["bot_id"]})
                         if payload.action == "remove":
                             self._fanout_to_users(
                                 user_ids=[session.user_id], origin_session_id="",
@@ -2015,13 +2046,20 @@ class ServerApplication:
                     result = self.business_bots.lookup(session.user_id, payload.query)
                     response_type = MessageType.BUSINESS_BOTS_LOOKUP_RESPONSE
                 elif message_type == MessageType.BUSINESS_BOTS_UPDATE_REQUEST:
-                    result, changed = self.business_bots.update(session.user_id, payload)
+                    with self.chat_service.message_mutation():
+                        previous_bot = self.business_bots.get(session.user_id)["configuration"]["bot_id"]
+                        existing = (self.business_bot_chats.existing_users(session.user_id)
+                                    if self.business_bots.execution_enabled else None)
+                        result, changed = self.business_bots.update(
+                            session.user_id, payload, _existing_users=existing)
                     if changed:
                         self._fanout_to_users(
                             user_ids=[session.user_id], origin_session_id="",
                             actor_user_id=session.user_id, message_type=MessageType.BUSINESS_BOTS_CHANGED,
                             payload=result, correlation_id="push_business_bots",
                         )
+                        self._push_bot_connection_changed(session.user_id,
+                            {previous_bot, result["configuration"]["bot_id"]})
                 else:
                     result = self.business_bots.get(session.user_id)
                 return make_response(
@@ -5341,7 +5379,22 @@ class ServerApplication:
                     message_type=MessageType.BUSINESS_BOTS_CHANGED, payload={"user_id": owner},
                     correlation_id="push_business_bots_account_removed",
                 )
+        for owner, bot in summary.get("business_bot_connections_changed", []):
+            self._push_bot_connection_changed(owner, {bot})
         self._notify_account_history_changes(summary["affected_conversations"])
+
+    def _stage_business_bot_messages(
+        self, conversation: ConversationRecord, messages: list[dict],
+    ) -> AbstractContextManager[None]:
+        service = getattr(self, "business_bot_execution", None)
+        return service.stage_messages(conversation, messages) if service is not None else nullcontext()
+
+    def _push_bot_connection_changed(self, owner: str, bots: set[str]) -> None:
+        for bot in bots:
+            if bot and self.business_bots.execution_identity(bot) is not None:
+                self._fanout_to_users(user_ids=[bot], origin_session_id="", actor_user_id=bot,
+                    message_type=MessageType.BUSINESS_BOT_CONNECTION_CHANGED,
+                    payload={"owner_user_id": owner}, correlation_id="push_bot_connection")
 
     def _notify_account_history_changes(self, conversation_ids: list[str]) -> None:
         online_users = {
@@ -6022,6 +6075,7 @@ def create_app(
     emoji_status_catalog: EmojiStatusCatalogConfig | None = None,
     emoji_status_collectible_grants: tuple[EmojiStatusCollectibleGrant, ...] = (),
     business_bot_registrations: tuple[BusinessBotRegistration, ...] = (),
+    business_bot_execution_enabled: bool = False,
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -6042,4 +6096,5 @@ def create_app(
         emoji_status_catalog=emoji_status_catalog,
         emoji_status_collectible_grants=emoji_status_collectible_grants,
         business_bot_registrations=business_bot_registrations,
+        business_bot_execution_enabled=business_bot_execution_enabled,
     )

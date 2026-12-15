@@ -63,6 +63,7 @@ struct Message {
     std::optional<bool> send_media_clear_draft;
     std::string send_body_key;
     std::string grouped_id;
+    std::optional<backend::BusinessBotAuthor> business_bot;
 };
 
 // A copy of one original text intent; retries never read the current composer.

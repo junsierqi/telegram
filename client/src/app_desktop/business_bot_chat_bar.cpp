@@ -75,7 +75,7 @@ BusinessBotChatBar::BusinessBotChatBar(QWidget* parent, std::function<void()> ma
     toggle_ = new QPushButton(this);
     toggle_->setObjectName("businessBotChatToggle");
     toggle_->setFixedHeight(30);
-    toggle_->setToolTip("Save this chat's access policy. Automated bot actions are not available yet.");
+    toggle_->setToolTip("Pause or resume this bot's access to this chat.");
     retry_ = new QPushButton("Retry", this);
     retry_->setObjectName("businessBotChatRetry");
     retry_->setFixedHeight(30);
@@ -143,11 +143,12 @@ void BusinessBotChatBar::bind(std::shared_ptr<backend::ChatBackend> provider, st
     const QPointer<BusinessBotChatBar> owner(this);
     const auto binding = binding_;
     subscription_ = provider_->subscribe_push([owner, binding](const std::string& type, const std::string&) {
-        if (type != "business_bots_changed" && type != "business_bot_chat_changed") {
+        if (type != "business_bots_changed" && type != "business_bot_chat_changed" && type != "message_deliver") {
             return;
         }
-        QMetaObject::invokeMethod(qApp, [owner, binding] {
-            if (owner && owner->current(binding)) {
+        QMetaObject::invokeMethod(qApp, [owner, binding, type] {
+            if (owner && owner->current(binding)
+                && (type != "message_deliver" || owner->snapshot_.execution_available)) {
                 owner->refresh();
             }
         }, Qt::QueuedConnection);
@@ -276,8 +277,14 @@ void BusinessBotChatBar::render() {
         status_->setText("Loading bot chat settings…");
     } else {
         status_->setText(snapshot_.paused
-            ? "Access policy paused · Automated actions unavailable"
-            : "Automated bot actions are not available on this service yet.");
+            ? "Access paused · Bot actions unavailable in this chat"
+            : snapshot_.execution_permissions & 2
+                ? "Text access and replies · Incoming message required within 24 hours"
+            : snapshot_.execution_permissions & 1
+                ? "Text access enabled · Replies unavailable in this chat"
+            : snapshot_.execution_reconnect_required
+                ? "Reconnect this bot in settings to enable text access"
+                : "Automated bot actions are not available on this service yet.");
     }
     // Pinned history_view_contact_status.cpp: source buttons are Stop / Start.
     toggle_->setText(snapshot_.paused ? "Start" : "Stop");
@@ -287,6 +294,7 @@ void BusinessBotChatBar::render() {
     retry_->setEnabled(!pending_);
     settings_->setVisible(snapshot_.ok && !snapshot_.bot_id.empty());
     settings_->setEnabled(!pending_ && !uncertain_);
+    setProperty("executionPermissions", snapshot_.execution_permissions);
     setProperty("paused", snapshot_.paused);
     setProperty("requestPending", pending_);
     setProperty("unknownWrite", uncertain_);

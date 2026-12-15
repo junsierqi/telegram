@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..business_bot_runtime import bot_runtime
 from ..protocol import BusinessBotChatUpdateRequestPayload, ErrorCode, ServiceError
 from ..state import InMemoryState
 from .business_bots import BUSINESS_BOT_CHATS_FEATURE, MAX_REVISION, BusinessBotsService
@@ -51,12 +52,32 @@ class BusinessBotChatsService:
             raise ServiceError(ErrorCode.UNKNOWN, "Bot chat controls do not match the connection.")
         return list(stored["paused_users"]), stored["revision"]
 
+    def pause_revision(self, actor: str, bot_id: str) -> int:
+        return self._pauses(actor, bot_id)[1]
+
+    def existing_users(self, actor: str) -> list[str]:
+        with self._chat.message_mutation():
+            peers = set()
+            for identifier in self._state.conversations:
+                try:
+                    peer, existing = self._peer(actor, identifier)
+                except ServiceError:
+                    continue
+                if existing:
+                    peers.add(peer)
+            return sorted(peers)
+
     def get(self, actor: str, conversation_id: str) -> dict:
         with self._chat.message_mutation():
             peer, existing = self._peer(actor, conversation_id)
             settings = self._bots.get(actor)
             configuration = settings["configuration"]
             paused_users, pause_revision = self._pauses(actor, configuration["bot_id"])
+            if settings["execution_available"]:
+                runtime = bot_runtime(self._state.account_features.get(actor, {}),
+                                      configuration["bot_id"], settings["revision"])
+                if runtime is not None:
+                    existing = peer in runtime["existing_users"]
             categories = {"contacts" if peer in self._state.contacts.get(actor, ()) else "non_contacts",
                           "existing_chats" if existing else "new_chats"}
             recipients = configuration["recipients"]
@@ -66,13 +87,18 @@ class BusinessBotChatsService:
                 recipients["all_except"] or peer in recipients["include_users"]
                 or categories.intersection(recipients["include_types"]))
             paused = eligible and peer in paused_users
+            execution = settings["execution_permissions"] if eligible and not paused else 0
+            if execution & 2 and not self._chat.business_reply_recent(conversation_id, actor, peer):
+                execution &= ~2
             return {
                 "user_id": actor, "conversation_id": conversation_id, "peer_user_id": peer,
                 "configuration_revision": settings["revision"], "pause_revision": pause_revision,
                 "bot_id": configuration["bot_id"], "current_bot": settings["current_bot"],
                 "eligible": eligible, "paused": paused,
                 "can_pause": eligible and bool(configuration["permissions"] & 2 or paused),
-                "can_remove": eligible, "execution_available": False,
+                "can_remove": eligible, "execution_available": bool(execution),
+                "execution_permissions": execution,
+                "execution_reconnect_required": settings["execution_reconnect_required"],
             }
 
     def update(self, actor: str, request: BusinessBotChatUpdateRequestPayload) -> tuple[dict, bool]:

@@ -1,0 +1,163 @@
+#include "transport/control_plane_client.h"
+#include "transport/business_bot_codec.h"
+#include "chat/chat_store.h"
+
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 3, "Expected owned port and JSON scenario file");
+        namespace backend = telegram_like::client::backend;
+        namespace transport = telegram_like::client::transport;
+        namespace chat = telegram_like::client::chat;
+        std::ifstream file(argv[2], std::ios::binary);
+        require(bool(file), "Owned scenario input is missing");
+        const std::string data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        transport::JsonValue document;
+        require(transport::JsonParser(data).parse(document) && document.is_object(), "Invalid scenario JSON");
+        const auto& input = *document.as_object();
+        const auto text = [&](const char* key) { return transport::string_or_empty(input, key); };
+        const auto number = [&](const char* key, long long fallback = 0) {
+            return transport::read_nonnegative_integer(input, key).value_or(fallback);
+        };
+        const auto mode = text("mode");
+        const auto expected_error = text("expected_error");
+        const auto username = text("username").empty() ? "studio" : text("username");
+        transport::ControlPlaneClient client;
+        const auto port = std::stoi(argv[1]);
+        require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
+            && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
+            "Actual fixture account login failed");
+        if (mode == "connections") {
+            const auto result = client.business_bot_connections({text("after_owner_user_id"), int(number("limit", 30))});
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && result.connections.empty()
+                    && result.bot_user_id.empty() && result.next_owner_user_id.empty(), "Connection failure retained partial data");
+            } else {
+                require(result.ok && result.bot_user_id == client.user_id()
+                    && result.connections.size() == number("expected_count"), "Actual connection list differs");
+                if (!result.connections.empty() && !text("owner_user_id").empty()) {
+                    require(result.connections.front().owner_user_id == text("owner_user_id")
+                        && result.connections.front().connection_id == text("connection_id"), "Connection identity differs");
+                }
+            }
+        } else if (mode == "events") {
+            const auto result = client.business_bot_events({text("owner_user_id"), text("connection_id"),
+                number("after_event_id"), int(number("limit", 30))});
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && result.events.empty()
+                    && result.bot_user_id.empty() && result.connection.owner_user_id.empty(), "Event failure retained partial data");
+            } else {
+                require(result.ok && result.bot_user_id == client.user_id()
+                    && result.events.size() == number("expected_count"), "Actual text event page differs");
+                if (!result.events.empty() && !text("message_id").empty()) {
+                    require(result.events.front().message.message_id == text("message_id")
+                        && result.events.front().message.text == text("expected_text"), "Actual text event differs");
+                }
+            }
+        } else if (mode == "reply") {
+            backend::BusinessBotTextReply intent{text("owner_user_id"), text("connection_id"),
+                text("conversation_id"), text("request_id"), text("text"), text("reply_to_message_id"), number("pause_revision")};
+            const auto result = client.business_bot_reply(intent);
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && !result.message
+                    && result.message_id.empty() && result.bot_user_id.empty()
+                    && result.connection.owner_user_id.empty(), "Reply failure retained partial data");
+            } else {
+                const auto replayed = number("expected_replayed") != 0;
+                require(result.ok && result.replayed == replayed && !result.message_id.empty(), "Actual reply acknowledgement differs");
+                require(replayed ? !result.message : result.message && result.message->business_bot
+                    && result.message->business_bot->id == client.user_id() && result.message->text == intent.text,
+                    "Actual reply author or receipt differs");
+            }
+        } else if (mode == "owner-policy") {
+            const auto settings = client.business_bot_settings();
+            const auto policy = client.business_bot_chat(text("conversation_id"));
+            require(settings.ok && policy.ok && settings.execution_permissions == number("expected_mask")
+                && policy.execution_permissions == number("expected_chat_mask"), "Actual owner effective text policy differs");
+        } else if (mode == "owner-history") {
+            const auto sync = client.conversation_sync();
+            if (!expected_error.empty()) {
+                require(!sync.ok && sync.error_code == expected_error && sync.conversations.empty(),
+                        "Malformed author retained partial public sync");
+            } else {
+                require(sync.ok, "Actual owner sync failed");
+                const auto verify = [&](const chat::ChatStore& store) {
+                    const auto* conversation = store.selected_conversation();
+                    require(conversation, "Actual owner conversation absent");
+                    const auto found = std::find_if(conversation->messages.begin(), conversation->messages.end(),
+                        [&](const auto& message) { return message.message_id == text("message_id"); });
+                    require(found != conversation->messages.end() && found->business_bot
+                        && found->business_bot->id == text("bot_user_id"), "Owner state lost canonical Bot author");
+                };
+                chat::ChatStore store;
+                store.set_account_scope("owned-bot-history");
+                store.set_current_user(client.user_id());
+                store.apply_sync(sync);
+                store.set_selected_conversation(text("conversation_id"));
+                verify(store);
+                std::stringstream cache;
+                require(store.save_to_stream(cache), "Shared state cache save failed");
+                chat::ChatStore restored;
+                require(restored.load_from_stream(cache), "Shared state cache load failed");
+                restored.set_selected_conversation(text("conversation_id"));
+                verify(restored);
+                const auto history = client.conversation_history_page(text("conversation_id"));
+                require(history.ok, "Actual owner history page failed");
+                store.apply_history_page(history);
+                verify(store);
+                const auto delta = client.conversation_sync_since({backend::SyncCursor{
+                    text("conversation_id"), text("cursor_message_id"), int(number("base_version")), 0}});
+                require(delta.ok, "Actual owner delta failed");
+                bool found_author = false;
+                for (const auto& conversation : delta.conversations) {
+                    for (const auto& change : conversation.changes) {
+                        if (change.message_id == text("message_id") && change.business_bot
+                            && change.business_bot->id == text("bot_user_id")) {
+                            found_author = true;
+                        }
+                    }
+                }
+                require(found_author, "Actual delta lost Bot provenance");
+                store.apply_incremental_sync(delta);
+                verify(store);
+            }
+        } else if (mode == "local") {
+            require(!client.business_bot_connections({"", 0}).ok, "Invalid local page limit sent");
+            backend::BusinessBotEventsQuery query{text("owner_user_id"), text("connection_id"), -1, 30};
+            const auto invalid = client.business_bot_events(query);
+            require(!invalid.ok && invalid.error_code == "invalid_input_payload", "Negative local cursor sent");
+            backend::BusinessBotTextReply reply{text("owner_user_id"), text("connection_id"),
+                "conv_alice_bob", "local-invalid", "", "", 0};
+            require(!client.business_bot_reply(reply).ok, "Empty local reply sent");
+            reply.text = std::string("\xC0\x80", 2);
+            require(!client.business_bot_reply(reply).ok, "Invalid UTF8 local reply sent");
+            reply.text = std::string(4097, 'x');
+            require(!client.business_bot_reply(reply).ok, "Oversized local reply sent");
+        } else {
+            require(false, "Unknown owned SDK scenario");
+        }
+        client.disconnect();
+        std::cout << "business bot execution SDK ok " << mode << '\n';
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

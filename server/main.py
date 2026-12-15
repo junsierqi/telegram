@@ -167,7 +167,12 @@ def main() -> None:
     parser.add_argument(
         "--business-bots-file",
         default=os.getenv("TELEGRAM_BUSINESS_BOTS_FILE", ""),
-        help="Trusted version1 JSON registrations bound to service users; empty exposes no bots. Actions remain unavailable.",
+        help="Trusted version1 JSON registrations bound to service users; empty exposes no bots.",
+    )
+    parser.add_argument(
+        "--business-bots-execution", action="store_true",
+        default=os.getenv("TELEGRAM_BUSINESS_BOTS_EXECUTION", "") == "1",
+        help="Enable registered-bot plaintext events/replies after owner configuration; other actions unavailable.",
     )
     parser.add_argument(
         "--call-relay-endpoint",
@@ -291,6 +296,7 @@ def main() -> None:
             args.emoji_status_generic_set_short_name),
         emoji_status_collectible_grants=collectible_grants,
         business_bot_registrations=bot_registrations,
+        business_bot_execution_enabled=args.business_bots_execution,
     )
 
     screen_source = None

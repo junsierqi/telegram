@@ -46,6 +46,8 @@ add_library(client_core STATIC
     "${core_sources}/net/socket_subsystem.cpp"
     "${core_sources}/net/tcp_line_client.cpp"
     "${core_sources}/transport/control_plane_client.cpp"
+    "${core_sources}/transport/business_bot_codec.cpp"
+    "${core_sources}/transport/business_bot_codec.h"
     "${core_sources}/transport/message_media_read.cpp"
     "${core_sources}/transport/message_mentions.cpp"
     "${core_sources}/transport/message_mentions.h"
@@ -272,3 +274,6 @@ target_link_libraries(business_bots_sdk_test PRIVATE client_core)
 
 add_executable(business_bot_chats_sdk_test "${core_sources}/transport/business_bot_chats_test.cpp")
 target_link_libraries(business_bot_chats_sdk_test PRIVATE client_core)
+
+add_executable(business_bot_execution_sdk_test "${core_sources}/transport/business_bot_execution_test.cpp")
+target_link_libraries(business_bot_execution_sdk_test PRIVATE client_core)

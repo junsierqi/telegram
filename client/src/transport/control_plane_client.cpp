@@ -1,4 +1,6 @@
 #include "transport/control_plane_client.h"
+#include "transport/business_bot_codec.h"
+#include "backend/text_send_operation.h"
 #include "backend/contact_selection.h"
 #include "media/media_group.h"
 #include "chat/pinned_messages.h"
@@ -223,6 +225,7 @@ bool read_grouped_id(const JsonObject& fields, std::string& result) {
 
 void fill_message_result(MessageResult& result, const JsonObject& payload) {
     if (!valid_pin_action_message(payload) || !read_grouped_id(payload, result.grouped_id)
+        || !read_business_bot_author(payload, result.business_bot)
             || (!result.grouped_id.empty() && (extract_string(payload, "mime_type") != "image/png"
                 || extract_string(payload, "attachment_id").empty()))) {
         result = {};
@@ -406,7 +409,7 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
                 return std::nullopt;
             }
             SyncedMessage m;
-            if (!read_grouped_id(*m_obj, m.grouped_id)) {
+            if (!read_grouped_id(*m_obj, m.grouped_id) || !read_business_bot_author(*m_obj, m.business_bot)) {
                 return std::nullopt;
             }
             m.message_id = extract_string(*m_obj, "message_id");
@@ -465,7 +468,7 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
                 return std::nullopt;
             }
             SyncedChange change;
-            if (!read_grouped_id(*change_obj, change.grouped_id)) {
+            if (!read_grouped_id(*change_obj, change.grouped_id) || !read_business_bot_author(*change_obj, change.business_bot)) {
                 return std::nullopt;
             }
             change.version = static_cast<int>(extract_number(*change_obj, "version"));
@@ -5556,6 +5559,43 @@ backend::BusinessBotConfiguration canonical_bot_configuration(backend::BusinessB
     return value;
 }
 
+bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t& permissions, bool& reconnect) {
+    const auto* entry = find_member(object, "execution_permissions");
+    const auto parsed = entry ? read_nonnegative_integer(object, "execution_permissions", 3) : std::optional<long long>(0);
+    if (!parsed || (*parsed != 0 && !(*parsed & 1)) || available != (*parsed != 0)) {
+        return false;
+    }
+    if (find_member(object, "execution_reconnect_required")
+        && !read_bot_flag(object, "execution_reconnect_required", reconnect)) {
+        return false;
+    }
+    if (reconnect && available) {
+        return false;
+    }
+    permissions = static_cast<std::uint32_t>(*parsed);
+    return true;
+}
+
+bool read_bot_connection(const JsonObject& object, const std::string& actor, backend::BusinessBotConnection& result) {
+    const auto revision = read_nonnegative_integer(object, "configuration_revision");
+    const auto paused = read_nonnegative_integer(object, "pause_revision");
+    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 3);
+    if (!read_bot_text(object, "owner_user_id", result.owner_user_id, 1024) || result.owner_user_id == actor
+        || !read_bot_text(object, "owner_name", result.owner_name, 256)
+        || !read_bot_text(object, "connection_id", result.connection_id, 512)
+        || !valid_business_bot_identifier(result.owner_user_id)
+        || !valid_business_bot_identifier(result.owner_name, 256)
+        || !valid_business_bot_identifier(result.connection_id, 512)
+        || !revision || !*revision || !paused || !permissions || !(*permissions & 1)
+        || result.connection_id != "business:" + result.owner_user_id + ':' + std::to_string(*revision)) {
+        return false;
+    }
+    result.configuration_revision = *revision;
+    result.pause_revision = *paused;
+    result.execution_permissions = static_cast<std::uint32_t>(*permissions);
+    return true;
+}
+
 std::string bot_configuration_json(const backend::BusinessBotConfiguration& value) {
     const auto& recipients = value.recipients;
     return "{\"bot_id\":" + quote(value.bot_id) + ",\"permissions\":" + std::to_string(value.permissions)
@@ -5650,7 +5690,8 @@ backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optio
         || !read_bot_flag(*body, "can_disconnect", parsed.can_disconnect)
         || !read_bot_flag(*body, "configuration_available", parsed.configuration_available)
         || !parsed.configuration_available
-        || !read_bot_flag(*body, "execution_available", parsed.execution_available) || parsed.execution_available
+        || !read_bot_flag(*body, "execution_available", parsed.execution_available)
+        || !read_bot_execution(*body, parsed.execution_available, parsed.execution_permissions, parsed.execution_reconnect_required)
         || !read_bot_configuration(*configuration, actor, parsed.configuration)
         || parsed.can_disconnect != !parsed.configuration.bot_id.empty()) {
         return failed;
@@ -5662,6 +5703,11 @@ backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optio
         }
         parsed.current_bot = std::move(identity);
     } else if (!std::holds_alternative<std::nullptr_t>(bot_entry->storage)) {
+        return failed;
+    }
+    if ((parsed.execution_available || parsed.execution_reconnect_required)
+        && (!parsed.premium || !parsed.current_bot || !parsed.current_bot->supports_business
+            || (parsed.execution_permissions & ~parsed.configuration.permissions))) {
         return failed;
     }
     parsed.revision = *revision;
@@ -5727,7 +5773,8 @@ backend::BusinessBotChat ControlPlaneClient::business_bot_chat(const std::string
         || !read_bot_flag(*body, "paused", parsed.paused)
         || !read_bot_flag(*body, "can_pause", parsed.can_pause)
         || !read_bot_flag(*body, "can_remove", parsed.can_remove)
-        || !read_bot_flag(*body, "execution_available", parsed.execution_available) || parsed.execution_available
+        || !read_bot_flag(*body, "execution_available", parsed.execution_available)
+        || !read_bot_execution(*body, parsed.execution_available, parsed.execution_permissions, parsed.execution_reconnect_required)
         || parsed.can_remove != parsed.eligible
         || (parsed.bot_id.empty() && (parsed.eligible || parsed.paused || parsed.can_pause))
         || (!parsed.eligible && (parsed.paused || parsed.can_pause))
@@ -5743,6 +5790,12 @@ backend::BusinessBotChat ControlPlaneClient::business_bot_chat(const std::string
     } else if (!std::holds_alternative<std::nullptr_t>(identity->storage)) {
         return failed;
     }
+    if ((parsed.execution_available && (!parsed.eligible || parsed.paused))
+        || ((parsed.execution_available || parsed.execution_reconnect_required)
+            && (!parsed.current_bot || !parsed.current_bot->supports_business))
+        || ((parsed.execution_permissions & 2) && !parsed.can_pause)) {
+        return failed;
+    }
     parsed.configuration_revision = *configuration_revision;
     parsed.pause_revision = *pause_revision;
     if (update) {
@@ -5754,6 +5807,165 @@ backend::BusinessBotChat ControlPlaneClient::business_bot_chat(const std::string
                 || parsed.paused != (update->action == backend::BusinessBotChatAction::Pause))) {
             return failed;
         }
+    }
+    if (user_id() != actor || session_id() != session) {
+        return failed;
+    }
+    parsed.ok = true;
+    return parsed;
+}
+
+backend::BusinessBotConnections ControlPlaneClient::business_bot_connections(
+    const backend::BusinessBotConnectionsQuery& query) {
+    backend::BusinessBotConnections failed;
+    if (!valid_business_bot_identifier(query.after_owner_user_id, 1024, true)
+        || query.limit < 1 || query.limit > 30) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    const auto actor = user_id();
+    const auto session = session_id();
+    const auto body = request_business_bots("business_bot_connections_request",
+        "{\"after_owner_user_id\":" + quote(query.after_owner_user_id) + ",\"limit\":" + std::to_string(query.limit) + '}',
+        "business_bot_connections_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotConnections parsed;
+    const auto* entry = find_member(*body, "connections");
+    const auto* values = entry ? entry->as_array() : nullptr;
+    if (!read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
+        || !read_bot_text(*body, "next_owner_user_id", parsed.next_owner_user_id, 1024, true)
+        || !read_bot_flag(*body, "has_more", parsed.has_more) || !values || values->size() > query.limit) {
+        return failed;
+    }
+    auto previous = query.after_owner_user_id;
+    for (const auto& value : *values) {
+        const auto* object = value.as_object();
+        backend::BusinessBotConnection connection;
+        if (!object || !read_bot_connection(*object, actor, connection) || connection.owner_user_id <= previous) {
+            return failed;
+        }
+        previous = connection.owner_user_id;
+        parsed.connections.push_back(std::move(connection));
+    }
+    if ((parsed.has_more && (parsed.connections.size() != query.limit || parsed.next_owner_user_id != previous))
+        || (!parsed.has_more && !parsed.next_owner_user_id.empty())
+        || user_id() != actor || session_id() != session) {
+        return failed;
+    }
+    parsed.ok = true;
+    return parsed;
+}
+
+backend::BusinessBotEvents ControlPlaneClient::business_bot_events(const backend::BusinessBotEventsQuery& query) {
+    backend::BusinessBotEvents failed;
+    const auto actor = user_id();
+    const auto session = session_id();
+    if (!valid_business_bot_identifier(query.owner_user_id) || query.owner_user_id == actor
+        || !valid_business_bot_identifier(query.connection_id, 512)
+        || query.after_event_id < 0 || query.after_event_id > 9007199254740991LL
+        || query.limit < 1 || query.limit > 30) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    const auto body = request_business_bots("business_bot_events_request",
+        "{\"owner_user_id\":" + quote(query.owner_user_id) + ",\"connection_id\":" + quote(query.connection_id)
+            + ",\"after_event_id\":" + std::to_string(query.after_event_id) + ",\"limit\":" + std::to_string(query.limit) + '}',
+        "business_bot_events_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotEvents parsed;
+    const auto next = read_nonnegative_integer(*body, "next_event_id");
+    const auto* entry = find_member(*body, "events");
+    const auto* values = entry ? entry->as_array() : nullptr;
+    if (!read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
+        || !read_bot_connection(*body, actor, parsed.connection)
+        || parsed.connection.owner_user_id != query.owner_user_id || parsed.connection.connection_id != query.connection_id
+        || !read_bot_flag(*body, "has_more", parsed.has_more) || !next || *next < query.after_event_id
+        || !values || values->size() > query.limit || (parsed.has_more && values->size() != query.limit)) {
+        return failed;
+    }
+    auto previous = query.after_event_id;
+    for (const auto& value : *values) {
+        const auto* object = value.as_object();
+        backend::BusinessBotEvent event;
+        const auto identifier = object ? read_nonnegative_integer(*object, "event_id") : std::nullopt;
+        const auto* message_entry = object ? find_member(*object, "message") : nullptr;
+        const auto* message = message_entry ? message_entry->as_object() : nullptr;
+        if (!object || !identifier || *identifier <= previous || *identifier > *next
+            || !read_bot_text(*object, "conversation_id", event.conversation_id, 512)
+            || !read_bot_text(*object, "peer_user_id", event.peer_user_id, 1024)
+            || event.peer_user_id == actor || event.peer_user_id == query.owner_user_id
+            || !valid_business_bot_identifier(event.conversation_id, 512)
+            || !valid_business_bot_identifier(event.peer_user_id)
+            || !message || !read_business_text_message(*message, event.message)
+            || (event.message.sender_user_id != query.owner_user_id && event.message.sender_user_id != event.peer_user_id)
+            || (event.message.business_bot && (event.message.business_bot->id == query.owner_user_id
+                || event.message.business_bot->id == event.peer_user_id))) {
+            return failed;
+        }
+        event.event_id = *identifier;
+        event.message.conversation_id = event.conversation_id;
+        previous = *identifier;
+        parsed.events.push_back(std::move(event));
+    }
+    if ((parsed.has_more && *next <= query.after_event_id) || user_id() != actor || session_id() != session) {
+        return failed;
+    }
+    parsed.next_event_id = *next;
+    parsed.ok = true;
+    return parsed;
+}
+
+backend::BusinessBotReply ControlPlaneClient::business_bot_reply(const backend::BusinessBotTextReply& reply) {
+    backend::BusinessBotReply failed;
+    const auto actor = user_id();
+    const auto session = session_id();
+    if (!valid_business_bot_identifier(reply.owner_user_id) || reply.owner_user_id == actor
+        || !valid_business_bot_identifier(reply.connection_id, 512)
+        || !valid_business_bot_identifier(reply.conversation_id, 256)
+        || !valid_business_bot_identifier(reply.reply_to_message_id, 1024, true)
+        || !backend::valid_send_request_id(reply.request_id) || !valid_business_bot_text(reply.text)
+        || reply.pause_revision < 0 || reply.pause_revision > 9007199254740991LL) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    const auto body = request_business_bots("business_bot_reply_request",
+        "{\"owner_user_id\":" + quote(reply.owner_user_id) + ",\"connection_id\":" + quote(reply.connection_id)
+            + ",\"conversation_id\":" + quote(reply.conversation_id) + ",\"request_id\":" + quote(reply.request_id)
+            + ",\"pause_revision\":" + std::to_string(reply.pause_revision) + ",\"text\":" + quote(reply.text)
+            + ",\"reply_to_message_id\":" + quote(reply.reply_to_message_id) + '}', "business_bot_reply_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotReply parsed;
+    const auto* entry = find_member(*body, "message");
+    if (!read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
+        || !read_bot_connection(*body, actor, parsed.connection)
+        || parsed.connection.owner_user_id != reply.owner_user_id || parsed.connection.connection_id != reply.connection_id
+        || parsed.connection.pause_revision != reply.pause_revision || !(parsed.connection.execution_permissions & 2)
+        || !read_bot_text(*body, "conversation_id", parsed.conversation_id, 256) || parsed.conversation_id != reply.conversation_id
+        || !read_bot_text(*body, "request_id", parsed.request_id, 128) || parsed.request_id != reply.request_id
+        || !read_bot_text(*body, "message_id", parsed.message_id, 1024)
+        || !read_bot_text(*body, "peer_user_id", parsed.peer_user_id, 1024)
+        || parsed.peer_user_id == actor || parsed.peer_user_id == reply.owner_user_id
+        || !read_bot_flag(*body, "replayed", parsed.replayed) || !entry) {
+        return failed;
+    }
+    if (const auto* object = entry->as_object()) {
+        backend::MessageResult message;
+        if (parsed.replayed || !read_business_text_message(*object, message)
+            || message.sender_user_id != reply.owner_user_id || message.message_id != parsed.message_id
+            || message.text != reply.text || message.reply_to_message_id != reply.reply_to_message_id
+            || !message.business_bot || message.business_bot->id != actor) {
+            return failed;
+        }
+        message.conversation_id = reply.conversation_id;
+        parsed.message = std::move(message);
+    } else if (!std::holds_alternative<std::nullptr_t>(entry->storage) || !parsed.replayed) {
+        return failed;
     }
     if (user_id() != actor || session_id() != session) {
         return failed;

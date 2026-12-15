@@ -1,0 +1,131 @@
+"""Connection-scoped bot message metadata; canonical consent stays in business_bots."""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from copy import deepcopy
+import re
+
+from .protocol import ErrorCode, ServiceError
+
+
+BUSINESS_BOT_RUNTIME_FEATURE = "business_bot_runtime"
+TEXT_EXECUTION_PERMISSIONS = 3
+MAX_RUNTIME_REVISION = (1 << 53) - 1
+_REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", re.ASCII)
+
+
+def valid_runtime_text(value: object, maximum: int, *, empty: bool = False) -> bool:
+    return (isinstance(value, str) and (empty or bool(value)) and len(value) <= maximum
+            and value == value.strip()
+            and not any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in value))
+
+
+def connection_scope(owner: str, revision: int) -> str:
+    """An incarnation identifier, never an authentication credential."""
+    return f"business:{owner}:{revision}"
+
+
+def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str]) -> dict:
+    return {
+        "bot_id": bot_id, "configuration_revision": revision,
+        "existing_users": sorted(set(existing_users)), "next_event_id": 0,
+        "events": [], "receipts": {},
+    }
+
+
+def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
+    value = features.get(BUSINESS_BOT_RUNTIME_FEATURE)
+    if value is None:
+        return None
+    invalid = ServiceError(ErrorCode.UNKNOWN, "Stored bot message connection is invalid.")
+    if (not isinstance(value, dict) or set(value) != {
+            "bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts"}
+            or value["bot_id"] != bot_id or not valid_runtime_text(bot_id, 256)
+            or type(value["configuration_revision"]) is not int
+            or value["configuration_revision"] != revision or not 1 <= revision <= MAX_RUNTIME_REVISION
+            or type(value["next_event_id"]) is not int
+            or not 0 <= value["next_event_id"] <= MAX_RUNTIME_REVISION
+            or not isinstance(value["existing_users"], list)
+            or any(not valid_runtime_text(user, 256) for user in value["existing_users"])
+            or value["existing_users"] != sorted(set(value["existing_users"]))
+            or not isinstance(value["events"], list) or not isinstance(value["receipts"], dict)):
+        raise invalid
+    previous = 0
+    for event in value["events"]:
+        if (not isinstance(event, dict) or set(event) != {"event_id", "conversation_id", "message_id"}
+                or type(event["event_id"]) is not int
+                or not previous < event["event_id"] <= value["next_event_id"]
+                or not valid_runtime_text(event["conversation_id"], 128)
+                or not valid_runtime_text(event["message_id"], 256)):
+            raise invalid
+        previous = event["event_id"]
+    for key, receipt in value["receipts"].items():
+        if (not isinstance(key, str) or _REQUEST_ID.fullmatch(key) is None
+                or not isinstance(receipt, dict)
+                or set(receipt) != {"conversation_id", "message_id", "fingerprint"}
+                or not valid_runtime_text(receipt["conversation_id"], 128)
+                or not valid_runtime_text(receipt["message_id"], 256)
+                or not isinstance(receipt["fingerprint"], str)
+                or re.fullmatch(r"[0-9a-f]{64}", receipt["fingerprint"], re.ASCII) is None):
+            raise invalid
+    return value
+
+
+def runtime_after_configuration(
+    features: dict, previous_bot: str, previous_revision: int, bot_id: str, revision: int,
+    *, existing_users: list[str] | None,
+) -> dict | None:
+    if not bot_id:
+        return None
+    if existing_users is not None:
+        return new_bot_runtime(bot_id, revision, existing_users)
+    previous = bot_runtime(features, previous_bot, previous_revision)
+    if previous is not None and previous_bot == bot_id:
+        return new_bot_runtime(bot_id, revision, previous["existing_users"])
+    return None
+
+
+def stored_bot_author(value: object) -> dict | None:
+    if value is None:
+        return None
+    if (not isinstance(value, dict) or set(value) != {"id", "name", "username"}
+            or not valid_runtime_text(value["id"], 256)
+            or not valid_runtime_text(value["name"], 64)
+            or not valid_runtime_text(value["username"], 64)):
+        raise ServiceError(ErrorCode.UNKNOWN, "Stored bot message author is invalid.")
+    return dict(value)
+
+
+def retained_bot_message_ids(features: dict) -> list[str]:
+    value = features.get(BUSINESS_BOT_RUNTIME_FEATURE)
+    if not isinstance(value, dict) or not isinstance(value.get("receipts"), dict):
+        return []
+    return [receipt["message_id"] for receipt in value["receipts"].values()
+            if isinstance(receipt, dict) and valid_runtime_text(receipt.get("message_id"), 256)]
+
+
+def prune_bot_runtime(
+    features: dict, user_id: str, *, bot_id: str, revision: int,
+    conversation_ids: Collection[str] | None = None,
+) -> bool:
+    value = features.get(BUSINESS_BOT_RUNTIME_FEATURE)
+    if not isinstance(value, dict):
+        return False
+    if value.get("bot_id") == user_id or not bot_id:
+        features.pop(BUSINESS_BOT_RUNTIME_FEATURE, None)
+        return True
+    previous = deepcopy(value)
+    if value.get("configuration_revision") != revision:
+        # A changed canonical recipient policy creates a new incarnation.
+        value = new_bot_runtime(bot_id, revision, value.get("existing_users", []))
+    value["existing_users"] = [peer for peer in value["existing_users"] if peer != user_id]
+    if conversation_ids is not None:
+        value["events"] = [event for event in value["events"]
+                           if event["conversation_id"] in conversation_ids]
+        value["receipts"] = {key: receipt for key, receipt in value["receipts"].items()
+                             if receipt["conversation_id"] in conversation_ids}
+    if value != previous:
+        features[BUSINESS_BOT_RUNTIME_FEATURE] = value
+        return True
+    return False

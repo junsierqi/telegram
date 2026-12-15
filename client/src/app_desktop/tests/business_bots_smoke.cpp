@@ -1,6 +1,7 @@
 #include "app_desktop/tests/business_bots_smoke.h"
 
 #include "app_desktop/design_tokens.h"
+#include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_business.h"
 #include <QApplication>
 #include <QAbstractAnimation>
@@ -10,6 +11,9 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFontDatabase>
+#include <QGlyphRun>
+#include <QTextLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -118,6 +122,28 @@ RecipientGeometry recipient_geometry(QWidget* host) {
     return result;
 }
 
+void capture_business_host(QWidget* host, const QDir& directory, const QString& name) {
+    require(wait_for([&] { return animations_finished(host); }), "Actual bot animation did not finish");
+    qApp->processEvents();
+    RecipientGeometry geometry;
+    require(wait_for([&] {
+        geometry = recipient_geometry(host);
+        return geometry.ready;
+    }), "Actual bot recipient rows overlap the following help");
+    // A queued recipient refresh can post another layout event. Observe its
+    // settled bounds before grabbing, without forcing product geometry.
+    require(host->grab().save(directory.filePath(name + ".png")), "Original bot capture failed");
+    QFile original(directory.filePath(name + ".png"));
+    require(original.open(QIODevice::ReadOnly), "Original bot image cannot be read");
+    QJsonObject witness{{"image", name + ".png"}, {"ready", geometry.ready},
+        {"image_sha256", QString::fromLatin1(QCryptographicHash::hash(
+            original.readAll(), QCryptographicHash::Sha256).toHex())},
+        {"coordinate_space", "common-parent-logical-pixels"}, {"sections", geometry.sections}};
+    QFile output(directory.filePath(name + "-geometry.json"));
+    require(output.open(QIODevice::WriteOnly)
+        && output.write(QJsonDocument(witness).toJson()) > 0, "Bot geometry witness cannot be saved");
+}
+
 bool status_visible(QDialog* page, QLabel* label) {
     return page && label && label->isVisibleTo(page)
         && page->rect().contains(QRect(label->mapTo(page, QPoint()), label->size()));
@@ -136,6 +162,158 @@ QDialog* visible_dialog(const char* name) {
         }
     }
     return nullptr;
+}
+
+void verify_business_bot_execution(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
+    const QDir directory(actions.evidence);
+    require(design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
+        && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
+        "Actual execution theme/scale differs");
+    const auto signal = [&](const QString& name) {
+        QFile output(directory.filePath(name));
+        require(output.open(QIODevice::WriteOnly) && output.write("ready") == 5, "Execution barrier failed");
+    };
+    const auto capture = [&](const QString& name) {
+        capture_business_host(actions.host, directory, name);
+    };
+    const auto font_file = parameters.value("cjk_font").toString();
+    if (!font_file.isEmpty()) {
+        const auto id = QFontDatabase::addApplicationFont(font_file);
+        const auto families = QFontDatabase::applicationFontFamilies(id);
+        require(id >= 0 && !families.isEmpty(), "Owned CJK font fixture unavailable");
+        QFontDatabase::addApplicationFallbackFontFamily(QChar::Script_Han, families.front());
+        QTextLayout layout(parameters.value("bot_name").toString(), QApplication::font());
+        layout.beginLayout();
+        layout.createLine();
+        layout.endLayout();
+        bool shaped = false;
+        for (const auto& run : layout.glyphRuns()) {
+            for (const auto glyph : run.glyphIndexes()) {
+                require(glyph != 0, "Owned CJK font fixture retained missing glyphs");
+                shaped = true;
+            }
+        }
+        require(shaped, "Owned CJK font fixture did not shape the actual name");
+        QFile output(directory.filePath("execution-font.json"));
+        require(output.open(QIODevice::WriteOnly)
+            && output.write(QJsonDocument(QJsonObject{{"family", families.front()},
+                {"han_fallback_fixture", true}, {"actual_name_glyphs_present", true}}).toJson()) > 0,
+            "Owned font fixture witness missing");
+    }
+    actions.select_chat(true);
+    auto* bar = actions.host->findChild<QWidget*>("businessBotChatBar");
+    require(bar, "Actual execution chat bar absent");
+    auto* toggle = bar->findChild<QPushButton*>("businessBotChatToggle");
+    auto* status = bar->findChild<QLabel*>("businessBotChatStatus");
+    require(toggle && status, "Actual execution chat controls absent");
+    const auto settled = [&] { return !bar->property("requestPending").toBool(); };
+    if (parameters.value("case").toString() == "reconnect") {
+        for (int step = 0; step != 2; ++step) {
+            QPointer<QDialog> reconnect_page(actions.open_page());
+            require(reconnect_page, "Actual reconnect settings page missing");
+            require(wait_for([&] {
+                auto* caption = reconnect_page->findChild<QLabel*>("businessBotExecutionUnavailable");
+                return caption && caption->text().contains(step == 0
+                    ? "Reconnect this bot" : "Text access is enabled.");
+            }), "Actual legacy or read-only capability caption differs");
+            capture(step == 0 ? "execution-reconnect-required" : "execution-reconnected-read-only");
+            if (step == 0) {
+                signal("execution-legacy-ready");
+                require(wait_for([&] { return QFile::exists(directory.filePath("execution-legacy-checked")); }),
+                    "Actual legacy no-activation witness missing");
+            }
+            click(reconnect_page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_messages"));
+            auto* reply = reconnect_page->findChild<QCheckBox*>("businessBotPermission_2");
+            require(wait_for([&] { return reply && reply->isVisible() && reply->isEnabled(); }),
+                "Actual reconnect Reply control unavailable");
+            require(reply->isChecked() == (step == 0), "Actual reconnect requested policy differs");
+            click(reply);
+            require(reply->isChecked() == (step != 0), "Actual reconnect policy did not change");
+            leave_page(reconnect_page);
+            require(wait_for([&] { return !reconnect_page || !reconnect_page->isVisible(); }),
+                "Actual reconnect policy save/readback did not close");
+        }
+    }
+    require(wait_for([&] { return bar->isVisible() && settled()
+        && bar->property("executionPermissions").toUInt() == 3; }), "Actual text reply capability absent");
+    capture("execution-connected");
+    signal("execution-ready");
+    const auto actual_row = [&]() -> QModelIndex {
+        for (auto* view : actions.host->findChildren<BubbleListView*>()) {
+            if (!view->isVisible() || !view->model()) {
+                continue;
+            }
+            for (int row = 0; row < view->model()->rowCount(); ++row) {
+                const auto index = view->model()->index(row, 0);
+                const auto author = index.data(BubbleMessageModel::BusinessBotAuthorRole).toMap();
+                if (author.value("id").toString() == parameters.value("bot_id").toString()
+                    && index.data(BubbleMessageModel::TextRole).toString() == "Actual SDK native Bot reply") {
+                    view->scrollTo(index, QAbstractItemView::PositionAtBottom);
+                    return index;
+                }
+            }
+        }
+        return {};
+    };
+    require(wait_for([&] { return actual_row().isValid(); }, 12000), "Real Bot push lost author in native model");
+    const auto row = actual_row();
+    require(row.data(BubbleMessageModel::BusinessBotAuthorRole).toMap().value("name").toString()
+        == parameters.value("bot_name").toString(), "Native Bot author name differs");
+    require(wait_for([&] {
+        return QFile::exists(directory.filePath("execution-reply-checked"));
+    }), "Actual Bot replay did not finish before owner pause");
+    require(wait_for([&] {
+        qApp->processEvents();
+        return settled() && toggle->isVisible() && toggle->isEnabled();
+    }), "Actual execution controls did not settle after message policy refresh");
+    capture("execution-attributed-reply");
+    click(toggle);
+    require(wait_for([&] { return settled() && bar->property("paused").toBool(); }), "Native execution pause failed");
+    require(bar->property("executionPermissions").toUInt() == 0
+        && status->text().contains("unavailable"), "Paused bar claimed effective reply permission");
+    capture("execution-paused");
+    signal("execution-paused-ready");
+    require(wait_for([&] { return QFile::exists(directory.filePath("execution-paused-checked")); }),
+        "Actual paused denial witness missing");
+    click(toggle);
+    require(wait_for([&] { return settled() && !bar->property("paused").toBool()
+        && bar->property("executionPermissions").toUInt() == 3; }), "Native execution resume failed");
+    capture("execution-resumed");
+    QPointer<QDialog> page(actions.open_page());
+    require(page, "Execution settings page absent");
+    require(wait_for([&] {
+        auto* state = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        return state && state->text().contains("Text access and replies are enabled");
+    }), "Settings did not show actual supported text rights");
+    capture("execution-settings");
+    // Closing an unchanged page keeps its canonical connection and receipt scope.
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Execution settings did not close");
+    capture("execution-settings-closed");
+    auto* settings = bar->findChild<QToolButton*>("businessBotChatSettings");
+    require(wait_for([&] { return settled() && settings && settings->isVisible() && settings->isEnabled(); }),
+        "Actual execution Remove control unavailable");
+    click(settings);
+    QMenu* menu = nullptr;
+    require(wait_for([&] {
+        menu = bar->findChild<QMenu*>("businessBotChatMenu");
+        return menu && menu->isVisible();
+    }), "Actual execution menu missing");
+    QAction* remove = nullptr;
+    for (auto* action : menu->actions()) {
+        if (action->objectName() == "businessBotChatRemove") {
+            remove = action;
+        }
+    }
+    require(remove && remove->isEnabled(), "Actual execution Remove action unavailable");
+    click(menu, menu->actionGeometry(remove).center());
+    require(wait_for([&] { return settled() && !bar->isVisible(); }), "Actual execution Remove did not revoke chat");
+    capture("execution-removed");
+    signal("execution-removed-ready");
+    require(wait_for([&] { return QFile::exists(directory.filePath("execution-removed-checked")); }),
+        "Actual removed Bot read/write denial witness missing");
+    signal("execution-native-done");
+    std::cout << "[bots-execution] actual native attributed reply/pause/resume/settings/remove ok\n";
 }
 
 void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
@@ -389,6 +567,12 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile execution_input(directory.filePath("business-bot-execution-input.json"));
+    if (execution_input.exists()) {
+        require(execution_input.open(QIODevice::ReadOnly), "Owned execution input missing");
+        verify_business_bot_execution(actions, QJsonDocument::fromJson(execution_input.readAll()).object());
+        return;
+    }
     QFile chat_input(directory.filePath("business-bot-chat-input.json"));
     if (chat_input.exists()) {
         require(chat_input.open(QIODevice::ReadOnly), "Owned bot chat input missing");
@@ -404,25 +588,7 @@ void verify_business_bots(const BusinessBotsSmokeActions& actions) {
         && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
         "Actual bot theme or scale differs");
     const auto capture = [&](const QString& name) {
-        require(wait_for([&] { return animations_finished(actions.host); }), "Actual bot animation did not finish");
-        qApp->processEvents();
-        RecipientGeometry geometry;
-        require(wait_for([&] {
-            geometry = recipient_geometry(actions.host);
-            return geometry.ready;
-        }), "Actual bot recipient rows overlap the following help");
-        // A queued recipient refresh can post another layout event. Observe its
-        // settled bounds before grabbing, without forcing product geometry.
-        require(actions.host->grab().save(directory.filePath(name + ".png")), "Original bot capture failed");
-        QFile original(directory.filePath(name + ".png"));
-        require(original.open(QIODevice::ReadOnly), "Original bot image cannot be read");
-        QJsonObject witness{{"image", name + ".png"}, {"ready", geometry.ready},
-            {"image_sha256", QString::fromLatin1(QCryptographicHash::hash(
-                original.readAll(), QCryptographicHash::Sha256).toHex())},
-            {"coordinate_space", "common-parent-logical-pixels"}, {"sections", geometry.sections}};
-        QFile output(directory.filePath(name + "-geometry.json"));
-        require(output.open(QIODevice::WriteOnly)
-            && output.write(QJsonDocument(witness).toJson()) > 0, "Bot geometry witness cannot be saved");
+        capture_business_host(actions.host, directory, name);
     };
     const auto signal = [&](const char* name) {
         QFile file(directory.filePath(QLatin1String(name)));

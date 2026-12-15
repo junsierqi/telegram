@@ -1,0 +1,20 @@
+#pragma once
+
+#include "backend/backend_models.h"
+#include "transport/json_value.h"
+
+#include <optional>
+#include <string_view>
+
+namespace telegram_like::client::transport {
+
+[[nodiscard]] bool valid_business_bot_text(std::string_view text);
+[[nodiscard]] bool valid_business_bot_identifier(std::string_view value, std::size_t maximum = 1024,
+                                                bool allow_empty = false);
+[[nodiscard]] bool valid_business_bot_author(const backend::BusinessBotAuthor& author,
+                                             std::string_view sender);
+[[nodiscard]] bool read_business_bot_author(const JsonObject& object,
+                                           std::optional<backend::BusinessBotAuthor>& author);
+[[nodiscard]] bool read_business_text_message(const JsonObject& object, backend::MessageResult& message);
+
+} // namespace telegram_like::client::transport
