@@ -210,11 +210,43 @@ def run_case(args: argparse.Namespace) -> dict:
     restored = ServerApplication(**options, **({"business_bot_registrations": registrations}
                                              if args.case != "old" else {}))
     assert restored.state.account_features == app.state.account_features
+    geometry_records = []
+    images = sorted(evidence.glob("business-bots-*.png"))
+    witnesses = sorted(evidence.glob("business-bots-*-geometry.json"))
+    assert images and len(images) == len(witnesses), "Each original image needs a geometry witness"
+
+    def bounds(value: dict) -> tuple[int, int, int, int]:
+        assert set(value) == {"x", "y", "width", "height"}
+        assert all(type(number) is int for number in value.values())
+        assert value["width"] > 0 and value["height"] > 0
+        return (value["x"], value["y"], value["x"] + value["width"], value["y"] + value["height"])
+
+    for image in images:
+        witness = json.loads(image.with_name(image.stem + "-geometry.json").read_text(encoding="utf-8"))
+        assert witness["ready"] is True and witness["image"] == image.name
+        assert witness["coordinate_space"] == "common-parent-logical-pixels"
+        assert witness["image_sha256"] == hashlib.sha256(image.read_bytes()).hexdigest()
+        selected_rows = 0
+        for section in witness["sections"]:
+            selector, help_area = bounds(section["selector"]), bounds(section["help"])
+            assert selector[3] <= help_area[1], (image.name, section)
+            for row in section["rows"]:
+                left, top, right, bottom = bounds(row)
+                assert selector[0] <= left < right <= selector[2]
+                assert selector[1] <= top < bottom <= selector[3] <= help_area[1]
+                selected_rows += 1
+        if image.stem in {"business-bots-selected", "business-bots-reopened"}:
+            assert witness["sections"], "Actual selected page must expose recipient bounds"
+            if args.case in {"recipients", "covered"}:
+                assert selected_rows == 2, "Both selected category and actual private peer need bounds"
+        geometry_records.append({"image": image.name, "sha256": witness["image_sha256"],
+            "sections": len(witness["sections"]), "selected_rows": selected_rows,
+            "nonoverlap": True})
     proof = {"case": args.case, "theme": args.theme, "scale": args.scale,
         "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
         "service_source": str(service_root), "domain_requests": len(trace), "updates": len(updates),
         "failures": failures, "competing_authenticated_peer": bool(conflicts), "dropped": dropped,
-        "durable_reload": True, "no_chat_messages": True,
+        "durable_reload": True, "no_chat_messages": True, "geometry": geometry_records,
         "boundary": ("Owned registry/Premium/fault/retirement fixtures; actual native page "
                      "and typed SDK/TCP/SQLite. Automated execution unavailable.")}
     (evidence / "verification.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")

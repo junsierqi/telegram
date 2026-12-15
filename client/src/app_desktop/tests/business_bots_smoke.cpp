@@ -1,13 +1,16 @@
 #include "app_desktop/tests/business_bots_smoke.h"
 
 #include "app_desktop/design_tokens.h"
+#include "app_desktop/desktop_business.h"
 #include <QApplication>
 #include <QAbstractAnimation>
 #include <QCheckBox>
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -71,6 +74,48 @@ void click(QWidget* widget, QPoint position = QPoint(-1, -1)) {
             type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(widget, &event);
     }
+}
+
+struct RecipientGeometry {
+    bool ready = true;
+    QJsonArray sections;
+};
+
+QJsonObject rectangle_json(const QRect& rectangle) {
+    return {{"x", rectangle.x()}, {"y", rectangle.y()},
+        {"width", rectangle.width()}, {"height", rectangle.height()}};
+}
+
+RecipientGeometry recipient_geometry(QWidget* host) {
+    RecipientGeometry result;
+    for (auto* help : host->findChildren<QLabel*>("businessBotRecipientsAbout")) {
+        if (!help->isVisible()) {
+            continue;
+        }
+        auto* parent = help->parentWidget();
+        auto* selector = parent->findChild<QWidget*>("businessRecipients", Qt::FindDirectChildrenOnly);
+        if (!selector || !selector->isVisible()) {
+            result.ready = false;
+            continue;
+        }
+        const QRect selector_bounds(selector->mapTo(parent, QPoint()), selector->size());
+        const QRect help_bounds(help->mapTo(parent, QPoint()), help->size());
+        QJsonArray rows;
+        result.ready = result.ready && selector_bounds.width() > 0 && help_bounds.width() > 0
+            && selector_bounds.bottom() < help_bounds.top();
+        for (auto* widget : selector->findChildren<QWidget*>()) {
+            if (auto* row = dynamic_cast<NativeBusinessRecipientRow*>(widget);
+                row && row->isVisibleTo(selector)) {
+                const QRect bounds(row->mapTo(parent, QPoint()), row->size());
+                rows.append(rectangle_json(bounds));
+                result.ready = result.ready && selector_bounds.contains(bounds)
+                    && bounds.bottom() < help_bounds.top();
+            }
+        }
+        result.sections.append(QJsonObject{{"selector", rectangle_json(selector_bounds)},
+            {"help", rectangle_json(help_bounds)}, {"rows", rows}});
+    }
+    return result;
 }
 
 bool status_visible(QDialog* page, QLabel* label) {
@@ -361,7 +406,23 @@ void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const auto capture = [&](const QString& name) {
         require(wait_for([&] { return animations_finished(actions.host); }), "Actual bot animation did not finish");
         qApp->processEvents();
+        RecipientGeometry geometry;
+        require(wait_for([&] {
+            geometry = recipient_geometry(actions.host);
+            return geometry.ready;
+        }), "Actual bot recipient rows overlap the following help");
+        // A queued recipient refresh can post another layout event. Observe its
+        // settled bounds before grabbing, without forcing product geometry.
         require(actions.host->grab().save(directory.filePath(name + ".png")), "Original bot capture failed");
+        QFile original(directory.filePath(name + ".png"));
+        require(original.open(QIODevice::ReadOnly), "Original bot image cannot be read");
+        QJsonObject witness{{"image", name + ".png"}, {"ready", geometry.ready},
+            {"image_sha256", QString::fromLatin1(QCryptographicHash::hash(
+                original.readAll(), QCryptographicHash::Sha256).toHex())},
+            {"coordinate_space", "common-parent-logical-pixels"}, {"sections", geometry.sections}};
+        QFile output(directory.filePath(name + "-geometry.json"));
+        require(output.open(QIODevice::WriteOnly)
+            && output.write(QJsonDocument(witness).toJson()) > 0, "Bot geometry witness cannot be saved");
     };
     const auto signal = [&](const char* name) {
         QFile file(directory.filePath(QLatin1String(name)));

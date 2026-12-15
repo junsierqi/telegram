@@ -101,3 +101,17 @@ They distinguish actual TCP/persistence/widgets from owned registry/Premium/faul
 and generation fixtures. Popup grabs are original widget images; host grabs are
 original full-window images. Neither accepts whole-page pixel parity, actual
 account switching, hardware, external providers or complete stages.
+
+
+## Native recipient capture evidence
+
+The native Bots smoke workflow waits for the actual recipient selector and its
+selected rows to lie above the following help text in their common parent's
+logical coordinates before grabbing an original image. A queued recipient
+refresh may post a further Qt layout event; a single event-processing call is
+not proof of settled geometry. The existing bounded wait fails if overlap
+persists. It does not force product geometry or add an arbitrary capture delay.
+Each image has a JSON geometry witness with its hash. The Python integration
+runner independently checks the bounds and requires both selected category and
+private-peer rows in the recipient scenarios. These checks support affected-page
+evidence, not full-page pixel parity or automated bot execution acceptance.
