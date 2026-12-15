@@ -34,7 +34,9 @@ from ..sticker_library import (
     account_sticker_ids, prune_sticker_assets, status_recent_sticker_ids, status_sticker_ids,
 )
 from .attachment_store import message_attachment_ids
-from .business_bots import BUSINESS_BOTS_FEATURE, remove_business_bot_references
+from .business_bots import (
+    BUSINESS_BOTS_FEATURE, BUSINESS_BOT_CHATS_FEATURE, remove_business_bot_references,
+)
 from .quick_reply_media import MEDIA_FEATURE, quick_reply_media_metadata
 from .conference_invitation import ConferenceInvitationService
 from .call_messages import CallMessageIndex, call_history_message_visible
@@ -297,6 +299,8 @@ class AccountLifecycleService:
                 profile[BUSINESS_BOTS_FEATURE] = {
                     **deepcopy(features[BUSINESS_BOTS_FEATURE]), "execution_available": False,
                 }
+            if features.get(BUSINESS_BOT_CHATS_FEATURE):
+                profile[BUSINESS_BOT_CHATS_FEATURE] = deepcopy(features[BUSINESS_BOT_CHATS_FEATURE])
             if features.get("emoji_status_collectibles"):
                 profile["emoji_status_collectibles"] = deepcopy(features["emoji_status_collectibles"])
             if status_sticker_ids(features):
@@ -634,8 +638,14 @@ class AccountLifecycleService:
             asset["storage_key"] for asset in features.get(MEDIA_FEATURE, {}).values()
             if asset.get("storage_key")
         )
-        for features in state.account_features.values():
+        business_bot_owners = []
+        for owner, features in state.account_features.items():
+            configuration = deepcopy(features.get(BUSINESS_BOTS_FEATURE))
+            pauses = deepcopy(features.get(BUSINESS_BOT_CHATS_FEATURE))
             remove_business_bot_references(features, user_id)
+            if (configuration != features.get(BUSINESS_BOTS_FEATURE)
+                    or pauses != features.get(BUSINESS_BOT_CHATS_FEATURE)):
+                business_bot_owners.append(owner)
             for config in features.get("business_automation", {}).values():
                 rule = config["rule"]
                 if any(user_id in rule[key] for key in ("include_users", "exclude_users")):
@@ -698,6 +708,7 @@ class AccountLifecycleService:
             "messages_tombstoned": messages_tombstoned,
             "contacts_removed": contacts_removed,
             "affected_conversations": affected_conversations,
+            "business_bot_owners": business_bot_owners,
             "terminated_calls": terminated_calls,
             "call_owner_sessions": call_owner_sessions,
             "call_history_changes": call_history_changes,

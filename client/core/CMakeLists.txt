@@ -269,3 +269,6 @@ target_link_libraries(media_group_test PRIVATE client_core)
 
 add_executable(business_bots_sdk_test "${core_sources}/transport/business_bots_test.cpp")
 target_link_libraries(business_bots_sdk_test PRIVATE client_core)
+
+add_executable(business_bot_chats_sdk_test "${core_sources}/transport/business_bot_chats_test.cpp")
+target_link_libraries(business_bot_chats_sdk_test PRIVATE client_core)

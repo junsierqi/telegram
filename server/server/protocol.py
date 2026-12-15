@@ -609,6 +609,10 @@ class MessageType(StrEnum):
     BUSINESS_BOTS_RESPONSE = "business_bots_response"
     BUSINESS_BOTS_LOOKUP_RESPONSE = "business_bots_lookup_response"
     BUSINESS_BOTS_CHANGED = "business_bots_changed"
+    BUSINESS_BOT_CHAT_GET_REQUEST = "business_bot_chat_get_request"
+    BUSINESS_BOT_CHAT_UPDATE_REQUEST = "business_bot_chat_update_request"
+    BUSINESS_BOT_CHAT_RESPONSE = "business_bot_chat_response"
+    BUSINESS_BOT_CHAT_CHANGED = "business_bot_chat_changed"
     BUSINESS_LOCATION_GET_REQUEST = "business_location_get_request"
     BUSINESS_LOCATION_UPDATE_REQUEST = "business_location_update_request"
     BUSINESS_LOCATION_RESPONSE = "business_location_response"
@@ -1384,6 +1388,14 @@ class BusinessLinkRequestPayload:
     title: str
     text: str
     formatting: dict | None
+
+
+@dataclass(slots=True)
+class BusinessBotChatUpdateRequestPayload:
+    conversation_id: str
+    configuration_revision: int
+    pause_revision: int
+    action: str
 
 
 @dataclass(slots=True)
@@ -3417,6 +3429,16 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                                                 payload.get("description", ""), payload.get("version", -1))
     if message_type in (MessageType.PEER_BUSINESS_HOURS_REQUEST, MessageType.PEER_PROFILE_DETAILS_REQUEST):
         return PeerConversationRequestPayload(payload.get("conversation_id", ""))
+    if message_type == MessageType.BUSINESS_BOT_CHAT_GET_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {"conversation_id"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return PeerConversationRequestPayload(payload["conversation_id"])
+    if message_type == MessageType.BUSINESS_BOT_CHAT_UPDATE_REQUEST:
+        if (not isinstance(payload, dict) or set(payload) != {
+                "conversation_id", "configuration_revision", "pause_revision", "action"}
+                or not isinstance(payload["action"], str)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return BusinessBotChatUpdateRequestPayload(**payload)
     if message_type == MessageType.BUSINESS_BOTS_GET_REQUEST:
         if not isinstance(payload, dict) or payload:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Bot settings get accepts an empty payload.")

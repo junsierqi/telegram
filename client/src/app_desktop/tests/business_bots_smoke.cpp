@@ -14,6 +14,8 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMenu>
+#include <QAction>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPushButton>
@@ -91,10 +93,263 @@ QDialog* visible_dialog(const char* name) {
     return nullptr;
 }
 
+void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
+    const QDir directory(actions.evidence);
+    const auto scenario = parameters.value("case").toString();
+    require(actions.select_chat && actions.retire_context, "Actual chat selection actions missing");
+    require(design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
+        && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
+        "Actual bot chat theme or scale differs");
+    const auto capture = [&](const QString& name) {
+        require(wait_for([&] { return animations_finished(actions.host); }), "Bot chat animation did not settle");
+        qApp->processEvents();
+        require(actions.host->grab().save(directory.filePath(name + ".png")), "Original bot chat capture failed");
+    };
+    const auto signal = [&](const char* name) {
+        QFile file(directory.filePath(QLatin1String(name)));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Bot chat barrier failed");
+    };
+    if (scenario == "empty-selected") {
+        QPointer<QDialog> page(actions.open_page());
+        require(page && page->isVisible(), "Actual post-delete Bots settings missing");
+        require(wait_for([&] { return page->findChild<QPushButton*>("businessBotSelected"); }),
+            "Post-delete canonical bot did not load");
+        auto* selected = page->findChild<QRadioButton*>("businessRecipientsSelected");
+        auto* all = page->findChild<QRadioButton*>("businessRecipientsAll");
+        require(selected && all && selected->isChecked() && !all->isChecked(),
+            "Loading an empty selected scope widened it to all chats");
+        capture("chat-empty-selected");
+        click(selected);
+        QPointer<QDialog> picker;
+        require(wait_for([&] { picker = visible_dialog("businessRecipientsPicker"); return picker && picker->isVisible(); }),
+            "Actual empty selected recipient picker missing");
+        click(picker->findChild<QPushButton*>("businessRecipientsCancel"));
+        require(wait_for([&] { return !picker || !picker->isVisible(); }), "Actual recipient Cancel failed");
+        require(selected->isChecked() && !all->isChecked(), "Recipient Cancel widened the empty selected scope");
+        capture("chat-empty-selected-cancel");
+        leave_page(page);
+        require(wait_for([&] { return !page || !page->isVisible(); }), "Unchanged empty scope did not close");
+        capture("chat-empty-selected-closed");
+        std::cout << "[bots-chat] empty-selected ok\n";
+        return;
+    }
+    actions.select_chat(true);
+    auto* bar = actions.host->findChild<QWidget*>("businessBotChatBar");
+    require(bar != nullptr, "Production bot chat bar missing");
+    auto* toggle = bar->findChild<QPushButton*>("businessBotChatToggle");
+    auto* retry = bar->findChild<QPushButton*>("businessBotChatRetry");
+    auto* status = bar->findChild<QLabel*>("businessBotChatStatus");
+    auto* settings = bar->findChild<QToolButton*>("businessBotChatSettings");
+    require(toggle && retry && status && settings, "Production bot chat controls missing");
+    const auto settled = [&] { return !bar->property("requestPending").toBool(); };
+    const auto visible_status = [&] {
+        return bar->isVisibleTo(actions.host) && status->isVisibleTo(actions.host)
+            && actions.host->rect().contains(QRect(status->mapTo(actions.host, QPoint()), status->size()));
+    };
+    if (scenario == "ineligible") {
+        require(wait_for([&] { return QFile::exists(directory.filePath("ineligible-chat-returned")) && settled(); }),
+            "Actual nonordinary peer query was not witnessed");
+        require(!bar->isVisible(), "Ineligible bot peer showed a retrying chat control bar");
+        capture("chat-ineligible-hidden");
+        std::cout << "[bots-chat] ineligible ok\n";
+        return;
+    }
+    if (scenario == "old") {
+        require(wait_for([&] { return QFile::exists(directory.filePath("old-chat-returned")) && settled(); }),
+            "Old provider query was not witnessed");
+        require(!bar->isVisible(), "Old service invented a bot chat capability");
+        capture("chat-old-provider");
+        std::cout << "[bots-chat] old-provider ok\n";
+        return;
+    }
+    require(wait_for([&] { return bar->isVisible() && settled(); }), "Actual bot chat state not shown");
+    if (scenario == "load-retry") {
+        require(visible_status() && status->text().contains("could not be loaded") && retry->isVisible(),
+            "Actual initial chat error was not visibly shown");
+        capture("chat-load-error");
+        click(retry);
+        require(wait_for([&] { return settled() && settings->isVisible() && !retry->isVisible(); }),
+            "Read-only initial chat retry failed");
+    }
+    require(visible_status() && status->text().contains("not available"), "Bar claimed unavailable execution worked");
+    require(bar->property("conversationId").toString() == "conv_alice_bob", "Bot chat bar targets a different peer");
+    if (scenario == "long-name") {
+        auto* name = bar->findChild<QLabel*>("businessBotChatName");
+        require(name && name->text() == QString(64, QLatin1Char('W')) && name->toolTip() == name->text(),
+            "Long actual identity was replaced or lost its full accessible tooltip");
+        require(actions.host->rect().contains(QRect(settings->mapTo(actions.host, QPoint()), settings->size()))
+            && actions.host->rect().contains(QRect(toggle->mapTo(actions.host, QPoint()), toggle->size())),
+            "Long bot name displaced the actual chat controls outside the host");
+    }
+    capture("chat-connected");
+    if (scenario == "deleted-bot") {
+        signal("delete-bot-ready");
+        require(wait_for([&] { return settled() && !bar->isVisible(); }),
+            "Committed bot account deletion did not invalidate the selected-peer bar");
+        capture("chat-bot-account-deleted");
+        std::cout << "[bots-chat] deleted-bot ok\n";
+        return;
+    }
+    if (scenario == "private") {
+        signal("private-chat-ready");
+        require(wait_for([&] { return settled() && bar->property("paused").toBool(); }),
+            "Actual owner-private chat invalidation did not reread");
+        capture("chat-private-paused");
+        std::cout << "[bots-chat] private ok\n";
+        return;
+    }
+    if (scenario != "read-only" && scenario != "capacity") {
+        require(toggle->isVisible() && toggle->text() == "Stop", "Source Stop control missing");
+        click(toggle);
+        if (scenario == "rebind" || scenario == "retire") {
+            require(wait_for([&] { return QFile::exists(directory.filePath("chat-write-committed")); }),
+                "Actual pending chat write did not reach barrier");
+            if (scenario == "retire") {
+                actions.retire_context();
+            }
+            actions.select_chat(false);
+            require(!bar->isVisible(), "Former peer bar survived actual selection clear");
+            signal("chat-write-release");
+            require(wait_for([&] { return QFile::exists(directory.filePath("chat-write-returned")); }),
+                "Actual held chat reply did not return");
+            require(wait_for([&] { qApp->processEvents(); return !bar->isVisible(); }),
+                "Retired chat reply resurrected a former bar");
+            capture("chat-retired-hidden");
+            if (scenario == "rebind") {
+                actions.select_chat(true);
+                require(wait_for([&] { return settled() && bar->isVisible() && bar->property("paused").toBool(); }),
+                    "Rebound actual peer did not load durable paused state");
+                capture("chat-rebound-paused");
+            }
+            std::cout << "[bots-chat] " << scenario.toStdString() << " ok\n";
+            return;
+        }
+        if (scenario == "save-retry" || scenario == "conflict") {
+            require(wait_for([&] { return settled() && retry->isVisible(); }), "Failed chat update did not offer retry");
+            require(visible_status() && !bar->property("paused").toBool(), "Failed chat write became optimistic success");
+            capture("chat-write-error");
+            if (scenario == "conflict") {
+                require(!toggle->isVisible(), "Conflict readback did not load the current read-only policy");
+                std::cout << "[bots-chat] conflict ok\n";
+                return;
+            }
+            click(retry);
+            require(wait_for([&] { return settled() && !retry->isVisible(); }), "Chat readback retry failed");
+            click(toggle);
+        }
+        if (scenario == "unknown-retry") {
+            require(wait_for([&] { return settled() && bar->property("unknownWrite").toBool(); }),
+                "Unconfirmed chat write was not locked");
+            require(visible_status() && !toggle->isEnabled() && !settings->isEnabled() && retry->isVisible(),
+                "Unknown chat write allowed a second mutation");
+            capture("chat-unknown-write");
+            click(retry);
+        }
+        require(wait_for([&] { return settled() && bar->property("paused").toBool() && !retry->isVisible(); }),
+            "Actual pause/readback failed");
+        require(toggle->text() == "Start" && status->text().contains("unavailable"), "Paused source/status mismatch");
+        capture("chat-paused");
+        click(toggle);
+        require(wait_for([&] { return settled() && !bar->property("paused").toBool(); }), "Actual resume failed");
+        capture("chat-resumed");
+    } else {
+        require(!toggle->isVisible(), "Read-only requested policy exposed Stop");
+    }
+    click(settings);
+    QPointer<QMenu> menu;
+    require(wait_for([&] {
+        menu = bar->findChild<QMenu*>("businessBotChatMenu");
+        return menu && menu->isVisible();
+    }), "Source bot menu missing");
+    require(menu->grab().save(directory.filePath("chat-menu-widget.png")), "Original native popup grab failed");
+    QAction* manage = nullptr;
+    QAction* remove = nullptr;
+    for (auto* action : menu->actions()) {
+        if (action->objectName() == "businessBotChatManage") manage = action;
+        if (action->objectName() == "businessBotChatRemove") remove = action;
+    }
+    require(manage && remove && remove->isEnabled(), "Source bot menu actions missing");
+    if (scenario == "capacity") {
+        click(menu, menu->actionGeometry(remove).center());
+        require(wait_for([&] { return settled() && retry->isVisible(); }), "Full exclusion failure did not offer readback retry");
+        require(visible_status() && bar->isVisible() && !bar->property("unknownWrite").toBool()
+            && status->text().contains("100") && status->text().contains("Manage bot"),
+            "Full exclusion failure hid the bar or lost its actionable limit/readback message");
+        capture("chat-capacity-error");
+        std::cout << "[bots-chat] capacity ok\n";
+        return;
+    }
+    if (scenario == "retired-source") {
+        // Source retirement has no trusted identity to render in the existing settings row.
+        // The safe revoke control must still execute against the canonical old connection.
+        click(menu, menu->actionGeometry(remove).center());
+        require(wait_for([&] { return settled() && !bar->isVisible(); }), "Retired-source revoke failed");
+        capture("chat-retired-source-removed");
+        std::cout << "[bots-chat] retired-source ok\n";
+        return;
+    }
+    click(menu, menu->actionGeometry(manage).center());
+    QPointer<QDialog> page;
+    require(wait_for([&] { page = visible_dialog("businessBotsModal"); return page && page->isVisible(); }),
+        "Manage did not open the existing actual Bots page");
+    require(wait_for([&] { return page && page->findChild<QPushButton*>("businessBotSelected"); }),
+        "Existing Bots page did not load the canonical connection");
+    capture("chat-manage-settings");
+    const auto configuration_before_manage = bar->property("configurationRevision").toLongLong();
+    if (scenario == "own-settings") {
+        auto* mark_read = page->findChild<QCheckBox*>("businessBotPermission_4");
+        require(mark_read && !mark_read->isChecked(), "Actual source permission fixture differs");
+        click(page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_messages"));
+        require(wait_for([&] { return mark_read->isVisible() && animations_finished(page); }),
+            "Actual source message-permission group did not expand");
+        click(mark_read);
+    } else if (scenario == "own-disconnect") {
+        click(page->findChild<QPushButton*>("businessBotRemove"));
+    }
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Unchanged Manage page did not close");
+    if (scenario == "own-settings") {
+        require(wait_for([&] { return settled() && bar->isVisible()
+            && bar->property("configurationRevision").toLongLong() > configuration_before_manage; }),
+            "Same-session global settings save left the bot chat bar stale");
+        capture("chat-own-settings-refreshed");
+    } else if (scenario == "own-disconnect") {
+        require(wait_for([&] { return settled() && !bar->isVisible(); }),
+            "Same-session global disconnect left the old bot chat bar visible");
+        capture("chat-own-disconnect-hidden");
+        std::cout << "[bots-chat] own-disconnect ok\n";
+        return;
+    }
+    if (menu && !menu->isVisible()) {
+        // This synchronous workflow pumps events inside the outer UI callback.
+        // Deliver the real popup's queued deletion before the next user action.
+        QCoreApplication::sendPostedEvents(menu, QEvent::DeferredDelete);
+    }
+    require(wait_for([&] { return !menu; }), "Closed popup ownership was retained");
+    click(settings);
+    require(wait_for([&] { menu = bar->findChild<QMenu*>("businessBotChatMenu"); return menu && menu->isVisible(); }),
+        "Bot menu did not reopen");
+    remove = nullptr;
+    for (auto* action : menu->actions()) {
+        if (action->objectName() == "businessBotChatRemove") remove = action;
+    }
+    require(remove && remove->isEnabled(), "Actual revoke action missing");
+    click(menu, menu->actionGeometry(remove).center());
+    require(wait_for([&] { return settled() && !bar->isVisible(); }), "Actual canonical removal did not hide bar");
+    capture("chat-removed");
+    std::cout << "[bots-chat] " << scenario.toStdString() << " ok\n";
+}
+
 } // namespace
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile chat_input(directory.filePath("business-bot-chat-input.json"));
+    if (chat_input.exists()) {
+        require(chat_input.open(QIODevice::ReadOnly), "Owned bot chat input missing");
+        verify_business_bot_chat(actions, QJsonDocument::fromJson(chat_input.readAll()).object());
+        return;
+    }
     QFile input(directory.filePath("business-bots-input.json"));
     require(input.open(QIODevice::ReadOnly), "Owned bot input missing");
     const auto parameters = QJsonDocument::fromJson(input.readAll()).object();

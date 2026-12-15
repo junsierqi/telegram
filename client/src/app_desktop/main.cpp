@@ -65,6 +65,7 @@
 #include "app_desktop/tests/template_photo_album_smoke.h"
 #include "app_desktop/tests/business_bots_smoke.h"
 #include "app_desktop/business_bot_view.h"
+#include "app_desktop/business_bot_chat_bar.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
 #include "app_desktop/tests/scheduled_snapshot_smoke.h"
 #include "app_desktop/tests/recurring_schedule_smoke.h"
@@ -9427,6 +9428,8 @@ public:
         QObject::connect(message_selection_bar_->remove,&QAbstractButton::clicked,this,[this] { if(scheduled_history_active()) delete_scheduled_messages(messages_->selectedMessageIds(),true); else delete_messages_action(messages_->selectedMessageIds(),true); });
         QObject::connect(messages_,&desktop_ui::BubbleListView::messageSelectionChanged,this,[this] { update_message_selection_bar(); });
         auto* clearSelection=new QAction(message_selection_bar_); clearSelection->setShortcut(QKeySequence(Qt::Key_Escape)); clearSelection->setShortcutContext(Qt::WidgetWithChildrenShortcut); message_selection_bar_->addAction(clearSelection); QObject::connect(clearSelection,&QAction::triggered,this,[this] { messages_->clearMessageSelection(); messages_->setFocus(); });
+        business_bot_chat_bar_ = new desktop_ui::BusinessBotChatBar(this, [this] { show_native_business_bots(); });
+        center_layout->addWidget(business_bot_chat_bar_);
         contact_status_bar_=new QWidget(); contact_status_bar_->setObjectName("contactStatusBar"); contact_status_bar_->setFixedHeight(49); contact_status_bar_->hide();
         auto* contact_actions=new QHBoxLayout(contact_status_bar_); contact_actions->setContentsMargins(0,0,0,1); contact_actions->setSpacing(0);
         auto* contact_add=new QPushButton("ADD CONTACT"); contact_add->setObjectName("contactStatusAdd");
@@ -34194,17 +34197,28 @@ protected:
         auto* values=new QWidget();auto* rows=new QVBoxLayout(values);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);body->addWidget(values);
         auto refresh=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weak=refresh;
         const auto update=[owner=QPointer<QDialog>(owner),weak]{if(owner)if(auto fn=weak.lock())QTimer::singleShot(0,owner,[fn]{(*fn)();});};
-        const auto choose=[this,owner=QPointer<QDialog>(owner),data,valid,update,includeWithExcluded](bool include){if(!owner||!valid())return;show_native_business_recipient_picker(include,include?data->included:data->excluded,[owner,data,include,valid,update,includeWithExcluded](auto value){if(!owner||!valid())return;if(includeWithExcluded){value.users.removeDuplicates();if(include){for(const auto& id:value.users)data->excluded.users.removeAll(id);data->included=std::move(value);if(!data->included.empty())data->excluded.types.clear();}else{if(!data->allExcept)value.types.clear();for(const auto& id:value.users)data->included.users.removeAll(id);data->excluded=std::move(value);}data->normalize();}else data->setChats(include,std::move(value));if(include&&!data->included.empty())data->allExcept=false;update();},valid,includeWithExcluded&&!include&&!data->allExcept);};
-        *refresh=[this,container=QPointer<QWidget>(container),data,rows,all,only,valid,active,choose,update,includeWithExcluded]{if(!container||!valid())return;data->normalize();{QSignalBlocker a(all),b(only);all->setChecked(data->allExcept);only->setChecked(!data->allExcept);}while(auto* item=rows->takeAt(0)){if(auto* widget=item->widget())delete widget;delete item;}
+        const auto normalize = [owner = QPointer<QDialog>(owner), data, includeWithExcluded] {
+            if (!owner) {
+                return;
+            }
+            const bool keep_empty = includeWithExcluded && !data->allExcept && data->included.empty()
+                && owner->property("businessBotPreserveEmptySelection").toBool();
+            data->normalize();
+            if (keep_empty) {
+                data->allExcept = false;
+            }
+        };
+        const auto choose=[this,owner=QPointer<QDialog>(owner),data,valid,update,includeWithExcluded,normalize](bool include){if(!owner||!valid())return;show_native_business_recipient_picker(include,include?data->included:data->excluded,[owner,data,include,valid,update,includeWithExcluded,normalize](auto value){if(!owner||!valid())return;if(includeWithExcluded){value.users.removeDuplicates();if(include){for(const auto& id:value.users)data->excluded.users.removeAll(id);data->included=std::move(value);if(!data->included.empty())data->excluded.types.clear();}else{if(!data->allExcept)value.types.clear();for(const auto& id:value.users)data->included.users.removeAll(id);data->excluded=std::move(value);}normalize();}else data->setChats(include,std::move(value));if(include&&!data->included.empty()){data->allExcept=false;if(includeWithExcluded)owner->setProperty("businessBotPreserveEmptySelection",false);}update();},valid,includeWithExcluded&&!include&&!data->allExcept);};
+        *refresh=[this,container=QPointer<QWidget>(container),data,rows,all,only,valid,active,choose,update,includeWithExcluded,normalize]{if(!container||!valid())return;normalize();{QSignalBlocker a(all),b(only);all->setChecked(data->allExcept);only->setChecked(!data->allExcept);}while(auto* item=rows->takeAt(0)){if(auto* widget=item->widget())delete widget;delete item;}
             const auto addSection=[&](bool include) {auto& chats=include?data->included:data->excluded;business_section_title(rows,desktop_ui::nativeBusinessLabel(include?"lng_chatbots_included_title":"lng_chatbots_excluded_title"));auto* add=new NativeSettingsRow(desktop_ui::nativeBusinessLabel(include?"lng_chatbots_include_button":"lng_chatbots_exclude_button"),{},desktop_ui::nativeBusinessRecipientAction(include,devicePixelRatioF()));add->setObjectName(includeWithExcluded ? (include?"businessBotRecipientsInclude":"businessBotRecipientsExclude") : "businessRecipientsAdd");add->setProperty("nativeSettingsLight",true);rows->addWidget(add);connect(add,&QPushButton::clicked,container,[active,choose,include]{if(active())choose(include);});
             const auto peers=business_private_peers();const auto addPreview=[&](QString label,QPixmap avatar,std::function<void()> remove){auto* row=new desktop_ui::NativeBusinessRecipientRow(label,avatar);row->removeRequested=[active,remove,update]{if(!active())return;remove();update();};rows->addWidget(row);};
-            for(auto type:business_chat_types())if(chats.types.contains(type))addPreview(desktop_ui::nativeBusinessChatName(type),desktop_ui::nativeBusinessCategoryAvatar(type,devicePixelRatioF()),[data,include,type]{auto& chats=include?data->included:data->excluded;chats.types.remove(type);data->normalize();});
-            for(const auto& id:chats.users){QString name=sender_names_.value(id,id);for(const auto& peer:peers)if(peer.id==id){name=peer.name;break;}addPreview(name,avatar_pixmap_for(id.toStdString(),name,34),[data,include,id]{auto& chats=include?data->included:data->excluded;chats.users.removeAll(id);data->normalize();});}
+            for(auto type:business_chat_types())if(chats.types.contains(type))addPreview(desktop_ui::nativeBusinessChatName(type),desktop_ui::nativeBusinessCategoryAvatar(type,devicePixelRatioF()),[data,include,type,normalize]{auto& chats=include?data->included:data->excluded;chats.types.remove(type);normalize();});
+            for(const auto& id:chats.users){QString name=sender_names_.value(id,id);for(const auto& peer:peers)if(peer.id==id){name=peer.name;break;}addPreview(name,avatar_pixmap_for(id.toStdString(),name,34),[data,include,id,normalize]{auto& chats=include?data->included:data->excluded;chats.users.removeAll(id);normalize();});}
             };if(includeWithExcluded){addSection(false);if(!data->allExcept)addSection(true);}else addSection(!data->allExcept);
             for(int i=0;i<rows->count();++i)if(auto* child=rows->itemAt(i)->widget())child->show();rows->invalidate();rows->activate();auto* values=rows->parentWidget();values->setFixedHeight(rows->sizeHint().height());if(auto* layout=container->layout()){layout->invalidate();layout->activate();container->setFixedHeight(layout->sizeHint().height());}container->updateGeometry();for(auto* parent=container->parentWidget();parent;parent=parent->parentWidget()){if(auto* layout=parent->layout()){layout->invalidate();layout->activate();}if(auto* wrap=dynamic_cast<NativeSlideWrap*>(parent)){wrap->refreshContentHeight();break;}}
         };
         const auto restore=[data,all,only]{QSignalBlocker a(all),b(only);all->setChecked(data->allExcept);only->setChecked(!data->allExcept);};
-        connect(all,&QRadioButton::clicked,owner,[data,active,update,restore]{if(!active()){restore();return;}data->allExcept=true;update();});connect(only,&QRadioButton::clicked,owner,[data,active,choose,update,restore]{if(!active()){restore();return;}if(data->included.empty()){data->allExcept=true;update();choose(true);}else{data->allExcept=false;update();}});
+        connect(all,&QRadioButton::clicked,owner,[data,active,update,restore]{if(!active()){restore();return;}data->allExcept=true;update();});connect(only,&QRadioButton::clicked,owner,[owner=QPointer<QDialog>(owner),data,active,choose,update,restore,includeWithExcluded]{if(!active()){restore();return;}if(data->included.empty()){const bool keep_empty=includeWithExcluded&&!data->allExcept&&owner&&owner->property("businessBotPreserveEmptySelection").toBool();if(!keep_empty)data->allExcept=true;update();choose(true);}else{data->allExcept=false;update();}});
         if(refreshOut)*refreshOut=[weak]{if(auto fn=weak.lock())(*fn)();};connect(owner,&QObject::destroyed,[refresh]{(void)refresh;});(*refresh)();return container;
     }
     void show_native_business_period(int current,std::function<void(int)> apply,std::function<bool()> valid) {
@@ -34654,13 +34668,18 @@ protected:
         for(const auto& [flag,check]:checks)QObject::connect(check,&QAbstractButton::toggled,dialog,[previewFlags,flag,applyPermissions](bool on){applyPermissions(on?*previewFlags|flag:*previewFlags&~flag);});
         for(const auto& group:groups)QObject::connect(group.row->toggle(),&QPushButton::clicked,dialog,[previewFlags,group,applyPermissions]{const auto editable=group.mask&~1u;const bool enable=(*previewFlags&editable)!=editable;applyPermissions(enable?*previewFlags|group.mask:*previewFlags&~group.mask);});
         QObject::connect(remove,&QPushButton::clicked,dialog,[active,draft,recipients,previewFlags,search,leaveConfirmed,render,refreshRecipients]{if(!active())return;*draft={};*recipients={};*previewFlags=1;*leaveConfirmed=false;search->clear();if(*refreshRecipients)(*refreshRecipients)();(*render)();});
-        const auto draftValue = [draft, recipients] {
+        const auto draftValue = [draft, recipients, page] {
             auto value = *draft;
             if (value.bot_id.empty()) {
                 return Config{};
             }
             auto selected = *recipients;
+            const bool keep_empty = !selected.allExcept && selected.included.empty()
+                && page && page->property("businessBotPreserveEmptySelection").toBool();
             selected.normalize();
+            if (keep_empty) {
+                selected.allExcept = false;
+            }
             value.recipients.all_except = selected.allExcept;
             value.recipients.included_users = selected.included.users;
             value.recipients.excluded_users = selected.excluded.users;
@@ -34674,12 +34693,14 @@ protected:
             }
             return value;
         };
-        const auto adopt = [live, expected, draft, recipients, previewFlags, refreshRecipients, scope] {
+        const auto adopt = [live, expected, draft, recipients, previewFlags, refreshRecipients, scope, page] {
             *expected = desktop_ui::business_bots_view(live->snapshot, scope, live->catalogue);
             *draft = (**expected).configuration;
             *previewFlags = draft->permissions;
             *recipients = {};
             const auto& source = draft->recipients;
+            page->setProperty("businessBotPreserveEmptySelection", !draft->bot_id.empty()
+                && !source.all_except && source.included_types == 0 && source.included_users.empty());
             recipients->allExcept = source.all_except;
             recipients->included.users = source.included_users;
             recipients->excluded.users = source.excluded_users;
@@ -34848,7 +34869,7 @@ protected:
         auto previousQuery=std::make_shared<QString>();QObject::connect(search,&QLineEdit::textChanged,dialog,[valid,page,lookup,render,debounce,querySerial,requestSerial,previousQuery,leaveConfirmed](const QString& text){if(!valid())return;++*querySerial;*requestSerial=*querySerial;page->setProperty("businessBotQuerySerial",QVariant::fromValue<qulonglong>(*querySerial));*leaveConfirmed=false;const auto delta=std::abs(text.size()-previousQuery->size());*previousQuery=text;lookup->bots.clear();lookup->state=desktop_ui::preview_business_bot_query(text).isEmpty()?LookupState::Empty:LookupState::Loading;(*render)();debounce->start(delta==1?400:0);});
         auto* close=dialog->findChild<QToolButton*>("nativeSettingsClose");QObject::disconnect(close,nullptr,dialog,nullptr);QObject::connect(close,&QToolButton::clicked,dialog,[this,page,closeAll]{*closeAll=true;if(modal_host_ && modal_host_->activeDialog()==page)modal_host_->dismissAll();else if(page)page->reject();});
         auto* back=dialog->findChild<QToolButton*>("nativeSettingsBack");QObject::disconnect(back,nullptr,dialog,nullptr);QObject::connect(back,&QToolButton::clicked,dialog,[page,closeAll]{*closeAll=false;if(page)page->reject();});
-        dialog->beforeLeave=[this,valid,page,provider,expected,draft,recipients,lookup,leaveConfirmed,closeAll,error,render,live,load,saveProject,closeSaved] {
+        dialog->beforeLeave=[this,valid,page,provider,expected,draft,recipients,lookup,leaveConfirmed,closeAll,error,render,live,load,saveProject,closeSaved,draftValue] {
             if(!valid())return true;
             if (live->enabled) {
                 if (live->closing_confirmed) {
@@ -34881,7 +34902,7 @@ protected:
                 }
             }
             if(draft->bot_id.empty() && !*leaveConfirmed && !lookup->bots.empty()){auto* confirm=new NativeMessageDialog(this,{},desktop_ui::nativeBusinessLabel("lng_chatbots_leave_without_added_text"),QMessageBox::Yes|QMessageBox::No,QMessageBox::No,desktop_ui::nativeBusinessLabel("lng_box_leave"),desktop_ui::nativeBusinessLabel("lng_cancel"),false,desktop_ui::nativeBusinessLabel("lng_chatbots_leave_without_added_title"));confirm->setObjectName("businessBotLeaveUnaddedModal");confirm->setAttribute(Qt::WA_DeleteOnClose);confirm->setConfirmationHandler([this,valid,page,confirm,leaveConfirmed,closeAll]{if(!valid()){confirm->reject();return;}*leaveConfirmed=true;confirm->accept();if(*closeAll && modal_host_)modal_host_->dismissAll();else page->reject();});QObject::connect(page,&QDialog::finished,confirm,&QDialog::reject);present_dialog(confirm);return false;}
-            if(!*expected)return true;auto value=*draft;if(!value.bot_id.empty()){recipients->normalize();value.recipients.all_except=recipients->allExcept;value.recipients.included_users=recipients->included.users;value.recipients.excluded_users=recipients->excluded.users;value.recipients.included_types=0;value.recipients.excluded_types=0;for(auto type:recipients->included.types)value.recipients.included_types|=1<<int(type);for(auto type:recipients->excluded.types)value.recipients.excluded_types|=1<<int(type);}else value={};if(value==(**expected).configuration)return true;
+            if(!*expected)return true;const auto value=draftValue();if(value==(**expected).configuration)return true;
             if (live->enabled) {
                 saveProject(value);
                 return false;
@@ -50923,6 +50944,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.host = this;
             actions.evidence = qstr(args_.smoke_save_dir);
             actions.open_page = [this] { return show_native_business_bots(); };
+            actions.select_chat = [this](bool selected) {
+                const auto id = selected ? std::string("conv_alice_bob") : std::string();
+                store_.set_selected_conversation(id);
+                conversation_->setText(qstr(id));
+                render_store();
+            };
             actions.retire_context = [this] { ++session_generation_; };
             desktop_ui::verify_business_bots(actions);
             qApp->exit(0);
@@ -62738,6 +62765,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(chat_header_subtitle_wrap_) chat_header_subtitle_wrap_->setVisible(!saved_messages);
         const auto contact=selected_peer_contact();
         const QString target=conversation ? peer_user_id_for(*conversation) : QString();
+        if (business_bot_chat_bar_) {
+            const bool eligible = selected && !saved_messages && !scheduled && conversation->peer_kind == "user"
+                && !target.isEmpty() && client_ && args_.backend_provider == "project"
+                && !desktop_ui::is_preview_backend(*client_);
+            const auto provider = client_;
+            const auto actor = store_.current_user_id();
+            const auto scope = store_.account_scope();
+            const auto generation = session_generation_;
+            const auto id = eligible ? conversation->conversation_id : std::string();
+            const QPointer<DesktopWindow> owner(this);
+            business_bot_chat_bar_->bind(eligible ? provider : nullptr, actor, scope, id, generation,
+                [owner, provider, actor, scope, generation, id] {
+                    const auto* selected_peer = owner ? owner->store_.selected_conversation() : nullptr;
+                    return owner && !owner->shutting_down_ && owner->client_ == provider
+                        && owner->store_.current_user_id() == actor && owner->store_.account_scope() == scope
+                        && owner->session_generation_ == generation && selected_peer
+                        && selected_peer->conversation_id == id && !owner->scheduled_history_active();
+                });
+        }
         if(contact_status_bar_) {
             contact_status_bar_->setProperty("peerUserId",target);
             contact_status_bar_->setVisible(selected && contact.has_value() && !*contact && !contact_bar_dismissed_.contains(target));
@@ -73635,6 +73681,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QString project_username_;
     quint64 project_username_generation_ {0};
     OwnPhotoPreview own_photo_preview_;
+    desktop_ui::BusinessBotChatBar* business_bot_chat_bar_ = nullptr;
     QWidget* contact_status_bar_=nullptr;
     desktop_ui::ContactUpdatesController* contact_updates_ = nullptr;
     std::weak_ptr<backend::ChatBackend> contact_cache_owner_;

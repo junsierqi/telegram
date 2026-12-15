@@ -11,6 +11,7 @@ from .business_recipients import normalize_recipient_lists
 
 
 BUSINESS_BOTS_FEATURE = "business_bots"
+BUSINESS_BOT_CHATS_FEATURE = "business_bot_chats"
 MAX_REGISTRATIONS = 120
 MAX_REGISTRY_BYTES = 1024 * 1024
 MAX_REVISION = (1 << 53) - 1
@@ -66,6 +67,13 @@ def empty_bot_configuration() -> dict:
 
 
 def remove_business_bot_references(features: dict, user_id: str) -> None:
+    pauses = features.get(BUSINESS_BOT_CHATS_FEATURE)
+    if pauses:
+        if pauses["bot_id"] == user_id:
+            features.pop(BUSINESS_BOT_CHATS_FEATURE, None)
+        elif user_id in pauses["paused_users"]:
+            pauses["paused_users"] = [peer for peer in pauses["paused_users"] if peer != user_id]
+            pauses["revision"] = min(MAX_REVISION, pauses["revision"] + 1)
     stored = features.get(BUSINESS_BOTS_FEATURE)
     if not stored:
         return
@@ -93,6 +101,24 @@ class BusinessBotsService:
             raise ValueError("Use unique typed business bot registrations.")
         self._state = state
         self._registrations = {entry.user_id: entry for entry in registrations}
+
+    def registered_user(self, identifier: str) -> bool:
+        return identifier in self._registrations
+
+    def revoke_peer(self, actor: str, peer: str, revision: int) -> tuple[dict, bool]:
+        """Internal owner restriction after the chat service resolves membership."""
+        with self._state.account_settings_lock, self._state.persistence_guard():
+            current = self.get(actor)
+            configuration = self._configuration(actor, current["configuration"])
+            recipients = {key: list(value) if isinstance(value, list) else value
+                          for key, value in configuration["recipients"].items()}
+            if peer not in recipients["exclude_users"] and len(recipients["exclude_users"]) >= 100:
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD,
+                    "The bot already excludes 100 chats. Remove an exclusion in Manage bot or disconnect the bot.")
+            recipients["exclude_users"] = sorted(set(recipients["exclude_users"]) | {peer})
+            configuration = {**configuration, "recipients": recipients}
+            return self.update(actor, BusinessBotsUpdateRequestPayload(revision, configuration),
+                               _revoked_peer=peer)
 
     def _identity(self, identifier: str, actor: str) -> dict | None:
         registration = self._registrations.get(identifier)
@@ -172,7 +198,8 @@ class BusinessBotsService:
             return {"user_id": actor, "query": query, "state": "unsupported" if unsupported else "ready",
                     "bots": bots}
 
-    def update(self, actor: str, request: BusinessBotsUpdateRequestPayload) -> tuple[dict, bool]:
+    def update(self, actor: str, request: BusinessBotsUpdateRequestPayload,
+               *, _revoked_peer: str = "") -> tuple[dict, bool]:
         with self._state.account_settings_lock, self._state.persistence_guard():
             current = self.get(actor)
             if type(request.revision) is not int or not 0 <= request.revision <= MAX_REVISION:
@@ -180,13 +207,23 @@ class BusinessBotsService:
             if request.revision != current["revision"]:
                 raise ServiceError(ErrorCode.BUSINESS_BOTS_CONFLICT, "Bot settings changed on another device.")
             configuration = self._configuration(actor, request.configuration)
+            restrictive = False
+            if _revoked_peer:
+                previous_configuration = current["configuration"]
+                expected_recipients = {**previous_configuration["recipients"], "exclude_users": sorted(
+                    set(previous_configuration["recipients"]["exclude_users"]) | {_revoked_peer})}
+                restrictive = bool(previous_configuration["bot_id"]) and configuration == {
+                    **previous_configuration, "recipients": expected_recipients,
+                }
+                if not restrictive:
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
             if configuration == current["configuration"]:
                 return current, False
             if configuration["bot_id"]:
                 identity = self._identity(configuration["bot_id"], actor)
-                if not current["premium"]:
+                if not current["premium"] and not restrictive:
                     raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Business bot settings require Premium.")
-                if identity is None or not identity["supports_business"]:
+                if not restrictive and (identity is None or not identity["supports_business"]):
                     raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Choose a registered business-capable bot.")
                 recipients = configuration["recipients"]
                 if (not recipients["all_except"] and not recipients["include_types"]
@@ -198,8 +235,19 @@ class BusinessBotsService:
             if current["revision"] == MAX_REVISION:
                 raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Bot settings revision limit reached.")
             previous = self._state.account_features.get(actor, {})
+            next_features = dict(previous)
+            if current["configuration"]["bot_id"] != configuration["bot_id"]:
+                next_features.pop(BUSINESS_BOT_CHATS_FEATURE, None)
+            elif restrictive and (pauses := previous.get(BUSINESS_BOT_CHATS_FEATURE)):
+                if _revoked_peer in pauses["paused_users"]:
+                    if pauses["revision"] >= MAX_REVISION:
+                        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Bot chat revision limit reached.")
+                    next_features[BUSINESS_BOT_CHATS_FEATURE] = {
+                        **pauses, "revision": pauses["revision"] + 1,
+                        "paused_users": [peer for peer in pauses["paused_users"] if peer != _revoked_peer],
+                    }
             self._state.account_features[actor] = {
-                **previous, BUSINESS_BOTS_FEATURE: {
+                **next_features, BUSINESS_BOTS_FEATURE: {
                     "configuration": configuration, "revision": current["revision"] + 1,
                 },
             }

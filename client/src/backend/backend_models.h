@@ -1288,6 +1288,29 @@ struct BusinessBots : AckResult {
     std::optional<BusinessBotIdentity> current_bot;
 };
 
+enum class BusinessBotChatAction { Pause, Resume, Remove };
+
+struct BusinessBotChatUpdate {
+    long long configuration_revision = 0;
+    long long pause_revision = 0;
+    BusinessBotChatAction action = BusinessBotChatAction::Pause;
+};
+
+struct BusinessBotChat : AckResult {
+    std::string user_id;
+    std::string conversation_id;
+    std::string peer_user_id;
+    std::string bot_id;
+    long long configuration_revision = 0;
+    long long pause_revision = 0;
+    std::optional<BusinessBotIdentity> current_bot;
+    bool eligible = false;
+    bool paused = false;
+    bool can_pause = false;
+    bool can_remove = false;
+    bool execution_available = false;
+};
+
 enum class BusinessBotLookupState { Empty, Ready, Unsupported };
 
 struct BusinessBotLookup : AckResult {

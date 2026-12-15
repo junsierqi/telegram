@@ -559,6 +559,13 @@ public:
         result.error_message = "Business bot settings are unavailable.";
         return result;
     }
+    virtual BusinessBotChat business_bot_chat(const std::string&,
+        const std::optional<BusinessBotChatUpdate>& = {}) {
+        BusinessBotChat result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Business bot chat controls are unavailable.";
+        return result;
+    }
     virtual BusinessBotLookup lookup_business_bots(const std::string&) {
         BusinessBotLookup result;
         result.error_code = "unsupported_provider";

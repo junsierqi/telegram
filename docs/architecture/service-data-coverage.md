@@ -2302,3 +2302,16 @@ consumers remain required work. MB7, MB8 Gifts and complete desktop/Python
 acceptance remain open. Mobile is stage three, Wallet stage four. Task-specific
 verification and original screenshots are recorded in the active idea-to-code
 ledger; source existence does not establish runtime or whole-page parity.
+
+### Business Bots owner per-chat control policy
+
+TASK-307 / REQ-61 adds ordinary private-chat membership-bound owner query and
+Pause/Resume/Remove through Python, optional Qt-free SDK and the native selected
+chat bar. Canonical recipients stay in `account_features.business_bots`;
+bot-scoped pause state is `business_bot_chats`. Dual revisions, no-op/conflict,
+guarded save rollback, private invalidation, export/deletion and safe restrictive
+removal after capability loss use existing service boundaries. No effective bot
+chat membership or delegated action is granted. Execution is still unavailable;
+all15 action consumers and delegated event/action integration remain mandatory.
+Current task evidence records runtime/build/restart/malformed/native acceptance
+and its limits; the presence of fields or a passing fixture is not stage closure.

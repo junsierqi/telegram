@@ -5677,6 +5677,91 @@ backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optio
     return parsed;
 }
 
+backend::BusinessBotChat ControlPlaneClient::business_bot_chat(const std::string& conversation_id,
+    const std::optional<backend::BusinessBotChatUpdate>& update) {
+    backend::BusinessBotChat failed;
+    const auto actor = user_id();
+    const auto session = session_id();
+    std::string action;
+    if (update) {
+        switch (update->action) {
+        case backend::BusinessBotChatAction::Pause: action = "pause"; break;
+        case backend::BusinessBotChatAction::Resume: action = "resume"; break;
+        case backend::BusinessBotChatAction::Remove: action = "remove"; break;
+        default:
+            failed.error_code = "invalid_input_payload";
+            return failed;
+        }
+    }
+    if (conversation_id.empty() || conversation_id.size() > 256
+        || std::any_of(conversation_id.begin(), conversation_id.end(), [](unsigned char value) { return value < 32; })
+        || (update && (update->configuration_revision < 0 || update->configuration_revision > 9007199254740991LL
+            || update->pause_revision < 0 || update->pause_revision > 9007199254740991LL))) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    auto payload = "{\"conversation_id\":" + quote(conversation_id);
+    if (update) {
+        payload += ",\"configuration_revision\":" + std::to_string(update->configuration_revision)
+            + ",\"pause_revision\":" + std::to_string(update->pause_revision)
+            + ",\"action\":" + quote(action);
+    }
+    payload += '}';
+    const auto body = request_business_bots(update ? "business_bot_chat_update_request" : "business_bot_chat_get_request",
+        payload, "business_bot_chat_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotChat parsed;
+    const auto configuration_revision = read_nonnegative_integer(*body, "configuration_revision");
+    const auto pause_revision = read_nonnegative_integer(*body, "pause_revision");
+    const auto* identity = find_member(*body, "current_bot");
+    if (!read_bot_text(*body, "user_id", parsed.user_id, 1024) || parsed.user_id != actor
+        || !read_bot_text(*body, "conversation_id", parsed.conversation_id, 256)
+        || parsed.conversation_id != conversation_id
+        || !read_bot_text(*body, "peer_user_id", parsed.peer_user_id, 1024) || parsed.peer_user_id == actor
+        || !read_bot_text(*body, "bot_id", parsed.bot_id, 1024, true)
+        || parsed.bot_id == actor || parsed.bot_id == parsed.peer_user_id
+        || !configuration_revision || !pause_revision || !identity
+        || !read_bot_flag(*body, "eligible", parsed.eligible)
+        || !read_bot_flag(*body, "paused", parsed.paused)
+        || !read_bot_flag(*body, "can_pause", parsed.can_pause)
+        || !read_bot_flag(*body, "can_remove", parsed.can_remove)
+        || !read_bot_flag(*body, "execution_available", parsed.execution_available) || parsed.execution_available
+        || parsed.can_remove != parsed.eligible
+        || (parsed.bot_id.empty() && (parsed.eligible || parsed.paused || parsed.can_pause))
+        || (!parsed.eligible && (parsed.paused || parsed.can_pause))
+        || (parsed.paused && !parsed.can_pause)) {
+        return failed;
+    }
+    if (const auto* object = identity->as_object()) {
+        backend::BusinessBotIdentity bot;
+        if (!read_bot_identity(*object, bot) || bot.id != parsed.bot_id) {
+            return failed;
+        }
+        parsed.current_bot = std::move(bot);
+    } else if (!std::holds_alternative<std::nullptr_t>(identity->storage)) {
+        return failed;
+    }
+    parsed.configuration_revision = *configuration_revision;
+    parsed.pause_revision = *pause_revision;
+    if (update) {
+        const bool removed = update->action == backend::BusinessBotChatAction::Remove;
+        if (parsed.configuration_revision < update->configuration_revision
+            || parsed.configuration_revision > update->configuration_revision + (removed ? 1 : 0)
+            || parsed.pause_revision < update->pause_revision || parsed.pause_revision > update->pause_revision + 1
+            || (removed ? parsed.eligible : !parsed.eligible
+                || parsed.paused != (update->action == backend::BusinessBotChatAction::Pause))) {
+            return failed;
+        }
+    }
+    if (user_id() != actor || session_id() != session) {
+        return failed;
+    }
+    parsed.ok = true;
+    return parsed;
+}
+
 backend::BusinessBotLookup ControlPlaneClient::lookup_business_bots(const std::string& query) {
     backend::BusinessBotLookup failed;
     if (!valid_bot_query(query)) {

@@ -51,3 +51,53 @@ typed transport, native widgets and JSON/SQLite persistence use product paths.
 Malformed-reply checks require healthy controls and witnessed replacements.
 Runtime acceptance, screenshots and remaining limitations must be read from
 the current task evidence rather than inferred from the existence of tests.
+
+## Owner per-chat controls
+
+TASK-307 / REQ-61 extends the same desktop/service feature with authenticated
+`business_bot_chat_get_request` and `business_bot_chat_update_request` operations.
+Python resolves the actual ordinary private peer from conversation membership;
+clients cannot substitute a peer ID or another account. Group/channel/self/bot
+conversations are rejected. No history or credential is returned by these APIs.
+
+The existing connection recipients remain canonical. Remove adds the peer to
+their exclusion list; exclusion takes precedence even when the last explicitly
+included peer is also retained. The existing100-user exclusion bound remains,
+with an error on overflow. This internal restriction can remain available after
+Premium or trusted registry capability loss, without allowing ordinary settings
+edits to bypass their original gates. New/existing and contact categories follow
+the established project Business automation history/contact classification;
+these are not claims about external Telegram server selection semantics.
+
+`account_features.business_bot_chats` contains only the selected bot ID, a pause
+revision and paused user IDs. Both configuration and pause revisions are required
+for mutation. Pause/resume, no-op, conflict and guarded save rollback are private
+to the owner. Changing or disconnecting the bot retires old pause state in the
+same save. Remove updates canonical exclusions and clears that peer's pause in
+one save. Export includes the owner's pause policy; account deletion removes
+references in the existing canonical transaction. Hints invalidate owner views;
+clients reread authoritative state. Global connection invalidation includes
+the originating session, so its independent chat bar also reloads after settings
+save/disconnect. Canonical account deletion returns affected bot-policy owners;
+only after commit does the application invalidate those owners' views. Failed
+deletion publishes no policy change. The native editor also preserves a
+service-read empty selected scope after the last recipient is deleted. Loading,
+recipient-picker Cancel and unchanged close must not convert deny-all into all
+chats or issue an unsolicited update. Existing deliberate recipient selection
+flows keep their prior behavior.
+
+The native selected-peer bar uses asynchronous typed load and Stop/Start,
+Manage bot and Remove/Revoke controls. Manage opens the existing Bots page.
+Failed writes trigger authoritative readback; unconfirmed writes disable further
+mutations and offer read-only Retry. Rebinding selection/provider/account/session
+retires old UI callbacks. `execution_available=false` remains explicit in every
+reply and the bar: these controls save access policy, not evidence of a running
+bot executor. Actual delegated events/actions and all15 permission consumers
+remain required subsequent work.
+
+Focused validation runners are `scripts/validate_business_bot_chats.py`, optional
+`business_bot_chats_sdk_test`, and `scripts/validate_desktop_business_bot_chats.py`.
+They distinguish actual TCP/persistence/widgets from owned registry/Premium/fault
+and generation fixtures. Popup grabs are original widget images; host grabs are
+original full-window images. Neither accepts whole-page pixel parity, actual
+account switching, hardware, external providers or complete stages.

@@ -3684,3 +3684,19 @@ consumers remain required work. MB7, MB8 Gifts and complete desktop/Python
 acceptance remain open. Mobile is stage three, Wallet stage four. Task-specific
 verification and original screenshots are recorded in the active idea-to-code
 ledger; source existence does not establish runtime or whole-page parity.
+
+### Business Bots per-chat control vertical
+
+TASK-307 / REQ-61 connects a selected ordinary private peer's bot status/control
+bar to actual Python-owned configuration/exclusions and bot-scoped pause state
+through optional Qt-free typed operations. The source Stop/Start and Manage bot,
+Remove/Revoke affordances retain an explicit unavailable-execution message.
+Manage opens the existing actual settings page. Asynchronous load/write/readback,
+private hints, frozen dual revisions, Retry and selection/session retirement
+protect the current peer and unrelated drafts. Canonical Remove is durable and
+does not locally fake a hidden bot or action success. Source fallback identity
+does not invent a retired bot name or avatar. Full source avatar/geometry/page
+pixel parity remains an acceptance item rather than being inferred from this
+control integration. Runtime scenarios and original image scope live in task
+evidence; executor/events/all15 consumers, remaining MB-7/MB-8, platform and
+desktop/service stages remain open. Mobile3 and Wallet4 keep their later order.

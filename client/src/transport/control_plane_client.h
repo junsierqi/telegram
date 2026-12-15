@@ -431,6 +431,8 @@ public:
     [[nodiscard]] backend::BusinessBots business_bot_settings(
         const std::optional<backend::BusinessBotsUpdate>& update = {}) override;
     [[nodiscard]] backend::BusinessBotLookup lookup_business_bots(const std::string& query) override;
+    [[nodiscard]] backend::BusinessBotChat business_bot_chat(const std::string& conversation_id,
+        const std::optional<backend::BusinessBotChatUpdate>& update = {}) override;
     [[nodiscard]] backend::BusinessIntro business_intro(const std::optional<backend::BusinessIntroUpdate>& update = {}) override;
     [[nodiscard]] backend::BusinessLocation business_location(const std::optional<backend::BusinessLocationUpdate>& update = {}) override;
     [[nodiscard]] backend::BirthdaySettings birthday(const std::optional<backend::BirthdayUpdate>& update = {}) override;

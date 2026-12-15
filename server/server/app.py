@@ -244,6 +244,7 @@ from .services.business_automation import BusinessAutomationService
 from .services.business_links import BusinessLinkService
 from .services.business_intro import BusinessIntroService
 from .services.business_bots import BusinessBotRegistration, BusinessBotsService
+from .services.business_bot_chats import BusinessBotChatsService
 from .services.business_location import BusinessLocationService
 from .services.birthday import BirthdayService
 from .services.notification_rules import NotificationRulesService
@@ -361,6 +362,7 @@ class ServerApplication:
             on_call_message_deleted=self._push_call_message_deleted,
             notification_activity=self.notification_activity,
         )
+        self.business_bot_chats = BusinessBotChatsService(self.state, self.business_bots, self.chat_service)
         self.notification_tones = NotificationTonesService(
             self.state, attachments, self.chat_service, decoder=NotificationAudioDecoder(notification_audio_decoder),
             limits=notification_tone_limits, clock=self.clock,
@@ -1969,6 +1971,36 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
+        if message_type in (MessageType.BUSINESS_BOT_CHAT_GET_REQUEST,
+                            MessageType.BUSINESS_BOT_CHAT_UPDATE_REQUEST):
+            try:
+                if message_type == MessageType.BUSINESS_BOT_CHAT_UPDATE_REQUEST:
+                    result, changed = self.business_bot_chats.update(session.user_id, payload)
+                    if changed:
+                        self._fanout_to_users(
+                            user_ids=[session.user_id], origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.BUSINESS_BOT_CHAT_CHANGED,
+                            payload={"conversation_id": payload.conversation_id},
+                            correlation_id="push_business_bot_chat",
+                        )
+                        if payload.action == "remove":
+                            self._fanout_to_users(
+                                user_ids=[session.user_id], origin_session_id="",
+                                actor_user_id=session.user_id, message_type=MessageType.BUSINESS_BOTS_CHANGED,
+                                payload=self.business_bots.get(session.user_id), correlation_id="push_business_bots",
+                            )
+                else:
+                    result = self.business_bot_chats.get(session.user_id, payload.conversation_id)
+                return make_response(
+                    MessageType.BUSINESS_BOT_CHAT_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type in (MessageType.BUSINESS_BOTS_GET_REQUEST, MessageType.BUSINESS_BOTS_LOOKUP_REQUEST,
                             MessageType.BUSINESS_BOTS_UPDATE_REQUEST):
             try:
@@ -1986,7 +2018,7 @@ class ServerApplication:
                     result, changed = self.business_bots.update(session.user_id, payload)
                     if changed:
                         self._fanout_to_users(
-                            user_ids=[session.user_id], origin_session_id=session_id,
+                            user_ids=[session.user_id], origin_session_id="",
                             actor_user_id=session.user_id, message_type=MessageType.BUSINESS_BOTS_CHANGED,
                             payload=result, correlation_id="push_business_bots",
                         )
@@ -5302,6 +5334,13 @@ class ServerApplication:
                 message_type=MessageType.CONFERENCE_INVITATION, payload=invitation,
                 correlation_id=f"push_account_removed_{invitation['invitation_id']}",
             )
+        for owner in summary.get("business_bot_owners", []):
+            if owner in self.state.users:
+                self._fanout_to_users(
+                    user_ids=[owner], origin_session_id="", actor_user_id=owner,
+                    message_type=MessageType.BUSINESS_BOTS_CHANGED, payload={"user_id": owner},
+                    correlation_id="push_business_bots_account_removed",
+                )
         self._notify_account_history_changes(summary["affected_conversations"])
 
     def _notify_account_history_changes(self, conversation_ids: list[str]) -> None:
