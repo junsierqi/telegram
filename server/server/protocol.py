@@ -100,6 +100,7 @@ class ErrorCode(StrEnum):
     BUSINESS_LINK_CONFLICT = "business_link_conflict"
     BUSINESS_LINK_MISSING = "business_link_missing"
     BUSINESS_INTRO_CONFLICT = "business_intro_conflict"
+    BUSINESS_BOTS_CONFLICT = "business_bots_conflict"
     BUSINESS_LOCATION_CONFLICT = "business_location_conflict"
     BIRTHDAY_CONFLICT = "birthday_conflict"
     PRESENCE_PRIVACY_CONFLICT = "presence_privacy_conflict"
@@ -286,6 +287,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.BUSINESS_LINK_CONFLICT: "The business chat link changed. Reload it before trying again.",
     ErrorCode.BUSINESS_LINK_MISSING: "This business chat link is no longer available.",
     ErrorCode.BUSINESS_INTRO_CONFLICT: "Your business intro changed on another device. Reload and try again.",
+    ErrorCode.BUSINESS_BOTS_CONFLICT: "Business bot settings changed on another device.",
     ErrorCode.BUSINESS_LOCATION_CONFLICT: "Your business location changed on another device. Reload and try again.",
     ErrorCode.STORY_ALBUM_CONFLICT: "The story album changed. Reload it before trying again.",
     ErrorCode.CONTACT_SELF_NOT_ALLOWED: "A user cannot add themselves as a contact.",
@@ -601,6 +603,12 @@ class MessageType(StrEnum):
     BUSINESS_INTRO_UPDATE_REQUEST = "business_intro_update_request"
     BUSINESS_INTRO_RESPONSE = "business_intro_response"
     BUSINESS_INTRO_CHANGED = "business_intro_changed"
+    BUSINESS_BOTS_GET_REQUEST = "business_bots_get_request"
+    BUSINESS_BOTS_LOOKUP_REQUEST = "business_bots_lookup_request"
+    BUSINESS_BOTS_UPDATE_REQUEST = "business_bots_update_request"
+    BUSINESS_BOTS_RESPONSE = "business_bots_response"
+    BUSINESS_BOTS_LOOKUP_RESPONSE = "business_bots_lookup_response"
+    BUSINESS_BOTS_CHANGED = "business_bots_changed"
     BUSINESS_LOCATION_GET_REQUEST = "business_location_get_request"
     BUSINESS_LOCATION_UPDATE_REQUEST = "business_location_update_request"
     BUSINESS_LOCATION_RESPONSE = "business_location_response"
@@ -1376,6 +1384,17 @@ class BusinessLinkRequestPayload:
     title: str
     text: str
     formatting: dict | None
+
+
+@dataclass(slots=True)
+class BusinessBotsLookupRequestPayload:
+    query: str
+
+
+@dataclass(slots=True)
+class BusinessBotsUpdateRequestPayload:
+    revision: int
+    configuration: dict
 
 
 @dataclass(slots=True)
@@ -3398,6 +3417,18 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                                                 payload.get("description", ""), payload.get("version", -1))
     if message_type in (MessageType.PEER_BUSINESS_HOURS_REQUEST, MessageType.PEER_PROFILE_DETAILS_REQUEST):
         return PeerConversationRequestPayload(payload.get("conversation_id", ""))
+    if message_type == MessageType.BUSINESS_BOTS_GET_REQUEST:
+        if not isinstance(payload, dict) or payload:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Bot settings get accepts an empty payload.")
+        return {}
+    if message_type == MessageType.BUSINESS_BOTS_LOOKUP_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {"query"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Supply only a bot username query.")
+        return BusinessBotsLookupRequestPayload(payload["query"])
+    if message_type == MessageType.BUSINESS_BOTS_UPDATE_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {"revision", "configuration"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Supply bot settings and their revision.")
+        return BusinessBotsUpdateRequestPayload(payload["revision"], payload["configuration"])
     if message_type == MessageType.BUSINESS_HOURS_UPDATE_REQUEST:
         return BusinessHoursUpdateRequestPayload(payload.get("enabled"), payload.get("timezone", ""),
                                                  payload.get("week"), payload.get("revision", -1))

@@ -34,6 +34,7 @@ from ..sticker_library import (
     account_sticker_ids, prune_sticker_assets, status_recent_sticker_ids, status_sticker_ids,
 )
 from .attachment_store import message_attachment_ids
+from .business_bots import BUSINESS_BOTS_FEATURE, remove_business_bot_references
 from .quick_reply_media import MEDIA_FEATURE, quick_reply_media_metadata
 from .conference_invitation import ConferenceInvitationService
 from .call_messages import CallMessageIndex, call_history_message_visible
@@ -292,6 +293,10 @@ class AccountLifecycleService:
             library = self._state.sticker_libraries.get(user_id)
             catalog = self._state.sticker_catalog
             features = self._state.account_features.get(user_id, {})
+            if features.get(BUSINESS_BOTS_FEATURE):
+                profile[BUSINESS_BOTS_FEATURE] = {
+                    **deepcopy(features[BUSINESS_BOTS_FEATURE]), "execution_available": False,
+                }
             if features.get("emoji_status_collectibles"):
                 profile["emoji_status_collectibles"] = deepcopy(features["emoji_status_collectibles"])
             if status_sticker_ids(features):
@@ -630,6 +635,7 @@ class AccountLifecycleService:
             if asset.get("storage_key")
         )
         for features in state.account_features.values():
+            remove_business_bot_references(features, user_id)
             for config in features.get("business_automation", {}).values():
                 rule = config["rule"]
                 if any(user_id in rule[key] for key in ("include_users", "exclude_users")):

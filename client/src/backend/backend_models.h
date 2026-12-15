@@ -1243,6 +1243,60 @@ struct BusinessLinkResolution : AckResult {
     TextFormatting formatting;
 };
 
+inline constexpr std::uint32_t business_bot_permissions_mask = 0x7FFF;
+
+struct BusinessBotIdentity {
+    std::string id;
+    std::string username;
+    std::string name;
+    bool is_bot = false;
+    bool supports_business = false;
+    bool own_result = false;
+    bool operator==(const BusinessBotIdentity&) const = default;
+};
+
+struct BusinessBotRecipients {
+    bool all_except = true;
+    std::vector<std::string> include_types;
+    std::vector<std::string> include_users;
+    std::vector<std::string> exclude_types;
+    std::vector<std::string> exclude_users;
+    bool operator==(const BusinessBotRecipients&) const = default;
+};
+
+struct BusinessBotConfiguration {
+    std::string bot_id;
+    BusinessBotRecipients recipients;
+    std::uint32_t permissions = 1;
+    bool operator==(const BusinessBotConfiguration&) const = default;
+};
+
+struct BusinessBotsUpdate {
+    BusinessBotConfiguration configuration;
+    long long revision = 0;
+};
+
+struct BusinessBots : AckResult {
+    std::string user_id;
+    long long revision = 0;
+    bool premium = false;
+    bool can_edit = false;
+    bool can_disconnect = false;
+    bool configuration_available = false;
+    bool execution_available = false;
+    BusinessBotConfiguration configuration;
+    std::optional<BusinessBotIdentity> current_bot;
+};
+
+enum class BusinessBotLookupState { Empty, Ready, Unsupported };
+
+struct BusinessBotLookup : AckResult {
+    std::string user_id;
+    std::string query;
+    BusinessBotLookupState state = BusinessBotLookupState::Empty;
+    std::vector<BusinessBotIdentity> bots;
+};
+
 struct BusinessIntroFields {
     std::string title;
     std::string description;

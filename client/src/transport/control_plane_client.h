@@ -13,6 +13,7 @@
 
 #include "net/tcp_line_client.h"
 #include "backend/chat_backend.h"
+#include "transport/json_value.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -427,6 +428,9 @@ public:
         const std::optional<backend::BusinessAutomationRule>& update = {}) override;
     [[nodiscard]] backend::BusinessLinks business_links(const std::optional<backend::BusinessLinkMutation>& update = {}) override;
     [[nodiscard]] backend::BusinessLinkResolution resolve_business_link(const std::string& id) override;
+    [[nodiscard]] backend::BusinessBots business_bot_settings(
+        const std::optional<backend::BusinessBotsUpdate>& update = {}) override;
+    [[nodiscard]] backend::BusinessBotLookup lookup_business_bots(const std::string& query) override;
     [[nodiscard]] backend::BusinessIntro business_intro(const std::optional<backend::BusinessIntroUpdate>& update = {}) override;
     [[nodiscard]] backend::BusinessLocation business_location(const std::optional<backend::BusinessLocationUpdate>& update = {}) override;
     [[nodiscard]] backend::BirthdaySettings birthday(const std::optional<backend::BirthdayUpdate>& update = {}) override;
@@ -631,6 +635,8 @@ public:
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
 private:
+    [[nodiscard]] std::optional<JsonObject> request_business_bots(const std::string& operation,
+        const std::string& payload, const std::string& response_type, backend::AckResult& result);
     [[nodiscard]] backend::QuickReplyPhotoBatchUploadResult upload_quick_reply_photo_batch(
         bool grouped, const std::string& id, const backend::QuickReplyUpdate& update,
         const std::vector<backend::QuickReplyPhotoUploadPart>& photos, const std::string& request_id,

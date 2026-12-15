@@ -3668,3 +3668,19 @@ owned conversations and candidate compile-only checks do not accept hardware,
 other platforms/providers, long-history performance or whole-page pixel parity.
 Other MB7 business/bot work, MB8 Gifts and complete desktop1/Python2 acceptance
 remain open. Mobile3 and Wallet4 keep their agreed later order.
+
+## Business bots connection prerequisite (TASK-306 / REQ-60)
+
+Desktop stage one and Python stage two continue together with owner-private
+bot connection configuration, typed asynchronous native UI and durable
+JSON/SQLite state. The trusted registration source is empty by default and
+must resolve actual service identities. Requested 15-bit policy is stored with
+recipient rules, Premium/revision checks, rollback, export and deletion cleanup.
+See [business bot service contract](../development/business-bots.md).
+
+`execution_available=false` is explicit in the API and native page. Configuration
+is a prerequisite; delegated events/actions, per-chat controls and all permission
+consumers remain required work. MB7, MB8 Gifts and complete desktop/Python
+acceptance remain open. Mobile is stage three, Wallet stage four. Task-specific
+verification and original screenshots are recorded in the active idea-to-code
+ledger; source existence does not establish runtime or whole-page parity.

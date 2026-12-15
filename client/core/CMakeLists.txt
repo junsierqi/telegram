@@ -266,3 +266,6 @@ target_link_libraries(template_photo_album_sdk_test PRIVATE client_core)
 
 add_executable(media_group_test "${core_sources}/chat/media_group_test.cpp")
 target_link_libraries(media_group_test PRIVATE client_core)
+
+add_executable(business_bots_sdk_test "${core_sources}/transport/business_bots_test.cpp")
+target_link_libraries(business_bots_sdk_test PRIVATE client_core)

@@ -5466,6 +5466,259 @@ backend::BusinessLinkResolution ControlPlaneClient::resolve_business_link(const 
     return result;
 }
 
+namespace {
+
+bool read_bot_text(const JsonObject& object, const char* key, std::string& result,
+    std::size_t maximum, bool empty = false) {
+    const auto* entry = find_member(object, key);
+    const auto* text = entry ? entry->as_string() : nullptr;
+    if (!text || (!empty && text->empty()) || text->size() > maximum
+        || std::any_of(text->begin(), text->end(), [](unsigned char byte) { return byte < 32; })) {
+        return false;
+    }
+    result = *text;
+    return true;
+}
+
+bool read_bot_flag(const JsonObject& object, const char* key, bool& result) {
+    const auto* entry = find_member(object, key);
+    const auto* value = entry ? std::get_if<bool>(&entry->storage) : nullptr;
+    if (!value) {
+        return false;
+    }
+    result = *value;
+    return true;
+}
+
+bool valid_bot_query(std::string_view text) {
+    return text.size() <= 64 && std::all_of(text.begin(), text.end(), [](unsigned char byte) {
+        return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+            || (byte >= '0' && byte <= '9') || byte == '_' || byte == '.';
+    });
+}
+
+bool read_bot_identity(const JsonObject& object, backend::BusinessBotIdentity& result) {
+    return read_bot_text(object, "id", result.id, 1024)
+        && read_bot_text(object, "username", result.username, 64)
+        && valid_bot_query(result.username)
+        && read_bot_text(object, "name", result.name, 256)
+        && read_bot_flag(object, "is_bot", result.is_bot) && result.is_bot
+        && read_bot_flag(object, "supports_business", result.supports_business)
+        && read_bot_flag(object, "own_result", result.own_result);
+}
+
+bool read_bot_list(const JsonObject& object, const char* key, std::vector<std::string>& result,
+    bool categories, const std::string& actor) {
+    const auto* entry = find_member(object, key);
+    const auto* values = entry ? entry->as_array() : nullptr;
+    if (!values || values->size() > (categories ? 4 : 100)) {
+        return false;
+    }
+    static const std::set<std::string> types = {"new_chats", "existing_chats", "contacts", "non_contacts"};
+    std::set<std::string> seen;
+    for (const auto& value : *values) {
+        const auto* text = value.as_string();
+        if (!text || text->empty() || text->size() > 1024
+            || std::any_of(text->begin(), text->end(), [](unsigned char byte) { return byte < 32; })
+            || (categories ? !types.contains(*text) : *text == actor)
+            || !seen.insert(*text).second) {
+            return false;
+        }
+        result.push_back(*text);
+    }
+    return std::is_sorted(result.begin(), result.end());
+}
+
+bool read_bot_configuration(const JsonObject& object, const std::string& actor,
+    backend::BusinessBotConfiguration& result) {
+    const auto permissions = read_nonnegative_integer(object, "permissions", backend::business_bot_permissions_mask);
+    const auto* entry = find_member(object, "recipients");
+    const auto* recipients = entry ? entry->as_object() : nullptr;
+    if (!read_bot_text(object, "bot_id", result.bot_id, 1024, true) || result.bot_id == actor
+        || !permissions || !(*permissions & 1) || !recipients
+        || !read_bot_flag(*recipients, "all_except", result.recipients.all_except)
+        || !read_bot_list(*recipients, "include_types", result.recipients.include_types, true, actor)
+        || !read_bot_list(*recipients, "exclude_types", result.recipients.exclude_types, true, actor)
+        || !read_bot_list(*recipients, "include_users", result.recipients.include_users, false, actor)
+        || !read_bot_list(*recipients, "exclude_users", result.recipients.exclude_users, false, actor)) {
+        return false;
+    }
+    result.permissions = static_cast<std::uint32_t>(*permissions);
+    return !result.bot_id.empty() || result == backend::BusinessBotConfiguration();
+}
+
+backend::BusinessBotConfiguration canonical_bot_configuration(backend::BusinessBotConfiguration value) {
+    for (auto* values : {&value.recipients.include_types, &value.recipients.exclude_types,
+                        &value.recipients.include_users, &value.recipients.exclude_users}) {
+        std::sort(values->begin(), values->end());
+        values->erase(std::unique(values->begin(), values->end()), values->end());
+    }
+    return value;
+}
+
+std::string bot_configuration_json(const backend::BusinessBotConfiguration& value) {
+    const auto& recipients = value.recipients;
+    return "{\"bot_id\":" + quote(value.bot_id) + ",\"permissions\":" + std::to_string(value.permissions)
+        + ",\"recipients\":{\"all_except\":" + (recipients.all_except ? "true" : "false")
+        + ",\"include_types\":" + quote_string_array(recipients.include_types)
+        + ",\"include_users\":" + quote_string_array(recipients.include_users)
+        + ",\"exclude_types\":" + quote_string_array(recipients.exclude_types)
+        + ",\"exclude_users\":" + quote_string_array(recipients.exclude_users) + "}}";
+}
+
+} // namespace
+
+std::optional<JsonObject> ControlPlaneClient::request_business_bots(const std::string& operation,
+    const std::string& payload, const std::string& response_type, backend::AckResult& result) {
+    const auto actor = user_id();
+    const auto session = session_id();
+    if (actor.empty() || session.empty()) {
+        result.error_code = "invalid_session";
+        return std::nullopt;
+    }
+    const auto response = send_and_wait(operation, payload);
+    if (!response) {
+        result.error_code = "transport_error";
+        return std::nullopt;
+    }
+    result.error_code = "bad_response";
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()
+        || user_id() != actor || session_id() != session
+        || string_or_empty(*root.as_object(), "actor_user_id") != actor
+        || string_or_empty(*root.as_object(), "session_id") != session) {
+        return std::nullopt;
+    }
+    const auto& envelope = *root.as_object();
+    const auto* entry = find_member(envelope, "payload");
+    const auto* body = entry ? entry->as_object() : nullptr;
+    if (!body) {
+        return std::nullopt;
+    }
+    const auto type = string_or_empty(envelope, "type");
+    if (type == "error") {
+        fill_ack_error(result, *body);
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        } else if (result.error_code == "unknown_message_type" || result.error_code == "invalid_message_type"
+            || (result.error_code == "unknown"
+                && result.error_message == "'" + operation + "' is not a valid MessageType")) {
+            result.error_code = "unsupported_provider";
+            result.error_message = "Business bot settings are unavailable on this service.";
+        }
+        return std::nullopt;
+    }
+    if (type != response_type) {
+        return std::nullopt;
+    }
+    return *body;
+}
+
+backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optional<backend::BusinessBotsUpdate>& update) {
+    backend::BusinessBots failed;
+    const auto actor = user_id();
+    const auto session = session_id();
+    auto wanted = update ? canonical_bot_configuration(update->configuration) : backend::BusinessBotConfiguration();
+    if (update) {
+        JsonValue input;
+        backend::BusinessBotConfiguration checked;
+        if (update->revision < 0 || update->revision > 9007199254740991LL
+            || !JsonParser(bot_configuration_json(wanted)).parse(input) || !input.is_object()
+            || !read_bot_configuration(*input.as_object(), actor, checked)
+            || (!wanted.bot_id.empty() && !wanted.recipients.all_except
+                && wanted.recipients.include_types.empty() && wanted.recipients.include_users.empty())) {
+            failed.error_code = "invalid_input_payload";
+            return failed;
+        }
+    }
+    const auto payload = update ? "{\"revision\":" + std::to_string(update->revision)
+        + ",\"configuration\":" + bot_configuration_json(wanted) + '}' : "{}";
+    const auto body = request_business_bots(update ? "business_bots_update_request" : "business_bots_get_request",
+        payload, "business_bots_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBots parsed;
+    const auto revision = read_nonnegative_integer(*body, "revision");
+    const auto* configuration_entry = find_member(*body, "configuration");
+    const auto* configuration = configuration_entry ? configuration_entry->as_object() : nullptr;
+    const auto* bot_entry = find_member(*body, "current_bot");
+    if (!read_bot_text(*body, "user_id", parsed.user_id, 1024) || parsed.user_id != actor
+        || !revision || !configuration || !bot_entry
+        || !read_bot_flag(*body, "premium", parsed.premium)
+        || !read_bot_flag(*body, "can_edit", parsed.can_edit) || parsed.can_edit != parsed.premium
+        || !read_bot_flag(*body, "can_disconnect", parsed.can_disconnect)
+        || !read_bot_flag(*body, "configuration_available", parsed.configuration_available)
+        || !parsed.configuration_available
+        || !read_bot_flag(*body, "execution_available", parsed.execution_available) || parsed.execution_available
+        || !read_bot_configuration(*configuration, actor, parsed.configuration)
+        || parsed.can_disconnect != !parsed.configuration.bot_id.empty()) {
+        return failed;
+    }
+    if (const auto* bot = bot_entry->as_object()) {
+        backend::BusinessBotIdentity identity;
+        if (!read_bot_identity(*bot, identity) || identity.id != parsed.configuration.bot_id) {
+            return failed;
+        }
+        parsed.current_bot = std::move(identity);
+    } else if (!std::holds_alternative<std::nullptr_t>(bot_entry->storage)) {
+        return failed;
+    }
+    parsed.revision = *revision;
+    if ((parsed.configuration.bot_id.empty() && parsed.current_bot)
+        || (update && (parsed.configuration != wanted
+            || (parsed.revision != update->revision
+                && (update->revision == 9007199254740991LL || parsed.revision != update->revision + 1))
+            || (!wanted.bot_id.empty() && (!parsed.current_bot || !parsed.current_bot->supports_business))))
+        || user_id() != actor || session_id() != session) {
+        return failed;
+    }
+    parsed.ok = true;
+    return parsed;
+}
+
+backend::BusinessBotLookup ControlPlaneClient::lookup_business_bots(const std::string& query) {
+    backend::BusinessBotLookup failed;
+    if (!valid_bot_query(query)) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    const auto actor = user_id();
+    const auto session = session_id();
+    const auto body = request_business_bots("business_bots_lookup_request", "{\"query\":" + quote(query) + '}',
+        "business_bots_lookup_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotLookup parsed;
+    const auto state = string_or_empty(*body, "state");
+    const auto* entry = find_member(*body, "bots");
+    const auto* bots = entry ? entry->as_array() : nullptr;
+    if (!read_bot_text(*body, "user_id", parsed.user_id, 1024) || parsed.user_id != actor
+        || !read_bot_text(*body, "query", parsed.query, 64, true) || parsed.query != query
+        || !bots || bots->size() > 3 || (query.empty() ? state != "empty" : state != "ready" && state != "unsupported")
+        || (state != "ready" && !bots->empty())) {
+        return failed;
+    }
+    parsed.state = state == "empty" ? backend::BusinessBotLookupState::Empty
+        : state == "unsupported" ? backend::BusinessBotLookupState::Unsupported : backend::BusinessBotLookupState::Ready;
+    std::set<std::string> seen;
+    for (const auto& value : *bots) {
+        const auto* object = value.as_object();
+        backend::BusinessBotIdentity identity;
+        if (!object || !read_bot_identity(*object, identity) || !identity.supports_business
+            || identity.id == actor || !seen.insert(identity.id).second) {
+            return failed;
+        }
+        parsed.bots.push_back(std::move(identity));
+    }
+    if (user_id() != actor || session_id() != session) {
+        return failed;
+    }
+    parsed.ok = true;
+    return parsed;
+}
+
 static backend::BusinessIntroFields read_business_intro(const JsonObject& body) {
     return {extract_string(body, "title"), extract_string(body, "description"), extract_string(body, "greeting_icon")};
 }

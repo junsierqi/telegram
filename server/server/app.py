@@ -243,6 +243,7 @@ from .services.quick_reply_uploads import QuickReplyUploads
 from .services.business_automation import BusinessAutomationService
 from .services.business_links import BusinessLinkService
 from .services.business_intro import BusinessIntroService
+from .services.business_bots import BusinessBotRegistration, BusinessBotsService
 from .services.business_location import BusinessLocationService
 from .services.birthday import BirthdayService
 from .services.notification_rules import NotificationRulesService
@@ -308,6 +309,7 @@ class ServerApplication:
         notification_tone_limits: NotificationToneLimits | None = None,
         emoji_status_catalog: EmojiStatusCatalogConfig | None = None,
         emoji_status_collectible_grants: tuple[EmojiStatusCollectibleGrant, ...] = (),
+        business_bot_registrations: tuple[BusinessBotRegistration, ...] = (),
     ) -> None:
         if not isinstance(support_user_id, str) or len(support_user_id) > 256 or "\0" in support_user_id:
             raise ValueError("Support account must be a bounded service user ID.")
@@ -341,6 +343,7 @@ class ServerApplication:
         )
         self.business_links = BusinessLinkService(self.state)
         self.business_intro = BusinessIntroService(self.state)
+        self.business_bots = BusinessBotsService(self.state, registrations=business_bot_registrations)
         self.business_location = BusinessLocationService(self.state)
         self.birthday = BirthdayService(self.state, self.clock)
         self.attachment_uploads = AttachmentUploads()
@@ -1965,6 +1968,39 @@ class ServerApplication:
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.BUSINESS_BOTS_GET_REQUEST, MessageType.BUSINESS_BOTS_LOOKUP_REQUEST,
+                            MessageType.BUSINESS_BOTS_UPDATE_REQUEST):
+            try:
+                response_type = MessageType.BUSINESS_BOTS_RESPONSE
+                if message_type == MessageType.BUSINESS_BOTS_LOOKUP_REQUEST:
+                    limited = self._rate_check(
+                        op=message_type.value, key=session.user_id, correlation_id=correlation_id,
+                        session_id=session_id, actor_user_id=session.user_id,
+                    )
+                    if limited is not None:
+                        return limited
+                    result = self.business_bots.lookup(session.user_id, payload.query)
+                    response_type = MessageType.BUSINESS_BOTS_LOOKUP_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOTS_UPDATE_REQUEST:
+                    result, changed = self.business_bots.update(session.user_id, payload)
+                    if changed:
+                        self._fanout_to_users(
+                            user_ids=[session.user_id], origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.BUSINESS_BOTS_CHANGED,
+                            payload=result, correlation_id="push_business_bots",
+                        )
+                else:
+                    result = self.business_bots.get(session.user_id)
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
 
         if message_type in (MessageType.BUSINESS_INTRO_GET_REQUEST, MessageType.BUSINESS_INTRO_UPDATE_REQUEST):
             try:
@@ -5946,6 +5982,7 @@ def create_app(
     notification_tone_limits: NotificationToneLimits | None = None,
     emoji_status_catalog: EmojiStatusCatalogConfig | None = None,
     emoji_status_collectible_grants: tuple[EmojiStatusCollectibleGrant, ...] = (),
+    business_bot_registrations: tuple[BusinessBotRegistration, ...] = (),
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -5965,4 +6002,5 @@ def create_app(
         notification_tone_limits=notification_tone_limits,
         emoji_status_catalog=emoji_status_catalog,
         emoji_status_collectible_grants=emoji_status_collectible_grants,
+        business_bot_registrations=business_bot_registrations,
     )

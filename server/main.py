@@ -14,6 +14,7 @@ from .server.services.phone_otp import configured_sender
 from .server.services.email_registration import configured_email_sender
 from .server.services.emoji_status import EmojiStatusCatalogConfig
 from .server.services.emoji_status_collectibles import read_collectible_grants
+from .server.services.business_bots import read_business_bot_registrations
 from .server.services.conference import conference_media_grant
 from .server.services.call_session import call_sessions_active
 from .server.state import InMemoryState
@@ -164,6 +165,11 @@ def main() -> None:
         help="Trusted version1 JSON collectible ownership grants; empty imports no inventory.",
     )
     parser.add_argument(
+        "--business-bots-file",
+        default=os.getenv("TELEGRAM_BUSINESS_BOTS_FILE", ""),
+        help="Trusted version1 JSON registrations bound to service users; empty exposes no bots. Actions remain unavailable.",
+    )
+    parser.add_argument(
         "--call-relay-endpoint",
         default=os.getenv("TELEGRAM_CALL_RELAY_ENDPOINT", ""),
         help="Reachable host:port to advertise to callers when binding UDP to a wildcard address.",
@@ -260,6 +266,8 @@ def main() -> None:
     try:
         collectible_grants = (read_collectible_grants(Path(args.emoji_status_collectibles_file))
                               if args.emoji_status_collectibles_file else ())
+        bot_registrations = (read_business_bot_registrations(Path(args.business_bots_file))
+                             if args.business_bots_file else ())
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
@@ -282,6 +290,7 @@ def main() -> None:
             args.emoji_status_default_set_short_name, args.emoji_status_colored_set_short_name,
             args.emoji_status_generic_set_short_name),
         emoji_status_collectible_grants=collectible_grants,
+        business_bot_registrations=bot_registrations,
     )
 
     screen_source = None

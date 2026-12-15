@@ -63,6 +63,8 @@
 #include "app_desktop/tests/template_video_note_smoke.h"
 #include "app_desktop/tests/template_photo_batch_smoke.h"
 #include "app_desktop/tests/template_photo_album_smoke.h"
+#include "app_desktop/tests/business_bots_smoke.h"
+#include "app_desktop/business_bot_view.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
 #include "app_desktop/tests/scheduled_snapshot_smoke.h"
 #include "app_desktop/tests/recurring_schedule_smoke.h"
@@ -530,6 +532,7 @@ struct Args {
     bool ui_template_voice_smoke = false;
     bool ui_template_video_note_smoke = false;
     bool ui_template_photo_batch_smoke = false;
+    bool ui_business_bots_smoke = false;
     bool ui_template_photo_album_smoke = false;
     bool ui_gif_runtime_smoke = false;
     bool ui_scheduled_snapshot_smoke = false;
@@ -3748,16 +3751,72 @@ private:
 
 class NativeBusinessBotPermissionGroupRow final : public desktop_ui::NativeSettingsRow {
 public:
-    explicit NativeBusinessBotPermissionGroupRow(QString text):NativeSettingsRow(text),caption_(std::move(text)),toggle_(new NightModeToggle(this)) {setTrailingChevron(false);toggle_->setAutoDefault(false);toggle_->setAccessibleName(caption_);}
-    NightModeToggle* toggle()const{return toggle_;}
-    void setCount(int count,int total){count_=count;total_=total;setAccessibleName(caption_+QString(" %1/%2").arg(count).arg(total));update();}
-    bool expanded()const{return expanded_;}
-    void setExpanded(bool expanded){expanded_=expanded;setAccessibleDescription(expanded?"Expanded":"Collapsed");update();}
+    explicit NativeBusinessBotPermissionGroupRow(QString text)
+        : NativeSettingsRow(text), caption_(std::move(text)), toggle_(new NightModeToggle(this)) {
+        setTrailingChevron(false);
+        toggle_->setAutoDefault(false);
+        toggle_->setAccessibleName(caption_);
+    }
+
+    NightModeToggle* toggle() const { return toggle_; }
+    bool expanded() const { return expanded_; }
+
+    void setCount(int count, int total) {
+        count_ = count;
+        total_ = total;
+        setAccessibleName(caption_ + QString(" %1/%2").arg(count).arg(total));
+        update();
+    }
+
+    void setExpanded(bool expanded) {
+        expanded_ = expanded;
+        setAccessibleDescription(expanded ? "Expanded" : "Collapsed");
+        update();
+    }
+
 protected:
-    void resizeEvent(QResizeEvent* event)override{NativeSettingsRow::resizeEvent(event);toggle_->move(width()-toggle_->width()-20,(height()-toggle_->height())/2);}
-    void paintEvent(QPaintEvent* event)override{NativeSettingsRow::paintEvent(event);QPainter painter(this);QFont font("Open Sans");font.setPixelSize(13);const int left=22+QFontMetrics(font).horizontalAdvance(caption_+"  ");font.setWeight(QFont::DemiBold);painter.setFont(font);painter.setPen(native_settings_body_ink());const auto count=QString("%1/%2").arg(count_).arg(total_);painter.drawText(QPoint(left,(height()-QFontMetrics(font).height())/2+QFontMetrics(font).ascent()),count);const int x=left+QFontMetrics(font).horizontalAdvance(count)+8;painter.translate(x,height()/2.);if(expanded_)painter.rotate(180);desktop_assets::native_icon("power_expand",16,native_settings_body_ink()).paint(&painter,QRect(-8,-8,16,16));}
+    void resizeEvent(QResizeEvent* event) override {
+        NativeSettingsRow::resizeEvent(event);
+        toggle_->move(width() - toggle_->width() - 20, (height() - toggle_->height()) / 2);
+    }
+
+    void paintEvent(QPaintEvent* event) override {
+        NativeSettingsRow::paintEvent(event);
+        QPainter painter(this);
+        // Match the actual base-row caption metrics. The pinned control appends
+        // two bold spaces and its count to the caption, on the same baseline.
+        QFont caption_font(font());
+        caption_font.setPixelSize(property("nativeSettingsTextFontSize").isValid()
+            ? std::max(1, property("nativeSettingsTextFontSize").toInt()) : 14);
+        caption_font.setWeight(QFont::Normal);
+        const int label_left = property("nativeSettingsTextLeft").isValid()
+            ? property("nativeSettingsTextLeft").toInt() : 22;
+        const int text_top = property("nativeSettingsTextTop").isValid()
+            ? property("nativeSettingsTextTop").toInt() : 10;
+        const int baseline = text_top + qRound(QFontMetricsF(caption_font).ascent());
+        QFont count_font(caption_font);
+        count_font.setWeight(QFont::DemiBold);
+        const QFontMetrics count_metrics(count_font);
+        const int left = label_left + QFontMetrics(caption_font).horizontalAdvance(caption_)
+            + count_metrics.horizontalAdvance("  ");
+        const auto count = QString("%1/%2").arg(count_).arg(total_);
+        painter.setFont(count_font);
+        painter.setPen(native_settings_body_ink());
+        painter.drawText(QPoint(left, baseline), count);
+        painter.translate(left + count_metrics.horizontalAdvance(count) + 8, height() / 2.);
+        if (expanded_) {
+            painter.rotate(180);
+        }
+        desktop_assets::native_icon("power_expand", 16, native_settings_body_ink())
+            .paint(&painter, QRect(-8, -8, 16, 16));
+    }
+
 private:
-    QString caption_;NightModeToggle* toggle_;int count_=0,total_=0;bool expanded_=false;
+    QString caption_;
+    NightModeToggle* toggle_;
+    int count_ = 0;
+    int total_ = 0;
+    bool expanded_ = false;
 };
 
 class NativePermissionMediaRow final : public desktop_ui::NativeSettingsRow {
@@ -3864,6 +3923,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-channel-creation-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_channel_creation_smoke = true;
+        } else if (arg == "--ui-business-bots-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_business_bots_smoke = true;
         } else if (arg == "--ui-template-photo-album-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_template_photo_album_smoke = true;
@@ -10726,6 +10788,8 @@ public:
                         run_gif_runtime_workflow_smoke();
                     } else if (args_.ui_channel_creation_smoke) {
                         run_channel_creation_workflow_smoke();
+                    } else if (args_.ui_business_bots_smoke) {
+                        run_business_bots_workflow_smoke();
                     } else if (args_.ui_template_photo_album_smoke) {
                         run_template_photo_album_workflow_smoke();
                     } else if (args_.ui_template_photo_batch_smoke) {
@@ -34448,46 +34512,404 @@ protected:
     QDialog* show_native_business_bots() {
         if(!client_ || store_.current_user_id().empty())return nullptr;
         using Snapshot=desktop_ui::PreviewBusinessBotsSnapshot;using Config=desktop_ui::PreviewBusinessBotConfiguration;using Bot=desktop_ui::PreviewBusinessBot;using Lookup=desktop_ui::PreviewBusinessBotLookup;using LookupState=desktop_ui::PreviewBusinessBotLookupState;
-        const auto provider=client_;const auto actor=store_.current_user_id();const auto scope=store_.account_scope();const auto generation=session_generation_;auto* dialog=new NativeGuardedSettingsDialog(this);auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_chat_automation_title"),"businessBotsModal",700,dialog);dialog->setProperty("nativeBlockBackdropDismiss",true);const QPointer<NativeGuardedSettingsDialog> page(dialog);
-        const auto valid=[this,page,provider,actor,scope,generation]{return page && !shutting_down_ && provider==client_ && actor==store_.current_user_id() && scope==store_.account_scope() && generation==session_generation_;};const auto active=[this,page,valid]{return valid() && page->isVisible() && modal_host_ && modal_host_->activeDialog()==page;};
-        auto expected=std::make_shared<std::optional<Snapshot>>(desktop_ui::preview_business_bots(*provider,actor));auto draft=std::make_shared<Config>(*expected?(**expected).configuration:Config{});auto lookup=std::make_shared<Lookup>();lookup->state=LookupState::Empty;auto previewFlags=std::make_shared<unsigned>(draft->permissions);auto leaveConfirmed=std::make_shared<bool>(false);auto closeAll=std::make_shared<bool>(false);
+        const auto provider = client_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto generation = session_generation_;
+        const auto session = provider->session_id();
+        struct ServiceState {
+            bool enabled = false;
+            bool loading = false;
+            bool busy = false;
+            bool lookup_pending = false;
+            bool awaiting_readback = false;
+            bool closing_confirmed = false;
+            bool closed = false;
+            std::string scope;
+            QString error;
+            backend::BusinessBots snapshot;
+            std::vector<backend::BusinessBotIdentity> catalogue;
+            std::optional<backend::BusinessBotsUpdate> pending;
+            backend::PushSubscription subscription;
+        };
+        const auto live = std::make_shared<ServiceState>();
+        live->enabled = !desktop_ui::is_preview_backend(*provider);
+        live->scope = scope;
+        const auto currentSnapshot = [provider, actor, scope, live]() -> std::optional<Snapshot> {
+            if (!live->enabled) {
+                return desktop_ui::preview_business_bots(*provider, actor);
+            }
+            if (!live->snapshot.ok) {
+                return {};
+            }
+            return desktop_ui::business_bots_view(live->snapshot, scope, live->catalogue);
+        };
+        auto* dialog=new NativeGuardedSettingsDialog(this);auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_chat_automation_title"),"businessBotsModal",700,dialog);dialog->setProperty("nativeBlockBackdropDismiss",true);const QPointer<NativeGuardedSettingsDialog> page(dialog);
+        const auto valid=[this,page,provider,actor,scope,generation,session,live]{return page && !live->closed && provider->session_id()==session && !shutting_down_ && provider==client_ && actor==store_.current_user_id() && scope==store_.account_scope() && generation==session_generation_;};const auto active=[this,page,valid]{return valid() && page->isVisible() && modal_host_ && modal_host_->activeDialog()==page;};
+        auto expected=std::make_shared<std::optional<Snapshot>>(currentSnapshot());auto draft=std::make_shared<Config>(*expected?(**expected).configuration:Config{});auto lookup=std::make_shared<Lookup>();lookup->state=LookupState::Empty;auto previewFlags=std::make_shared<unsigned>(draft->permissions);auto leaveConfirmed=std::make_shared<bool>(false);auto closeAll=std::make_shared<bool>(false);
         auto recipients=std::make_shared<desktop_ui::NativeBusinessRecipients>();if(*expected){const auto& r=draft->recipients;recipients->allExcept=r.all_except;for(int i=0;i<4;++i){if(r.included_types&(1<<i))recipients->included.types.insert(static_cast<desktop_ui::NativeBusinessChatType>(i));if(r.excluded_types&(1<<i))recipients->excluded.types.insert(static_cast<desktop_ui::NativeBusinessChatType>(i));}recipients->included.users=r.included_users;recipients->excluded.users=r.excluded_users;}
         sheet.body->addWidget(desktop_ui::nativeBusinessCover("chat_automation",desktop_ui::nativeBusinessLabel("lng_chat_automation_about")));
         auto* searchWrap=new QWidget();auto* searchRow=new QHBoxLayout(searchWrap);searchRow->setContentsMargins(22,12,22,12);auto* search=new QLineEdit();search->setObjectName("businessBotUsername");search->setPlaceholderText(desktop_ui::nativeBusinessLabel("lng_chatbots_placeholder"));search->setInputMethodHints(Qt::ImhLatinOnly|Qt::ImhNoAutoUppercase|Qt::ImhNoPredictiveText);searchRow->addWidget(search);sheet.body->addWidget(searchWrap);
-        auto* results=new QWidget();results->setObjectName("businessBotResults");auto* resultRows=new QVBoxLayout(results);resultRows->setContentsMargins(0,0,0,0);resultRows->setSpacing(0);sheet.body->addWidget(results);auto* lookupStatus=new QLabel();lookupStatus->setObjectName("businessBotLookupState");lookupStatus->setWordWrap(true);lookupStatus->setContentsMargins(22,8,22,8);sheet.body->addWidget(lookupStatus);native_settings_help(sheet.body,desktop_ui::nativeBusinessLabel("lng_chat_automation_add_about"));
+        auto* results=new QWidget();results->setObjectName("businessBotResults");auto* resultRows=new QVBoxLayout(results);resultRows->setContentsMargins(0,0,0,0);resultRows->setSpacing(0);sheet.body->addWidget(results);auto* lookupStatus=new QLabel();lookupStatus->setObjectName("businessBotLookupState");lookupStatus->setWordWrap(true);lookupStatus->setContentsMargins(22,8,22,8);sheet.body->addWidget(lookupStatus);
+        lookupStatus->setTextFormat(Qt::PlainText);
+        auto* retry = new NativeSettingsRow("Retry");
+        retry->setObjectName("businessBotRetry");
+        retry->hide();
+        if (!live->enabled) {
+            sheet.body->addWidget(retry);
+        }
+        auto* execution = new QLabel("Automated bot actions are not available on this service yet.");
+        execution->setObjectName("businessBotExecutionUnavailable");
+        execution->setTextFormat(Qt::PlainText);
+        execution->setWordWrap(true);
+        execution->setContentsMargins(22, 8, 22, 8);
+        execution->setVisible(live->enabled);
+        sheet.body->addWidget(execution);
+        native_settings_help(sheet.body,desktop_ui::nativeBusinessLabel("lng_chat_automation_add_about"));
         auto refreshRecipients=std::make_shared<std::function<void()>>();auto* recipientWidget=business_recipients_selector(dialog,desktop_ui::nativeBusinessLabel("lng_chatbots_access_title"),recipients.get(),valid,active,true,refreshRecipients.get());sheet.body->addWidget(recipientWidget);native_settings_help(sheet.body,desktop_ui::nativeBusinessLabel("lng_chatbots_exclude_about"));sheet.body->itemAt(sheet.body->count()-1)->widget()->setObjectName("businessBotRecipientsAbout");
-        auto* permissions=new QWidget();permissions->setObjectName("businessBotPermissions");auto* permissionRows=new QVBoxLayout(permissions);permissionRows->setContentsMargins(0,8,0,8);permissionRows->setSpacing(0);sheet.body->addWidget(permissions);std::vector<std::pair<unsigned,NativeCheckBox*>> checks;
+        auto* permissions=new QWidget();permissions->setObjectName("businessBotPermissions");auto* permissionRows=new QVBoxLayout(permissions);permissionRows->setContentsMargins(0,8,0,8);permissionRows->setSpacing(0);business_section_title(permissionRows,desktop_ui::nativeBusinessLabel("lng_chatbots_permissions_title"));sheet.body->addWidget(permissions);std::vector<std::pair<unsigned,QAbstractButton*>> checks;
+        std::vector<QWidget*> standalone_rows;
         struct PermissionGroup {unsigned mask=0;NativeBusinessBotPermissionGroupRow* row=nullptr;NativeSlideWrap* wrap=nullptr;};std::vector<PermissionGroup> groups;QString previousGroup;QVBoxLayout* currentRows=permissionRows;
-        for(const auto& spec:desktop_ui::preview_business_bot_permissions()){const auto group=spec.group_key?QString::fromLatin1(spec.group_key):QString();if(!group.isEmpty() && group!=previousGroup){auto* row=new NativeBusinessBotPermissionGroupRow(desktop_ui::nativeBusinessLabel(spec.group_key));row->setObjectName("businessBotGroup_"+group);permissionRows->addWidget(row);auto* content=new QWidget();currentRows=new QVBoxLayout(content);currentRows->setContentsMargins(40,4,22,8);currentRows->setSpacing(4);auto* wrap=new NativeSlideWrap(content);wrap->setShown(false,false);permissionRows->addWidget(wrap);groups.push_back({0,row,wrap});previousGroup=group;QObject::connect(row,&QPushButton::clicked,dialog,[active,row,wrap]{if(active()){row->setExpanded(!row->expanded());wrap->setShown(row->expanded());}});}if(group.isEmpty())currentRows=permissionRows;else groups.back().mask|=spec.flag;auto* check=new NativeCheckBox(desktop_ui::nativeBusinessLabel(spec.label_key));check->setObjectName("businessBotPermission_"+QString::number(spec.flag));check->setChecked((*previewFlags&spec.flag)!=0);currentRows->addWidget(check);checks.emplace_back(spec.flag,check);}
+        for (const auto& spec : desktop_ui::preview_business_bot_permissions()) {
+            const auto group = spec.group_key ? QString::fromLatin1(spec.group_key) : QString();
+            if (!group.isEmpty() && group != previousGroup) {
+                auto* row = new NativeBusinessBotPermissionGroupRow(desktop_ui::nativeBusinessLabel(spec.group_key));
+                row->setObjectName("businessBotGroup_" + group);
+                permissionRows->addWidget(row);
+                auto* content = new QWidget();
+                currentRows = new QVBoxLayout(content);
+                currentRows->setContentsMargins(40, 4, 22, 8);
+                currentRows->setSpacing(4);
+                auto* wrap = new NativeSlideWrap(content);
+                wrap->setShown(false, false);
+                permissionRows->addWidget(wrap);
+                groups.push_back({0, row, wrap});
+                previousGroup = group;
+                QObject::connect(row, &QPushButton::clicked, dialog, [active, row, wrap] {
+                    if (active()) {
+                        row->setExpanded(!row->expanded());
+                        wrap->setShown(row->expanded());
+                    }
+                });
+            }
+            QAbstractButton* check = nullptr;
+            if (group.isEmpty()) {
+                auto* row = new NativeSettingsToggleRow(desktop_ui::nativeBusinessLabel(spec.label_key));
+                row->setObjectName("businessBotPermissionRow_" + QString::number(spec.flag));
+                permissionRows->addWidget(row);
+                standalone_rows.push_back(row);
+                check = row->toggleButton();
+            } else {
+                groups.back().mask |= spec.flag;
+                auto* checkbox = new NativeCheckBox(desktop_ui::nativeBusinessLabel(spec.label_key));
+                currentRows->addWidget(checkbox);
+                check = checkbox;
+            }
+            check->setObjectName("businessBotPermission_" + QString::number(spec.flag));
+            check->setChecked((*previewFlags & spec.flag) != 0);
+            checks.emplace_back(spec.flag, check);
+        }
         const auto updateChecks=[checks,groups,previewFlags]{for(const auto& [flag,check]:checks){QSignalBlocker block(check);check->setChecked((*previewFlags&flag)!=0 || flag==1);}for(const auto& group:groups){int count=0,total=0;for(unsigned bits=group.mask;bits;bits&=bits-1)++total;for(unsigned bits=group.mask&*previewFlags;bits;bits&=bits-1)++count;group.row->setCount(count,total);QSignalBlocker block(group.row->toggle());group.row->toggle()->setChecked(count>0);}};
-        auto* remove=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_chatbots_remove_bot"));remove->setObjectName("businessBotRemove");sheet.body->addWidget(remove);auto* error=new QLabel();error->setObjectName("businessBotError");error->setWordWrap(true);error->setContentsMargins(22,8,22,8);sheet.body->addWidget(error);sheet.body->addStretch();
+        auto* remove = new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_chatbots_remove_bot"));
+        remove->setObjectName("businessBotRemove");
+        sheet.body->addWidget(remove);
+        auto* error = new QLabel();
+        error->setObjectName("businessBotError");
+        error->setWordWrap(true);
+        error->setContentsMargins(22, 8, 22, 8);
+        error->setTextFormat(Qt::PlainText);
+        QWidget* service_status = nullptr;
+        if (live->enabled) {
+            service_status = new QWidget(dialog);
+            service_status->setObjectName("businessBotServiceStatus");
+            auto* status_rows = new QVBoxLayout(service_status);
+            status_rows->setContentsMargins(0, 0, 0, 0);
+            status_rows->setSpacing(0);
+            status_rows->addWidget(error);
+            status_rows->addWidget(retry);
+            qobject_cast<QVBoxLayout*>(dialog->layout())->insertWidget(1, service_status);
+            service_status->hide();
+        } else {
+            sheet.body->addWidget(error);
+        }
+        sheet.body->addStretch();
         const auto eligible=[](const Bot& bot){return bot.is_bot && bot.supports_business;};
         auto candidate=std::make_shared<std::optional<Bot>>();auto render=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weakRender=render;
-        *render=[this,page,valid,active,provider,actor,expected,draft,lookup,candidate,previewFlags,checks,groups,updateChecks,searchWrap,search,recipientWidget,results,resultRows,lookupStatus,permissions,remove,error,weakRender,eligible] {
-            if(!valid())return;while(auto* item=resultRows->takeAt(0)){if(auto* widget=item->widget())delete widget;delete item;}candidate->reset();const bool selected=!draft->bot_id.empty();const bool editable=*expected && (**expected).can_edit;searchWrap->setVisible(!selected);search->setEnabled(editable);recipientWidget->setEnabled(editable);remove->setVisible(selected);remove->setEnabled(editable);
-            const auto latest=desktop_ui::preview_business_bots(*provider,actor);if(selected && latest){if(latest->current_bot && latest->current_bot->id==draft->bot_id)*candidate=*latest->current_bot;else for(const auto& bot:latest->catalog)if(bot.id==draft->bot_id){*candidate=bot;break;}if(*candidate){auto* row=new NativeSettingsRow((**candidate).name,"@"+(**candidate).username);row->setObjectName("businessBotSelected");resultRows->addWidget(row);}}else if(!selected && lookup->state==LookupState::Ready){for(const auto& bot:lookup->bots){if(!*candidate)*candidate=bot;auto* wrap=new QWidget();auto* layout=new QHBoxLayout(wrap);layout->setContentsMargins(22,4,14,4);auto* name=new QLabel(bot.name+"\n@"+bot.username);name->setTextFormat(Qt::PlainText);layout->addWidget(name,1);auto* add=new QPushButton(desktop_ui::nativeBusinessLabel("lng_chatbots_add"));add->setObjectName("businessBotAdd_"+qstr(bot.id));add->setEnabled(editable);layout->addWidget(add);resultRows->addWidget(wrap);QObject::connect(add,&QPushButton::clicked,page,[provider,actor,active,page,draft,previewFlags,weakRender,bot,error,eligible]{if(!active())return;auto now=desktop_ui::preview_business_bots(*provider,actor);if(!now || !now->can_edit || !now->catalog_available || now->catalog_loading || std::none_of(now->catalog.begin(),now->catalog.end(),[&](const auto& item){return item.id==bot.id && eligible(item);})){error->setText(desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported"));return;}draft->bot_id=bot.id;draft->permissions=*previewFlags|1u;error->clear();if(auto render=weakRender.lock())QTimer::singleShot(0,page,[render]{(*render)();});});}}
-            const bool usable=*candidate && eligible(**candidate);permissions->setVisible(usable);for(const auto& [flag,check]:checks){QSignalBlocker block(check);check->setChecked((*previewFlags&flag)!=0 || flag==1);check->setEnabled(editable && usable && flag!=1);}
+        *render=[this,page,valid,active,provider,actor,expected,draft,lookup,candidate,previewFlags,checks,groups,updateChecks,searchWrap,search,recipientWidget,results,resultRows,lookupStatus,permissions,remove,error,weakRender,eligible,currentSnapshot,live,retry,standalone_rows,service_status] {
+            if(!valid())return;while(auto* item=resultRows->takeAt(0)){if(auto* widget=item->widget())delete widget;delete item;}candidate->reset();const bool selected=!draft->bot_id.empty();const bool editable=*expected && (**expected).can_edit && (!live->enabled || (live->snapshot.can_edit && !live->loading && !live->busy && !live->awaiting_readback));searchWrap->setVisible(!selected);search->setEnabled(editable);recipientWidget->setEnabled(editable);remove->setVisible(selected);remove->setEnabled(live->enabled ? live->snapshot.ok && !live->loading && !live->busy && !live->awaiting_readback : editable);
+            const auto latest=currentSnapshot();if(selected && latest){if(latest->current_bot && latest->current_bot->id==draft->bot_id)*candidate=*latest->current_bot;else for(const auto& bot:latest->catalog)if(bot.id==draft->bot_id){*candidate=bot;break;}if(*candidate){auto* row=new NativeSettingsRow((**candidate).name,"@"+(**candidate).username);row->setObjectName("businessBotSelected");resultRows->addWidget(row);}}else if(!selected && lookup->state==LookupState::Ready){for(const auto& bot:lookup->bots){if(!*candidate)*candidate=bot;auto* wrap=new QWidget();auto* layout=new QHBoxLayout(wrap);layout->setContentsMargins(22,4,14,4);auto* name=new QLabel(bot.name+"\n@"+bot.username);name->setTextFormat(Qt::PlainText);layout->addWidget(name,1);auto* add=new QPushButton(desktop_ui::nativeBusinessLabel("lng_chatbots_add"));add->setObjectName("businessBotAdd_"+qstr(bot.id));add->setEnabled(editable);layout->addWidget(add);resultRows->addWidget(wrap);QObject::connect(add,&QPushButton::clicked,page,[provider,actor,active,page,draft,previewFlags,weakRender,bot,error,eligible,currentSnapshot,live]{if(!active())return;auto now=currentSnapshot();if((live->enabled && (live->loading || live->busy || live->awaiting_readback)) || !now || !now->can_edit || !now->catalog_available || now->catalog_loading || std::none_of(now->catalog.begin(),now->catalog.end(),[&](const auto& item){return item.id==bot.id && eligible(item);})){error->setText(desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported"));return;}draft->bot_id=bot.id;draft->permissions=*previewFlags|1u;error->clear();if(auto render=weakRender.lock())QTimer::singleShot(0,page,[render]{(*render)();});});}}
+            const bool usable=*candidate && eligible(**candidate);permissions->setVisible(usable);for(auto* row:standalone_rows){row->setEnabled(editable && usable);}for(const auto& [flag,check]:checks){QSignalBlocker block(check);check->setChecked((*previewFlags&flag)!=0 || flag==1);check->setEnabled(editable && usable && flag!=1);}
             updateChecks();for(const auto& group:groups){group.row->setEnabled(editable && usable);group.row->toggle()->setEnabled(editable && usable);}
-            QString status;if(!*expected)status="Business bots are unavailable for this account.";else if(selected && !usable)status=*candidate ? desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported") : QString("Selected bot details are unavailable.");else if(!selected){if(lookup->state==LookupState::Loading)status="Loading…";else if(lookup->state==LookupState::Unavailable)status=lookup->error;else if(lookup->state==LookupState::Unsupported)status=desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported");else if(lookup->state==LookupState::Ready && lookup->bots.empty())status=desktop_ui::nativeBusinessLabel("lng_chatbots_not_found");}lookupStatus->setText(status);lookupStatus->setVisible(!status.isEmpty());results->setVisible(resultRows->count()>0);
+            QString status;if(!*expected)status=live->enabled && live->loading ? QString("Loading bot settings…") : live->enabled && !live->error.isEmpty() ? live->error : QString("Business bots are unavailable for this account.");else if(selected && !usable)status=*candidate ? desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported") : QString("Selected bot details are unavailable.");else if(!selected){if(lookup->state==LookupState::Loading)status="Loading…";else if(lookup->state==LookupState::Unavailable)status=lookup->error;else if(lookup->state==LookupState::Unsupported)status=desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported");else if(lookup->state==LookupState::Ready && lookup->bots.empty())status=desktop_ui::nativeBusinessLabel("lng_chatbots_not_found");}if (live->enabled && *expected && !(**expected).can_edit && !selected) { status = "Business bot settings require Premium."; }if (live->enabled && !*expected && !live->error.isEmpty()) { status.clear(); }lookupStatus->setText(status);lookupStatus->setVisible(!status.isEmpty());results->setVisible(resultRows->count()>0);
+            retry->setVisible(live->enabled && !live->loading && !live->busy
+                && (live->awaiting_readback || (!live->snapshot.ok && !live->error.isEmpty())));
+            if (live->enabled) {
+                error->setText(live->busy ? QString("Saving bot settings…")
+                    : live->awaiting_readback ? QString("Checking the save result… ") + live->error : live->error);
+                service_status->setVisible(!error->text().isEmpty() || !retry->isHidden());
+            }
         };
         QObject::connect(dialog,&QObject::destroyed,[render,recipients,refreshRecipients]{(void)render;(void)recipients;(void)refreshRecipients;});
-        const auto applyPermissions=[this,active,page,provider,actor,candidate,previewFlags,draft,updateChecks,eligible](unsigned next){const auto current=desktop_ui::preview_business_bots(*provider,actor);if(!active() || !current || !current->can_edit || !*candidate || !eligible(**candidate)){updateChecks();return;}const auto before=*previewFlags;*previewFlags=(next&0x7fffu)|1u;updateChecks();if(!draft->bot_id.empty())draft->permissions=*previewFlags;const auto enabled=(*previewFlags^before)&*previewFlags;const char* key=nullptr;if(enabled&(0x1000u|0x0400u))key=(enabled&0x2000u)?"lng_chatbots_warning_both_text":"lng_chatbots_warning_gifts_text";else if(enabled&0x2000u)key="lng_chatbots_warning_stars_text";else if(enabled&0x0100u)key="lng_chatbots_warning_username_text";if(!key)return;const auto pieces=desktop_ui::nativeBusinessLabel(key).split("**");QString html;for(int i=0;i<pieces.size();++i){if(i&1)html+="<b>";html+=pieces[i].toHtmlEscaped();if(i&1)html+="</b>";}html.replace("{bot}","<b>"+(**candidate).name.toHtmlEscaped()+"</b>");auto* warning=new NativeMessageDialog(this,{},html,QMessageBox::Ok,QMessageBox::Ok,{}, {},false,desktop_ui::nativeBusinessLabel("lng_chatbots_warning_title"),{},true);warning->setObjectName("businessBotPermissionWarning");warning->setAttribute(Qt::WA_DeleteOnClose);QObject::connect(page,&QDialog::finished,warning,&QDialog::reject);present_dialog(warning);};
-        for(const auto& [flag,check]:checks)QObject::connect(check,&QCheckBox::toggled,dialog,[previewFlags,flag,applyPermissions](bool on){applyPermissions(on?*previewFlags|flag:*previewFlags&~flag);});
+        const auto applyPermissions=[this,active,page,provider,actor,candidate,previewFlags,draft,updateChecks,eligible,currentSnapshot,live](unsigned next){const auto current=currentSnapshot();if(!active() || (live->enabled && (live->loading || live->busy || live->awaiting_readback)) || !current || !current->can_edit || !*candidate || !eligible(**candidate)){updateChecks();return;}const auto before=*previewFlags;*previewFlags=(next&0x7fffu)|1u;updateChecks();if(!draft->bot_id.empty())draft->permissions=*previewFlags;const auto enabled=(*previewFlags^before)&*previewFlags;const char* key=nullptr;if(enabled&(0x1000u|0x0400u))key=(enabled&0x2000u)?"lng_chatbots_warning_both_text":"lng_chatbots_warning_gifts_text";else if(enabled&0x2000u)key="lng_chatbots_warning_stars_text";else if(enabled&0x0100u)key="lng_chatbots_warning_username_text";if(!key)return;const auto pieces=desktop_ui::nativeBusinessLabel(key).split("**");QString html;for(int i=0;i<pieces.size();++i){if(i&1)html+="<b>";html+=pieces[i].toHtmlEscaped();if(i&1)html+="</b>";}html.replace("{bot}","<b>"+(**candidate).name.toHtmlEscaped()+"</b>");auto* warning=new NativeMessageDialog(this,{},html,QMessageBox::Ok,QMessageBox::Ok,{}, {},false,desktop_ui::nativeBusinessLabel("lng_chatbots_warning_title"),{},true);warning->setObjectName("businessBotPermissionWarning");warning->setAttribute(Qt::WA_DeleteOnClose);QObject::connect(page,&QDialog::finished,warning,&QDialog::reject);present_dialog(warning);};
+        for(const auto& [flag,check]:checks)QObject::connect(check,&QAbstractButton::toggled,dialog,[previewFlags,flag,applyPermissions](bool on){applyPermissions(on?*previewFlags|flag:*previewFlags&~flag);});
         for(const auto& group:groups)QObject::connect(group.row->toggle(),&QPushButton::clicked,dialog,[previewFlags,group,applyPermissions]{const auto editable=group.mask&~1u;const bool enable=(*previewFlags&editable)!=editable;applyPermissions(enable?*previewFlags|group.mask:*previewFlags&~group.mask);});
         QObject::connect(remove,&QPushButton::clicked,dialog,[active,draft,recipients,previewFlags,search,leaveConfirmed,render,refreshRecipients]{if(!active())return;*draft={};*recipients={};*previewFlags=1;*leaveConfirmed=false;search->clear();if(*refreshRecipients)(*refreshRecipients)();(*render)();});
+        const auto draftValue = [draft, recipients] {
+            auto value = *draft;
+            if (value.bot_id.empty()) {
+                return Config{};
+            }
+            auto selected = *recipients;
+            selected.normalize();
+            value.recipients.all_except = selected.allExcept;
+            value.recipients.included_users = selected.included.users;
+            value.recipients.excluded_users = selected.excluded.users;
+            value.recipients.included_types = 0;
+            value.recipients.excluded_types = 0;
+            for (auto type : selected.included.types) {
+                value.recipients.included_types |= 1 << int(type);
+            }
+            for (auto type : selected.excluded.types) {
+                value.recipients.excluded_types |= 1 << int(type);
+            }
+            return value;
+        };
+        const auto adopt = [live, expected, draft, recipients, previewFlags, refreshRecipients, scope] {
+            *expected = desktop_ui::business_bots_view(live->snapshot, scope, live->catalogue);
+            *draft = (**expected).configuration;
+            *previewFlags = draft->permissions;
+            *recipients = {};
+            const auto& source = draft->recipients;
+            recipients->allExcept = source.all_except;
+            recipients->included.users = source.included_users;
+            recipients->excluded.users = source.excluded_users;
+            for (int index = 0; index < 4; ++index) {
+                if (source.included_types & (1 << index)) {
+                    recipients->included.types.insert(static_cast<desktop_ui::NativeBusinessChatType>(index));
+                }
+                if (source.excluded_types & (1 << index)) {
+                    recipients->excluded.types.insert(static_cast<desktop_ui::NativeBusinessChatType>(index));
+                }
+            }
+            if (*refreshRecipients) {
+                (*refreshRecipients)();
+            }
+        };
+        const auto closeSaved = [this, page, live, closeAll, valid] {
+            if (!valid()) {
+                return;
+            }
+            live->closing_confirmed = true;
+            if (*closeAll && modal_host_ && modal_host_->activeDialog() == page) {
+                modal_host_->dismissAll();
+            } else {
+                page->reject();
+            }
+        };
+        auto load = std::make_shared<std::function<void(bool)>>();
+        const std::weak_ptr<std::function<void(bool)>> weakLoad = load;
+        *load = [this, page, valid, active, live, actor, expected, draftValue, search, adopt, closeSaved, render](bool resolve) {
+            if (!valid() || !live->enabled || live->loading || live->busy) {
+                return;
+            }
+            live->loading = true;
+            (*render)();
+            run_project_invite_task(page, [](auto& api) { return api.business_bot_settings(); },
+                [valid, active, live, actor, expected, draftValue, search, adopt, closeSaved, render, resolve](const auto& reply) {
+                    if (!valid()) {
+                        return;
+                    }
+                    live->loading = false;
+                    const bool valid_reply = reply.ok && reply.user_id == actor
+                        && reply.configuration_available && !reply.execution_available;
+                    if (!valid_reply) {
+                        live->error = reply.ok ? QString("The service returned invalid bot settings.")
+                            : qstr(reply.error_message.empty() ? reply.error_code : reply.error_message);
+                        (*render)();
+                        return;
+                    }
+                    const bool dirty = *expected
+                        && (draftValue() != (**expected).configuration || !search->text().isEmpty() || !active());
+                    live->snapshot = reply;
+                    if (reply.current_bot) {
+                        auto& values = live->catalogue;
+                        values.erase(std::remove_if(values.begin(), values.end(), [&](const auto& value) {
+                            return value.id == reply.current_bot->id;
+                        }), values.end());
+                        values.push_back(*reply.current_bot);
+                    } else if (!reply.configuration.bot_id.empty()) {
+                        auto& values = live->catalogue;
+                        values.erase(std::remove_if(values.begin(), values.end(), [&](const auto& value) {
+                            return value.id == reply.configuration.bot_id;
+                        }), values.end());
+                    }
+                    if (resolve && live->pending) {
+                        const bool confirmed = reply.configuration == live->pending->configuration
+                            && reply.revision >= live->pending->revision;
+                        live->awaiting_readback = false;
+                        live->pending.reset();
+                        if (confirmed) {
+                            adopt();
+                            closeSaved();
+                            return;
+                        }
+                        *expected = desktop_ui::business_bots_view(reply, live->scope, live->catalogue);
+                        if (live->error.isEmpty()) {
+                            live->error = "The settings changed. Review your draft and try again.";
+                        }
+                    } else if (!dirty || !*expected) {
+                        live->error.clear();
+                        adopt();
+                    } else {
+                        live->error = "Bot settings changed on another device. Your draft has been kept.";
+                    }
+                    (*render)();
+                }, false);
+        };
+        QObject::connect(retry, &QPushButton::clicked, page, [valid, live, load] {
+            if (valid()) {
+                (*load)(live->awaiting_readback);
+            }
+        });
+        const auto saveProject = [this, page, valid, live, expected, render, load, adopt, closeSaved](const Config& value) {
+            if (!valid() || live->loading || live->busy || live->awaiting_readback || !*expected) {
+                return;
+            }
+            backend::BusinessBotsUpdate update;
+            update.revision = (**expected).revision;
+            update.configuration = desktop_ui::business_bot_configuration(value);
+            live->pending = update;
+            live->busy = true;
+            live->error.clear();
+            (*render)();
+            run_project_invite_task(page, [update](auto& api) { return api.business_bot_settings(update); },
+                [valid, live, render, load, adopt, closeSaved](const auto& result) {
+                    if (!valid()) {
+                        return;
+                    }
+                    live->busy = false;
+                    if (result.ok) {
+                        live->snapshot = result;
+                        live->pending.reset();
+                        adopt();
+                        closeSaved();
+                        return;
+                    }
+                    live->awaiting_readback = true;
+                    live->error = qstr(result.error_message.empty() ? result.error_code : result.error_message);
+                    (*render)();
+                    (*load)(true);
+                }, false);
+        };
+        QObject::connect(page, &QDialog::finished, page, [live] {
+            live->closed = true;
+            live->subscription.reset();
+        });
+        QObject::connect(page, &QObject::destroyed, [load] { (void)load; });
+
         auto* debounce=new QTimer(dialog);debounce->setSingleShot(true);auto querySerial=std::make_shared<unsigned long long>(0);auto requestSerial=std::make_shared<unsigned long long>(0);
-        QObject::connect(debounce,&QTimer::timeout,dialog,[valid,page,provider,actor,search,lookup,render,querySerial,requestSerial]{if(!valid() || !page->isVisible() || *requestSerial!=*querySerial)return;*lookup=desktop_ui::preview_lookup_business_bots(*provider,actor,search->text());(*render)();});
+        const auto lookupProject = [this, page, valid, live, provider, actor, scope, search, lookup,
+                                    render, querySerial, requestSerial] {
+            if (!valid() || !live->enabled || !page->isVisible() || live->lookup_pending
+                || live->loading || live->busy || live->awaiting_readback || *requestSerial != *querySerial) {
+                return;
+            }
+            const auto serial = *querySerial;
+            const auto query = desktop_ui::preview_business_bot_query(search->text());
+            live->lookup_pending = true;
+            run_project_invite_task(page, [query](auto& api) { return api.lookup_business_bots(str(query)); },
+                [valid, live, actor, scope, search, lookup, render, querySerial, serial, query](const auto& reply) {
+                    if (!valid()) {
+                        return;
+                    }
+                    live->lookup_pending = false;
+                    if (*querySerial != serial || desktop_ui::preview_business_bot_query(search->text()) != query
+                        || live->busy || live->awaiting_readback) {
+                        return;
+                    }
+                    if (reply.ok && reply.user_id == actor) {
+                        live->catalogue = reply.bots;
+                        if (live->snapshot.current_bot
+                            && std::none_of(live->catalogue.begin(), live->catalogue.end(), [&](const auto& item) {
+                                return item.id == live->snapshot.current_bot->id;
+                            })) {
+                            live->catalogue.push_back(*live->snapshot.current_bot);
+                        }
+                        *lookup = desktop_ui::business_bot_lookup_view(reply, scope, live->snapshot.revision);
+                    } else {
+                        *lookup = {};
+                        lookup->error = reply.ok ? QString("The service returned invalid bot identities.")
+                            : qstr(reply.error_message.empty() ? reply.error_code : reply.error_message);
+                    }
+                    (*render)();
+                }, false);
+        };
+        QObject::connect(debounce,&QTimer::timeout,dialog,[valid,page,provider,actor,search,lookup,render,querySerial,requestSerial,live,lookupProject]{if(!valid() || !page->isVisible() || *requestSerial!=*querySerial)return;if(live->enabled){lookupProject();return;}*lookup=desktop_ui::preview_lookup_business_bots(*provider,actor,search->text());(*render)();});
         auto previousQuery=std::make_shared<QString>();QObject::connect(search,&QLineEdit::textChanged,dialog,[valid,page,lookup,render,debounce,querySerial,requestSerial,previousQuery,leaveConfirmed](const QString& text){if(!valid())return;++*querySerial;*requestSerial=*querySerial;page->setProperty("businessBotQuerySerial",QVariant::fromValue<qulonglong>(*querySerial));*leaveConfirmed=false;const auto delta=std::abs(text.size()-previousQuery->size());*previousQuery=text;lookup->bots.clear();lookup->state=desktop_ui::preview_business_bot_query(text).isEmpty()?LookupState::Empty:LookupState::Loading;(*render)();debounce->start(delta==1?400:0);});
         auto* close=dialog->findChild<QToolButton*>("nativeSettingsClose");QObject::disconnect(close,nullptr,dialog,nullptr);QObject::connect(close,&QToolButton::clicked,dialog,[this,page,closeAll]{*closeAll=true;if(modal_host_ && modal_host_->activeDialog()==page)modal_host_->dismissAll();else if(page)page->reject();});
         auto* back=dialog->findChild<QToolButton*>("nativeSettingsBack");QObject::disconnect(back,nullptr,dialog,nullptr);QObject::connect(back,&QToolButton::clicked,dialog,[page,closeAll]{*closeAll=false;if(page)page->reject();});
-        dialog->beforeLeave=[this,valid,page,provider,expected,draft,recipients,lookup,leaveConfirmed,closeAll,error,render] {
+        dialog->beforeLeave=[this,valid,page,provider,expected,draft,recipients,lookup,leaveConfirmed,closeAll,error,render,live,load,saveProject,closeSaved] {
             if(!valid())return true;
+            if (live->enabled) {
+                if (live->closing_confirmed) {
+                    return true;
+                }
+                if (live->pending && (live->loading || live->busy || live->awaiting_readback)) {
+                    if (modal_host_ && modal_host_->activeDialog() != page) {
+                        return false;
+                    }
+                    auto* confirm = new NativeMessageDialog(this, {},
+                        "The save result is not confirmed. Leave this page and reopen it later to check the saved settings?",
+                        QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
+                        desktop_ui::nativeBusinessLabel("lng_box_leave"), desktop_ui::nativeBusinessLabel("lng_cancel"));
+                    confirm->setObjectName("businessBotUnknownCloseModal");
+                    confirm->setAttribute(Qt::WA_DeleteOnClose);
+                    confirm->setConfirmationHandler([valid, confirm, closeSaved] {
+                        if (!valid()) {
+                            confirm->reject();
+                            return;
+                        }
+                        confirm->accept();
+                        closeSaved();
+                    });
+                    QObject::connect(page, &QDialog::finished, confirm, &QDialog::reject);
+                    present_dialog(confirm);
+                    return false;
+                }
+                if (live->loading || live->busy) {
+                    return false;
+                }
+            }
             if(draft->bot_id.empty() && !*leaveConfirmed && !lookup->bots.empty()){auto* confirm=new NativeMessageDialog(this,{},desktop_ui::nativeBusinessLabel("lng_chatbots_leave_without_added_text"),QMessageBox::Yes|QMessageBox::No,QMessageBox::No,desktop_ui::nativeBusinessLabel("lng_box_leave"),desktop_ui::nativeBusinessLabel("lng_cancel"),false,desktop_ui::nativeBusinessLabel("lng_chatbots_leave_without_added_title"));confirm->setObjectName("businessBotLeaveUnaddedModal");confirm->setAttribute(Qt::WA_DeleteOnClose);confirm->setConfirmationHandler([this,valid,page,confirm,leaveConfirmed,closeAll]{if(!valid()){confirm->reject();return;}*leaveConfirmed=true;confirm->accept();if(*closeAll && modal_host_)modal_host_->dismissAll();else page->reject();});QObject::connect(page,&QDialog::finished,confirm,&QDialog::reject);present_dialog(confirm);return false;}
             if(!*expected)return true;auto value=*draft;if(!value.bot_id.empty()){recipients->normalize();value.recipients.all_except=recipients->allExcept;value.recipients.included_users=recipients->included.users;value.recipients.excluded_users=recipients->excluded.users;value.recipients.included_types=0;value.recipients.excluded_types=0;for(auto type:recipients->included.types)value.recipients.included_types|=1<<int(type);for(auto type:recipients->excluded.types)value.recipients.excluded_types|=1<<int(type);}else value={};if(value==(**expected).configuration)return true;
+            if (live->enabled) {
+                saveProject(value);
+                return false;
+            }
             const auto result=desktop_ui::preview_update_business_bots(*provider,**expected,value);if(!result.ack.ok){if(result.snapshot)*expected=result.snapshot;error->setText(qstr(result.ack.error_message));(*render)();return false;}*expected=result.snapshot;return true;
         };
-        auto* ownerTimer=new QTimer(dialog);ownerTimer->setInterval(200);QObject::connect(ownerTimer,&QTimer::timeout,dialog,[valid,page,provider,actor,lookup,search,render,debounce]{if(!valid()){lookup->bots.clear();if(page)page->reject();return;}if(page->isVisible() && lookup->state==LookupState::Loading && !debounce->isActive()){*lookup=desktop_ui::preview_lookup_business_bots(*provider,actor,search->text());(*render)();}});ownerTimer->start();
-        (*render)();dialog->setAccessibleDescription("Explicit preview business bot metadata/configuration. No real delegated messaging, gift or Stars operation. Production directory/permissions enforcement/persistence and global visual acceptance pending.");present_dialog(dialog);if(draft->bot_id.empty())search->setFocus();return dialog;
+        auto* ownerTimer=new QTimer(dialog);ownerTimer->setInterval(200);QObject::connect(ownerTimer,&QTimer::timeout,dialog,[valid,page,provider,actor,lookup,search,render,debounce,live,lookupProject]{if(!valid()){lookup->bots.clear();if(page)page->reject();return;}if(page->isVisible() && lookup->state==LookupState::Loading && !debounce->isActive()){if(live->enabled){lookupProject();return;}*lookup=desktop_ui::preview_lookup_business_bots(*provider,actor,search->text());(*render)();}});ownerTimer->start();
+        if (live->enabled) {
+            const auto weakPage = QPointer<QDialog>(page);
+            live->subscription = provider->subscribe_push([weakPage, weakLoad](const std::string& type, const std::string&) {
+                if (type != "business_bots_changed" && type != "user_deleted") {
+                    return;
+                }
+                QMetaObject::invokeMethod(qApp, [weakPage, weakLoad] {
+                    if (weakPage) {
+                        if (auto refresh = weakLoad.lock()) {
+                            (*refresh)(false);
+                        }
+                    }
+                }, Qt::QueuedConnection);
+            });
+        }
+        (*render)();dialog->setAccessibleDescription("Explicit preview business bot metadata/configuration. No real delegated messaging, gift or Stars operation. Production directory/permissions enforcement/persistence and global visual acceptance pending.");present_dialog(dialog);
+        if (live->enabled) {
+            dialog->setAccessibleDescription("Real owner-private bot connection settings. Requested policy is stored, but automated bot actions remain unavailable.");
+            (*load)(false);
+        }
+        if(draft->bot_id.empty())search->setFocus();return dialog;
     }
 
     QDialog* show_project_business_intro() {
@@ -45551,7 +45973,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::cerr<<"[bots-stage] 15"<<std::endl;
         const auto open=[&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();std::cerr<<"[bots-open] show"<<std::endl;show_native_business_bots();std::cerr<<"[bots-open] settle"<<std::endl;settle();std::cerr<<"[bots-open] ready"<<std::endl;return active("businessBotsModal");};
         std::cerr<<"[bots-stage] 16"<<std::endl;
-        auto* page=open();auto* username=page->findChild<QLineEdit*>("businessBotUsername");require(username && page->property("nativeBlockBackdropDismiss").toBool(),"Bots input or outside-dismiss source behavior missing");username->setText("https://t.me/studiohelper");wait([&]{return page->findChild<QAbstractButton*>("businessBotAdd_fixture-a")!=nullptr;});int flags=0;for(const auto& spec:desktop_ui::preview_business_bot_permissions())if(page->findChild<QCheckBox*>("businessBotPermission_"+QString::number(spec.flag)))++flags;require(flags==15 && !page->findChild<QCheckBox*>("businessBotPermission_1")->isEnabled() && page->findChild<QCheckBox*>("businessBotPermission_1")->isChecked(),"Native15 permissions or mandatory View absent");
+        auto* page=open();auto* username=page->findChild<QLineEdit*>("businessBotUsername");require(username && page->property("nativeBlockBackdropDismiss").toBool(),"Bots input or outside-dismiss source behavior missing");username->setText("https://t.me/studiohelper");wait([&]{return page->findChild<QAbstractButton*>("businessBotAdd_fixture-a")!=nullptr;});int flags=0;for(const auto& spec:desktop_ui::preview_business_bot_permissions())if(page->findChild<QAbstractButton*>("businessBotPermission_"+QString::number(spec.flag)))++flags;require(flags==15 && !page->findChild<QCheckBox*>("businessBotPermission_1")->isEnabled() && page->findChild<QCheckBox*>("businessBotPermission_1")->isChecked(),"Native15 permissions or mandatory View absent");
         std::cerr<<"[bots-stage] 17"<<std::endl;
         press("businessBotsModal","nativeSettingsClose");require(active("businessBotLeaveUnaddedModal") && get().configuration.bot_id.empty(),"Unadded bot silently committed or source leave confirmation absent");action("businessBotLeaveUnaddedModal",desktop_ui::nativeBusinessLabel("lng_cancel"));require(active("businessBotsModal"),"Unadded cancel left page");press("businessBotsModal","nativeSettingsClose");action("businessBotLeaveUnaddedModal",desktop_ui::nativeBusinessLabel("lng_box_leave"));require(get().configuration==Config{},"Unadded Leave registered first search result");
         std::cerr<<"[bots-stage] 18"<<std::endl;
@@ -50490,6 +50912,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             qApp->exit(0);
         } catch (const std::exception& error) {
             std::cerr << "Desktop template photo batch workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
+    void run_business_bots_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::BusinessBotsSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.open_page = [this] { return show_native_business_bots(); };
+            actions.retire_context = [this] { ++session_generation_; };
+            desktop_ui::verify_business_bots(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop business bots workflow failed: " << error.what() << '\n';
             qApp->exit(1);
         }
     }

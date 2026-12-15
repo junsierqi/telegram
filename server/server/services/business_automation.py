@@ -5,9 +5,10 @@ from collections.abc import Callable
 from ..protocol import BusinessAutomationRequestPayload, ErrorCode, ServiceError
 from ..state import InMemoryState
 from .business_hours import BusinessHoursService
+from .business_recipients import RECIPIENT_CATEGORIES as RECIPIENT_CATEGORIES
+from .business_recipients import normalize_recipient_lists
 
 
-RECIPIENT_CATEGORIES = ("new_chats", "existing_chats", "contacts", "non_contacts")
 INACTIVITY_DAYS = (7, 14, 21, 28)
 MAX_TIMESTAMP_MS = 253_402_300_799_999
 DAY_MS = 24 * 60 * 60 * 1000
@@ -132,15 +133,7 @@ class BusinessAutomationService:
         result = {"enabled": enabled, "template_id": template_id, "all_except": all_except}
         if enabled and not replies.get(template_id, {}).get("messages"):
             raise ServiceError(ErrorCode.QUICK_REPLY_NOT_FOUND, "Save at least one message in the reply template first.")
-        for scope in ("include", "exclude"):
-            types, users = values.get(f"{scope}_types", []), values.get(f"{scope}_users", [])
-            if (not isinstance(types, list) or len(types) > len(RECIPIENT_CATEGORIES)
-                    or any(item not in RECIPIENT_CATEGORIES for item in types)
-                    or not isinstance(users, list) or len(users) > 100
-                    or any(not isinstance(user, str) or user == actor or user not in self._state.users for user in users)):
-                raise invalid
-            result[f"{scope}_types"] = sorted(set(types))
-            result[f"{scope}_users"] = sorted(set(users))
+        result.update(normalize_recipient_lists(self._state, actor, values, invalid))
         if enabled and not all_except and not (result["include_types"] or result["include_users"]):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Select at least one recipient.")
         if kind == "greeting":

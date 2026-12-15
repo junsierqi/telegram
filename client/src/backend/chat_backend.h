@@ -553,6 +553,18 @@ public:
         const std::optional<BusinessAutomationRule>& = {}) { return {}; }
     virtual BusinessLinks business_links(const std::optional<BusinessLinkMutation>& = {}) { return {}; }
     virtual BusinessLinkResolution resolve_business_link(const std::string&) { return {}; }
+    virtual BusinessBots business_bot_settings(const std::optional<BusinessBotsUpdate>& = {}) {
+        BusinessBots result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Business bot settings are unavailable.";
+        return result;
+    }
+    virtual BusinessBotLookup lookup_business_bots(const std::string&) {
+        BusinessBotLookup result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Business bot lookup is unavailable.";
+        return result;
+    }
     virtual BusinessIntro business_intro(const std::optional<BusinessIntroUpdate>& = {}) { return {}; }
     virtual BusinessLocation business_location(const std::optional<BusinessLocationUpdate>& = {}) { return {}; }
     virtual BirthdaySettings birthday(const std::optional<BirthdayUpdate>& = {}) { return {}; }

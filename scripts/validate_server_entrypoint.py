@@ -82,7 +82,8 @@ def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str
                *, no_seed: bool = False,
                status_catalog: bool = False,
                generic_catalog: bool = False, collectibles_file: Path | None = None,
-               collectibles_environment: bool = False) -> Iterator[tuple[subprocess.Popen, tuple[str, int]]]:
+               collectibles_environment: bool = False, bots_file: Path | None = None,
+               bots_environment: bool = False) -> Iterator[tuple[subprocess.Popen, tuple[str, int]]]:
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -109,6 +110,11 @@ def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str
             environment["TELEGRAM_EMOJI_STATUS_COLLECTIBLES_FILE"] = str(collectibles_file)
         else:
             command += ["--emoji-status-collectibles-file", str(collectibles_file)]
+    if bots_file is not None:
+        if bots_environment:
+            environment["TELEGRAM_BUSINESS_BOTS_FILE"] = str(bots_file)
+        else:
+            command += ["--business-bots-file", str(bots_file)]
     log_path = evidence / (name + ".log")
     with log_path.open("wb") as log:
         child = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
@@ -287,6 +293,48 @@ def verify_cli_collectibles(root: Path, evidence: Path, storage: str) -> dict:
             "real_documents": len(media), "owned": 3, "peer": 1, "revision": 1, "invalid_exit": 2}
 
 
+def verify_cli_business_bots(root: Path, evidence: Path, storage: str) -> dict:
+    from server.server.services.business_bots import (
+        BusinessBotRegistration, read_business_bot_registrations,
+    )
+
+    root.mkdir()
+    registrations = (BusinessBotRegistration("u_bob", "u_alice"),)
+    source = root / "business-bots.json"
+    source.write_text(json.dumps({"version": 1, "registrations": [asdict(item) for item in registrations]}))
+    pids = []
+    for environment_mode in (False, True):
+        with cli_server(root, evidence, f"bots-{storage}-{environment_mode}", storage, None,
+                        bots_file=source, bots_environment=environment_mode) as (child, address):
+            with Peer(address) as alice:
+                alice.login("alice")
+                settings = alice.request(T.BUSINESS_BOTS_GET_REQUEST, {})
+                assert settings["type"] == "business_bots_response"
+                assert settings["payload"]["execution_available"] is False
+                lookup = alice.request(T.BUSINESS_BOTS_LOOKUP_REQUEST, {"query": "bob"})
+                assert lookup["type"] == "business_bots_lookup_response", lookup
+                bots = lookup["payload"]["bots"]
+                assert len(bots) == 1 and bots[0]["id"] == "u_bob" and bots[0]["own_result"]
+                pids.append(child.pid)
+    assert len(set(pids)) == 2
+    factory = create_app(state_file=str(root / "state.json"),
+                         db_file=str(root / "state.sqlite3") if storage == "sqlite" else None,
+                         attachment_dir=str(root / "blobs"),
+                         business_bot_registrations=read_business_bot_registrations(source))
+    assert factory.business_bots.lookup("u_alice", "bob")["bots"] == bots
+    invalid = root / "invalid-bots.json"
+    invalid.write_text(json.dumps({"version": 1, "registrations": [{"user_id": "u_bob", "supports_business": 1}]}))
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("TELEGRAM_")}
+    failed = subprocess.run([sys.executable, "-m", "server.main", "--business-bots-file", str(invalid),
+        "--udp-port", "0", "--web-port", "0", "--metrics-port", "0", "--redis-url", "", "--redis-token", "",
+        "--state-file", str(root / "invalid-state.json"), "--db-file", "", "--pg-dsn", ""],
+        cwd=ROOT, env=environment, capture_output=True, text=True, timeout=15)
+    (evidence / ("bots-" + storage + "-invalid.log")).write_text(failed.stdout + failed.stderr)
+    assert failed.returncode == 2 and "business bot registrations" in failed.stderr.lower()
+    print(f"[ok ] actual CLI {storage} bot registry flag/env, PID restart, factory and invalid input")
+    return {"pids": pids, "factory_lookup": True, "invalid_exit": 2}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", required=True, type=Path)
@@ -323,12 +371,14 @@ def main() -> int:
                          for storage in ("json", "sqlite")}
         collectible_cases = {storage: verify_cli_collectibles(root / ("collectibles-" + storage), evidence, storage)
                              for storage in ("json", "sqlite")}
+        bots_cases = {storage: verify_cli_business_bots(root / ("bots-" + storage), evidence, storage)
+                      for storage in ("json", "sqlite")}
     (evidence / "proof.json").write_text(json.dumps({"passed": True, "cli_storage": cases,
         "factory_defaults_and_explicit_limits": True, "missing_decoder": True,
         "no_seed_default_decoder": True, "startup_deadline_seconds": 15,
         "socket_deadline_seconds": 5, "owned_processes_only": True,
         "status_source": source_cases, "generic_source": generic_cases,
-        "collectible_source": collectible_cases}, indent=2) + "\n", encoding="utf-8")
+        "collectible_source": collectible_cases, "business_bot_source": bots_cases}, indent=2) + "\n", encoding="utf-8")
     return 0
 
 
