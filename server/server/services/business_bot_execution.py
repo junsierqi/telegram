@@ -13,7 +13,8 @@ from ..business_bot_runtime import (
 from ..message_sends import intent_fingerprint, validate_send_request_id
 from ..protocol import (
     BusinessBotConnectionsRequestPayload, BusinessBotEventsRequestPayload,
-    BusinessBotReplyRequestPayload, ErrorCode, MessageDeliverPayload, ServiceError,
+    BusinessBotMarkReadRequestPayload, BusinessBotReplyRequestPayload, ErrorCode,
+    MessageDeliverPayload, MessageReadUpdatePayload, ServiceError,
 )
 from ..state import ConversationRecord, InMemoryState
 
@@ -162,6 +163,40 @@ class BusinessBotExecutionService:
             for owner, features in previous.items():
                 self._state.account_features[owner] = features
             raise
+
+    def mark_read(self, actor: str, request: BusinessBotMarkReadRequestPayload
+                  ) -> tuple[dict, MessageReadUpdatePayload]:
+        with self._chat.message_mutation():
+            settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
+            if (not valid_runtime_text(request.conversation_id, 128)
+                    or not valid_runtime_text(request.message_id, 256)
+                    or type(request.pause_revision) is not int
+                    or not 0 <= request.pause_revision <= MAX_RUNTIME_REVISION):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            policy = self._chats.get(request.owner_user_id, request.conversation_id)
+            if request.pause_revision != policy["pause_revision"]:
+                raise ServiceError(ErrorCode.BUSINESS_BOTS_CONFLICT,
+                                   "Bot chat controls changed on another device.")
+            if not policy["execution_permissions"] & 4 or not any(
+                event["conversation_id"] == request.conversation_id
+                and event["message_id"] == request.message_id for event in runtime["events"]
+            ):
+                raise self._denied()
+            message = self._chat.business_text_message(
+                request.conversation_id, request.owner_user_id, request.message_id)
+            if (message is None or message["sender_user_id"] != policy["peer_user_id"]
+                    or message.get("business_bot")):
+                raise self._denied()
+            conversation = self._state.conversations[request.conversation_id]
+            before = conversation.read_markers.get(request.owner_user_id)
+            marked = request.conversation_id in self._state.conversation_unread_marks.get(
+                request.owner_user_id, ())
+            update = self._chat.mark_read(conversation_id=request.conversation_id,
+                reader_user_id=request.owner_user_id, message_id=request.message_id)
+            return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
+                "conversation_id": request.conversation_id, "peer_user_id": policy["peer_user_id"],
+                "message_id": request.message_id, "last_read_message_id": update.last_read_message_id,
+                "changed": marked or before != update.last_read_message_id}, update
 
     def reply(self, actor: str, request: BusinessBotReplyRequestPayload) -> tuple[dict, MessageDeliverPayload | None]:
         with self._chat.message_mutation():

@@ -285,6 +285,12 @@ void BusinessBotChatBar::render() {
             : snapshot_.execution_reconnect_required
                 ? "Reconnect this bot in settings to enable text access"
                 : "Automated bot actions are not available on this service yet.");
+        if (!snapshot_.paused && (snapshot_.execution_permissions & 4)) {
+            status_->setText(status_->text() + " · Mark as read enabled");
+        }
+        if (snapshot_.pending_execution_permissions & 4) {
+            status_->setText(status_->text() + " · Save changed permissions to enable mark as read");
+        }
     }
     // Pinned history_view_contact_status.cpp: source buttons are Stop / Start.
     toggle_->setText(snapshot_.paused ? "Start" : "Stop");

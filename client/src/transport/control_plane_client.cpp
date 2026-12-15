@@ -5559,9 +5559,10 @@ backend::BusinessBotConfiguration canonical_bot_configuration(backend::BusinessB
     return value;
 }
 
-bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t& permissions, bool& reconnect) {
+bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t& permissions, bool& reconnect,
+                        std::uint32_t& pending) {
     const auto* entry = find_member(object, "execution_permissions");
-    const auto parsed = entry ? read_nonnegative_integer(object, "execution_permissions", 3) : std::optional<long long>(0);
+    const auto parsed = entry ? read_nonnegative_integer(object, "execution_permissions", 7) : std::optional<long long>(0);
     if (!parsed || (*parsed != 0 && !(*parsed & 1)) || available != (*parsed != 0)) {
         return false;
     }
@@ -5569,6 +5570,13 @@ bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t&
         && !read_bot_flag(object, "execution_reconnect_required", reconnect)) {
         return false;
     }
+    const auto waiting = find_member(object, "pending_execution_permissions")
+        ? read_nonnegative_integer(object, "pending_execution_permissions", 4) : std::optional<long long>(0);
+    if (!waiting || (*waiting != 0 && *waiting != 4) || (*waiting & *parsed)
+        || (*waiting && reconnect)) {
+        return false;
+    }
+    pending = static_cast<std::uint32_t>(*waiting);
     if (reconnect && available) {
         return false;
     }
@@ -5579,7 +5587,7 @@ bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t&
 bool read_bot_connection(const JsonObject& object, const std::string& actor, backend::BusinessBotConnection& result) {
     const auto revision = read_nonnegative_integer(object, "configuration_revision");
     const auto paused = read_nonnegative_integer(object, "pause_revision");
-    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 3);
+    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 7);
     if (!read_bot_text(object, "owner_user_id", result.owner_user_id, 1024) || result.owner_user_id == actor
         || !read_bot_text(object, "owner_name", result.owner_name, 256)
         || !read_bot_text(object, "connection_id", result.connection_id, 512)
@@ -5691,7 +5699,7 @@ backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optio
         || !read_bot_flag(*body, "configuration_available", parsed.configuration_available)
         || !parsed.configuration_available
         || !read_bot_flag(*body, "execution_available", parsed.execution_available)
-        || !read_bot_execution(*body, parsed.execution_available, parsed.execution_permissions, parsed.execution_reconnect_required)
+        || !read_bot_execution(*body, parsed.execution_available, parsed.execution_permissions, parsed.execution_reconnect_required, parsed.pending_execution_permissions)
         || !read_bot_configuration(*configuration, actor, parsed.configuration)
         || parsed.can_disconnect != !parsed.configuration.bot_id.empty()) {
         return failed;
@@ -5705,9 +5713,10 @@ backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optio
     } else if (!std::holds_alternative<std::nullptr_t>(bot_entry->storage)) {
         return failed;
     }
-    if ((parsed.execution_available || parsed.execution_reconnect_required)
+    if ((parsed.pending_execution_permissions && !parsed.execution_available)
+        || ((parsed.execution_available || parsed.execution_reconnect_required || parsed.pending_execution_permissions)
         && (!parsed.premium || !parsed.current_bot || !parsed.current_bot->supports_business
-            || (parsed.execution_permissions & ~parsed.configuration.permissions))) {
+            || ((parsed.execution_permissions | parsed.pending_execution_permissions) & ~parsed.configuration.permissions)))) {
         return failed;
     }
     parsed.revision = *revision;
@@ -5774,7 +5783,7 @@ backend::BusinessBotChat ControlPlaneClient::business_bot_chat(const std::string
         || !read_bot_flag(*body, "can_pause", parsed.can_pause)
         || !read_bot_flag(*body, "can_remove", parsed.can_remove)
         || !read_bot_flag(*body, "execution_available", parsed.execution_available)
-        || !read_bot_execution(*body, parsed.execution_available, parsed.execution_permissions, parsed.execution_reconnect_required)
+        || !read_bot_execution(*body, parsed.execution_available, parsed.execution_permissions, parsed.execution_reconnect_required, parsed.pending_execution_permissions)
         || parsed.can_remove != parsed.eligible
         || (parsed.bot_id.empty() && (parsed.eligible || parsed.paused || parsed.can_pause))
         || (!parsed.eligible && (parsed.paused || parsed.can_pause))
@@ -5791,7 +5800,7 @@ backend::BusinessBotChat ControlPlaneClient::business_bot_chat(const std::string
         return failed;
     }
     if ((parsed.execution_available && (!parsed.eligible || parsed.paused))
-        || ((parsed.execution_available || parsed.execution_reconnect_required)
+        || ((parsed.execution_available || parsed.execution_reconnect_required || parsed.pending_execution_permissions)
             && (!parsed.current_bot || !parsed.current_bot->supports_business))
         || ((parsed.execution_permissions & 2) && !parsed.can_pause)) {
         return failed;
@@ -5915,6 +5924,48 @@ backend::BusinessBotEvents ControlPlaneClient::business_bot_events(const backend
         return failed;
     }
     parsed.next_event_id = *next;
+    parsed.ok = true;
+    return parsed;
+}
+
+backend::BusinessBotRead ControlPlaneClient::business_bot_mark_read(const backend::BusinessBotReadRequest& request) {
+    backend::BusinessBotRead failed;
+    const auto actor = user_id();
+    const auto session = session_id();
+    if (!valid_business_bot_identifier(request.owner_user_id) || request.owner_user_id == actor
+        || !valid_business_bot_identifier(request.connection_id, 512)
+        || !valid_business_bot_identifier(request.conversation_id, 128)
+        || !valid_business_bot_identifier(request.message_id, 256)
+        || request.pause_revision < 0 || request.pause_revision > 9007199254740991LL) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    const auto body = request_business_bots("business_bot_mark_read_request",
+        "{\"owner_user_id\":" + quote(request.owner_user_id) + ",\"connection_id\":" + quote(request.connection_id)
+            + ",\"conversation_id\":" + quote(request.conversation_id) + ",\"message_id\":" + quote(request.message_id)
+            + ",\"pause_revision\":" + std::to_string(request.pause_revision) + '}',
+        "business_bot_mark_read_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotRead parsed;
+    if (!read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
+        || !read_bot_connection(*body, actor, parsed.connection)
+        || parsed.connection.owner_user_id != request.owner_user_id
+        || parsed.connection.connection_id != request.connection_id
+        || parsed.connection.pause_revision != request.pause_revision || !(parsed.connection.execution_permissions & 4)
+        || !read_bot_text(*body, "conversation_id", parsed.conversation_id, 128)
+        || parsed.conversation_id != request.conversation_id
+        || !read_bot_text(*body, "message_id", parsed.message_id, 256) || parsed.message_id != request.message_id
+        || !read_bot_text(*body, "last_read_message_id", parsed.last_read_message_id, 256)
+        || !valid_business_bot_identifier(parsed.last_read_message_id, 256)
+        || !read_bot_text(*body, "peer_user_id", parsed.peer_user_id, 1024)
+        || !valid_business_bot_identifier(parsed.peer_user_id)
+        || parsed.peer_user_id == actor || parsed.peer_user_id == request.owner_user_id
+        || !read_bot_flag(*body, "changed", parsed.changed)
+        || user_id() != actor || session_id() != session) {
+        return failed;
+    }
     parsed.ok = true;
     return parsed;
 }

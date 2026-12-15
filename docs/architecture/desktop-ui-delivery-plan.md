@@ -3717,3 +3717,16 @@ Other 13 permission consumers, media/ViewMessages completion, business edit/dele
 events, external providers and full-page/platform/hardware acceptance stay open,
 as do MB-7/MB-8 and complete desktop/service stages. Mobile3 and Wallet4 retain
 their agreed later order. See [business Bots](../development/business-bots.md).
+
+### TASK-310 / REQ-64: scoped Bot mark-read
+
+Desktop1/Python2 now implement the opt-in registered-Bot incoming plaintext
+mark-read vertical through a Qt-free optional typed API and canonical owner read
+state, durable rollback, monotonic retries and private owner/peer notifications.
+Known current postconnection targets only; current consent/source/Premium/pause/
+recipient/bit4 and active24h chat are mandatory. Legacy runtime retains ceiling3;
+genuine owner configuration changes establish7, with optional pending-right owner
+status. Internal restrictions/no-op/cleanup cannot upgrade it. See business-bots.md
+for schema and local scope. Remaining12 right consumers, media/full ViewMessages,
+business edit/delete events, MB-7/MB-8, full-page/platform/hardware and whole
+desktop1/Python2 acceptance remain open; mobile3 and Wallet4 follow later.

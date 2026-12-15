@@ -829,6 +829,13 @@ class ChatService:
             return None
         return message if self.is_business_text(message) else None
 
+    def business_chat_recent(self, conversation_id: str, actor: str) -> bool:
+        conversation = self._require_participant(conversation_id, actor)
+        now = self._now_ms()
+        return any(not message.get("scheduled") and not message.get("deleted")
+                   and 0 <= now - int(message.get("created_at_ms", 0)) < 86400_000
+                   for message in self._visible_history(conversation, actor))
+
     def business_reply_recent(self, conversation_id: str, actor: str, peer: str) -> bool:
         conversation = self._require_participant(conversation_id, actor)
         now = self._now_ms()

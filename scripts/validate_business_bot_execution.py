@@ -365,7 +365,7 @@ def verify_sdk(binary: Path, directory: Path) -> dict:
                 lambda r: r["payload"].__setitem__("bot_user_id", "u_bob")))
         variants.extend([
             ("events", "business_bot_events_response", lambda r: r["payload"]["events"][0]["message"].__setitem__("business_bot", {"id": "x"})),
-            ("connections", "business_bot_connections_response", lambda r: r["payload"]["connections"][0].__setitem__("execution_permissions", 7)),
+            ("connections", "business_bot_connections_response", lambda r: r["payload"]["connections"][0].__setitem__("execution_permissions", 8)),
         ])
         for index, (mode, response, edit) in enumerate(variants):
             target[0], variant[0] = response, edit

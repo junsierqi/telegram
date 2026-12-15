@@ -136,12 +136,12 @@ does not activate automatically. A no-op settings save stays a no-op; change or
 disconnect/reconnect the configuration to establish explicit consent.
 
 The requested 15-bit configuration remains canonical. Effective
-`execution_permissions` is only 0, 1 (plaintext events), or 3 (events and text
-replies). Per-chat permissions also require eligible ordinary private peers,
+`execution_permissions` is 0, 1 (plaintext events), 3 (events and text replies),
+5 (events and mark-read), or 7 (all three implemented text capabilities). Per-chat permissions also require eligible ordinary private peers,
 current recipient rules and an unpaused connection. Replies require incoming
 non-Bot text/history in the last 24 hours. The project's agreed owner Premium
 gate remains; current public Telegram documentation is not a replacement for
-the pinned project contract. Other rights are unavailable. ViewMessages is
+the pinned project contract. Remaining rights are unavailable. ViewMessages is
 partial because media and edited/deleted business events remain open.
 
 `account_features.business_bot_runtime` stores the configuration revision, Bot,
@@ -184,7 +184,44 @@ font acceptance. Final task verification and its exact frozen inputs live in the
 idea-to-code ledger; these commands or
 source changes alone do not establish acceptance.
 
-The remaining 13 right consumers, media/ViewMessages completion, business edit
+The remaining 12 right consumers, media/ViewMessages completion, business edit
 and delete events, external providers, full-page/platform/hardware acceptance,
 MB-7/MB-8 and complete desktop1/Python2 remain open. Mobile3 and Wallet4 retain
 their later order.
+
+## Delegated mark-read and activation compatibility (TASK-310 / REQ-64)
+
+`business_bot_mark_read_request` accepts `owner_user_id`, `connection_id`,
+`pause_revision`, `conversation_id` and `message_id` from the registered Bot's
+own session. The target must be a currently visible incoming plaintext message
+referenced by this connection's events. Current consent, ordinary private peer,
+recipient selection, pause, source, Premium and effective bit4 are checked under
+the canonical message transaction. The chat must have visible incoming or outgoing
+activity within24h; future, scheduled and deleted messages do not count. This is
+an explicit local protocol contract, with current public Telegram docs supplementary
+to the pinned744 client, not an external-provider compatibility claim.
+
+The operation delegates to the owner's canonical monotonic read marker, clears
+manual unread with its preference version, stamps eligible private read times and
+saves atomically. Failure restores every affected domain. Duplicate/concurrent
+requests cannot move the marker backwards. Owner and participant pushes use the
+owner's reader identity and each recipient's own unread state; the Bot receives
+only connection/target/effective-marker identifiers and a `changed` flag, never
+owner preferences, membership or credentials. There is no second read ledger.
+
+Runtime adds `activation_permissions`: old six-field records have ceiling3 without
+a GET write; newly established owner-edited connections have ceiling7. Effective
+rights are canonical requested rights intersected with this ceiling and implemented
+rights. `pending_execution_permissions=4` tells the owner a newly implemented
+requested right awaits a genuine configuration change. Existing text access stays
+usable. No-op saves, internal recipient restrictions and account-cleanup rotations
+preserve the ceiling; they cannot silently activate a permission. The old
+`execution_reconnect_required` still means an absent runtime, not a pending right.
+Native settings and chat status expose these distinctions. Source Stop/Start
+visibility remains `canReply || paused`.
+
+`scripts/validate_business_bot_read.py` covers actual TCP stores and separate-process
+restart plus optional strict SDK. Native `mark-read` and `read-upgrade` scenarios
+hold the target chat unselected, observe unread first, run the actual Bot SDK read,
+and observe the owner badge clear before selecting it. Named fixture boundaries
+and original evidence remain in the task ledger; source alone is not acceptance.

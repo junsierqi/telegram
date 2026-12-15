@@ -51,6 +51,12 @@ def run_case(args) -> dict:
             assert not connect(owner, identities["studio"])["execution_available"]
     app = ServerApplication(**options, business_bot_registrations=registrations,
                             business_bot_execution_enabled=True)
+    if args.case == "read-upgrade":
+        with local_server(app) as bootstrap, Peer(bootstrap) as owner:
+            owner.login("alice")
+            connect(owner, identities["studio"], permissions=7)
+        app.state.account_features["u_alice"]["business_bot_runtime"].pop("activation_permissions")
+        app.state.save_runtime_state()
     if args.case == "reconnect":
         assert app.business_bots.get("u_alice")["execution_reconnect_required"]
     (evidence / "business-bot-execution-input.json").write_text(json.dumps({
@@ -98,13 +104,45 @@ def run_case(args) -> dict:
 
     def bot_device(endpoint: tuple) -> None:
         try:
-            if args.case == "reconnect":
+            if args.case in ("reconnect", "read-upgrade"):
                 barrier("execution-legacy-ready")
-                sdk(endpoint, {"mode": "connections", "username": username, "expected_count": 0}, "sdk-legacy-inactive")
-                sdk(endpoint, {"mode": "events", "username": username, "owner_user_id": "u_alice",
-                    "connection_id": "business:u_alice:1", "expected_error": "conversation_permission_denied"},
-                    "sdk-legacy-events-denied")
+                sdk(endpoint, {"mode": "connections", "username": username, "expected_count": 1 if args.case == "read-upgrade" else 0}, "sdk-legacy-inactive")
+                if args.case == "reconnect":
+                    sdk(endpoint, {"mode": "events", "username": username, "owner_user_id": "u_alice",
+                        "connection_id": "business:u_alice:1", "expected_error": "conversation_permission_denied"},
+                        "sdk-legacy-events-denied")
+                else:
+                    assert app.business_bots.get("u_alice")["pending_execution_permissions"] == 4
+                    assert app.business_bots.get("u_alice")["execution_permissions"] == 3
+                    with Peer(endpoint) as bot:
+                        bot.login(username)
+                        legacy_connection = connections(bot)["connections"][0]
+                        legacy_target = events(bot, legacy_connection)["events"][-1]["message"]["message_id"]
+                    sdk(endpoint, {"mode": "mark-read", "username": username, "owner_user_id": "u_alice",
+                        "connection_id": legacy_connection["connection_id"], "pause_revision": legacy_connection["pause_revision"],
+                        "conversation_id": CHAT, "message_id": legacy_target,
+                        "expected_error": "conversation_permission_denied"}, "sdk-legacy-read-denied")
                 (evidence / "execution-legacy-checked").write_text("ready", encoding="utf-8")
+            if args.case in ("mark-read", "read-upgrade"):
+                barrier("execution-read-unselected")
+                with Peer(endpoint) as bob, Peer(endpoint) as bot:
+                    bob.login("bob")
+                    bot.login(username)
+                    target = incoming(bob, "Incoming to unselected native chat for Bot mark-read")
+                    connection = connections(bot)["connections"][0]
+                    before_marker = app.state.conversations[CHAT].read_markers.get("u_alice")
+                    barrier("execution-read-observed")
+                    assert app.state.conversations[CHAT].read_markers.get("u_alice") == before_marker
+                    request = {"mode": "mark-read", "username": username, "owner_user_id": "u_alice",
+                        "connection_id": connection["connection_id"], "pause_revision": connection["pause_revision"],
+                        "conversation_id": CHAT, "message_id": target["message_id"],
+                        "expected_last_read_message_id": target["message_id"], "expected_changed": 1}
+                    sdk(endpoint, request, "sdk-native-mark-read")
+                    sdk(endpoint, {**request, "expected_changed": 0}, "sdk-native-read-replay")
+                    assert app.state.conversations[CHAT].read_markers["u_alice"] == target["message_id"]
+                    assert app.state.conversations[CHAT].messages[-1]["private_read_at_ms"] > 0
+                    (evidence / "execution-read-checked").write_text("ready", encoding="utf-8")
+                    barrier("execution-read-rendered")
             barrier("execution-ready")
             with Peer(endpoint) as bot:
                 bot.login(username)
@@ -127,6 +165,11 @@ def run_case(args) -> dict:
                 sdk(endpoint, {"mode": "reply", "username": username, **request,
                     "request_id": "native-paused-reply", "pause_revision": paused["pause_revision"],
                     "expected_error": "conversation_permission_denied"}, "sdk-paused-denied")
+                if args.case in ("mark-read", "read-upgrade"):
+                    sdk(endpoint, {"mode": "mark-read", "username": username, "owner_user_id": "u_alice",
+                        "connection_id": connection["connection_id"], "pause_revision": paused["pause_revision"],
+                        "conversation_id": CHAT, "message_id": target["message_id"],
+                        "expected_error": "conversation_permission_denied"}, "sdk-native-paused-read-denied")
                 (evidence / "execution-paused-checked").write_text("ready", encoding="utf-8")
                 barrier("execution-removed-ready")
                 sdk(endpoint, {"mode": "events", "username": username, "owner_user_id": "u_alice",
@@ -135,6 +178,11 @@ def run_case(args) -> dict:
                 sdk(endpoint, {"mode": "reply", "username": username, **request,
                     "request_id": "native-removed-reply", "pause_revision": 2,
                     "expected_error": "conversation_permission_denied"}, "sdk-removed-reply-denied")
+                if args.case in ("mark-read", "read-upgrade"):
+                    sdk(endpoint, {"mode": "mark-read", "username": username, "owner_user_id": "u_alice",
+                        "connection_id": connection["connection_id"], "pause_revision": 2,
+                        "conversation_id": CHAT, "message_id": target["message_id"],
+                        "expected_error": "conversation_permission_denied"}, "sdk-native-removed-read-denied")
                 (evidence / "execution-removed-checked").write_text("ready", encoding="utf-8")
                 barrier("execution-native-done")
         except BaseException as exception:
@@ -144,7 +192,10 @@ def run_case(args) -> dict:
         with Peer(endpoint) as owner, Peer(endpoint) as bob:
             owner.login("alice")
             bob.login("bob")
-            connect(owner, identities["studio"])
+            connect(owner, identities["studio"], permissions=7 if args.case in ("mark-read", "read-upgrade") else 3)
+            if args.case == "read-upgrade":
+                app.state.account_features["u_alice"]["business_bot_runtime"].pop("activation_permissions", None)
+                app.state.save_runtime_state()
             incoming(bob, "Actual incoming request for native Bot reply")
         before = len(app.state.conversations[CHAT].messages)
         worker = threading.Thread(target=bot_device, args=(endpoint,))
@@ -161,14 +212,14 @@ def run_case(args) -> dict:
     (evidence / "trace.json").write_text(json.dumps(trace, indent=2), encoding="utf-8")
     assert result.returncode == 0 and not worker_errors, (result.returncode, worker_errors, log[-2000:])
     assert "[bots-execution]" in log and re.search(r"\[qt-version\] compile=6\.11\.3 runtime=6\.11\.3", log)
-    assert len(app.state.conversations[CHAT].messages) == before + (2 if args.case == "reconnect" else 1)
+    assert len(app.state.conversations[CHAT].messages) == before + (2 if args.case in ("reconnect", "mark-read", "read-upgrade") else 1)
     assert app.state.conversations[CHAT].messages[-1]["business_bot"]["id"] == identities["studio"]
     assert not app.business_bot_chats.get("u_alice", CHAT)["paused"]
     assert [item["request"]["action"] for item in trace if item["type"] == "business_bot_chat_update_request"] == ["pause", "resume", "remove"]
     images = [{"name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
               for path in sorted(evidence.glob("*.png"))]
     assert "u_bob" in app.business_bots.get("u_alice")["configuration"]["recipients"]["exclude_users"]
-    assert len(images) == (9 if args.case == "reconnect" else 7)
+    assert len(images) == (11 if args.case == "read-upgrade" else 9 if args.case in ("reconnect", "mark-read") else 7)
     geometry = []
     for image in images:
         witness = json.loads((evidence / (Path(image["name"]).stem + "-geometry.json")).read_text(encoding="utf-8"))
@@ -209,7 +260,7 @@ def main() -> None:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
-    parser.add_argument("--case", choices=("normal", "long-name", "reconnect"), default="normal")
+    parser.add_argument("--case", choices=("normal", "long-name", "reconnect", "mark-read", "read-upgrade"), default="normal")
     run_case(parser.parse_args())
 
 

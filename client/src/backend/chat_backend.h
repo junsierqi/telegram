@@ -578,6 +578,12 @@ public:
         result.error_message = "Bot text events are unavailable.";
         return result;
     }
+    virtual BusinessBotRead business_bot_mark_read(const BusinessBotReadRequest&) {
+        BusinessBotRead result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot mark-read is unavailable.";
+        return result;
+    }
     virtual BusinessBotReply business_bot_reply(const BusinessBotTextReply&) {
         BusinessBotReply result;
         result.error_code = "unsupported_provider";

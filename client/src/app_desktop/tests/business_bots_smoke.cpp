@@ -200,6 +200,9 @@ void verify_business_bot_execution(const BusinessBotsSmokeActions& actions, cons
                 {"han_fallback_fixture", true}, {"actual_name_glyphs_present", true}}).toJson()) > 0,
             "Owned font fixture witness missing");
     }
+    const auto scenario = parameters.value("case").toString();
+    const bool read_case = scenario == "mark-read" || scenario == "read-upgrade";
+    const uint expected_mask = read_case ? 7 : 3;
     actions.select_chat(true);
     auto* bar = actions.host->findChild<QWidget*>("businessBotChatBar");
     require(bar, "Actual execution chat bar absent");
@@ -207,14 +210,15 @@ void verify_business_bot_execution(const BusinessBotsSmokeActions& actions, cons
     auto* status = bar->findChild<QLabel*>("businessBotChatStatus");
     require(toggle && status, "Actual execution chat controls absent");
     const auto settled = [&] { return !bar->property("requestPending").toBool(); };
-    if (parameters.value("case").toString() == "reconnect") {
+    if (scenario == "reconnect" || scenario == "read-upgrade") {
         for (int step = 0; step != 2; ++step) {
             QPointer<QDialog> reconnect_page(actions.open_page());
             require(reconnect_page, "Actual reconnect settings page missing");
             require(wait_for([&] {
                 auto* caption = reconnect_page->findChild<QLabel*>("businessBotExecutionUnavailable");
                 return caption && caption->text().contains(step == 0
-                    ? "Reconnect this bot" : "Text access is enabled.");
+                    ? (scenario == "read-upgrade" ? "Change and save permissions" : "Reconnect this bot")
+                    : (scenario == "read-upgrade" ? "Text access and replies" : "Text access is enabled."));
             }), "Actual legacy or read-only capability caption differs");
             capture(step == 0 ? "execution-reconnect-required" : "execution-reconnected-read-only");
             if (step == 0) {
@@ -223,7 +227,8 @@ void verify_business_bot_execution(const BusinessBotsSmokeActions& actions, cons
                     "Actual legacy no-activation witness missing");
             }
             click(reconnect_page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_messages"));
-            auto* reply = reconnect_page->findChild<QCheckBox*>("businessBotPermission_2");
+            auto* reply = reconnect_page->findChild<QCheckBox*>(scenario == "read-upgrade"
+                ? "businessBotPermission_4" : "businessBotPermission_2");
             require(wait_for([&] { return reply && reply->isVisible() && reply->isEnabled(); }),
                 "Actual reconnect Reply control unavailable");
             require(reply->isChecked() == (step == 0), "Actual reconnect requested policy differs");
@@ -235,7 +240,38 @@ void verify_business_bot_execution(const BusinessBotsSmokeActions& actions, cons
         }
     }
     require(wait_for([&] { return bar->isVisible() && settled()
-        && bar->property("executionPermissions").toUInt() == 3; }), "Actual text reply capability absent");
+        && bar->property("executionPermissions").toUInt() == expected_mask; }), "Actual text reply capability absent");
+    if (read_case) {
+        require(status->text().contains("Mark as read enabled"), "Native effective read capability missing");
+        actions.select_chat(false);
+        const auto unread = [&]() -> int {
+            for (auto* list : actions.host->findChildren<QListWidget*>()) {
+                if (!list->isVisible()) {
+                    continue;
+                }
+                for (int row = 0; row < list->count(); ++row) {
+                    auto* item = list->item(row);
+                    if (item->data(Qt::UserRole).toString() == "conv_alice_bob") {
+                        // Main ChatListRole: ChatTitleRole=UserRole+10, then snippet/time/unread.
+                        return item->data(Qt::UserRole + 13).toInt();
+                    }
+                }
+            }
+            return -1;
+        };
+        signal("execution-read-unselected");
+        require(wait_for([&] { return unread() > 0; }), "Actual unselected incoming unread badge missing");
+        capture("execution-before-bot-read");
+        signal("execution-read-observed");
+        require(wait_for([&] { return QFile::exists(directory.filePath("execution-read-checked"))
+            && unread() == 0; }), "Bot read push did not clear actual unselected native unread badge");
+        capture("execution-after-bot-read");
+        signal("execution-read-rendered");
+        actions.select_chat(true);
+        require(wait_for([&] { return settled() && bar->isVisible()
+            && bar->property("executionPermissions").toUInt() == expected_mask; }),
+            "Native read-enabled bar did not settle");
+    }
     capture("execution-connected");
     signal("execution-ready");
     const auto actual_row = [&]() -> QModelIndex {
@@ -277,7 +313,7 @@ void verify_business_bot_execution(const BusinessBotsSmokeActions& actions, cons
         "Actual paused denial witness missing");
     click(toggle);
     require(wait_for([&] { return settled() && !bar->property("paused").toBool()
-        && bar->property("executionPermissions").toUInt() == 3; }), "Native execution resume failed");
+        && bar->property("executionPermissions").toUInt() == expected_mask; }), "Native execution resume failed");
     capture("execution-resumed");
     QPointer<QDialog> page(actions.open_page());
     require(page, "Execution settings page absent");

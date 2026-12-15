@@ -192,12 +192,16 @@ class BusinessBotsService:
             eligible = bool(self.execution_enabled and premium and identity
                             and identity["supports_business"] and not self.registered_user(actor))
             runtime = bot_runtime(features, configuration["bot_id"], revision) if eligible else None
-            execution = configuration["permissions"] & TEXT_EXECUTION_PERMISSIONS if runtime else 0
+            execution = (configuration["permissions"] & runtime["activation_permissions"]
+                         & TEXT_EXECUTION_PERMISSIONS) if runtime else 0
+            pending = (configuration["permissions"] & TEXT_EXECUTION_PERMISSIONS
+                       & ~runtime["activation_permissions"]) if runtime else 0
             return {
                 "user_id": actor, "revision": revision, "premium": premium,
                 "can_edit": premium, "can_disconnect": bool(configuration["bot_id"]),
                 "configuration_available": True, "execution_available": bool(execution),
                 "execution_permissions": execution,
+                "pending_execution_permissions": pending,
                 "execution_reconnect_required": eligible and runtime is None,
                 "configuration": configuration,
                 "current_bot": self._identity(configuration["bot_id"], actor),

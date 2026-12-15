@@ -90,6 +90,8 @@ class BusinessBotChatsService:
             execution = settings["execution_permissions"] if eligible and not paused else 0
             if execution & 2 and not self._chat.business_reply_recent(conversation_id, actor, peer):
                 execution &= ~2
+            if execution & 4 and not self._chat.business_chat_recent(conversation_id, actor):
+                execution &= ~4
             return {
                 "user_id": actor, "conversation_id": conversation_id, "peer_user_id": peer,
                 "configuration_revision": settings["revision"], "pause_revision": pause_revision,
@@ -99,6 +101,7 @@ class BusinessBotChatsService:
                 "can_remove": eligible, "execution_available": bool(execution),
                 "execution_permissions": execution,
                 "execution_reconnect_required": settings["execution_reconnect_required"],
+                "pending_execution_permissions": settings["pending_execution_permissions"],
             }
 
     def update(self, actor: str, request: BusinessBotChatUpdateRequestPayload) -> tuple[dict, bool]:

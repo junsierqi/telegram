@@ -71,6 +71,20 @@ int main(int argc, char** argv) {
                         && result.events.front().message.text == text("expected_text"), "Actual text event differs");
                 }
             }
+        } else if (mode == "mark-read") {
+            backend::BusinessBotReadRequest request{text("owner_user_id"), text("connection_id"),
+                text("conversation_id"), text("message_id"), number("pause_revision")};
+            const auto result = client.business_bot_mark_read(request);
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
+                    && result.connection.owner_user_id.empty() && result.message_id.empty()
+                    && result.last_read_message_id.empty() && !result.changed,
+                    "Read failure retained partial data");
+            } else {
+                require(result.ok && result.message_id == request.message_id
+                    && result.last_read_message_id == text("expected_last_read_message_id")
+                    && result.changed == (number("expected_changed") != 0), "Actual read acknowledgement differs");
+            }
         } else if (mode == "reply") {
             backend::BusinessBotTextReply intent{text("owner_user_id"), text("connection_id"),
                 text("conversation_id"), text("request_id"), text("text"), text("reply_to_message_id"), number("pause_revision")};
@@ -140,6 +154,9 @@ int main(int argc, char** argv) {
             }
         } else if (mode == "local") {
             require(!client.business_bot_connections({"", 0}).ok, "Invalid local page limit sent");
+            const auto read = client.business_bot_mark_read({text("owner_user_id"), text("connection_id"),
+                "conv_alice_bob", "", 0});
+            require(!read.ok && read.error_code == "invalid_input_payload", "Empty local read target sent");
             backend::BusinessBotEventsQuery query{text("owner_user_id"), text("connection_id"), -1, 30};
             const auto invalid = client.business_bot_events(query);
             require(!invalid.ok && invalid.error_code == "invalid_input_payload", "Negative local cursor sent");

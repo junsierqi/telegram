@@ -1978,7 +1978,8 @@ class ServerApplication:
                                             actor_user_id=session.user_id, message=exc)
 
         if message_type in (MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST,
-                            MessageType.BUSINESS_BOT_EVENTS_REQUEST, MessageType.BUSINESS_BOT_REPLY_REQUEST):
+                            MessageType.BUSINESS_BOT_EVENTS_REQUEST, MessageType.BUSINESS_BOT_REPLY_REQUEST,
+                            MessageType.BUSINESS_BOT_MARK_READ_REQUEST):
             try:
                 if message_type == MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST:
                     result = self.business_bot_execution.connections(session.user_id, payload)
@@ -1986,6 +1987,19 @@ class ServerApplication:
                 elif message_type == MessageType.BUSINESS_BOT_EVENTS_REQUEST:
                     result = self.business_bot_execution.events(session.user_id, payload)
                     response_type = MessageType.BUSINESS_BOT_EVENTS_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_MARK_READ_REQUEST:
+                    result, update = self.business_bot_execution.mark_read(session.user_id, payload)
+                    self._fanout_to_conversation(conversation_id=payload.conversation_id,
+                        origin_session_id=session_id, actor_user_id=payload.owner_user_id,
+                        message_type=MessageType.MESSAGE_READ_UPDATE, payload=update,
+                        correlation_id=f"push_read_{payload.conversation_id}_{payload.owner_user_id}")
+                    preferences = preference_snapshot(
+                        self.state, payload.owner_user_id, payload.conversation_id)
+                    if preferences is not None and result["changed"]:
+                        self._push_delivery_preferences(payload.owner_user_id,
+                            ConversationPreferencesChangedPayload(payload.conversation_id,
+                                preferences.archived, preferences.muted_until_ms))
+                    response_type = MessageType.BUSINESS_BOT_MARK_READ_RESPONSE
                 else:
                     limited = self._rate_check(op="message_send", key=session_id,
                         correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id)

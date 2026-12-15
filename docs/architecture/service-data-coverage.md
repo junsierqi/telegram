@@ -2330,3 +2330,16 @@ preserve trusted author identity. Effective permission masks are only 0/1/3.
 See [runtime and verification contract](../development/business-bots.md#opt-in-plaintext-execution-task-309--req-63).
 Other rights/media/edit-delete events and complete stages remain open. Final
 runtime acceptance is recorded against frozen task evidence, not this source table.
+
+### TASK-310 / REQ-64: scoped Bot mark-read
+
+Desktop1/Python2 now implement the opt-in registered-Bot incoming plaintext
+mark-read vertical through a Qt-free optional typed API and canonical owner read
+state, durable rollback, monotonic retries and private owner/peer notifications.
+Known current postconnection targets only; current consent/source/Premium/pause/
+recipient/bit4 and active24h chat are mandatory. Legacy runtime retains ceiling3;
+genuine owner configuration changes establish7, with optional pending-right owner
+status. Internal restrictions/no-op/cleanup cannot upgrade it. See business-bots.md
+for schema and local scope. Remaining12 right consumers, media/full ViewMessages,
+business edit/delete events, MB-7/MB-8, full-page/platform/hardware and whole
+desktop1/Python2 acceptance remain open; mobile3 and Wallet4 follow later.

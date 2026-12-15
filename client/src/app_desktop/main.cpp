@@ -34658,9 +34658,12 @@ protected:
             retry->setVisible(live->enabled && !live->loading && !live->busy
                 && (live->awaiting_readback || (!live->snapshot.ok && !live->error.isEmpty())));
             execution->setText(live->enabled && live->snapshot.execution_available
-                ? (live->snapshot.execution_permissions & 2
-                    ? "Text access and replies are enabled. Other bot actions are unavailable."
-                    : "Text access is enabled. Other bot actions are unavailable.")
+                ? (QString(live->snapshot.execution_permissions & 2
+                    ? "Text access and replies are enabled. " : "Text access is enabled. ")
+                    + (live->snapshot.execution_permissions & 4 ? "Mark as read is enabled. " : "")
+                    + (live->snapshot.pending_execution_permissions & 4
+                        ? "Change and save permissions to enable mark as read. " : "")
+                    + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
                     : "Automated bot actions are not available on this service yet.");
@@ -34751,7 +34754,8 @@ protected:
                     const bool valid_reply = reply.ok && reply.user_id == actor
                         && reply.configuration_available
                         && (reply.execution_permissions == 0 || reply.execution_permissions == 1
-                            || reply.execution_permissions == 3)
+                            || reply.execution_permissions == 3 || reply.execution_permissions == 5
+                            || reply.execution_permissions == 7)
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
                         live->error = reply.ok ? QString("The service returned invalid bot settings.")

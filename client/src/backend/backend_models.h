@@ -1298,6 +1298,7 @@ struct BusinessBots : AckResult {
     std::optional<BusinessBotIdentity> current_bot;
     std::uint32_t execution_permissions = 0;
     bool execution_reconnect_required = false;
+    std::uint32_t pending_execution_permissions = 0;
 };
 
 enum class BusinessBotChatAction { Pause, Resume, Remove };
@@ -1323,6 +1324,7 @@ struct BusinessBotChat : AckResult {
     bool execution_available = false;
     std::uint32_t execution_permissions = 0;
     bool execution_reconnect_required = false;
+    std::uint32_t pending_execution_permissions = 0;
 };
 
 enum class BusinessBotLookupState { Empty, Ready, Unsupported };
@@ -1385,6 +1387,24 @@ struct BusinessBotTextReply {
     std::string text;
     std::string reply_to_message_id;
     long long pause_revision = 0;
+};
+
+struct BusinessBotReadRequest {
+    std::string owner_user_id;
+    std::string connection_id;
+    std::string conversation_id;
+    std::string message_id;
+    long long pause_revision = 0;
+};
+
+struct BusinessBotRead : AckResult {
+    std::string bot_user_id;
+    BusinessBotConnection connection;
+    std::string conversation_id;
+    std::string peer_user_id;
+    std::string message_id;
+    std::string last_read_message_id;
+    bool changed = false;
 };
 
 struct BusinessBotReply : AckResult {

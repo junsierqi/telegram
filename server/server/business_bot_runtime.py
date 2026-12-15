@@ -10,7 +10,7 @@ from .protocol import ErrorCode, ServiceError
 
 
 BUSINESS_BOT_RUNTIME_FEATURE = "business_bot_runtime"
-TEXT_EXECUTION_PERMISSIONS = 3
+TEXT_EXECUTION_PERMISSIONS = 7
 MAX_RUNTIME_REVISION = (1 << 53) - 1
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", re.ASCII)
 
@@ -26,11 +26,12 @@ def connection_scope(owner: str, revision: int) -> str:
     return f"business:{owner}:{revision}"
 
 
-def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str]) -> dict:
+def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str],
+                    *, activation_permissions: int = TEXT_EXECUTION_PERMISSIONS) -> dict:
     return {
         "bot_id": bot_id, "configuration_revision": revision,
         "existing_users": sorted(set(existing_users)), "next_event_id": 0,
-        "events": [], "receipts": {},
+        "events": [], "receipts": {}, "activation_permissions": activation_permissions,
     }
 
 
@@ -39,8 +40,12 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
     if value is None:
         return None
     invalid = ServiceError(ErrorCode.UNKNOWN, "Stored bot message connection is invalid.")
-    if (not isinstance(value, dict) or set(value) != {
-            "bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts"}
+    if (not isinstance(value, dict) or set(value) not in (
+            {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts"},
+            {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts",
+             "activation_permissions"})
+            or type(value.get("activation_permissions", 3)) is not int
+            or value.get("activation_permissions", 3) not in (3, TEXT_EXECUTION_PERMISSIONS)
             or value["bot_id"] != bot_id or not valid_runtime_text(bot_id, 256)
             or type(value["configuration_revision"]) is not int
             or value["configuration_revision"] != revision or not 1 <= revision <= MAX_RUNTIME_REVISION
@@ -69,7 +74,8 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
                 or not isinstance(receipt["fingerprint"], str)
                 or re.fullmatch(r"[0-9a-f]{64}", receipt["fingerprint"], re.ASCII) is None):
             raise invalid
-    return value
+    # Legacy connections keep only previously implemented rights; GET never writes.
+    return {**value, "activation_permissions": value.get("activation_permissions", 3)}
 
 
 def runtime_after_configuration(
@@ -82,7 +88,8 @@ def runtime_after_configuration(
         return new_bot_runtime(bot_id, revision, existing_users)
     previous = bot_runtime(features, previous_bot, previous_revision)
     if previous is not None and previous_bot == bot_id:
-        return new_bot_runtime(bot_id, revision, previous["existing_users"])
+        return new_bot_runtime(bot_id, revision, previous["existing_users"],
+                               activation_permissions=previous["activation_permissions"])
     return None
 
 
@@ -118,7 +125,8 @@ def prune_bot_runtime(
     previous = deepcopy(value)
     if value.get("configuration_revision") != revision:
         # A changed canonical recipient policy creates a new incarnation.
-        value = new_bot_runtime(bot_id, revision, value.get("existing_users", []))
+        value = new_bot_runtime(bot_id, revision, value.get("existing_users", []),
+                                activation_permissions=value.get("activation_permissions", 3))
     value["existing_users"] = [peer for peer in value["existing_users"] if peer != user_id]
     if conversation_ids is not None:
         value["events"] = [event for event in value["events"]
