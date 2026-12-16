@@ -50,3 +50,13 @@ title rule. Its accessible description includes the same visible names; collapse
 state keeps its existing description. The native rename/alias/removal workflow
 checks this aggregate row alongside the direct title and profile. Summary ordering,
 count, unread badge and location preferences are unchanged by this name correction.
+
+### TASK-314 / REQ-68：独立保存个人姓名
+
+姓名编辑沿用 Telegram Desktop 7.4.4 的两个 64 字符字段、Save 的仅姓氏提升规则，以及 Enter 在空姓氏字段上的原有行为。Python `UserRecord` 保存可空的 `first_name` / `last_name`；旧记录两项均为空，表示尚不知道分界，迁移不猜测。新 `profile_name_parts_update_request` 只修改当前会话自己的姓名，严格接受两个字段。`profile_response` 增加 `supports_name_parts` 与姓名字段；旧 `display_name` 请求仍限制为 64 字符。新独立字段对普通账号各允许 64 字符，注册 Bot 身份仍受原有合并名称 64 字符约束。
+
+公开名称由姓名组合得到，沿用 Auth → Chat → 持久化的单次事务和公开作者投影。仅改变姓名分界时保存个人字段，不增加公开名称版本；旧接口同名请求保留已知分界，真正改名后清除未知分界。失败回滚姓名、显示名和相关会话变更。JSON / SQLite 保存独立字段，PostgreSQL 同步增加可空列及用户写入、读取、单行更新映射；账号导出保留这些个人资料。当前环境 PostgreSQL 服务和驱动缺失，其实际数据库运行验证仍未完成，游标夹具仅验证映射。Core 保持无 Qt，新增可选接口及严格的账号、会话、能力和姓名 ACK 检查。桌面异步读取最新资料后允许编辑，关闭或失效账号的加载结果不能回填；旧提供方保留旧接口。
+
+本项是后续 Business Bot EditName32 的基础，未启用该权限或新的执行上限。其余 Bot 权限、完整页面与跨平台验收仍开放；桌面第一阶段与 Python 第二阶段继续按功能共同开发，Android/iOS 第三阶段和 Wallet 第四阶段随后安排。验证由 `validate_profile_names.py`、`validate_desktop_profile_names.py`、既有公开名称及完整回归共同提供；完成状态以 idea-to-code 账本和实际证据为准。
+
+Profile name fields opt into the shared editor Unicode length limit, matching Python. Other fields retain their existing physical length interface. Native checks cover 64 supplementary-plane characters, paste overflow, undo, redo and exact saved-name reload.

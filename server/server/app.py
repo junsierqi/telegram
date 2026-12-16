@@ -106,6 +106,7 @@ from .protocol import (
     RegisterResponsePayload,
     ProfileResponsePayload,
     ProfileUpdateRequestPayload,
+    ProfileNamePartsUpdateRequestPayload,
     ProfileBioUpdateRequestPayload,
     ProfileUsernamePayload,
     MessageDeleteRequestPayload,
@@ -898,15 +899,25 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc)
 
         if message_type in (MessageType.PROFILE_GET_REQUEST, MessageType.PROFILE_UPDATE_REQUEST,
+                            MessageType.PROFILE_NAME_PARTS_UPDATE_REQUEST,
                             MessageType.PROFILE_BIO_UPDATE_REQUEST, MessageType.PROFILE_USERNAME_UPDATE_REQUEST):
             try:
-                if message_type == MessageType.PROFILE_UPDATE_REQUEST:
-                    assert isinstance(payload, ProfileUpdateRequestPayload)
+                if message_type in (MessageType.PROFILE_UPDATE_REQUEST,
+                                    MessageType.PROFILE_NAME_PARTS_UPDATE_REQUEST):
                     name_updates: list[ConversationDescriptor] = []
-                    user = self.auth_service.update_display_name(
-                        session.user_id, payload.display_name,
-                        related_update=self.chat_service.user_name_update(session.user_id, name_updates),
-                    )
+                    related = self.chat_service.user_name_update(session.user_id, name_updates)
+                    if message_type == MessageType.PROFILE_NAME_PARTS_UPDATE_REQUEST:
+                        assert isinstance(payload, ProfileNamePartsUpdateRequestPayload)
+                        user = self.auth_service.update_name_parts(
+                            session.user_id, payload.first_name, payload.last_name,
+                            related_update=related,
+                            max_full_name=64 if self.business_bots.registered_user(session.user_id) else 129,
+                        )
+                    else:
+                        assert isinstance(payload, ProfileUpdateRequestPayload)
+                        user = self.auth_service.update_display_name(
+                            session.user_id, payload.display_name, related_update=related,
+                        )
                     for update in name_updates:
                         self._fanout_to_conversation(
                             conversation_id=update.conversation_id, origin_session_id=session_id,
@@ -924,7 +935,12 @@ class ServerApplication:
                     assert isinstance(payload, ProfileUsernamePayload)
                     user = self.auth_service.update_profile_username(session.user_id, payload.username)
                 else:
-                    user = self.state.users[session.user_id]
+                    with self.state.persistence_guard():
+                        user = replace(self.state.users[session.user_id])
+                if message_type in (MessageType.PROFILE_BIO_UPDATE_REQUEST,
+                                    MessageType.PROFILE_USERNAME_UPDATE_REQUEST):
+                    with self.state.persistence_guard():
+                        user = replace(user)
                 return make_response(
                     MessageType.PROFILE_RESPONSE,
                     correlation_id=correlation_id,
@@ -938,6 +954,8 @@ class ServerApplication:
                         email=user.email,
                         bio=user.bio,
                         bio_limit=self.auth_service.profile_bio_limit(user.user_id),
+                        first_name=user.first_name,
+                        last_name=user.last_name,
                     ),
                 ).to_dict()
             except ServiceError as exc:

@@ -1031,6 +1031,12 @@ public:
         result.error_message = "Bot received-message deletion is unavailable.";
         return result;
     }
+    virtual ProfileResult profile_update_name_parts(const ProfileNameParts&) {
+        ProfileResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Structured profile names are unavailable for this provider.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

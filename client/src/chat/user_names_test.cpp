@@ -1,5 +1,9 @@
 #include "chat/chat_store.h"
 #include "transport/control_plane_client.h"
+#include "transport/json_value.h"
+
+#include <fstream>
+#include <iterator>
 
 #include <algorithm>
 #include <iostream>
@@ -53,6 +57,47 @@ void run(const std::string& host, unsigned short port, const std::string& path, 
     ControlPlaneClient alice;
     require(alice.connect(host, port) && alice.login("alice", "alice_pw", "names-cpp-alice").ok,
             "Real portable Alice login failed");
+    if (mode == "profile-names") {
+        using namespace telegram_like::client::transport;
+        std::ifstream stream(path);
+        const std::string source{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+        JsonValue value;
+        require(JsonParser(source).parse(value) && value.is_array(), "Missing profile-name scenarios");
+        for (const auto& item : *value.as_array()) {
+            require(item.is_object(), "Invalid profile-name scenario");
+            const auto& scenario = *item.as_object();
+            const auto mode = string_or_empty(scenario, "mode");
+            const auto first = string_or_empty(scenario, "first_name");
+            const auto last = string_or_empty(scenario, "last_name");
+            const auto response = mode == "get" ? alice.profile_get()
+                : mode == "legacy" ? alice.profile_update(string_or_empty(scenario, "display_name"))
+                : alice.profile_update_name_parts({first, last});
+            const auto error = string_or_empty(scenario, "expected_error");
+            if (!error.empty()) {
+                require(!response.ok && response.error_code == error && !response.name_parts,
+                        "Profile name SDK did not reject the witnessed error without partial data");
+                continue;
+            }
+            require(response.ok && response.user_id == "u_alice", "Profile name SDK request failed");
+            const auto capability = find_member(scenario, "supported");
+            const bool supported = !capability || !std::holds_alternative<bool>(capability->storage)
+                || std::get<bool>(capability->storage);
+            require(response.name_parts_supported == supported, "Profile name capability mismatch");
+            const auto unknown = find_member(scenario, "unknown");
+            if (!supported || (unknown && std::get<bool>(unknown->storage))) {
+                require(!response.name_parts, "SDK guessed name parts from a legacy display name");
+            } else {
+                require(response.name_parts && response.name_parts->first_name == first
+                        && response.name_parts->last_name == last, "SDK lost exact name boundaries");
+            }
+            const auto display = find_member(scenario, "display_name");
+            if (display && display->is_string()) {
+                require(response.display_name == *display->as_string(), "SDK public full name mismatch");
+            }
+        }
+        alice.disconnect();
+        return;
+    }
     if (mode == "legacy") {
         const auto sync = alice.conversation_sync();
         require(sync.ok && !sync.conversations.empty() &&

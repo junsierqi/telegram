@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 39
+from .profile_names import profile_full_name
+
+POSTGRES_SCHEMA_VERSION = 40
 
 
 class PostgresStateRepository:
@@ -67,6 +69,8 @@ class PostgresStateRepository:
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_photo_revision BIGINT NOT NULL DEFAULT 0")
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_channel_id TEXT NOT NULL DEFAULT ''")
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_channel_revision BIGINT NOT NULL DEFAULT 0")
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS first_name TEXT")
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_name TEXT")
                 cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email) WHERE email <> ''")
                 cur.execute(
                     """
@@ -349,7 +353,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist current authorization incoming-call eligibility",
+                        "persist canonical self profile name parts",
                     ),
                 )
 
@@ -372,14 +376,21 @@ class PostgresStateRepository:
     # callsite refactor lands; both paths coexist safely.
 
     def upsert_user(self, record: dict[str, Any]) -> None:
+        has_parts = "first_name" in record or "last_name" in record
+        if has_parts:
+            if "first_name" not in record or "last_name" not in record:
+                raise ValueError("Both profile name fields are required")
+            if record["first_name"] is not None or record["last_name"] is not None:
+                if profile_full_name(record["first_name"], record["last_name"]) != record["display_name"]:
+                    raise ValueError("Profile name fields do not match the public name")
         self.ensure_schema()
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username)
+                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username, first_name, last_name)
                     VALUES (%(user_id)s, %(username)s, %(password_hash)s, %(display_name)s,
-                            COALESCE(%(two_fa_secret)s, ''), COALESCE(%(avatar_attachment_id)s, ''), COALESCE(%(email)s, ''), COALESCE(%(bio)s, ''), %(profile_username)s)
+                            COALESCE(%(two_fa_secret)s, ''), COALESCE(%(avatar_attachment_id)s, ''), COALESCE(%(email)s, ''), COALESCE(%(bio)s, ''), %(profile_username)s, %(first_name)s, %(last_name)s)
                     ON CONFLICT (user_id) DO UPDATE SET
                         username = EXCLUDED.username,
                         password_hash = EXCLUDED.password_hash,
@@ -388,11 +399,16 @@ class PostgresStateRepository:
                         avatar_attachment_id = COALESCE(%(avatar_attachment_id)s, users.avatar_attachment_id),
                         email = COALESCE(%(email)s, users.email),
                         bio = COALESCE(%(bio)s, users.bio),
-                        profile_username = COALESCE(%(profile_username)s, users.profile_username)
+                        profile_username = COALESCE(%(profile_username)s, users.profile_username),
+                        first_name = CASE WHEN %(has_name_parts)s THEN EXCLUDED.first_name
+                            WHEN users.display_name = EXCLUDED.display_name THEN users.first_name ELSE NULL END,
+                        last_name = CASE WHEN %(has_name_parts)s THEN EXCLUDED.last_name
+                            WHEN users.display_name = EXCLUDED.display_name THEN users.last_name ELSE NULL END
                     """,
                     {**record, "two_fa_secret": record.get("two_fa_secret"),
                      "avatar_attachment_id": record.get("avatar_attachment_id"), "email": record.get("email"), "bio": record.get("bio"),
-                     "profile_username": record.get("profile_username")},
+                     "profile_username": record.get("profile_username"), "has_name_parts": has_parts,
+                     "first_name": record.get("first_name"), "last_name": record.get("last_name")},
                 )
 
     def upsert_session(self, record: dict[str, Any]) -> None:
@@ -575,8 +591,9 @@ class PostgresStateRepository:
                     """
                     INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret,
                                        avatar_attachment_id, email, bio, profile_username, profile_photos,
-                                       profile_photo_revision, personal_channel_id, personal_channel_revision)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                       profile_photo_revision, personal_channel_id, personal_channel_revision,
+                                       first_name, last_name)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
                         (
@@ -585,6 +602,7 @@ class PostgresStateRepository:
                             user.get("email", ""), user.get("bio", ""), user.get("profile_username"),
                             json.dumps(user.get("profile_photos", [])), user.get("profile_photo_revision", 0),
                             user.get("personal_channel_id", ""), user.get("personal_channel_revision", 0),
+                            user.get("first_name"), user.get("last_name"),
                         )
                         for user in payload.get("users", [])
                     ],
@@ -783,7 +801,7 @@ class PostgresStateRepository:
                 cur.execute(
                     "SELECT user_id, username, password_hash, display_name, two_fa_secret, "
                     "avatar_attachment_id, email, bio, profile_username, profile_photos, "
-                    "profile_photo_revision, personal_channel_id, personal_channel_revision FROM users"
+                    "profile_photo_revision, personal_channel_id, personal_channel_revision, first_name, last_name FROM users"
                 )
                 users = [
                     {
@@ -800,6 +818,8 @@ class PostgresStateRepository:
                         "profile_photo_revision": row[10],
                         "personal_channel_id": row[11],
                         "personal_channel_revision": row[12],
+                        "first_name": row[13],
+                        "last_name": row[14],
                     }
                     for row in cur.fetchall()
                 ]

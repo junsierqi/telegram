@@ -2856,6 +2856,55 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     return result;
 }
 
+bool valid_profile_name_part(const std::string& value, bool allow_empty) {
+    if (value.empty()) {
+        return allow_empty;
+    }
+    std::size_t count = 0;
+    const auto whitespace = [](std::uint32_t point) {
+        return point == 0x20 || point == 0x85 || point == 0xa0 || point == 0x1680
+            || (point >= 0x2000 && point <= 0x200a) || point == 0x2028 || point == 0x2029
+            || point == 0x202f || point == 0x205f || point == 0x3000;
+    };
+    for (std::size_t offset = 0; offset < value.size();) {
+        const auto lead = static_cast<unsigned char>(value[offset++]);
+        std::uint32_t point = lead;
+        int continuation = 0;
+        std::uint32_t minimum = 0;
+        if (lead >= 0xc2 && lead <= 0xdf) {
+            continuation = 1;
+            point = lead & 0x1f;
+            minimum = 0x80;
+        } else if (lead >= 0xe0 && lead <= 0xef) {
+            continuation = 2;
+            point = lead & 0xf;
+            minimum = 0x800;
+        } else if (lead >= 0xf0 && lead <= 0xf4) {
+            continuation = 3;
+            point = lead & 7;
+            minimum = 0x10000;
+        } else if (lead >= 0x80) {
+            return false;
+        }
+        for (int index = 0; index < continuation; ++index) {
+            if (offset == value.size()) {
+                return false;
+            }
+            const auto byte = static_cast<unsigned char>(value[offset++]);
+            if ((byte & 0xc0) != 0x80) {
+                return false;
+            }
+            point = (point << 6) | (byte & 0x3f);
+        }
+        if (point < minimum || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)
+            || point < 0x20 || (point >= 0x7f && point <= 0x9f)
+            || ((count == 0 || offset == value.size()) && whitespace(point)) || ++count > 64) {
+            return false;
+        }
+    }
+    return true;
+}
+
 ProfileResult parse_profile_response(const std::string& response) {
     ProfileResult result;
     auto payload_obj = parse_payload(response);
@@ -2865,8 +2914,11 @@ ProfileResult parse_profile_response(const std::string& response) {
     }
     const std::string type = extract_type(response);
     if (type != "profile_response") {
-        result.error_code = extract_string(*payload_obj, "code");
-        result.error_message = extract_string(*payload_obj, "message");
+        result.error_code = type == "error" ? extract_string(*payload_obj, "code") : "bad_response";
+        result.error_message = type == "error" ? extract_string(*payload_obj, "message") : "";
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
         return result;
     }
     result.ok = true;
@@ -2878,6 +2930,37 @@ ProfileResult parse_profile_response(const std::string& response) {
     result.bio = extract_string(*payload_obj, "bio");
     result.bio_limit = static_cast<int>(extract_number(*payload_obj, "bio_limit"));
     result.can_change_username = extract_bool(*payload_obj, "can_change_username");
+    const auto* capability = find_member(*payload_obj, "supports_name_parts");
+    const auto* first = find_member(*payload_obj, "first_name");
+    const auto* last = find_member(*payload_obj, "last_name");
+    const auto* supported = capability ? std::get_if<bool>(&capability->storage) : nullptr;
+    const auto bad = [] {
+        ProfileResult failed;
+        failed.error_code = "bad_response";
+        return failed;
+    };
+    if (!capability && !first && !last) {
+        return result;
+    }
+    if (!supported || !*supported || !first || !last) {
+        return bad();
+    }
+    result.name_parts_supported = true;
+    if (std::holds_alternative<std::nullptr_t>(first->storage)
+        && std::holds_alternative<std::nullptr_t>(last->storage)) {
+        return result;
+    }
+    if (!first->is_string() || !last->is_string()
+        || !valid_profile_name_part(*first->as_string(), false)
+        || !valid_profile_name_part(*last->as_string(), true)) {
+        return bad();
+    }
+    const auto full_name = *first->as_string()
+        + (last->as_string()->empty() ? "" : " " + *last->as_string());
+    if (result.display_name != full_name) {
+        return bad();
+    }
+    result.name_parts = backend::ProfileNameParts{*first->as_string(), *last->as_string()};
     return result;
 }
 
@@ -3229,13 +3312,28 @@ AccountFeaturesResult ControlPlaneClient::account_features_update(
 }
 
 ProfileResult ControlPlaneClient::profile_get() {
+    const auto expected_user = user_id();
+    const auto expected_session = session_id();
     auto response = send_and_wait("profile_get_request", "{}");
     if (!response) {
         ProfileResult result;
         result.error_code = "transport_error";
         return result;
     }
-    return parse_profile_response(*response);
+    auto result = parse_profile_response(*response);
+    if (result.ok && result.name_parts_supported) {
+        JsonValue root;
+        if (!JsonParser(*response).parse(root) || !root.is_object()
+            || expected_user.empty() || expected_session.empty()
+            || user_id() != expected_user || session_id() != expected_session
+            || string_or_empty(*root.as_object(), "actor_user_id") != expected_user
+            || string_or_empty(*root.as_object(), "session_id") != expected_session
+            || result.user_id != expected_user) {
+            result = {};
+            result.error_code = "bad_response";
+        }
+    }
+    return result;
 }
 
 backend::UserAvatarResult ControlPlaneClient::user_avatar(const std::string& target_user_id) {
@@ -3296,6 +3394,39 @@ ProfileResult ControlPlaneClient::profile_update(const std::string& display_name
         return result;
     }
     return parse_profile_response(*response);
+}
+
+ProfileResult ControlPlaneClient::profile_update_name_parts(const backend::ProfileNameParts& parts) {
+    ProfileResult result;
+    if (!valid_profile_name_part(parts.first_name, false) || !valid_profile_name_part(parts.last_name, true)) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto expected_user = user_id();
+    const auto expected_session = session_id();
+    const auto response = send_and_wait("profile_name_parts_update_request",
+        "{\"first_name\":" + quote(parts.first_name) + ",\"last_name\":" + quote(parts.last_name) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()
+        || expected_user.empty() || expected_session.empty()
+        || user_id() != expected_user || session_id() != expected_session
+        || string_or_empty(*root.as_object(), "actor_user_id") != expected_user
+        || string_or_empty(*root.as_object(), "session_id") != expected_session) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result = parse_profile_response(*response);
+    if (result.ok && (!result.name_parts_supported || !result.name_parts
+        || result.user_id != expected_user || result.name_parts->first_name != parts.first_name
+        || result.name_parts->last_name != parts.last_name)) {
+        result = {};
+        result.error_code = "bad_response";
+    }
+    return result;
 }
 
 ProfileResult ControlPlaneClient::profile_bio_update(const std::string& bio) {
@@ -5589,10 +5720,10 @@ bool read_bot_connection(const JsonObject& object, const std::string& actor, bac
     const auto paused = read_nonnegative_integer(object, "pause_revision");
     const auto permissions = read_nonnegative_integer(object, "execution_permissions", 31);
     if (!read_bot_text(object, "owner_user_id", result.owner_user_id, 1024) || result.owner_user_id == actor
-        || !read_bot_text(object, "owner_name", result.owner_name, 256)
+        || !read_bot_text(object, "owner_name", result.owner_name, 516)
         || !read_bot_text(object, "connection_id", result.connection_id, 512)
         || !valid_business_bot_identifier(result.owner_user_id)
-        || !valid_business_bot_identifier(result.owner_name, 256)
+        || !valid_business_bot_identifier(result.owner_name, 516)
         || !valid_business_bot_identifier(result.connection_id, 512)
         || !revision || !*revision || !paused || !permissions || !(*permissions & 1)
         || result.connection_id != "business:" + result.owner_user_id + ':' + std::to_string(*revision)) {

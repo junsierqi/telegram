@@ -5,10 +5,12 @@ import secrets
 import threading
 import time
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import replace
 from typing import Callable, Optional, TYPE_CHECKING
 
 from ..crypto import hash_password, verify_password
 from ..protocol import ErrorCode, ServiceError
+from ..profile_names import profile_full_name
 from ..state import DeviceRecord, InMemoryState, SessionRecord, UserRecord
 from .email_registration import canonical_email
 from .two_fa import verify_totp
@@ -280,25 +282,60 @@ class AuthService:
     ) -> UserRecord:
         if not isinstance(display_name, str) or not 1 <= len(display_name.strip()) <= 64:
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
-        name = display_name.strip()
-        with self._credentials_lock:
-            user = self._state.users[user_id]
-            previous = user.display_name
-            if previous == name:
-                return user
-            with (
-                (related_update if related_update is not None else nullcontext(None)) as mark_related,
-                self._state.persistence_guard(),
-            ):
-                user.display_name = name
-                try:
-                    if mark_related is not None:
-                        mark_related()
-                    self._state.save_runtime_state()
-                except Exception:
-                    user.display_name = previous
-                    raise ServiceError(ErrorCode.UNKNOWN, "Could not save your name. Try again.") from None
-            return user
+        return self._update_profile_name(
+            user_id, display_name.strip(), None, related_update=related_update,
+        )
+
+    def update_name_parts(
+        self,
+        user_id: str,
+        first_name: str,
+        last_name: str,
+        *,
+        related_update: AbstractContextManager[Callable[[], None]] | None = None,
+        max_full_name: int = 129,
+    ) -> UserRecord:
+        try:
+            name = profile_full_name(first_name, last_name)
+        except ValueError:
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD) from None
+        if len(name) > max_full_name:
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
+        return self._update_profile_name(
+            user_id, name, (first_name, last_name), related_update=related_update,
+        )
+
+    def _update_profile_name(
+        self,
+        user_id: str,
+        name: str,
+        parts: tuple[str, str] | None,
+        *,
+        related_update: AbstractContextManager[Callable[[], None]] | None,
+    ) -> UserRecord:
+        with self._credentials_lock, (
+            related_update if related_update is not None else nullcontext(None)
+        ) as mark_related, self._state.persistence_guard():
+            user = self._state.users.get(user_id)
+            if user is None:
+                raise ServiceError(ErrorCode.UNKNOWN_USER)
+            previous = (user.display_name, user.first_name, user.last_name)
+            # A legacy no-op cannot discard known boundaries.
+            if parts is None and user.display_name == name:
+                return replace(user)
+            first_name, last_name = parts if parts is not None else (None, None)
+            if previous == (name, first_name, last_name):
+                return replace(user)
+            previous_public_name = user.public_display_name
+            user.display_name, user.first_name, user.last_name = name, first_name, last_name
+            try:
+                if mark_related is not None and user.public_display_name != previous_public_name:
+                    mark_related()
+                self._state.save_runtime_state()
+            except Exception:
+                user.display_name, user.first_name, user.last_name = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save your name. Try again.") from None
+            return replace(user)
 
     def profile_bio_limit(self, user_id: str) -> int:
         return 140 if self._state.account_features.get(user_id, {}).get("premium") is True else 70

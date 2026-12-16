@@ -31,6 +31,11 @@ struct LoginResult {
 
 using RegisterResult = LoginResult;
 
+struct ProfileNameParts {
+    std::string first_name;
+    std::string last_name;
+};
+
 struct ProfileResult {
     bool ok {false};
     std::string user_id;
@@ -43,6 +48,8 @@ struct ProfileResult {
     std::string bio;
     int bio_limit {0};
     bool can_change_username {false};
+    bool name_parts_supported {false};
+    std::optional<ProfileNameParts> name_parts;
 };
 
 struct UserSearchEntry {

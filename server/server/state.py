@@ -12,6 +12,7 @@ from threading import RLock
 
 from .conference import ConferenceInviteRecord, ConferenceMediaRoute, ConferenceRecord, ConferenceRoom
 from .crypto import hash_password
+from .profile_names import profile_full_name
 from .media_library import GifLibraryRecord, SavedGifRecord
 from .sticker_library import (
     StickerAssetRecord, StickerCatalogRecord, StickerLibraryRecord, StickerSetRecord,
@@ -60,6 +61,14 @@ class UserRecord:
     profile_photo_revision: int = 0
     personal_channel_id: str = ""
     personal_channel_revision: int = 0
+    first_name: str | None = None
+    last_name: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.first_name is None and self.last_name is None:
+            return
+        if profile_full_name(self.first_name, self.last_name) != self.display_name:
+            raise ValueError("Profile parts do not match the public name")
 
     @property
     def public_username(self) -> str:
@@ -80,7 +89,8 @@ class UserRecord:
     @property
     def public_display_name(self) -> str:
         # Older phone sign-ups put the verified number in the display name.
-        if self.username.startswith("phone:") and self.display_name == self.username.removeprefix("phone:"):
+        if (self.first_name is None and self.username.startswith("phone:")
+                and self.display_name == self.username.removeprefix("phone:")):
             return "New user"
         return self.display_name
 
@@ -644,6 +654,8 @@ class InMemoryState:
                     profile_photo_revision=int(entry.get("profile_photo_revision", 0)),
                     personal_channel_id=entry.get("personal_channel_id", ""),
                     personal_channel_revision=int(entry.get("personal_channel_revision", 0)),
+                    first_name=entry.get("first_name"),
+                    last_name=entry.get("last_name"),
                 )
                 for entry in users
             }
@@ -1058,6 +1070,9 @@ class InMemoryState:
             conn.execute("ALTER TABLE users ADD COLUMN personal_channel_id TEXT NOT NULL DEFAULT ''")
         if "personal_channel_revision" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN personal_channel_revision INTEGER NOT NULL DEFAULT 0")
+        for name in ("first_name", "last_name"):
+            if name not in user_columns:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {name} TEXT")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email) WHERE email <> ''")
 
     def _save_sqlite_state(self) -> None:
@@ -1185,15 +1200,15 @@ class InMemoryState:
                 conn,
                 "INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, "
                 "avatar_attachment_id, email, bio, profile_username, profile_photos, "
-                "profile_photo_revision, personal_channel_id, personal_channel_revision) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "profile_photo_revision, personal_channel_id, personal_channel_revision, first_name, last_name) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         user.user_id, user.username, user.password_hash, user.display_name,
                         user.two_fa_secret, user.avatar_attachment_id, user.email, user.bio,
                         user.profile_username, json.dumps(user.profile_photos),
                         user.profile_photo_revision, user.personal_channel_id,
-                        user.personal_channel_revision,
+                        user.personal_channel_revision, user.first_name, user.last_name,
                     )
                     for user in self.users.values()
                 ],
@@ -1341,7 +1356,7 @@ class InMemoryState:
             user_rows = conn.execute(
                 "SELECT user_id, username, password_hash, display_name, two_fa_secret, "
                 "avatar_attachment_id, email, bio, profile_username, profile_photos, "
-                "profile_photo_revision, personal_channel_id, personal_channel_revision FROM users"
+                "profile_photo_revision, personal_channel_id, personal_channel_revision, first_name, last_name FROM users"
             ).fetchall()
             if not user_rows and conn.execute(
                 "SELECT 1 FROM runtime_snapshots WHERE snapshot_key = 'main'"
@@ -1364,6 +1379,8 @@ class InMemoryState:
                         "profile_photo_revision": row[10],
                         "personal_channel_id": row[11],
                         "personal_channel_revision": row[12],
+                        "first_name": row[13],
+                        "last_name": row[14],
                     }
                     for row in user_rows
                 ],

@@ -230,6 +230,9 @@ class AccountLifecycleService:
             "avatar_attachment_id": user.avatar_attachment_id,
             "two_fa_enabled": bool(user.two_fa_secret),
         }
+        if user.first_name is not None:
+            profile["first_name"] = user.first_name
+            profile["last_name"] = user.last_name
         devices = [
             asdict(d) for d in self._state.devices.copy().values() if d.user_id == user_id
         ]

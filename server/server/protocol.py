@@ -393,6 +393,7 @@ class MessageType(StrEnum):
     SESSION_INFO_RESPONSE = "session_info_response"
     PROFILE_GET_REQUEST = "profile_get_request"
     PROFILE_UPDATE_REQUEST = "profile_update_request"
+    PROFILE_NAME_PARTS_UPDATE_REQUEST = "profile_name_parts_update_request"
     PROFILE_BIO_UPDATE_REQUEST = "profile_bio_update_request"
     PROFILE_USERNAME_CHECK_REQUEST = "profile_username_check_request"
     PROFILE_USERNAME_CHECK_RESPONSE = "profile_username_check_response"
@@ -1034,6 +1035,12 @@ class ProfileUpdateRequestPayload:
 
 
 @dataclass(slots=True)
+class ProfileNamePartsUpdateRequestPayload:
+    first_name: str
+    last_name: str
+
+
+@dataclass(slots=True)
 class ProfileBioUpdateRequestPayload:
     bio: str
 
@@ -1053,6 +1060,9 @@ class ProfileResponsePayload:
     bio: str = ""
     bio_limit: int = 70
     can_change_username: bool = True
+    supports_name_parts: bool = True
+    first_name: str | None = None
+    last_name: str | None = None
 
 
 @dataclass(slots=True)
@@ -3968,6 +3978,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.PROFILE_UPDATE_REQUEST:
         return ProfileUpdateRequestPayload(display_name=payload["display_name"])
+    if message_type == MessageType.PROFILE_NAME_PARTS_UPDATE_REQUEST:
+        if (set(payload) != {"first_name", "last_name"}
+                or not isinstance(payload["first_name"], str)
+                or not isinstance(payload["last_name"], str)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return ProfileNamePartsUpdateRequestPayload(payload["first_name"], payload["last_name"])
     if message_type == MessageType.PROFILE_BIO_UPDATE_REQUEST:
         return ProfileBioUpdateRequestPayload(bio=payload["bio"])
     if message_type in (MessageType.PROFILE_USERNAME_CHECK_REQUEST, MessageType.PROFILE_USERNAME_UPDATE_REQUEST):

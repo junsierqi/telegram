@@ -6033,6 +6033,7 @@ struct NativeTaggedTextEdit::Impl {
     bool privateMimeReception=false;
     bool noNewlines=false,quoteObjects=false,deferObjects=false,normalizingObjects=false,performingUndoRedo=false;
     bool limitingLength=false,formattingChange=false;int maximumLength=-1,imeInsertPosition=-1,imeInsertLength=0;
+    int maximum_unicode_length = -1;
     std::unique_ptr<NativeQuoteObjectRenderer> quoteRenderer;
     std::unique_ptr<NativeInputEmojiRenderer> emojiRenderer;
     int pressedQuote=-1;quint64 pressedQuoteRevision=0;
@@ -6091,7 +6092,59 @@ struct NativeTaggedTextEdit::Impl {
         const auto runs=rich_runs(q->document(),block.position(),block.position()+block.length()-1);
         for(const auto& run:runs) {int first=run.offset;const int end=run.offset+run.length;for(int i=first;i<=end;++i) if(i==end || rich_quote_object(q->document(),i)) {if(first<i) {QTextCursor cursor(q->document());cursor.setPosition(first);cursor.setPosition(i,QTextCursor::KeepAnchor);rich_format_range(q->document(),first,i,q->font(),rich_without_blocks(run.tags));}first=i+1;}}
     }
+    void limitUnicodeLength(int position, int added) {
+        if (limitingLength || normalizingObjects || formattingChange || performingUndoRedo || updatingRoot) {
+            return;
+        }
+        const auto unicode_count = [this](int from, int till) {
+            return int(q->richStateForDocumentRange(from, till).text.toUcs4().size());
+        };
+        const int full = q->document()->characterCount() - 1;
+        const int excess = unicode_count(0, full) - maximum_unicode_length;
+        if (excess <= 0) {
+            return;
+        }
+        if (imeInsertPosition >= 0) {
+            position = imeInsertPosition;
+            added = imeInsertLength;
+        }
+        const QScopedValueRollback guard(limitingLength, true);
+        QTextCursor trim(q->document());
+        trim.joinPreviousEditBlock();
+        const auto remove_tail = [&](int from, int till, int count) {
+            const auto raw = q->document()->toPlainText();
+            int start = till;
+            int removed = 0;
+            while (start > from && removed < count) {
+                int previous = start - 1;
+                if (previous > from && raw[previous].isLowSurrogate()
+                    && raw[previous - 1].isHighSurrogate()) {
+                    --previous;
+                }
+                removed += unicode_count(previous, start);
+                start = previous;
+            }
+            trim.setPosition(start);
+            trim.setPosition(till, QTextCursor::KeepAnchor);
+            trim.removeSelectedText();
+        };
+        position = std::clamp(position, 0, full);
+        const int end = std::clamp(position + added, position, full);
+        const int inserted = unicode_count(position, end);
+        if (excess <= inserted) {
+            remove_tail(position, end, excess);
+        } else {
+            remove_tail(position, end, inserted);
+            const int size = q->document()->characterCount() - 1;
+            remove_tail(0, size, unicode_count(0, size) - maximum_unicode_length);
+        }
+        trim.endEditBlock();
+    }
     void limitLength(int position,int added) {
+        if (maximum_unicode_length >= 0) {
+            limitUnicodeLength(position, added);
+            return;
+        }
         if(maximumLength<0 || limitingLength || normalizingObjects || formattingChange || performingUndoRedo || updatingRoot) return;
         if(imeInsertPosition>=0) {position=imeInsertPosition;added=imeInsertLength;}
         const int full=q->document()->characterCount()-1,excess=full-maximumLength;if(excess<=0) return;
@@ -6297,7 +6350,18 @@ void NativeTaggedTextEdit::undo() {const QScopedValueRollback guard(rich_->perfo
 void NativeTaggedTextEdit::redo() {const QScopedValueRollback guard(rich_->performingUndoRedo,true);QTextEdit::redo();rich_->colors();rich_->refreshSpoilers();emit formattingChanged();}
 bool NativeTaggedTextEdit::quoteObjectsEnabled() const {return rich_->quoteObjects;}
 void NativeTaggedTextEdit::setNoNewlines(bool enabled) {if(rich_->noNewlines==enabled) return;rich_->noNewlines=enabled;rich_->normalizeRichDocument();}
-void NativeTaggedTextEdit::setMaximumLength(int maximum) {rich_->maximumLength=std::max(-1,maximum);rich_->limitLength(0,0);rich_->normalizeRichDocument();}
+void NativeTaggedTextEdit::setMaximumLength(int maximum) {
+    rich_->maximum_unicode_length = -1;
+    rich_->maximumLength = std::max(-1, maximum);
+    rich_->limitLength(0, 0);
+    rich_->normalizeRichDocument();
+}
+void NativeTaggedTextEdit::setMaximumUnicodeLength(int maximum) {
+    rich_->maximumLength = -1;
+    rich_->maximum_unicode_length = std::max(-1, maximum);
+    rich_->limitLength(0, 0);
+    rich_->normalizeRichDocument();
+}
 qreal NativeTaggedTextEdit::measuredRichTextHeight(qreal textWidth) const {
     std::unique_ptr<QTextDocument> measure(document()->clone());
     // QTextDocument::clone copies formats, but not QObject layout handlers.

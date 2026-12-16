@@ -1003,6 +1003,7 @@ public:
     void setNoNewlines(bool enabled);
     // Negative means unlimited; zero forbids committed input.
     void setMaximumLength(int maximum);
+    void setMaximumUnicodeLength(int maximum);
     bool quoteObjectsEnabled() const;
     void toggleQuoteCollapsed(int documentPosition);
     NativeRichTextState appliedRichState() const;

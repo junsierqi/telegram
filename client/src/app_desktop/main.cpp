@@ -534,6 +534,7 @@ struct Args {
     bool ui_template_video_note_smoke = false;
     bool ui_template_photo_batch_smoke = false;
     bool ui_business_bots_smoke = false;
+    bool ui_profile_names_smoke = false;
     bool ui_template_photo_album_smoke = false;
     bool ui_gif_runtime_smoke = false;
     bool ui_scheduled_snapshot_smoke = false;
@@ -3924,6 +3925,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-channel-creation-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_channel_creation_smoke = true;
+        } else if (arg == "--ui-profile-names-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_profile_names_smoke = true;
         } else if (arg == "--ui-business-bots-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_business_bots_smoke = true;
@@ -10791,6 +10795,8 @@ public:
                         run_gif_runtime_workflow_smoke();
                     } else if (args_.ui_channel_creation_smoke) {
                         run_channel_creation_workflow_smoke();
+                    } else if (args_.ui_profile_names_smoke) {
+                        run_profile_names_workflow_smoke();
                     } else if (args_.ui_business_bots_smoke) {
                         run_business_bots_workflow_smoke();
                     } else if (args_.ui_template_photo_album_smoke) {
@@ -23171,14 +23177,18 @@ protected:
     }
 
     void show_edit_profile_dialog(QPointer<QLabel> name_label) {
-        const auto owner=client_; const auto generation=session_generation_;
+        const auto owner = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto session = owner ? owner->session_id() : std::string();
         auto* dialog=new QDialog(this); dialog->setObjectName("editProfileModal"); dialog->setWindowTitle("Edit your name"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setFixedSize(320,245);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle("Edit your name"); title->setObjectName("editProfileTitle"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
         auto* fields=new QWidget(dialog); fields->setObjectName("editProfileFields"); fields->setFixedHeight(143);
         auto* form=new QVBoxLayout(fields); form->setContentsMargins(24,2,24,22); form->setSpacing(9);
-        auto* firstField=new NativeRichDialogField("First name",true,fields);firstField->setObjectName("profileEditFirstNameField");auto* first=firstField->editor;first->setHardLimit(64);first->setPlainText(display_name_->text().section(QChar(32),0,0));first->setObjectName("profileEditFirstName");form->addWidget(firstField);
-        auto* lastField=new NativeRichDialogField("Last name",true,fields);lastField->setObjectName("profileEditLastNameField");auto* last=lastField->editor;last->setHardLimit(64);last->setPlainText(display_name_->text().section(QChar(32),1));last->setObjectName("profileEditLastName");form->addWidget(lastField);root->addWidget(fields);first->setProperty("nativeSingleLineSubmit",true);last->setProperty("nativeSingleLineSubmit",true);
+        auto* firstField=new NativeRichDialogField("First name",true,fields);firstField->setObjectName("profileEditFirstNameField");auto* first=firstField->editor;first->setMaximumUnicodeLength(64);first->setPlainText(display_name_->text().section(QChar(32),0,0));first->setObjectName("profileEditFirstName");form->addWidget(firstField);
+        auto* lastField=new NativeRichDialogField("Last name",true,fields);lastField->setObjectName("profileEditLastNameField");auto* last=lastField->editor;last->setMaximumUnicodeLength(64);last->setPlainText(display_name_->text().section(QChar(32),1));last->setObjectName("profileEditLastName");form->addWidget(lastField);root->addWidget(fields);first->setProperty("nativeSingleLineSubmit",true);last->setProperty("nativeSingleLineSubmit",true);
         first->setProperty("nativeTabCycleTarget",QStringLiteral("profileEditLastName")); last->setProperty("nativeTabCycleTarget",QStringLiteral("profileEditFirstName"));
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch();
         auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("ghost"); auto* save=new QPushButton("Save"); save->setObjectName("ghost");
@@ -23190,24 +23200,42 @@ protected:
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
         firstField->submit=[last] {last->setFocus();};
         lastField->submit=[first,last,firstField,lastField,save] {if(first->toPlainText().trimmed().isEmpty()) firstField->showError("Enter a first name");else if(last->toPlainText().trimmed().isEmpty()) lastField->showError("Enter a last name");else save->click();};
-        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,first,last,firstField,lastField,save,name_label,owner,generation] {
+        const auto current = [this, owner, generation, actor, scope, session] {
+            return owner && client_ == owner && session_generation_ == generation
+                && store_.current_user_id() == actor && store_.account_scope() == scope
+                && owner->user_id() == actor
+                && owner->session_id() == session;
+        };
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,first,last,firstField,lastField,save,name_label,owner,generation,current] {
             if (!dialog->isVisible() || !modal_host_ || modal_host_->activeDialog() != dialog
                 || dialog->property("profileEditClosed").toBool() || !save->isEnabled()) {
                 return;
             }
             if(first->toPlainText().trimmed().isEmpty() && last->toPlainText().trimmed().isEmpty()) { firstField->showError("Enter a name"); return; }
-            if(!owner || client_!=owner || session_generation_!=generation) { show_native_toast("Account changed. Reopen this form."); return; }
-            const auto value=str((first->toPlainText().trimmed()+" "+last->toPlainText().trimmed()).trimmed()); save->setEnabled(false); dialog->setAccessibleDescription({});
-            std::thread([this,window=QPointer<DesktopWindow>(this),owner,generation,value,dialog=QPointer<QDialog>(dialog),save=QPointer<QPushButton>(save),first=QPointer<NativeRichDialogField>(firstField),last=QPointer<NativeRichDialogField>(lastField),name_label] {
-                const auto result=owner->profile_update(value);
-                QMetaObject::invokeMethod(qApp,[this,window,owner,generation,value,result,dialog,save,first,last,name_label] {
-                    if(!window || client_!=owner || session_generation_!=generation) return;
+            if (!current()) { show_native_toast("Account changed. Reopen this form."); return; }
+            backend::ProfileNameParts parts{str(first->toPlainText().trimmed()), str(last->toPlainText().trimmed())};
+            if (parts.first_name.empty()) {
+                parts.first_name = std::move(parts.last_name);
+                parts.last_name.clear();
+            }
+            const auto value = parts.first_name + (parts.last_name.empty() ? "" : " " + parts.last_name);
+            const bool structured = dialog->property("profileNamePartsSupported").toBool();
+            save->setEnabled(false);
+            dialog->setAccessibleDescription({});
+            std::thread([this,window=QPointer<DesktopWindow>(this),owner,current,value,parts,structured,dialog=QPointer<QDialog>(dialog),save=QPointer<QPushButton>(save),first=QPointer<NativeRichDialogField>(firstField),last=QPointer<NativeRichDialogField>(lastField),name_label] {
+                auto result = structured ? owner->profile_update_name_parts(parts) : owner->profile_update(value);
+                if (result.ok && result.user_id != owner->user_id()) {
+                    result = {};
+                    result.error_code = "bad_response";
+                }
+                QMetaObject::invokeMethod(qApp,[this,window,current,value,result,dialog,save,first,last,name_label] {
+                    if (!window || !current()) return;
                     if(save) save->setEnabled(true);
                     if(!result.ok && result.error_code=="NAME_NOT_MODIFIED") {
                         update_profile_identity(store_.current_user_id(),value); if(name_label) name_label->setText(qstr(value)); if(dialog) dialog->accept(); return;
                     }
                     if(!result.ok) {
-                        if(!dialog) return;
+                        if (!dialog || dialog->property("profileEditClosed").toBool()) return;
                         const auto message=qstr(result.error_message.empty() ? "Could not save your name. Please try again." : result.error_message); dialog->setAccessibleDescription(message);
                         if(result.error_code=="FIRSTNAME_INVALID" && first) first->showError(message); else if(result.error_code=="LASTNAME_INVALID" && last) last->showError(message); else show_native_toast(message);
                         return;
@@ -23216,7 +23244,51 @@ protected:
                 },Qt::QueuedConnection);
             }).detach();
         });
-        present_dialog(dialog); first->setFocus(Qt::OtherFocusReason);
+        present_dialog(dialog);
+        first->setFocus(Qt::OtherFocusReason);
+        // Preview providers retain their established synchronous legacy editing contract.
+        if (!uses_project_backend()) {
+            dialog->setProperty("profileNameLoaded", true);
+            return;
+        }
+        first->clear();
+        last->clear();
+        first->setEnabled(false);
+        last->setEnabled(false);
+        save->setEnabled(false);
+        dialog->setAccessibleDescription("Loading your name…");
+        std::thread([this, window=QPointer<DesktopWindow>(this), current, owner, actor,
+                     dialog=QPointer<QDialog>(dialog), first=QPointer<NativeContactNoteEditor>(first),
+                     last=QPointer<NativeContactNoteEditor>(last), save=QPointer<QPushButton>(save)] {
+            const auto result = owner->profile_get();
+            QMetaObject::invokeMethod(qApp, [this, window, current, actor, result, dialog, first, last, save] {
+                if (!window || !dialog || !first || !last || !save || !current()
+                    || dialog->property("profileEditClosed").toBool()) {
+                    return;
+                }
+                if (!result.ok || result.user_id != actor) {
+                    const auto message = qstr(result.error_message.empty()
+                        ? "Could not load your name. Close this form and try again." : result.error_message);
+                    dialog->setAccessibleDescription(message);
+                    show_native_toast(message);
+                    return;
+                }
+                dialog->setProperty("profileNamePartsSupported", result.name_parts_supported);
+                if (result.name_parts_supported) {
+                    first->setPlainText(qstr(result.name_parts ? result.name_parts->first_name : result.display_name));
+                    last->setPlainText(result.name_parts ? qstr(result.name_parts->last_name) : QString());
+                } else {
+                    first->setPlainText(qstr(result.display_name).section(QChar(32), 0, 0));
+                    last->setPlainText(qstr(result.display_name).section(QChar(32), 1));
+                }
+                first->setEnabled(true);
+                last->setEnabled(true);
+                save->setEnabled(true);
+                dialog->setAccessibleDescription({});
+                dialog->setProperty("profileNameLoaded", true);
+                first->setFocus(Qt::OtherFocusReason);
+            }, Qt::QueuedConnection);
+        }).detach();
     }
 
     void refresh_native_profile_palette(QDialog* dialog) {
@@ -50326,7 +50398,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(peer_display_title(probe) == "Deleted Account", "A stale identity replaced the deleted label");
                 probe.participant_user_ids = {store_.current_user_id()};
                 require(peer_display_title(probe) == "Saved Messages", "A public name replaced Saved Messages");
-                navigate_to_message("archive_ui_peer", "archive_ui_000");
+                navigate_to_message("archive_ui_outside", "outside_000");
             };
             name_actions.restore = [this, name_primary_selection, name_primary_composer] {
                 store_.set_selected_conversation(name_primary_selection);
@@ -50351,12 +50423,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             };
             name_actions.rendered = [this, archive](const QString& name) {
                 for (auto* view : {this, archive.data()}) {
-                    if (!view || view->store_.selected_conversation_id() != "archive_ui_peer") {
+                    const bool primary = view == this;
+                    const auto expected_peer = primary ? "archive_ui_outside" : "archive_ui_peer";
+                    const auto expected_message = primary ? "outside_000" : "archive_ui_000";
+                    if (!view || view->store_.selected_conversation_id() != expected_peer) {
                         return false;
                     }
                     bool found = false;
                     for (int row = 0; row < view->messages_->model()->rowCount(); ++row) {
-                        if (view->messages_->messageIdAtRow(row) != "archive_ui_000") {
+                        if (view->messages_->messageIdAtRow(row) != expected_message) {
                             continue;
                         }
                         const auto index = view->messages_->model()->index(row, 0);
@@ -50408,7 +50483,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                                             .arg(view->account_owner_ ? "archive" : "primary", suffix))),
                         "Could not capture the real direct header and profile");
                     view->set_details_panel_visible(details_visible);
-                    view->navigate_to_message(previous, "archive_ui_000");
+                    view->navigate_to_message(previous, view == this ? "outside_000" : "archive_ui_000");
                 }
             };
             desktop_ui::verify_user_names_ui(name_actions);
@@ -50960,6 +51035,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             qApp->exit(0);
         } catch (const std::exception& error) {
             std::cerr << "Desktop template photo batch workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
+    void run_profile_names_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::ProfileNamesUiSmokeActions actions;
+            actions.main_window = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.open = [this]() -> QWidget* {
+                show_edit_profile_dialog({});
+                return first_top_level("editProfileModal");
+            };
+            actions.retire_context = [this] { ++session_generation_; };
+            desktop_ui::verify_profile_names_ui(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop profile names workflow failed: " << error.what() << '\n';
             qApp->exit(1);
         }
     }
@@ -54240,6 +54334,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* first = nameEditor ? nameEditor->findChild<NativeTaggedTextEdit*>("profileEditFirstName") : nullptr;
                 auto* last = nameEditor ? nameEditor->findChild<NativeTaggedTextEdit*>("profileEditLastName") : nullptr;
                 require(first && last, "display name editor omitted the name fields");
+                require(wait_for([nameEditor] { return nameEditor->property("profileNameLoaded").toBool(); }),
+                        "display name editor did not finish loading the real profile");
                 first->setPlainText("Alice");
                 last->setPlainText("Desktop");
                 QPushButton* nameSave = nullptr;

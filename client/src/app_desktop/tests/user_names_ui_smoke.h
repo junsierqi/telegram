@@ -19,4 +19,12 @@ struct UserNamesUiSmokeActions {
     std::function<void(const QString&, const QString&)> verify_direct;
 };
 void verify_user_names_ui(const UserNamesUiSmokeActions& actions);
+
+struct ProfileNamesUiSmokeActions {
+    QWidget* main_window = nullptr;
+    QString evidence;
+    std::function<QWidget*()> open;
+    std::function<void()> retire_context;
+};
+void verify_profile_names_ui(const ProfileNamesUiSmokeActions& actions);
 } // namespace telegram_like::client::app_desktop
