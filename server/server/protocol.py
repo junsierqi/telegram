@@ -620,6 +620,8 @@ class MessageType(StrEnum):
     BUSINESS_BOT_EVENTS_RESPONSE = "business_bot_events_response"
     BUSINESS_BOT_REPLY_REQUEST = "business_bot_reply_request"
     BUSINESS_BOT_REPLY_RESPONSE = "business_bot_reply_response"
+    BUSINESS_BOT_SET_USERNAME_REQUEST = "business_bot_set_username_request"
+    BUSINESS_BOT_SET_USERNAME_RESPONSE = "business_bot_set_username_response"
     BUSINESS_BOT_SET_PHOTO_REQUEST = "business_bot_set_photo_request"
     BUSINESS_BOT_SET_PHOTO_RESPONSE = "business_bot_set_photo_response"
     BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST = "business_bot_set_public_photo_request"
@@ -667,6 +669,7 @@ class MessageType(StrEnum):
     PROFILE_BIO_PRIVACY_RESPONSE = "profile_bio_privacy_response"
     PROFILE_BIO_PRIVACY_CHANGED = "profile_bio_privacy_changed"
     PEER_PROFILE_BIO_CHANGED = "peer_profile_bio_changed"
+    PEER_PROFILE_USERNAME_CHANGED = "peer_profile_username_changed"
     MESSAGE_PRIVACY_GET_REQUEST = "message_privacy_get_request"
     MESSAGE_PRIVACY_UPDATE_REQUEST = "message_privacy_update_request"
     MESSAGE_PRIVACY_RESPONSE = "message_privacy_response"
@@ -1443,6 +1446,13 @@ class BusinessBotDeleteMessagesRequestPayload:
     conversation_id: str
     message_ids: list[str]
     request_id: str
+
+
+@dataclass(slots=True)
+class BusinessBotSetUsernameRequestPayload:
+    owner_user_id: str
+    connection_id: str
+    username: str
 
 
 @dataclass(slots=True)
@@ -3545,6 +3555,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 "message_ids", "request_id"}:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return BusinessBotDeleteMessagesRequestPayload(**payload)
+    if message_type == MessageType.BUSINESS_BOT_SET_USERNAME_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {"owner_user_id", "connection_id", "username"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return BusinessBotSetUsernameRequestPayload(**payload)
     if message_type in (MessageType.BUSINESS_BOT_SET_PHOTO_REQUEST,
                         MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST):
         if not isinstance(payload, dict) or set(payload) != {"owner_user_id", "connection_id", "content_b64"}:

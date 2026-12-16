@@ -5745,7 +5745,7 @@ backend::BusinessBotConfiguration canonical_bot_configuration(backend::BusinessB
 }
 
 bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t& permissions, bool& reconnect,
-                        std::uint32_t& pending, std::uint32_t mask = 255) {
+                        std::uint32_t& pending, std::uint32_t mask = 511) {
     const auto* entry = find_member(object, "execution_permissions");
     const auto parsed = entry ? read_nonnegative_integer(object, "execution_permissions", mask) : std::optional<long long>(0);
     if (!parsed || (*parsed != 0 && !(*parsed & 1)) || available != (*parsed != 0)) {
@@ -5772,7 +5772,7 @@ bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t&
 bool read_bot_connection(const JsonObject& object, const std::string& actor, backend::BusinessBotConnection& result) {
     const auto revision = read_nonnegative_integer(object, "configuration_revision");
     const auto paused = read_nonnegative_integer(object, "pause_revision");
-    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 255);
+    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 511);
     if (!read_bot_text(object, "owner_user_id", result.owner_user_id, 1024) || result.owner_user_id == actor
         || !read_bot_text(object, "owner_name", result.owner_name, 516)
         || !read_bot_text(object, "connection_id", result.connection_id, 512)
@@ -5847,6 +5847,45 @@ std::optional<JsonObject> ControlPlaneClient::request_business_bots(const std::s
     return *body;
 }
 
+backend::BusinessBotUsername ControlPlaneClient::business_bot_set_username(const backend::BusinessBotUsernameRequest& request) {
+    backend::BusinessBotUsername failed;
+    const auto actor = user_id();
+    const auto session = session_id();
+    if (!valid_business_bot_identifier(request.owner_user_id) || request.owner_user_id == actor
+        || !valid_business_bot_identifier(request.connection_id, 512) || request.username.size() > 32
+        || std::any_of(request.username.begin(), request.username.end(), [](unsigned char byte) { return byte > 127; })) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    const auto body = request_business_bots("business_bot_set_username_request",
+        "{\"owner_user_id\":" + quote(request.owner_user_id)
+            + ",\"connection_id\":" + quote(request.connection_id)
+            + ",\"username\":" + quote(request.username) + '}',
+        "business_bot_set_username_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotUsername parsed;
+    const auto revision = read_nonnegative_integer(*body, "configuration_revision");
+    const auto permissions = read_nonnegative_integer(*body, "execution_permissions", 511);
+    if (body->size() != 6 || !revision || !*revision || !permissions || !(*permissions & 1)
+        || !(*permissions & 256)
+        || !read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
+        || !read_bot_text(*body, "owner_user_id", parsed.owner_user_id, 1024)
+        || parsed.owner_user_id != request.owner_user_id
+        || !read_bot_text(*body, "connection_id", parsed.connection_id, 512)
+        || parsed.connection_id != request.connection_id
+        || parsed.connection_id != "business:" + parsed.owner_user_id + ':' + std::to_string(*revision)
+        || !read_bot_flag(*body, "changed", parsed.changed)
+        || user_id() != actor || session_id() != session) {
+        return failed;
+    }
+    parsed.configuration_revision = *revision;
+    parsed.execution_permissions = static_cast<std::uint32_t>(*permissions);
+    parsed.ok = true;
+    return parsed;
+}
+
 backend::BusinessBotPhoto ControlPlaneClient::business_bot_set_photo(const backend::BusinessBotPhotoRequest& request) {
     backend::BusinessBotPhoto failed;
     const auto actor = user_id();
@@ -5869,7 +5908,7 @@ backend::BusinessBotPhoto ControlPlaneClient::business_bot_set_photo(const backe
     }
     backend::BusinessBotPhoto parsed;
     const auto revision = read_nonnegative_integer(*body, "configuration_revision");
-    const auto permissions = read_nonnegative_integer(*body, "execution_permissions", 255);
+    const auto permissions = read_nonnegative_integer(*body, "execution_permissions", 511);
     if (body->size() != 6 || !revision || !*revision || !permissions || !(*permissions & 1)
         || !(*permissions & 128)
         || !read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
@@ -5909,7 +5948,7 @@ backend::BusinessBotBio ControlPlaneClient::business_bot_set_bio(const backend::
     }
     backend::BusinessBotBio parsed;
     const auto revision = read_nonnegative_integer(*body, "configuration_revision");
-    const auto permissions = read_nonnegative_integer(*body, "execution_permissions", 255);
+    const auto permissions = read_nonnegative_integer(*body, "execution_permissions", 511);
     const auto limit = read_nonnegative_integer(*body, "bio_limit", 140);
     const auto* value = find_member(*body, "bio");
     const auto* returned = value ? value->as_string() : nullptr;
@@ -5962,7 +6001,7 @@ backend::BusinessBotName ControlPlaneClient::business_bot_set_name(const backend
     }
     backend::BusinessBotName parsed;
     const auto revision = read_nonnegative_integer(*body, "configuration_revision");
-    const auto permissions = read_nonnegative_integer(*body, "execution_permissions", 255);
+    const auto permissions = read_nonnegative_integer(*body, "execution_permissions", 511);
     const auto full_name = request.names.first_name
         + (request.names.last_name.empty() ? std::string() : " " + request.names.last_name);
     if (body->size() != 9 || !revision || !*revision || !permissions || !(*permissions & 1)
@@ -6628,6 +6667,18 @@ backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::
     const auto* hours = find_member(*body, "business_hours");
     const auto* emoji = find_member(*body, "emoji_status");
     if (!hours || !hours->is_object() || !emoji || !emoji->is_object()) return result;
+    if (const auto* username = find_member(*body, "username")) {
+        const auto* value = username->as_string();
+        if (!value || value->size() > 32 || std::any_of(value->begin(), value->end(), [](unsigned char byte) {
+                return !((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+                    || (byte >= '0' && byte <= '9') || byte == '_' || byte == '.' || byte == '-');
+            })) {
+            result.ok = false;
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.username = *value;
+    }
     read_peer_business_hours(*hours->as_object(), result.business_hours);
     result.emoji_status = extract_string(*emoji->as_object(), "text");
     result.emoji_expires_at_ms = extract_number(*emoji->as_object(), "expires_at_ms");

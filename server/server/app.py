@@ -937,7 +937,10 @@ class ServerApplication:
                         )
                 elif message_type == MessageType.PROFILE_USERNAME_UPDATE_REQUEST:
                     assert isinstance(payload, ProfileUsernamePayload)
+                    previous = self.state.users[session.user_id].public_username
                     user = self.auth_service.update_profile_username(session.user_id, payload.username)
+                    if user.public_username != previous:
+                        self._notify_profile_username_change(session.user_id)
                 else:
                     with self.state.persistence_guard():
                         user = replace(self.state.users[session.user_id])
@@ -1921,6 +1924,10 @@ class ServerApplication:
                               "birthday": self.birthday.published(target, session.user_id),
                               "avatar_attachment_id": self.chat_service.profile_photo_for(target, session.user_id),
                               "bio": self.chat_service.profile_bio_for(target, session.user_id)}
+                    with self.state.persistence_guard():
+                        if target not in self.state.users:
+                            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+                        result["username"] = self.state.users[target].public_username
                     channel = self.chat_service.personal_channel_for(target, session.user_id)
                     result["personal_channel"] = asdict(channel) if channel else None
                     response_type = MessageType.PEER_PROFILE_DETAILS_RESPONSE
@@ -1999,7 +2006,8 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
-        if message_type in (MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST,
+        if message_type in (MessageType.BUSINESS_BOT_SET_USERNAME_REQUEST,
+                            MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST,
                             MessageType.BUSINESS_BOT_SET_PHOTO_REQUEST,
                             MessageType.BUSINESS_BOT_SET_BIO_REQUEST,
                             MessageType.BUSINESS_BOT_SET_NAME_REQUEST,
@@ -2009,7 +2017,12 @@ class ServerApplication:
                             MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST,
                             MessageType.BUSINESS_BOT_DELETE_RECEIVED_MESSAGES_REQUEST):
             try:
-                if message_type in (MessageType.BUSINESS_BOT_SET_PHOTO_REQUEST,
+                if message_type == MessageType.BUSINESS_BOT_SET_USERNAME_REQUEST:
+                    result = self.business_bot_execution.set_username(session.user_id, payload)
+                    if result["changed"]:
+                        self._notify_profile_username_change(payload.owner_user_id)
+                    response_type = MessageType.BUSINESS_BOT_SET_USERNAME_RESPONSE
+                elif message_type in (MessageType.BUSINESS_BOT_SET_PHOTO_REQUEST,
                                     MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST):
                     public_photo = message_type == MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST
                     previous = self._profile_photo_viewers(payload.owner_user_id) if isinstance(
@@ -5951,6 +5964,11 @@ class ServerApplication:
 
     def _notify_profile_photo_change(self, owner: str, peers: set[str]) -> None:
         self._notify_peer_profile_change(owner, peers, MessageType.PEER_PROFILE_PHOTO_CHANGED)
+
+    def _notify_profile_username_change(self, owner: str) -> None:
+        peers = {peer for peer in self._account_peers(owner)
+                 if not self.presence_service.privacy.blocked_pair(owner, peer)}
+        self._notify_peer_profile_change(owner, peers | {owner}, MessageType.PEER_PROFILE_USERNAME_CHANGED)
 
     def _notify_profile_bio_change(self, owner: str, peers: set[str]) -> None:
         self._notify_peer_profile_change(owner, peers, MessageType.PEER_PROFILE_BIO_CHANGED)

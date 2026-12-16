@@ -385,8 +385,16 @@ class AuthService:
         with self._credentials_lock:
             return self._available_profile_username(user_id, requested)
 
-    def update_profile_username(self, user_id: str, requested: str) -> UserRecord:
-        with self._credentials_lock, self._state.persistence_guard():
+    def update_profile_username(
+        self,
+        user_id: str,
+        requested: str,
+        *,
+        related_update: AbstractContextManager[None] | None = None,
+    ) -> UserRecord:
+        with self._credentials_lock, (
+            related_update if related_update is not None else nullcontext()
+        ), self._state.persistence_guard():
             value = self._available_profile_username(user_id, requested)
             user = self._state.users[user_id]
             if user.public_username == value:

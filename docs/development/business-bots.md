@@ -488,3 +488,48 @@ This implementation description does not establish acceptance. Video photos,
 complete EditUserpic parity, other rights/events/media, full-page/font/platform/
 provider coverage, live PostgreSQL and whole stages1/2 remain open. Android/iOS3
 and Wallet4 follow later discussion after desktop completion. No push is implied.
+
+## Delegated public usernames (TASK-319 / REQ-73)
+
+`business_bot_set_username_request` accepts exactly `owner_user_id`, `connection_id`
+and `username`. A current trusted Bot uses its own session and needs an eligible
+owner, matching deployment and connection, Premium and activated EditUsername256.
+The optional Qt-free SDK method defaults to `unsupported_provider` for providers
+without this operation. Its acknowledgement contains only Bot/owner/connection
+IDs, configuration revision, effective permissions and `changed`; it exposes no
+private login, email or complete owner profile and never retries an uncertain write.
+
+The canonical `Auth.update_profile_username` transaction owns normalization,
+uniqueness, no-op handling and durable save rollback. Its optional related context
+follows the established credential-first order before checking current delegated
+authority under Chat mutation locks. Bot input is bounded ASCII0-32; nonempty
+values still obey the canonical username grammar and uniqueness rules. Empty
+removes only the public username. The private login identity, credentials, name
+parts, bio and photos remain unchanged.
+
+Genuine owner configuration establishes global activation ceiling511. Historical
+255/127/63/31/15/7/3 remain valid and are preserved by reads, no-op saves and internal
+cleanup; they do not silently authorize256. Per-chat message rights remain31.
+Global profile edits are independent of a particular chat's pause or exclusion.
+Existing SDK name, bio, photo and connection parsing accepts the new global mask.
+
+Changed owner and delegated writes send user-id-only username invalidations to
+owner sessions and known unblocked peers. Peer profile details add an optional
+public `username`: missing means the older provider supplies no value, while an
+empty string means actual removal. The existing conversation access gate remains;
+this field never substitutes the private login after a public username is removed.
+The desktop reloads owner rows/self-profile and peer links, fences late reads and
+mutation replies by current account/provider/session/revision, and withdraws retired
+links and matching open QR views. A local username draft remains intact; its saved
+baseline and Copy Link follow the current canonical value. Failed owner saves keep
+the draft and allow explicit retry after canonical readback.
+
+Maintained drivers are `validate_business_bot_username.py` and
+`validate_desktop_business_bot_username.py`, using named registry/Premium/legacy/
+fault/barrier fixtures and actual TCP/Core/native paths. Their raw checks without
+an SDK do not establish strict SDK or desktop acceptance. Offscreen font coverage
+requires an explicit available font directory; the product does not bundle a
+Windows-specific font merely to alter a fixture. Builds, original-frame inspection,
+runtime acceptance and remaining work belong in the idea-to-code ledger. Full
+pages/fonts/platforms/providers, other rights, video and both stage checkpoints
+remain open; mobile and Wallet work still await the agreed later discussion.

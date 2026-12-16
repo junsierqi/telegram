@@ -15,7 +15,8 @@ from ..protocol import (
     BusinessBotConnectionsRequestPayload, BusinessBotEventsRequestPayload,
     BusinessBotDeleteMessagesRequestPayload, BusinessBotMarkReadRequestPayload,
     BusinessBotReplyRequestPayload, BusinessBotSetBioRequestPayload,
-    BusinessBotSetNameRequestPayload, BusinessBotSetPhotoRequestPayload, ConversationDescriptor,
+    BusinessBotSetNameRequestPayload, BusinessBotSetPhotoRequestPayload,
+    BusinessBotSetUsernameRequestPayload, ConversationDescriptor,
     ErrorCode, MessageDeleteBatchResponsePayload,
     MessageDeliverPayload, MessageReadUpdatePayload, ServiceError,
 )
@@ -93,6 +94,37 @@ class BusinessBotExecutionService:
                 "configuration_revision": settings["revision"],
                 "execution_permissions": settings["execution_permissions"], "changed": changed,
             }
+
+    def set_username(self, actor: str, request: BusinessBotSetUsernameRequestPayload) -> dict:
+        if self._auth is None:
+            raise self._denied()
+        if (not isinstance(request.username, str) or not request.username.isascii()
+                or len(request.username) > 32):
+            raise ServiceError(ErrorCode.INVALID_PROFILE_USERNAME)
+        result: dict = {}
+
+        @contextmanager
+        def related_update() -> Iterator[None]:
+            # Match owner credential ordering before checking delegated authority.
+            with self._chat.message_mutation():
+                settings, _ = self._connection(actor, request.owner_user_id, request.connection_id)
+                if not settings["execution_permissions"] & 256:
+                    raise self._denied()
+                user = self._state.users[request.owner_user_id]
+                previous = user.public_username
+                yield
+                result.update({
+                    "bot_user_id": actor, "owner_user_id": user.user_id,
+                    "connection_id": request.connection_id,
+                    "configuration_revision": settings["revision"],
+                    "execution_permissions": settings["execution_permissions"],
+                    "changed": previous != user.public_username,
+                })
+
+        self._auth.update_profile_username(
+            request.owner_user_id, request.username, related_update=related_update(),
+        )
+        return result
 
     def set_bio(self, actor: str, request: BusinessBotSetBioRequestPayload) -> dict:
         if self._auth is None:

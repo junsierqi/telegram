@@ -44,7 +44,32 @@ int main(int argc, char** argv) {
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
-        if (mode == "set-photo" || mode == "set-public-photo") {
+        if (mode == "set-username") {
+            const backend::BusinessBotUsernameRequest request{
+                text("owner_user_id"), text("connection_id"), text("public_username")};
+            const auto result = client.business_bot_set_username(request);
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
+                    && result.owner_user_id.empty() && result.connection_id.empty()
+                    && result.configuration_revision == 0 && result.execution_permissions == 0 && !result.changed,
+                    "Username failure retained partial owner data");
+            } else {
+                require(result.ok && result.bot_user_id == client.user_id()
+                    && result.owner_user_id == request.owner_user_id && result.connection_id == request.connection_id
+                    && (result.execution_permissions & 256) && result.changed == bool(number("expected_changed", 1)),
+                    "Actual global Bot username result differs");
+            }
+        } else if (mode == "peer-username") {
+            const auto result = client.peer_profile_details(text("conversation_id"));
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && !result.username,
+                    "Failed peer username retained partial data");
+            } else {
+                require(result.ok && result.username.has_value() == bool(number("expected_has_username", 1))
+                    && (!result.username || *result.username == text("expected_username")),
+                    "Actual canonical peer username differs");
+            }
+        } else if (mode == "set-photo" || mode == "set-public-photo") {
             std::string png_bytes;
             if (!text("png_file").empty()) {
                 std::ifstream image(text("png_file"), std::ios::binary);

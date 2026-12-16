@@ -260,7 +260,7 @@ def check_legacy() -> list[int]:
             payload(update(owner, get(owner), "remove"), "business_bot_chat_response")
             assert app.state.account_features["u_alice"]["business_bot_runtime"]["activation_permissions"] == ceiling
             connect(owner, identities["studio"], permissions=129)
-            assert app.state.account_features["u_alice"]["business_bot_runtime"]["activation_permissions"] == 255
+            assert app.state.account_features["u_alice"]["business_bot_runtime"]["activation_permissions"] == 511
             seen.append(ceiling)
     return seen
 

@@ -17478,9 +17478,14 @@ private:
             return;
         }
         if (type == "peer_profile_photo_changed" || type == "peer_profile_bio_changed"
-            || type == "peer_emoji_status_changed") {
+            || type == "peer_emoji_status_changed" || type == "peer_profile_username_changed") {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
             const auto user = payload.value("user_id").toString();
+            if (type == "peer_profile_username_changed" && !user.isEmpty()) {
+                for (auto* dialog : findChildren<QDialog*>("profileQrModal")) {
+                    if (dialog->property("profileUsernameUser").toString() == user) dialog->reject();
+                }
+            }
             if (type == "peer_profile_bio_changed" && user == qstr(store_.current_user_id())
                 && uses_project_backend()) {
                 refresh_project_own_bio();
@@ -17488,6 +17493,10 @@ private:
             if (type == "peer_profile_photo_changed" && user == qstr(store_.current_user_id())
                 && uses_project_backend()) {
                 refresh_project_own_photo();
+            }
+            if (type == "peer_profile_username_changed" && user == qstr(store_.current_user_id())
+                && uses_project_backend()) {
+                refresh_project_own_username();
             }
             if (type == "peer_profile_photo_changed" && user_avatar_images_) {
                 user_avatar_images_->invalidate(user);
@@ -17502,6 +17511,11 @@ private:
                 } else if (type == "peer_profile_bio_changed") {
                     detail_project_bio_->clear();
                     detail_project_bio_->hide();
+                }
+                if (type == "peer_profile_username_changed") {
+                    detail_link_label_->setProperty("projectUsernameActor", {});
+                    detail_link_label_->clear();
+                    update_peer_profile_qr({});
                 }
                 peer_business_hours_checked_ = 0;
                 refresh_project_peer_profile_sections();
@@ -23253,6 +23267,12 @@ protected:
         const auto provider=client_;const auto generation=session_generation_,infoVersion=info_context_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope(),peerId=right_info_peer_id();
         const auto valid=[this,provider,generation,actor,scope,peerId,own,infoVersion]{return !shutting_down_&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope&&(own||(right_info_peer_id()==peerId&&info_context_generation_==infoVersion));};
         show_native_peer_qr_dialog(state,valid,"profileQrModal");
+        if (auto* dialog = modal_host_ ? modal_host_->activeDialog() : nullptr;
+            dialog && dialog->objectName() == "profileQrModal") {
+            const auto* peer = right_info_peer();
+            dialog->setProperty("profileUsernameUser", own ? qstr(actor)
+                : peer ? peer_user_id_for(*peer) : QString());
+        }
     }
 
     void show_edit_profile_dialog(QPointer<QLabel> name_label) {
@@ -24154,6 +24174,7 @@ protected:
             bind_project_personal_channel_page(dlg);
             const auto revision = project_profile_photo_revision_;
             const auto bioRevision = project_profile_bio_revision_;
+            const auto username_revision = project_profile_username_revision_;
             run_project_invite_task(dlg, [actor](auto& backend) {
                 const auto profile = backend.profile_get();
                 QImage image;
@@ -24161,10 +24182,11 @@ protected:
                     image = decode_project_avatar(backend.fetch_attachment(profile.avatar_attachment_id));
                 }
                 return std::pair{profile, image};
-            }, [this, dlg, avatar, actor, revision, bioRevision](const auto& photo) {
+            }, [this, dlg, avatar, actor, revision, bioRevision, username_revision](const auto& photo) {
                 if (!photo.first.ok || photo.first.user_id!=actor) return;
-                project_username_ = qstr(photo.first.username);
-                project_username_generation_ = session_generation_;
+                if (username_revision == project_profile_username_revision_) {
+                    apply_project_own_username(qstr(photo.first.username));
+                }
                 if (bioRevision==project_profile_bio_revision_ && photo.first.bio_limit>0) {
                     dlg->setProperty("projectProfileBio", qstr(photo.first.bio));
                 }
@@ -25963,6 +25985,13 @@ protected:
         const auto sheet = native_settings_sheet("Username", "accountUsernameModal", 440);
         auto* page = sheet.dialog;
         const auto actor = store_.current_user_id();
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        page->setProperty("projectUsernameActor", qstr(actor));
+        page->setProperty("projectUsernameScope", qstr(scope));
+        page->setProperty("projectUsernameGeneration", QVariant::fromValue<qulonglong>(generation));
+        page->setProperty("projectUsernameProvider", QVariant::fromValue<qulonglong>(quintptr(provider.get())));
         auto* field = new NativeFloatingLineEdit();
         field->setObjectName("accountUsernameInput");
         field->setAccessibleName("Public username");
@@ -25980,7 +26009,10 @@ protected:
         copy->setObjectName("projectAccountUsernameCopy");
         copy->hide();
         auto* cancel = new NativeBoxButton("Cancel", page);
-        for (auto* button : {save, copy, cancel}) style_native_box_button(button);
+        for (auto* button : {save, copy, cancel}) {
+            style_native_box_button(button);
+            button->setFixedHeight(34);
+        }
         auto* actions = new QHBoxLayout();
         actions->addStretch();
         actions->addWidget(cancel);
@@ -26001,12 +26033,14 @@ protected:
             return (raw.startsWith('@') ? raw.mid(1) : raw).toLower();
         };
         connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
-        connect(copy, &QPushButton::clicked, page, [this, page, saved] {
-            if (saved->isEmpty()) return;
-            QApplication::clipboard()->setText("telegram-like://user/" + *saved);
+        connect(copy, &QPushButton::clicked, page, [this, page, saved, provider, generation, actor, scope] {
+            if (!page->property("projectUsernameReady").toBool() || saved->isEmpty()
+                || client_ != provider || session_generation_ != generation
+                || store_.current_user_id() != actor || store_.account_scope() != scope) return;
+            QApplication::clipboard()->setText("telegram-like://user/" + QString::fromUtf8(QUrl::toPercentEncoding(*saved)));
             show_native_toast("Link copied.", page);
         });
-        connect(field, &QLineEdit::textChanged, page, [field, status, save, timer, saved, revision, normalized] {
+        const auto check_username = [field, status, save, timer, saved, revision, normalized] {
             ++*revision;
             timer->stop();
             save->setEnabled(false);
@@ -26026,6 +26060,15 @@ protected:
             }
             status->setText("Checking availability...");
             timer->start();
+        };
+        connect(field, &QLineEdit::textChanged, page, check_username);
+        auto* apply_canonical = new QAction(page);
+        apply_canonical->setObjectName("projectUsernameApplyCanonical");
+        connect(apply_canonical, &QAction::triggered, page, [page, saved, field, check_username] {
+            const auto current = page->property("projectCurrentUsername").toString();
+            const bool changed = *saved != current;
+            *saved = current;
+            if (changed && field->isEnabled()) check_username();
         });
         connect(timer, &QTimer::timeout, page, [this, page, status, save, revision, normalized] {
             if (!uses_project_backend()) return;
@@ -26047,29 +26090,38 @@ protected:
             field->setEnabled(false);
             save->setEnabled(false);
             status->setText("Saving username...");
+            const auto username_revision = ++project_profile_username_revision_;
             run_project_invite_task(page, [value](auto& backend) { return backend.profile_username_update(value); },
-                [this, page, actor, field, status, save, value](const auto& result) {
+                [this, page, actor, field, status, save, value, username_revision](const auto& result) {
                     if (!result.ok || result.user_id!=actor || result.username!=value) {
                         field->setEnabled(true);
                         save->setEnabled(true);
                         status->setText(result.error_message.empty() ? "Could not save the username." : qstr(result.error_message));
+                        refresh_project_own_username();
                         return;
                     }
-                    project_username_ = qstr(result.username);
-                    project_username_generation_ = session_generation_;
-                    for (auto* profile : findChildren<QDialog*>("profileModal")) refresh_self_profile_details(profile);
+                    if (username_revision == project_profile_username_revision_) {
+                        apply_project_own_username(qstr(result.username));
+                    }
                     page->accept();
                 });
         });
         connect(field, &QLineEdit::returnPressed, save, &QPushButton::click);
         present_dialog(page);
+        const auto username_revision = project_profile_username_revision_;
         run_project_invite_task(page, [](auto& backend) { return backend.profile_get(); },
-            [actor, field, status, copy, saved](const auto& result) {
+            [this, page, actor, field, status, copy, saved, username_revision](const auto& result) {
+                if (username_revision != project_profile_username_revision_) {
+                    status->setText("Username changed. Reopen this page.");
+                    return;
+                }
                 if (!result.ok || result.user_id!=actor || !result.can_change_username) {
                     status->setText(result.ok ? "Username editing is unavailable." : "Could not load the username.");
                     return;
                 }
                 *saved = qstr(result.username);
+                page->setProperty("projectCurrentUsername", *saved);
+                page->setProperty("projectUsernameReady", true);
                 field->setText(saved->isEmpty() ? QString() : "@"+*saved);
                 field->setEnabled(true);
                 field->setFocus();
@@ -26484,6 +26536,61 @@ protected:
         refresh(); reflow(); present_dialog(dialog);
     }
 
+    void apply_project_own_username(const QString& username, const QString& status = {}) {
+        project_username_ = username;
+        project_username_generation_ = status.isEmpty() ? session_generation_ : 0;
+        for (auto* row : findChildren<NativeSettingsRow*>("accountInformationUsername")) {
+            if (row->property("projectUsernameActor").toString() != qstr(store_.current_user_id())
+                || row->property("projectUsernameScope").toString() != qstr(store_.account_scope())
+                || row->property("projectUsernameGeneration").toULongLong() != session_generation_
+                || row->property("projectUsernameProvider").toULongLong() != quintptr(client_.get())) {
+                continue;
+            }
+            row->setValue(status.isEmpty() ? username.isEmpty() ? QString("Add") : "@" + username : status);
+        }
+        for (auto* form : findChildren<QDialog*>("accountUsernameModal")) {
+            if (!form->isVisible()
+                || form->property("projectUsernameActor").toString() != qstr(store_.current_user_id())
+                || form->property("projectUsernameScope").toString() != qstr(store_.account_scope())
+                || form->property("projectUsernameGeneration").toULongLong() != session_generation_
+                || form->property("projectUsernameProvider").toULongLong() != quintptr(client_.get())) continue;
+            form->setProperty("projectUsernameReady", status.isEmpty());
+            if (auto* copy = form->findChild<QPushButton*>("projectAccountUsernameCopy")) {
+                copy->setVisible(status.isEmpty() && !username.isEmpty());
+            }
+            if (status.isEmpty()) {
+                form->setProperty("projectCurrentUsername", username);
+                if (auto* apply = form->findChild<QAction*>("projectUsernameApplyCanonical")) apply->trigger();
+            }
+        }
+        for (auto* profile : findChildren<QDialog*>("profileModal")) {
+            if (self_profile_owner_current(profile)) refresh_self_profile_details(profile);
+        }
+    }
+
+    void refresh_project_own_username() {
+        const auto revision = ++project_profile_username_revision_;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto current = [this, provider, generation, actor, scope, revision] {
+            return !shutting_down_ && !presentation_closed_ && uses_project_backend()
+                && client_ == provider && session_generation_ == generation
+                && store_.current_user_id() == actor && store_.account_scope() == scope
+                && project_profile_username_revision_ == revision;
+        };
+        apply_project_own_username({}, "Loading...");
+        run_project_widget_task(this, current, [](auto& api) { return api.profile_get(); },
+            [this, actor](const auto& profile) {
+                if (!profile.ok || profile.user_id != actor) {
+                    apply_project_own_username({}, "Could not load");
+                    return;
+                }
+                apply_project_own_username(qstr(profile.username));
+            });
+    }
+
     void refresh_project_own_bio() {
         const auto revision = ++project_profile_bio_revision_;
         const auto actor = store_.current_user_id();
@@ -26661,24 +26768,21 @@ protected:
                 if (current()) show_verified_email_form(page, nullptr, nullptr, nullptr, {}, 0, control);
             });
             const auto photo_revision = project_profile_photo_revision_;
-            std::thread([this, owner, current, page, control, actor, photo_revision, applyProjectBio] {
+            const auto username_revision = project_profile_username_revision_;
+            std::thread([this, owner, current, page, control, actor, photo_revision, username_revision, applyProjectBio] {
                 const auto profile = owner->profile_get();
                 QImage image;
                 if (profile.ok && profile.user_id == actor && !profile.avatar_attachment_id.empty()) {
                     image = decode_project_avatar(owner->fetch_attachment(profile.avatar_attachment_id));
                 }
                 QMetaObject::invokeMethod(qApp, [this, current, page, control, actor, profile,
-                    image, photo_revision, applyProjectBio] {
+                    image, photo_revision, username_revision, applyProjectBio] {
                     if (!current()) return;
                     control->setValue(profile.ok && profile.user_id==actor ? (profile.email.empty() ? QString("Add") : qstr(profile.email))
                                                                           : QString("Could not load"));
-                    if (profile.ok && profile.user_id==actor) {
-                        project_username_ = qstr(profile.username);
-                        project_username_generation_ = session_generation_;
-                        if (auto* username = page->findChild<NativeSettingsRow*>("accountInformationUsername")) {
-                            username->setText("Username");
-                            username->setValue(project_username_.isEmpty() ? QString("Add") : "@"+project_username_);
-                        }
+                    if (profile.ok && profile.user_id==actor
+                        && username_revision == project_profile_username_revision_) {
+                        apply_project_own_username(qstr(profile.username));
                     }
                     if (applyProjectBio) applyProjectBio(profile);
                     if (photo_revision == project_profile_photo_revision_) {
@@ -26695,6 +26799,10 @@ protected:
             });
         }
         auto* username=row(preview && account_username().isEmpty() ? "t.me/username" : "Username",account_username().isEmpty() ? "Add" : "@"+account_username(),"settings_account_username","accountInformationUsername");
+        username->setProperty("projectUsernameActor", qstr(actor));
+        username->setProperty("projectUsernameScope", qstr(accountScope));
+        username->setProperty("projectUsernameGeneration", QVariant::fromValue<qulonglong>(generation));
+        username->setProperty("projectUsernameProvider", QVariant::fromValue<qulonglong>(quintptr(owner.get())));
         QObject::connect(username,&QPushButton::clicked,sheet.dialog,[this,username=QPointer<NativeSettingsRow>(username),page=QPointer<QDialog>(sheet.dialog),owner,generation,preview] { if(!page || owner!=client_ || generation!=session_generation_) return; show_account_username_dialog(); if(auto* form=qobject_cast<QDialog*>(first_account_widget("accountUsernameModal"))) QObject::connect(form,&QDialog::finished,page,[this,username,owner,generation,preview] { if(!username || owner!=client_ || generation!=session_generation_) return; const auto value=account_username(); username->setText(preview && value.isEmpty() ? "t.me/username" : "Username"); username->setAccessibleName(username->text()); username->setValue(value.isEmpty() ? "Add" : "@"+value); }); });
         sheet.body->addSpacing(6); sheet.body->addWidget(new NativeSettingsHelpDivider(preview ? "Username lets people contact you on Telegram without needing your phone number." : "A public username lets people find you without your email address.")); sheet.body->addSpacing(6);
         const auto channelValue=[this,preview,page=QPointer<QDialog>(sheet.dialog)] {
@@ -34934,6 +35042,9 @@ protected:
             if (live->snapshot.pending_execution_permissions & 128) {
                 pending_bot_actions.push_back("edit main and public profile photos (static PNG)");
             }
+            if (live->snapshot.pending_execution_permissions & 256) {
+                pending_bot_actions.push_back("edit public username");
+            }
             execution->setText(live->enabled && live->snapshot.execution_available
                 ? (QString(live->snapshot.execution_permissions & 2
                     ? "Text access and replies are enabled. " : "Text access is enabled. ")
@@ -34949,6 +35060,7 @@ protected:
                           "Public photos require a compatible service. " : "")
                     + (pending_bot_actions.isEmpty() ? QString()
                         : "Change and save permissions to enable: " + pending_bot_actions.join(", ") + ". ")
+                    + (live->snapshot.execution_permissions & 256 ? "Public username editing is enabled. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35039,7 +35151,7 @@ protected:
                     live->loading = false;
                     const bool valid_reply = reply.ok && reply.user_id == actor
                         && reply.configuration_available
-                        && !(reply.execution_permissions & ~255U)
+                        && !(reply.execution_permissions & ~511U)
                         && (!reply.execution_permissions || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
@@ -51274,6 +51386,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 page = modal_host_ ? modal_host_->activeDialog() : nullptr;
                 return page && page->objectName() == "privacySettingsModal" ? page : nullptr;
             };
+            actions.open_username = [this]() -> QWidget* {
+                auto* page = modal_host_ ? modal_host_->activeDialog() : nullptr;
+                if (page && page->objectName() == "accountUsernameModal") return page;
+                show_account_username_dialog();
+                page = modal_host_ ? modal_host_->activeDialog() : nullptr;
+                return page && page->objectName() == "accountUsernameModal" ? page : nullptr;
+            };
             actions.open_peer = [this]() -> QWidget* {
                 store_.set_selected_conversation("conv_alice_bob");
                 conversation_->setText("conv_alice_bob");
@@ -60719,6 +60838,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QString phone,username;
         if((args_.ui_preview || args_.gui_smoke) && client_ && desktop_ui::is_preview_backend(*client_)) { const auto details=desktop_ui::preview_peer_details(*client_,conv->conversation_id); phone=qstr(details.phone); username=qstr(details.username); }
         else if(args_.gui_smoke) { phone="+44 74 8035 6438"; username="heyblake"; }
+        else if (uses_project_backend()
+            && detail_link_label_->property("projectUsernameActor").toString() == target_user_id
+            && detail_link_label_->property("projectUsernameGeneration").toULongLong() == session_generation_
+            && detail_link_label_->property("projectUsernameScope").toString() == qstr(store_.account_scope())
+            && detail_link_label_->property("projectUsernameProvider").toULongLong() == quintptr(client_.get())) {
+            username = detail_link_label_->property("projectUsername").toString();
+        }
         const auto field=[text_color=QString::fromUtf8(telegram_like::client::app_desktop::design::active_theme().text_primary)](const QString& value,const QString& label,bool link) {
             return QString("<span style='color:%1'>%2</span><br><span style='color:#999999'>%3</span>")
                 .arg(link ? QString("#168acd") : text_color,value.toHtmlEscaped(),label);
@@ -61045,6 +61171,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void clear_project_peer_profile_sections() {
         if (peer_business_hours_conversation_.empty()) return;
+        detail_link_label_->setProperty("projectUsernameActor", {});
         clear_project_peer_avatar();
         ++peer_business_hours_request_;
         peer_business_hours_conversation_.clear();
@@ -61108,7 +61235,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                           collectible = details.ok ? details.emoji_collectible : std::nullopt,
                                           expiry = details.emoji_expires_at_ms,
                                           address = qstr(details.business_location.address), birthday = details.birthday,
-                                          bio = qstr(details.bio),
+                                          bio = qstr(details.bio), username = details.ok ? details.username : std::nullopt,
                                           personal_channel = details.personal_channel, channel_photo,
                                           photo, story_owner] {
                 if (!owner || shutting_down_ || client_ != provider || session_generation_ != generation
@@ -61120,6 +61247,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if (const auto* peer = right_info_peer()) {
                     detail_avatar_label_->setPixmap(avatar_pixmap_for(peer_avatar_seed(*peer), peer_display_title(*peer),
                                                                     detail_avatar_label_->width()));
+                }
+                if (username) {
+                    detail_link_label_->setProperty("projectUsername", qstr(*username));
+                    detail_link_label_->setProperty("projectUsernameActor", qstr(story_owner));
+                    detail_link_label_->setProperty("projectUsernameGeneration", QVariant::fromValue<qulonglong>(generation));
+                    detail_link_label_->setProperty("projectUsernameScope", qstr(scope));
+                    detail_link_label_->setProperty("projectUsernameProvider", QVariant::fromValue<qulonglong>(quintptr(provider.get())));
+                    detail_link_label_->setText(username->empty() ? QString()
+                        : QString("<span style='color:%1'>@%2</span><br><span style='color:#999999'>Username</span>")
+                            .arg(QString::fromLatin1(desktop_ui::design::native_settings_colors().active_text),
+                                 qstr(*username).toHtmlEscaped()));
+                    update_peer_profile_qr(qstr(*username));
+                    apply_right_info_mode_visibility();
                 }
                 detail_project_stories_->setVisible(has_visible_stories);
                 detail_project_stories_->setProperty("profileStoriesOnly", profile_stories_only);
@@ -74031,6 +74171,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     quint64 project_profile_bio_revision_ {0};
     QString project_username_;
     quint64 project_username_generation_ {0};
+    quint64 project_profile_username_revision_ {0};
     OwnPhotoPreview own_photo_preview_;
     desktop_ui::BusinessBotChatBar* business_bot_chat_bar_ = nullptr;
     QWidget* contact_status_bar_=nullptr;

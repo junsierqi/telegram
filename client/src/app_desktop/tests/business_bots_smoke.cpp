@@ -3,10 +3,12 @@
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_business.h"
+#include "app_desktop/desktop_peer_qr.h"
 #include "app_desktop/desktop_widgets.h"
 #include <QApplication>
 #include <QAbstractAnimation>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDir>
@@ -33,11 +35,13 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTextCursor>
+#include <QTextBrowser>
 #include <QTextDocument>
 #include <QThread>
 #include <QToolButton>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -127,16 +131,16 @@ RecipientGeometry recipient_geometry(QWidget* host) {
     return result;
 }
 
-void capture_business_host(QWidget* host, const QDir& directory, const QString& name) {
-    require(wait_for([&] { return animations_finished(host); }), "Actual bot animation did not finish");
-    qApp->processEvents();
+void capture_business_host(QWidget* host, const QDir& directory, const QString& name,
+        const std::function<bool()>& ready = [] { return true; }) {
     RecipientGeometry geometry;
     require(wait_for([&] {
+        qApp->processEvents();
         geometry = recipient_geometry(host);
-        return geometry.ready;
-    }), "Actual bot recipient rows overlap the following help");
-    // A queued recipient refresh can post another layout event. Observe its
-    // settled bounds before grabbing, without forcing product geometry.
+        return animations_finished(host) && geometry.ready && ready();
+    }), "Actual bot capture did not reach its visible settled state");
+    // Check after queued refreshes, then grab without another event turn that
+    // could rebuild the page between the visibility check and the image.
     require(host->grab().save(directory.filePath(name + ".png")), "Original bot capture failed");
     QFile original(directory.filePath(name + ".png"));
     require(original.open(QIODevice::ReadOnly), "Original bot image cannot be read");
@@ -582,6 +586,342 @@ void verify_business_bot_photo(const BusinessBotsSmokeActions& actions, const QJ
     std::cout << "[bots-photo] " << scenario.toStdString() << " ok\n";
 }
 
+void verify_business_bot_username(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
+    const QDir directory(actions.evidence);
+    const auto scenario = parameters.value("case").toString();
+    require(actions.open_username && actions.open_bio && actions.open_self && actions.open_peer
+        && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
+        && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
+        "Actual username adapter/theme/scale differs");
+    const auto signal = [&](const QString& name) {
+        QFile file(directory.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Username barrier failed");
+    };
+    const auto await = [&](const QString& name) {
+        require(wait_for([&] { return QFile::exists(directory.filePath(name)); }, 15000),
+            "Actual username device checkpoint missing");
+    };
+    const auto capture = [&](const QString& name) { capture_business_host(actions.host, directory, name); };
+    const auto close = [&](QWidget* widget) {
+        QPointer<QWidget> pending(widget);
+        auto* dialog = qobject_cast<QDialog*>(widget);
+        require(dialog, "Actual username workflow dialog missing");
+        dialog->reject();
+        require(wait_for([&] { return (!pending || !pending->isVisible()) && animations_finished(actions.host); }),
+            "Actual username workflow dialog did not close");
+    };
+    const auto self_has_username = [](QWidget* page, const QString& expected) {
+        if (!page || !page->isVisible()) {
+            return false;
+        }
+        bool found = false;
+        for (auto* label : page->findChildren<QLabel*>()) {
+            if (label->property("nativeProfileLinkTarget").toString() == "username"
+                && label->isVisibleTo(page)) {
+                if (expected.isEmpty() || !label->visibleRegion().contains(label->rect())
+                    || label->property("nativeProfileLinkText").toString() != "@" + expected) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        return expected.isEmpty() || found;
+    };
+    const auto open_username = [&](const QString& expected) -> QWidget* {
+        auto* page = actions.open_username();
+        require(page && wait_for([&] {
+            auto* input = page->findChild<QLineEdit*>("accountUsernameInput");
+            return input && input->isEnabled() && input->text() == (expected.isEmpty() ? QString() : "@" + expected);
+        }), "Actual username form did not load canonical value");
+        auto* save = page->findChild<QPushButton*>("projectAccountUsernameSave");
+        require(save && save->height() >= QFontMetricsF(save->font()).height() + 7,
+            "Actual username Save glyphs do not fit");
+        return page;
+    };
+    const auto cancel_username = [&](QWidget* page) {
+        QPushButton* cancel = nullptr;
+        for (auto* button : page->findChildren<QPushButton*>()) if (button->text() == "Cancel") cancel = button;
+        QPointer<QWidget> pending(page);
+        click(cancel);
+        require(wait_for([&] { return (!pending || !pending->isVisible()) && animations_finished(actions.host); }),
+            "Actual username Cancel did not close the current form");
+    };
+
+    if (scenario == "peer") {
+        require(actions.open_peer(), "Actual username peer did not open");
+        auto* link = actions.host->findChild<QLabel*>("detailLink");
+        auto* qr = actions.host->findChild<QToolButton*>("detailPeerQr");
+        const auto check = [&](const QString& expected) {
+            require(wait_for([&] {
+                return link && qr && qr->property("profileHandle").toString() == expected
+                    && (expected.isEmpty() ? !qr->isVisible() && !link->isVisible() && link->text().isEmpty()
+                        : qr->isVisible() && link->isVisibleTo(actions.host)
+                            && link->visibleRegion().contains(link->rect())
+                            && link->text().contains("@" + expected));
+            }), "Actual peer username/link differs from current service data");
+        };
+        check("seed_username");
+        capture("username-peer-loaded");
+        click(qr);
+        QPointer<QDialog> qr_page;
+        require(wait_for([&] { qr_page = visible_dialog("profileQrModal"); return bool(qr_page); }),
+            "Actual peer username QR did not open");
+        QPointer<NativePeerQrSurface> surface;
+        for (auto* widget : qr_page->findChildren<QWidget*>()) {
+            if (auto* candidate = dynamic_cast<NativePeerQrSurface*>(widget)) surface = candidate;
+        }
+        require(surface, "Actual peer username QR surface missing");
+        // The source bloom lasts 800ms; its center plane keeps moving afterward.
+        // Observe actual modules without requiring that continuous animation to stop.
+        QElapsedTimer bloom, modules_visible;
+        bloom.start();
+        int patterned_rows = 0;
+        const auto expected_link = QString("telegram-like://user/seed_username");
+        const bool qr_ready = wait_for([&] {
+            if (!surface || surface->property("qrPayload").toString() != expected_link) {
+                modules_visible.invalidate();
+                return false;
+            }
+            const auto image = surface->grab().toImage();
+            const auto card = surface->cardGeometry();
+            const auto area = card.adjusted(card.width() / 12, card.height() / 12,
+                -card.width() / 12, -card.height() / 4);
+            const auto ratio = image.devicePixelRatio();
+            const auto sample = image.copy(QRect(qRound(area.x() * ratio), qRound(area.y() * ratio),
+                qRound(area.width() * ratio), qRound(area.height() * ratio)).intersected(image.rect()));
+            if (sample.width() < 8 || sample.height() < 8) {
+                modules_visible.invalidate();
+                return false;
+            }
+            patterned_rows = 0;
+            for (const int row : {1, 2, 3}) {
+                int transitions = 0;
+                bool previous = false;
+                for (int column = 0; column != sample.width(); ++column) {
+                    const bool dark = qGray(sample.pixel(column, row * sample.height() / 4)) < 160;
+                    if (column && dark != previous) ++transitions;
+                    previous = dark;
+                }
+                if (transitions >= 8) ++patterned_rows;
+            }
+            if (patterned_rows < 2) {
+                modules_visible.invalidate();
+                return false;
+            }
+            if (!modules_visible.isValid()) modules_visible.start();
+            return bloom.elapsed() >= 800 && modules_visible.elapsed() >= 150;
+        });
+        QFile qr_observation(directory.filePath("username-peer-qr-observation.json"));
+        require(qr_observation.open(QIODevice::WriteOnly)
+            && qr_observation.write(QJsonDocument(QJsonObject{{"ready", qr_ready},
+                {"payload", surface ? surface->property("qrPayload").toString() : QString()},
+                {"card", surface ? rectangle_json(surface->cardGeometry()) : QJsonObject()},
+                {"patterned_rows", patterned_rows}, {"elapsed_ms", int(bloom.elapsed())}}).toJson()) > 0,
+            "Actual peer QR observation could not be saved");
+        if (!qr_ready) {
+            capture("username-peer-qr-not-ready");
+            if (surface) surface->grab().save(directory.filePath("username-peer-qr-surface-not-ready.png"));
+        }
+        require(qr_ready, "Actual peer username QR modules did not become visible after bloom");
+        capture("username-peer-qr");
+        for (const auto& stage : {std::pair{"live", "live_username"}, {"clear", ""}, {"owner", "owner_username"}}) {
+            signal("username-peer-" + QString(stage.first) + "-ready");
+            await("username-peer-" + QString(stage.first) + "-committed");
+            if (QString(stage.first) == "live") {
+                require(wait_for([&] { return !qr_page || !qr_page->isVisible(); }),
+                    "Retired username QR stayed open after the service mutation");
+            }
+            check(stage.second);
+            capture("username-peer-" + QString(stage.first));
+        }
+        actions.select_chat(false);
+        actions.retire_context();
+        signal("username-peer-retired-ready");
+        await("username-peer-retired-committed");
+        require(wait_for([&] { return !qr->isVisible() && !link->text().contains("retired_username"); }),
+            "Retired peer context accepted a new username");
+        capture("username-peer-retired");
+        std::cout << "[bots-username] peer ok\n";
+        return;
+    }
+    if (scenario == "restore") {
+        auto* owner = actions.open_bio();
+        auto* row = owner ? owner->findChild<NativeSettingsRow*>("accountInformationUsername") : nullptr;
+        require(row && wait_for([&] { return row->value() == "@restore_username"; }),
+            "Cold owner page did not restore persisted username");
+        capture("username-restored-owner");
+        auto* form = open_username("restore_username");
+        capture("username-restored-form");
+        cancel_username(form);
+        close(owner);
+        auto* self = actions.open_self();
+        require(self && wait_for([&] { return self_has_username(self, "restore_username"); }),
+            "Cold self profile did not restore persisted public link");
+        capture_business_host(actions.host, directory, "username-restored-self", [&] {
+            return self_has_username(self, "restore_username");
+        });
+        std::cout << "[bots-username] restore ok\n";
+        return;
+    }
+
+    const auto open_settings = [&]() -> QDialog* {
+        auto* page = actions.open_page();
+        require(page && wait_for([&] {
+            auto* checkbox = page->findChild<QCheckBox*>("businessBotPermission_256");
+            return checkbox && checkbox->isEnabled() && page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        }), "Actual username permission page did not load");
+        return page;
+    };
+    const auto toggle = [&](QDialog* page, bool expected) {
+        auto* checkbox = page->findChild<QCheckBox*>("businessBotPermission_256");
+        if (!checkbox->isVisible()) click(page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_profile"));
+        require(wait_for([&] { return checkbox->isVisible() && checkbox->isEnabled(); })
+            && checkbox->isChecked() != expected, "Actual requested username permission differs");
+        click(checkbox);
+        require(checkbox->isChecked() == expected, "Actual username checkbox did not change");
+        if (expected) {
+            QPointer<QDialog> warning;
+            require(wait_for([&] {
+                warning = visible_dialog("businessBotPermissionWarning");
+                return bool(warning);
+            }), "Actual username permission warning did not open");
+            auto* body = warning->findChild<QTextBrowser*>("nativeMessageText");
+            const auto expected_warning = nativeBusinessLabel("lng_chatbots_warning_username_text")
+                .replace("**", "").replace("{bot}", "Studio exact");
+            require(body && body->toPlainText() == expected_warning,
+                "Actual username warning differs from source consent text");
+            capture("username-consent-warning");
+            QPushButton* okay = nullptr;
+            for (auto* button : warning->findChildren<QPushButton*>()) {
+                if (button->text() == "OK") okay = button;
+            }
+            click(okay);
+            require(wait_for([&] { return !warning || !warning->isVisible(); }),
+                "Actual username consent warning did not close");
+        }
+        QPointer<QDialog> pending(page);
+        leave_page(page);
+        require(wait_for([&] { return !pending || !pending->isVisible(); }), "Actual username consent did not save");
+    };
+    QPointer<QDialog> settings(open_settings());
+    if (scenario == "upgrade") {
+        auto* caption = settings->findChild<QLabel*>("businessBotExecutionUnavailable");
+        require(caption->text().contains("edit public username")
+            && caption->text().contains("Change and save permissions")
+            && !caption->text().contains("Public username editing is enabled."), "Old255 silently enabled256");
+        capture("username-upgrade-pending");
+        signal("username-legacy-ready");
+        await("username-legacy-checked");
+        toggle(settings, false);
+        settings = open_settings();
+    }
+    toggle(settings, true);
+    settings = open_settings();
+    require(wait_for([&] {
+        return settings->findChild<QLabel*>("businessBotExecutionUnavailable")->text()
+            .contains("Public username editing is enabled.");
+    }), "Actual granted username capability was not displayed");
+    capture("username-authorized-settings");
+    close(settings);
+    signal("username-consent-ready");
+
+    QPointer<QWidget> owner;
+    if (scenario == "save-failure") {
+        await("username-bot-fault-checked");
+        owner = actions.open_bio();
+        auto* row = owner ? owner->findChild<NativeSettingsRow*>("accountInformationUsername") : nullptr;
+        require(row && wait_for([&] { return row->value() == "@alice"; }),
+            "Failed Bot save changed the actual owner row");
+        capture("username-bot-fault-owner");
+        signal("username-recover-ready");
+    }
+    await("username-committed");
+    if (!owner) {
+        signal("username-owner-query-started");
+        owner = actions.open_bio();
+    }
+    auto* row = owner ? owner->findChild<NativeSettingsRow*>("accountInformationUsername") : nullptr;
+    require(row, "Actual owner username row missing");
+    if (scenario == "stale-read") {
+        await("username-remote-after-held");
+        require(wait_for([&] { return row->value() == "Loading..."; }), "Actual username invalidation was not consumed");
+        signal("username-old-result-release");
+    }
+    const auto initial = scenario == "stale-read" ? QString("stale_username") : QString("bot_username");
+    require(wait_for([&] { return row->value() == "@" + initial; }), "Actual owner username did not load or rejected newer data");
+    capture("username-owner-loaded");
+    if (scenario == "stale-read") signal("username-stale-read-checked");
+    signal("username-live-ready");
+    await("username-live-committed");
+    require(wait_for([&] { return row->value() == "@live_username"; }), "Open owner username row stayed stale");
+    capture("username-owner-live");
+    auto* form = open_username("live_username");
+    auto* input = form->findChild<QLineEdit*>("accountUsernameInput");
+    input->setText("local_draft");
+    signal("username-dirty-ready");
+    await("username-dirty-committed");
+    require(wait_for([&] { return row->value() == "@different_username"; }) && input->text() == "local_draft",
+        "Remote username update discarded local draft or left owner row stale");
+    capture("username-owner-draft-kept");
+    auto* copy = form->findChild<QPushButton*>("projectAccountUsernameCopy");
+    require(copy && wait_for([&] { return copy->isVisible() && copy->isEnabled(); }),
+        "Current persisted username link did not become copyable");
+    const auto clipboard_before = QApplication::clipboard()->text();
+    click(copy);
+    require(QApplication::clipboard()->text() == "telegram-like://user/different_username",
+        "Copy Link exposed a retired username or unsaved draft");
+    QApplication::clipboard()->setText(clipboard_before);
+    if (scenario == "save-failure") {
+        auto* save = form->findChild<QPushButton*>("projectAccountUsernameSave");
+        auto* status = form->findChild<QLabel*>("accountUsernameCheck");
+        require(wait_for([&] { return save && save->isEnabled(); }), "Actual username draft never became saveable");
+        click(save);
+        require(wait_for([&] { return save->isEnabled() && status->text().contains("Could not save"); })
+            && input->text() == "local_draft", "Failed owner save lost draft or did not offer retry");
+        require(wait_for([&] { return row->value() == "@different_username"; }), "Failed owner save failed canonical readback");
+        capture("username-owner-save-failure");
+        QPointer<QWidget> pending(form);
+        click(save);
+        require(wait_for([&] { return (!pending || !pending->isVisible()) && row->value() == "@local_draft"; }),
+            "Actual owner retry did not persist username and refresh parent row");
+        signal("username-owner-retry-ready");
+        await("username-owner-retry-checked");
+    } else {
+        cancel_username(form);
+    }
+    const auto reopened = scenario == "save-failure" ? QString("local_draft") : QString("different_username");
+    form = open_username(reopened);
+    capture("username-owner-reopened");
+    cancel_username(form);
+    close(owner);
+
+    QPointer<QWidget> self(actions.open_self());
+    require(self && wait_for([&] { return self_has_username(self, reopened); }), "Actual self username did not load");
+    for (const auto& stage : {std::pair{"self", QString("self_username")},
+                              {"boundary", QString("a") + QString(31, 'z')}, {"clear", QString()}}) {
+        signal("username-" + QString(stage.first) + "-ready");
+        await("username-" + QString(stage.first) + "-committed");
+        require(wait_for([&] { return self_has_username(self, stage.second); }),
+            "Open self username/link did not follow canonical mutation");
+        capture_business_host(actions.host, directory, "username-self-" + QString(stage.first), [&] {
+            return self_has_username(self, stage.second);
+        });
+    }
+    close(self);
+    form = open_username({});
+    capture("username-cleared-form");
+    cancel_username(form);
+    settings = open_settings();
+    toggle(settings, false);
+    settings = open_settings();
+    require(!settings->findChild<QLabel*>("businessBotExecutionUnavailable")->text()
+        .contains("Public username editing is enabled."), "Revoked username permission remained enabled");
+    capture("username-revoked-settings");
+    signal("username-revoked-ready");
+    await("username-revoked-checked");
+    std::cout << "[bots-username] " << scenario.toStdString() << " ok\n";
+}
+
 void verify_business_bot_bio(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
     const QDir directory(actions.evidence);
     const auto scenario = parameters.value("case").toString();
@@ -850,6 +1190,8 @@ void verify_business_bot_name(const BusinessBotsSmokeActions& actions, const QJs
         auto* last_input = dialog->findChild<NativeTaggedTextEdit*>("profileEditLastName");
         require(first_input && last_input && first_input->toPlainText() == first && last_input->toPlainText() == last,
             "Actual owner name boundaries differ after Bot update");
+        require(wait_for([&] { return animations_finished(dialog); }),
+            "Actual owner name animations did not settle");
         require(dialog->grab().save(directory.filePath(frame + ".png")), "Actual owner name capture failed");
         static_cast<QDialog*>(dialog.data())->reject();
         require(wait_for([&] { return !dialog || !dialog->isVisible(); }), "Actual owner name did not close");
@@ -1453,6 +1795,12 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile username_input(directory.filePath("business-bot-username-input.json"));
+    if (username_input.exists()) {
+        require(username_input.open(QIODevice::ReadOnly), "Owned username input missing");
+        verify_business_bot_username(actions, QJsonDocument::fromJson(username_input.readAll()).object());
+        return;
+    }
     QFile photo_input(directory.filePath("business-bot-photo-input.json"));
     if (photo_input.exists()) {
         require(photo_input.open(QIODevice::ReadOnly), "Owned photo input missing");

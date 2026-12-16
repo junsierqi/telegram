@@ -2441,3 +2441,15 @@ The default-false Core mode keeps the main wire path unchanged. See
 [business-bots.md](../development/business-bots.md) for the contract. Runtime,
 SDK, durable-store and native evidence remain subject to ledger acceptance;
 video/full128, livePG and stages1/2 remain open.
+
+### TASK-319 / REQ-73: delegated ordinary public usernames
+
+Username256 delegates into the existing Auth username transaction, retaining the
+private login identity and canonical normalization, uniqueness, no-op and durable
+rollback. Credential-first ordering checks current Bot/owner/connection authority
+inside Chat mutation locks before username availability or mutation. Global511
+preserves historical255 and older ceilings until genuine owner configuration;
+chat rights stay31. Peer details expose only the current public username through
+an optional compatible field, and username hints contain only a user ID. See
+[business-bots.md](../development/business-bots.md) for the complete contract.
+Store/SDK/native acceptance belongs in the ledger; full stages remain open.

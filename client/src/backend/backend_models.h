@@ -1416,6 +1416,22 @@ struct BusinessBotDeletion : AckResult {
     bool replayed = false;
 };
 
+struct BusinessBotUsernameRequest {
+    std::string owner_user_id;
+    std::string connection_id;
+    // Empty removes the public username, preserving the login identity.
+    std::string username;
+};
+
+struct BusinessBotUsername : AckResult {
+    std::string bot_user_id;
+    std::string owner_user_id;
+    std::string connection_id;
+    long long configuration_revision = 0;
+    std::uint32_t execution_permissions = 0;
+    bool changed = false;
+};
+
 struct BusinessBotPhotoRequest {
     std::string owner_user_id;
     std::string connection_id;
@@ -1569,6 +1585,8 @@ struct PeerProfileDetails : AckResult {
     std::optional<PersonalChannel> personal_channel;
     std::optional<media::StickerItem> emoji_document;
     std::optional<media::OwnedEmojiStatusCollectible> emoji_collectible;
+    // Older providers can omit public username details. Empty means removed.
+    std::optional<std::string> username;
 };
 
 struct BusinessTimezone {

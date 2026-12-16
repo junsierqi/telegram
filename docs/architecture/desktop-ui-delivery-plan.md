@@ -3829,3 +3829,15 @@ The existing photo native driver covers both themes/DPR and preserves retained
 main/name/bio/message workflows. Original frames precede final overall regression.
 Acceptance belongs in idea-to-code; this description is not a pass claim. Video,
 full-font/page/platform/service coverage and stages1/2 remain open before3/4.
+
+### TASK-319 / REQ-73: public username desktop integration
+
+Verify the real256 checkbox, active/pending/revoked status and authoritative
+username mutations through Core and Python. Owner rows, self-profile links and
+actual peer details reload canonical data, preserve local drafts and reject late
+account/provider/session results. Retired links and affected open QR views are
+withdrawn; Copy Link follows the saved current username rather than an old value
+or unsaved draft. The username native driver owns both themes/DPR, failure/retry,
+held stale-read and cold-load cases. Current originals precede final overall
+regression. This describes implementation scope, not acceptance; full-page/font/
+platform/system integration and both stage checkpoints remain open before3/4.
