@@ -434,6 +434,8 @@ public:
     [[nodiscard]] backend::BusinessBotConnections business_bot_connections(
         const backend::BusinessBotConnectionsQuery& query = {}) override;
     [[nodiscard]] backend::BusinessBotEvents business_bot_events(const backend::BusinessBotEventsQuery& query) override;
+    [[nodiscard]] backend::BusinessBotEvents business_bot_photo_events(const backend::BusinessBotEventsQuery& query) override;
+    [[nodiscard]] backend::BusinessBotPhotoChunk business_bot_photo_chunk(const backend::BusinessBotPhotoChunkRequest& request) override;
     [[nodiscard]] backend::BusinessBotDeletion business_bot_delete_messages(const backend::BusinessBotDeleteRequest& request) override;
     [[nodiscard]] backend::BusinessBotDeletion business_bot_delete_received_messages(const backend::BusinessBotDeleteRequest& request) override;
     [[nodiscard]] backend::BusinessBotUsername business_bot_set_username(const backend::BusinessBotUsernameRequest& request) override;
@@ -654,6 +656,8 @@ private:
         const std::string& operation, const std::string& response_type);
     [[nodiscard]] std::optional<JsonObject> request_business_bots(const std::string& operation,
         const std::string& payload, const std::string& response_type, backend::AckResult& result);
+    [[nodiscard]] backend::BusinessBotEvents request_business_bot_events(
+        const backend::BusinessBotEventsQuery& query, bool photos);
     [[nodiscard]] backend::QuickReplyPhotoBatchUploadResult upload_quick_reply_photo_batch(
         bool grouped, const std::string& id, const backend::QuickReplyUpdate& update,
         const std::vector<backend::QuickReplyPhotoUploadPart>& photos, const std::string& request_id,

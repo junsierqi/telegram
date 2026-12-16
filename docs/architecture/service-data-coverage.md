@@ -2453,3 +2453,17 @@ chat rights stay31. Peer details expose only the current public username through
 an optional compatible field, and username hints contain only a user ID. See
 [business-bots.md](../development/business-bots.md) for the complete contract.
 Store/SDK/native acceptance belongs in the ledger; full stages remain open.
+
+### TASK-320 / REQ-74: ordinary delegated photo reads
+
+PNG/JPEG event projection and scoped chunk reads reuse canonical conversation
+messages, attachments, blob ranges and the existing durable Bot event transaction.
+Scheduled photos stage events on actual publication with the same save rollback.
+No duplicate media store or general Bot attachment grant is added. Each range
+rechecks current authority and the observed, still-visible message reference;
+forwarded replies omit original source conversation and uploader metadata.
+Historical runtime records default `photo_access` to false until a genuine owner
+configuration change, preserving all existing permission ceilings. Reads, no-op
+saves and internal cleanup cannot upgrade consent. API/store/process/Core/native
+evidence is required separately in the ledger. Other media and complete service,
+live PostgreSQL and stage acceptance remain open.

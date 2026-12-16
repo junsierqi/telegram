@@ -533,3 +533,40 @@ Windows-specific font merely to alter a fixture. Builds, original-frame inspecti
 runtime acceptance and remaining work belong in the idea-to-code ledger. Full
 pages/fonts/platforms/providers, other rights, video and both stage checkpoints
 remain open; mobile and Wallet work still await the agreed later discussion.
+
+## Delegated ordinary photo reads (TASK-320 / REQ-74)
+
+`business_bot_photo_events_request` uses the existing owner, connection and event
+cursor query. Its separate response projects current visible ordinary PNG/JPEG
+messages with caption and attachment metadata. The existing text event response
+retains its strict text shape; both readers advance the existing durable cursor.
+Scheduled photos enter the event transaction only when actually published.
+
+`business_bot_photo_chunk_request` accepts exactly owner, connection, pause revision,
+conversation, message, attachment, offset and limit. Each range rechecks the current
+trusted Bot session, eligible owner, source, Premium, connection, private recipient,
+block, pause and ViewMessages1 authority. The message must belong to this connection's
+observed event history and still be visible with the same ordinary photo attachment.
+Only then does the service call the canonical owner range reader under Chat mutation
+locks. Limits remain 64KiB per range and 64MiB per attachment. A forwarded reference
+is scoped to the current conversation: the reply contains no original source
+conversation, uploader or owner credentials. Ordinary Bot attachment access stays
+unchanged. Reads do not persist state or mark messages read.
+
+The private runtime `photo_access` marker defaults to false for historical records.
+GET, unchanged saves and internal cleanup preserve it; a genuine owner configuration
+change activates new photo events. Global511, older activation ceilings and chat31
+retain their meaning. Optional public `photo_access_available`/`photo_access_pending`
+flags describe this boundary. Both absent means an older provider; present fields
+must be booleans and consistent with ViewMessages1. Native settings show the
+bounded PNG/JPEG status. No separate permission checkbox or storage is introduced.
+
+The Qt-free SDK has separate optional photo methods, strict scoped response/range/
+base64 validation and no general attachment or owner-session fallback. Unsupported
+providers fail through the existing unsupported-provider result. The maintained
+API and native drivers are `validate_business_bot_media.py` and
+`validate_desktop_business_bot_media.py`; their execution, original images and
+acceptance belong in the ledger. This contract does not establish a test pass.
+Other media, grouped-album parity, edited/deleted events, complete ViewMessages
+parity, gifts, Stars, all pages/platforms and stages1/2 remain open. Mobile3 and
+Wallet4 await the agreed later discussion.

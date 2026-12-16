@@ -2012,6 +2012,8 @@ class ServerApplication:
                             MessageType.BUSINESS_BOT_SET_BIO_REQUEST,
                             MessageType.BUSINESS_BOT_SET_NAME_REQUEST,
                             MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST,
+                            MessageType.BUSINESS_BOT_PHOTO_EVENTS_REQUEST,
+                            MessageType.BUSINESS_BOT_PHOTO_CHUNK_REQUEST,
                             MessageType.BUSINESS_BOT_EVENTS_REQUEST, MessageType.BUSINESS_BOT_REPLY_REQUEST,
                             MessageType.BUSINESS_BOT_MARK_READ_REQUEST,
                             MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST,
@@ -2073,6 +2075,12 @@ class ServerApplication:
                 elif message_type == MessageType.BUSINESS_BOT_EVENTS_REQUEST:
                     result = self.business_bot_execution.events(session.user_id, payload)
                     response_type = MessageType.BUSINESS_BOT_EVENTS_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_PHOTO_EVENTS_REQUEST:
+                    result = self.business_bot_execution.events(session.user_id, payload, photos=True)
+                    response_type = MessageType.BUSINESS_BOT_PHOTO_EVENTS_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_PHOTO_CHUNK_REQUEST:
+                    result = self.business_bot_execution.photo_chunk(session.user_id, payload)
+                    response_type = MessageType.BUSINESS_BOT_PHOTO_CHUNK_RESPONSE
                 elif message_type in (MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST,
                                       MessageType.BUSINESS_BOT_DELETE_RECEIVED_MESSAGES_REQUEST):
                     received = message_type == MessageType.BUSINESS_BOT_DELETE_RECEIVED_MESSAGES_REQUEST

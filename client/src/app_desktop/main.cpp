@@ -35061,6 +35061,9 @@ protected:
                     + (pending_bot_actions.isEmpty() ? QString()
                         : "Change and save permissions to enable: " + pending_bot_actions.join(", ") + ". ")
                     + (live->snapshot.execution_permissions & 256 ? "Public username editing is enabled. " : "")
+                    + (live->snapshot.photo_access_available ? "PNG/JPEG photo access is enabled. " : "")
+                    + (live->snapshot.photo_access_pending
+                        ? "Change and save this configuration to enable PNG/JPEG photo access. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35153,6 +35156,9 @@ protected:
                         && reply.configuration_available
                         && !(reply.execution_permissions & ~511U)
                         && (!reply.execution_permissions || (reply.execution_permissions & 1))
+                        && !(reply.photo_access_available && reply.photo_access_pending)
+                        && (!(reply.photo_access_available || reply.photo_access_pending)
+                            || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
                         live->error = reply.ok ? QString("The service returned invalid bot settings.")
@@ -51411,6 +51417,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.open_name = [this]() -> QWidget* {
                 show_edit_profile_dialog({});
                 return first_top_level("editProfileModal");
+            };
+            actions.open_photo_sender = [this](const QString& path, const QString& caption) -> QDialog* {
+                composer_->setText(caption);
+                send_attachment(path, true);
+                return qobject_cast<QDialog*>(first_top_level("sendFilesModal"));
+            };
+            actions.open_message_photo = [this](const QString& message_id) -> QWidget* {
+                if (!open_photo_viewer(message_id)) {
+                    return nullptr;
+                }
+                return photo_viewer_.data();
+            };
+            actions.message_photo_image = [this] {
+                return photo_viewer_ && !photo_viewer_->closed() ? photo_viewer_->currentImage() : QImage();
             };
             actions.select_chat = [this](bool selected) {
                 const auto id = selected ? std::string("conv_alice_bob") : std::string();

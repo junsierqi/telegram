@@ -4,6 +4,7 @@
 #include <functional>
 
 class QDialog;
+class QImage;
 class QWidget;
 
 namespace telegram_like::client::app_desktop {
@@ -20,6 +21,9 @@ struct BusinessBotsSmokeActions {
     std::function<QWidget*()> open_peer;
     std::function<QWidget*()> open_privacy;
     std::function<QWidget*()> open_username;
+    std::function<QDialog*(const QString&, const QString&)> open_photo_sender;
+    std::function<QWidget*(const QString&)> open_message_photo;
+    std::function<QImage()> message_photo_image;
 };
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions);

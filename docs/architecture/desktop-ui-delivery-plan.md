@@ -3841,3 +3841,16 @@ or unsaved draft. The username native driver owns both themes/DPR, failure/retry
 held stale-read and cold-load cases. Current originals precede final overall
 regression. This describes implementation scope, not acceptance; full-page/font/
 platform/system integration and both stage checkpoints remain open before3/4.
+
+### TASK-320 / REQ-74: ordinary photo read desktop integration
+
+Existing Bot settings show active or pending PNG/JPEG photo reads under the
+ViewMessages1 authority. Verify genuine owner save, minimal read-only access,
+legacy no-op consent, save failure/retry and disconnect through actual Core/Python
+state. The dedicated native driver sends a photo through the real native preview
+and composer, verifies independently fetched canonical bytes through the Bot SDK,
+opens the actual timeline photo viewer and checks revocation after owner save.
+Both themes and DPR scales, original-frame inspection, retained workflows and the
+final overall regression require separate recorded evidence. This scope does not
+accept all media/events, full pages/fonts/platforms/system integration or stages1/2;
+mobile3 and Wallet4 remain for the later agreed discussion.

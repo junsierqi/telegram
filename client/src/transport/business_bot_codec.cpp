@@ -76,6 +76,25 @@ bool label(const JsonObject& object, const char* key, std::string& result, std::
     return true;
 }
 
+bool read_message_fields(const JsonObject& object, backend::MessageResult& parsed, bool photo) {
+    const auto* text_entry = find_member(object, "text");
+    const auto* text = text_entry ? text_entry->as_string() : nullptr;
+    const auto caption = photo && text && text->size() <= 16384 ? decode(*text, true) : std::nullopt;
+    const bool valid_text = text && (photo ? caption && caption->units <= 4096 : valid_business_bot_text(*text));
+    const auto created = read_nonnegative_integer(object, "created_at_ms", 253402300799999LL);
+    if (!valid_text || !created || !find_member(object, "business_bot")
+        || !label(object, "message_id", parsed.message_id, 1024)
+        || !label(object, "sender_user_id", parsed.sender_user_id, 1024)
+        || !label(object, "reply_to_message_id", parsed.reply_to_message_id, 1024, true)
+        || !read_business_bot_author(object, parsed.business_bot)) {
+        return false;
+    }
+    parsed.text = *text;
+    parsed.created_at_ms = *created;
+    parsed.ok = true;
+    return true;
+}
+
 } // namespace
 
 bool valid_business_bot_text(std::string_view text) {
@@ -125,20 +144,39 @@ bool read_business_bot_author(const JsonObject& object, std::optional<backend::B
 
 bool read_business_text_message(const JsonObject& object, backend::MessageResult& message) {
     backend::MessageResult parsed;
-    const auto* text_entry = find_member(object, "text");
-    const auto* text = text_entry ? text_entry->as_string() : nullptr;
-    const auto created = read_nonnegative_integer(object, "created_at_ms", 253402300799999LL);
-    if (object.size() != 6 || !text || !valid_business_bot_text(*text) || !created
-        || !find_member(object, "business_bot")
-        || !label(object, "message_id", parsed.message_id, 1024)
-        || !label(object, "sender_user_id", parsed.sender_user_id, 1024)
-        || !label(object, "reply_to_message_id", parsed.reply_to_message_id, 1024, true)
-        || !read_business_bot_author(object, parsed.business_bot)) {
+    if (object.size() != 6 || !read_message_fields(object, parsed, false)) {
         return false;
     }
-    parsed.text = *text;
-    parsed.created_at_ms = *created;
-    parsed.ok = true;
+    message = std::move(parsed);
+    return true;
+}
+
+bool read_business_photo_metadata(const JsonObject& object, backend::MessageResult& message) {
+    backend::MessageResult parsed;
+    const auto* filename_entry = find_member(object, "filename");
+    const auto* filename = filename_entry ? filename_entry->as_string() : nullptr;
+    const auto size = read_nonnegative_integer(object, "size_bytes", backend::attachment_upload_max_bytes);
+    if (!size || !*size || !label(object, "attachment_id", parsed.attachment_id, 1024)
+        || !filename || filename->empty() || filename->size() > 4096 || !decode(*filename, false)
+        || !label(object, "mime_type", parsed.mime_type, 128)
+        || (parsed.mime_type != "image/png" && parsed.mime_type != "image/jpeg")) {
+        return false;
+    }
+    message.attachment_id = std::move(parsed.attachment_id);
+    message.filename = *filename;
+    message.mime_type = std::move(parsed.mime_type);
+    message.size_bytes = *size;
+    return true;
+}
+
+bool read_business_photo_message(const JsonObject& object, backend::MessageResult& message) {
+    backend::MessageResult parsed;
+    const auto* entry = find_member(object, "photo");
+    const auto* photo = entry ? entry->as_object() : nullptr;
+    if (object.size() != 7 || !photo || photo->size() != 4
+        || !read_message_fields(object, parsed, true) || !read_business_photo_metadata(*photo, parsed)) {
+        return false;
+    }
     message = std::move(parsed);
     return true;
 }

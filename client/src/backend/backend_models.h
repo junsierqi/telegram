@@ -1306,6 +1306,8 @@ struct BusinessBots : AckResult {
     std::uint32_t execution_permissions = 0;
     bool execution_reconnect_required = false;
     std::uint32_t pending_execution_permissions = 0;
+    bool photo_access_available = false;
+    bool photo_access_pending = false;
 };
 
 enum class BusinessBotChatAction { Pause, Resume, Remove };
@@ -1384,6 +1386,32 @@ struct BusinessBotEvents : AckResult {
     std::vector<BusinessBotEvent> events;
     long long next_event_id = 0;
     bool has_more = false;
+};
+
+struct BusinessBotPhotoChunkRequest {
+    std::string owner_user_id;
+    std::string connection_id;
+    std::string conversation_id;
+    std::string message_id;
+    std::string attachment_id;
+    long long pause_revision = 0;
+    long long offset_bytes = 0;
+    std::size_t limit_bytes = attachment_chunk_max_bytes;
+};
+
+struct BusinessBotPhotoChunk : AckResult {
+    std::string bot_user_id;
+    BusinessBotConnection connection;
+    std::string conversation_id;
+    std::string peer_user_id;
+    std::string message_id;
+    std::string attachment_id;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes = 0;
+    long long offset_bytes = 0;
+    bool complete = false;
+    std::string content;
 };
 
 struct BusinessBotTextReply {

@@ -44,7 +44,72 @@ int main(int argc, char** argv) {
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
-        if (mode == "set-username") {
+        if (mode == "settings") {
+            const auto result = client.business_bot_settings();
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && result.user_id.empty()
+                    && !result.current_bot && !result.photo_access_available && !result.photo_access_pending,
+                    "Failed settings retained partial photo capability");
+            } else {
+                require(result.ok && result.user_id == client.user_id()
+                    && result.photo_access_available == bool(number("expected_photo_available"))
+                    && result.photo_access_pending == bool(number("expected_photo_pending")),
+                    "Actual photo capability differs");
+            }
+        } else if (mode == "photo-chunk" || mode == "photo-download" || mode == "invalid-photo-chunk") {
+            backend::BusinessBotPhotoChunkRequest request{
+                text("owner_user_id"), text("connection_id"), text("conversation_id"), text("message_id"),
+                text("attachment_id"), number("pause_revision"), number("offset_bytes"),
+                static_cast<std::size_t>(number("limit_bytes", backend::attachment_chunk_max_bytes))};
+            if (mode == "invalid-photo-chunk") {
+                request.offset_bytes = -1;
+            }
+            std::string reference;
+            if (!text("expected_photo_file").empty()) {
+                std::ifstream image(text("expected_photo_file"), std::ios::binary);
+                require(bool(image), "Owned canonical photo reference missing");
+                reference.assign(std::istreambuf_iterator<char>(image), std::istreambuf_iterator<char>());
+            }
+            std::string downloaded;
+            long long chunks = 0;
+            for (;;) {
+                const auto result = client.business_bot_photo_chunk(request);
+                if (!expected_error.empty() && chunks == number("expected_error_after_chunks")) {
+                    require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
+                        && result.connection.owner_user_id.empty() && result.connection.connection_id.empty()
+                        && result.conversation_id.empty() && result.peer_user_id.empty() && result.message_id.empty()
+                        && result.attachment_id.empty() && result.filename.empty() && result.mime_type.empty()
+                        && result.size_bytes == 0 && result.offset_bytes == 0 && !result.complete && result.content.empty(),
+                        "Failed photo read retained partial authority or bytes");
+                    break;
+                }
+                require(result.ok && result.bot_user_id == client.user_id()
+                    && result.connection.owner_user_id == request.owner_user_id
+                    && result.connection.connection_id == request.connection_id
+                    && result.connection.pause_revision == request.pause_revision
+                    && (result.connection.execution_permissions & 1)
+                    && result.conversation_id == request.conversation_id && result.message_id == request.message_id
+                    && result.attachment_id == request.attachment_id && result.filename == text("filename")
+                    && result.mime_type == text("mime_type") && result.size_bytes == static_cast<long long>(reference.size())
+                    && result.offset_bytes == request.offset_bytes
+                    && (text("peer_user_id").empty() || result.peer_user_id == text("peer_user_id")),
+                    "Actual photo chunk identity or metadata differs");
+                const auto expected = reference.substr(static_cast<std::size_t>(request.offset_bytes), request.limit_bytes);
+                require(result.content == expected && result.complete == (request.offset_bytes + expected.size() == reference.size()),
+                    "Actual photo chunk bytes or EOF differs from independent reference");
+                downloaded += result.content;
+                ++chunks;
+                if (mode != "photo-download" || result.complete) {
+                    require(expected_error.empty(), "Expected later photo error did not occur");
+                    if (mode == "photo-download") {
+                        require(downloaded == reference, "Whole photo differs from canonical owner reference");
+                    }
+                    break;
+                }
+                require(!result.content.empty(), "Incomplete photo read made no progress");
+                request.offset_bytes += result.content.size();
+            }
+        } else if (mode == "set-username") {
             const backend::BusinessBotUsernameRequest request{
                 text("owner_user_id"), text("connection_id"), text("public_username")};
             const auto result = client.business_bot_set_username(request);
@@ -140,9 +205,10 @@ int main(int argc, char** argv) {
                         && result.connections.front().connection_id == text("connection_id"), "Connection identity differs");
                 }
             }
-        } else if (mode == "events") {
-            const auto result = client.business_bot_events({text("owner_user_id"), text("connection_id"),
-                number("after_event_id"), int(number("limit", 30))});
+        } else if (mode == "events" || mode == "photo-events") {
+            const backend::BusinessBotEventsQuery query{text("owner_user_id"), text("connection_id"),
+                number("after_event_id"), int(number("limit", 30))};
+            const auto result = mode == "photo-events" ? client.business_bot_photo_events(query) : client.business_bot_events(query);
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.events.empty()
                     && result.bot_user_id.empty() && result.connection.owner_user_id.empty(), "Event failure retained partial data");
@@ -152,6 +218,12 @@ int main(int argc, char** argv) {
                 if (!result.events.empty() && !text("message_id").empty()) {
                     require(result.events.front().message.message_id == text("message_id")
                         && result.events.front().message.text == text("expected_text"), "Actual text event differs");
+                    if (mode == "photo-events") {
+                        const auto& message = result.events.front().message;
+                        require(message.attachment_id == text("attachment_id") && message.filename == text("filename")
+                            && message.mime_type == text("mime_type") && message.size_bytes == number("size_bytes"),
+                            "Actual photo event metadata differs");
+                    }
                 }
             }
         } else if (mode == "delete" || mode == "delete-received") {

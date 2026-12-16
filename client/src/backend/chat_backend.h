@@ -1060,6 +1060,18 @@ public:
         result.error_message = "Bot profile name editing is unavailable.";
         return result;
     }
+    virtual BusinessBotEvents business_bot_photo_events(const BusinessBotEventsQuery&) {
+        BusinessBotEvents result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot photo events are unavailable.";
+        return result;
+    }
+    virtual BusinessBotPhotoChunk business_bot_photo_chunk(const BusinessBotPhotoChunkRequest&) {
+        BusinessBotPhotoChunk result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot photo reads are unavailable.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

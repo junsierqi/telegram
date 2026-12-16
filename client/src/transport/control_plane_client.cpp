@@ -5789,6 +5789,17 @@ bool read_bot_connection(const JsonObject& object, const std::string& actor, bac
     return true;
 }
 
+bool read_bot_photo_access(const JsonObject& object, std::uint32_t permissions, bool& available, bool& pending) {
+    available = false;
+    pending = false;
+    if (!find_member(object, "photo_access_available") && !find_member(object, "photo_access_pending")) {
+        return true;
+    }
+    return read_bot_flag(object, "photo_access_available", available)
+        && read_bot_flag(object, "photo_access_pending", pending) && !(available && pending)
+        && (!(available || pending) || (permissions & 1));
+}
+
 std::string bot_configuration_json(const backend::BusinessBotConfiguration& value) {
     const auto& recipients = value.recipients;
     return "{\"bot_id\":" + quote(value.bot_id) + ",\"permissions\":" + std::to_string(value.permissions)
@@ -6064,6 +6075,8 @@ backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optio
         || !parsed.configuration_available
         || !read_bot_flag(*body, "execution_available", parsed.execution_available)
         || !read_bot_execution(*body, parsed.execution_available, parsed.execution_permissions, parsed.execution_reconnect_required, parsed.pending_execution_permissions)
+        || !read_bot_photo_access(*body, parsed.execution_permissions,
+                                  parsed.photo_access_available, parsed.photo_access_pending)
         || !read_bot_configuration(*configuration, actor, parsed.configuration)
         || parsed.can_disconnect != !parsed.configuration.bot_id.empty()) {
         return failed;
@@ -6233,6 +6246,15 @@ backend::BusinessBotConnections ControlPlaneClient::business_bot_connections(
 }
 
 backend::BusinessBotEvents ControlPlaneClient::business_bot_events(const backend::BusinessBotEventsQuery& query) {
+    return request_business_bot_events(query, false);
+}
+
+backend::BusinessBotEvents ControlPlaneClient::business_bot_photo_events(const backend::BusinessBotEventsQuery& query) {
+    return request_business_bot_events(query, true);
+}
+
+backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
+        const backend::BusinessBotEventsQuery& query, bool photos) {
     backend::BusinessBotEvents failed;
     const auto actor = user_id();
     const auto session = session_id();
@@ -6243,10 +6265,10 @@ backend::BusinessBotEvents ControlPlaneClient::business_bot_events(const backend
         failed.error_code = "invalid_input_payload";
         return failed;
     }
-    const auto body = request_business_bots("business_bot_events_request",
+    const auto body = request_business_bots(photos ? "business_bot_photo_events_request" : "business_bot_events_request",
         "{\"owner_user_id\":" + quote(query.owner_user_id) + ",\"connection_id\":" + quote(query.connection_id)
             + ",\"after_event_id\":" + std::to_string(query.after_event_id) + ",\"limit\":" + std::to_string(query.limit) + '}',
-        "business_bot_events_response", failed);
+        photos ? "business_bot_photo_events_response" : "business_bot_events_response", failed);
     if (!body) {
         return failed;
     }
@@ -6254,7 +6276,8 @@ backend::BusinessBotEvents ControlPlaneClient::business_bot_events(const backend
     const auto next = read_nonnegative_integer(*body, "next_event_id");
     const auto* entry = find_member(*body, "events");
     const auto* values = entry ? entry->as_array() : nullptr;
-    if (!read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
+    if ((photos && body->size() != 10)
+        || !read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
         || !read_bot_connection(*body, actor, parsed.connection)
         || parsed.connection.owner_user_id != query.owner_user_id || parsed.connection.connection_id != query.connection_id
         || !read_bot_flag(*body, "has_more", parsed.has_more) || !next || *next < query.after_event_id
@@ -6268,13 +6291,14 @@ backend::BusinessBotEvents ControlPlaneClient::business_bot_events(const backend
         const auto identifier = object ? read_nonnegative_integer(*object, "event_id") : std::nullopt;
         const auto* message_entry = object ? find_member(*object, "message") : nullptr;
         const auto* message = message_entry ? message_entry->as_object() : nullptr;
-        if (!object || !identifier || *identifier <= previous || *identifier > *next
+        if (!object || (photos && object->size() != 4) || !identifier || *identifier <= previous || *identifier > *next
             || !read_bot_text(*object, "conversation_id", event.conversation_id, 512)
             || !read_bot_text(*object, "peer_user_id", event.peer_user_id, 1024)
             || event.peer_user_id == actor || event.peer_user_id == query.owner_user_id
             || !valid_business_bot_identifier(event.conversation_id, 512)
             || !valid_business_bot_identifier(event.peer_user_id)
-            || !message || !read_business_text_message(*message, event.message)
+            || !message || !(photos ? read_business_photo_message(*message, event.message)
+                                   : read_business_text_message(*message, event.message))
             || (event.message.sender_user_id != query.owner_user_id && event.message.sender_user_id != event.peer_user_id)
             || (event.message.business_bot && (event.message.business_bot->id == query.owner_user_id
                 || event.message.business_bot->id == event.peer_user_id))) {
@@ -6289,6 +6313,73 @@ backend::BusinessBotEvents ControlPlaneClient::business_bot_events(const backend
         return failed;
     }
     parsed.next_event_id = *next;
+    parsed.ok = true;
+    return parsed;
+}
+
+backend::BusinessBotPhotoChunk ControlPlaneClient::business_bot_photo_chunk(
+        const backend::BusinessBotPhotoChunkRequest& request) {
+    backend::BusinessBotPhotoChunk failed;
+    const auto actor = user_id();
+    const auto session = session_id();
+    if (!valid_business_bot_identifier(request.owner_user_id) || request.owner_user_id == actor
+        || !valid_business_bot_identifier(request.connection_id, 512)
+        || !valid_business_bot_identifier(request.conversation_id, 512)
+        || !valid_business_bot_identifier(request.message_id) || !valid_business_bot_identifier(request.attachment_id)
+        || request.pause_revision < 0 || request.pause_revision > 9007199254740991LL
+        || request.offset_bytes < 0 || request.offset_bytes > 9007199254740991LL
+        || request.limit_bytes == 0 || request.limit_bytes > backend::attachment_chunk_max_bytes) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    const auto body = request_business_bots("business_bot_photo_chunk_request",
+        "{\"owner_user_id\":" + quote(request.owner_user_id) + ",\"connection_id\":" + quote(request.connection_id)
+            + ",\"conversation_id\":" + quote(request.conversation_id) + ",\"message_id\":" + quote(request.message_id)
+            + ",\"attachment_id\":" + quote(request.attachment_id) + ",\"pause_revision\":" + std::to_string(request.pause_revision)
+            + ",\"offset_bytes\":" + std::to_string(request.offset_bytes) + ",\"limit_bytes\":" + std::to_string(request.limit_bytes) + '}',
+        "business_bot_photo_chunk_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotPhotoChunk parsed;
+    backend::MessageResult metadata;
+    const auto* entry = find_member(*body, "photo");
+    const auto* photo = entry ? entry->as_object() : nullptr;
+    const auto offset = photo ? read_nonnegative_integer(*photo, "offset_bytes") : std::nullopt;
+    const auto* content_entry = photo ? find_member(*photo, "content_b64") : nullptr;
+    const auto* encoded = content_entry ? content_entry->as_string() : nullptr;
+    if (body->size() != 11 || !photo || photo->size() != 7
+        || !read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
+        || !read_bot_connection(*body, actor, parsed.connection)
+        || parsed.connection.owner_user_id != request.owner_user_id || parsed.connection.connection_id != request.connection_id
+        || parsed.connection.pause_revision != request.pause_revision
+        || !read_bot_text(*body, "conversation_id", parsed.conversation_id, 512)
+        || parsed.conversation_id != request.conversation_id
+        || !read_bot_text(*body, "peer_user_id", parsed.peer_user_id, 1024)
+        || !valid_business_bot_identifier(parsed.peer_user_id)
+        || parsed.peer_user_id == actor || parsed.peer_user_id == request.owner_user_id
+        || !read_bot_text(*body, "message_id", parsed.message_id, 1024) || parsed.message_id != request.message_id
+        || !read_business_photo_metadata(*photo, metadata) || metadata.attachment_id != request.attachment_id
+        || !offset || *offset != request.offset_bytes || *offset > metadata.size_bytes
+        || !read_bot_flag(*photo, "complete", parsed.complete) || !encoded) {
+        return failed;
+    }
+    const auto expected = std::min<long long>(request.limit_bytes, metadata.size_bytes - *offset);
+    if (encoded->size() != (static_cast<std::size_t>(expected) + 2) / 3 * 4
+        || parsed.complete != (*offset + expected == metadata.size_bytes)) {
+        return failed;
+    }
+    auto content = base64_decode(*encoded);
+    if (content.size() != static_cast<std::size_t>(expected) || base64_encode(content) != *encoded
+        || user_id() != actor || session_id() != session) {
+        return failed;
+    }
+    parsed.attachment_id = std::move(metadata.attachment_id);
+    parsed.filename = std::move(metadata.filename);
+    parsed.mime_type = std::move(metadata.mime_type);
+    parsed.size_bytes = metadata.size_bytes;
+    parsed.offset_bytes = *offset;
+    parsed.content = std::move(content);
     parsed.ok = true;
     return parsed;
 }

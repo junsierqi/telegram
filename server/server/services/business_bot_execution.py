@@ -14,6 +14,7 @@ from ..message_sends import intent_fingerprint, validate_send_request_id
 from ..protocol import (
     BusinessBotConnectionsRequestPayload, BusinessBotEventsRequestPayload,
     BusinessBotDeleteMessagesRequestPayload, BusinessBotMarkReadRequestPayload,
+    BusinessBotPhotoChunkRequestPayload,
     BusinessBotReplyRequestPayload, BusinessBotSetBioRequestPayload,
     BusinessBotSetNameRequestPayload, BusinessBotSetPhotoRequestPayload,
     BusinessBotSetUsernameRequestPayload, ConversationDescriptor,
@@ -231,9 +232,19 @@ class BusinessBotExecutionService:
                 "reply_to_message_id": message.get("reply_to_message_id", ""),
                 "business_bot": stored_bot_author(message.get("business_bot"))}
 
-    def events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+    def _photo_value(self, message: dict) -> dict:
+        attachment = self._state.attachments[message["attachment_id"]]
+        return {
+            "attachment_id": attachment.attachment_id, "filename": attachment.filename,
+            "mime_type": attachment.mime_type.split(";", 1)[0].strip().lower(),
+            "size_bytes": attachment.size_bytes,
+        }
+
+    def events(self, actor: str, request: BusinessBotEventsRequestPayload, *, photos: bool = False) -> dict:
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
+            if photos and not runtime["photo_access"]:
+                raise self._denied()
             if (type(request.after_event_id) is not int
                     or not 0 <= request.after_event_id <= runtime["next_event_id"]
                     or type(request.limit) is not int or not 1 <= request.limit <= 30):
@@ -248,18 +259,61 @@ class BusinessBotExecutionService:
                     policy = self._chats.get(request.owner_user_id, event["conversation_id"])
                     if not policy["execution_permissions"] & 1:
                         continue
-                    message = self._chat.business_text_message(
+                    read_message = self._chat.business_photo_message if photos else self._chat.business_text_message
+                    message = read_message(
                         event["conversation_id"], request.owner_user_id, event["message_id"])
                 except ServiceError:
                     continue
                 if message is None:
                     continue
+                value = self._message_value(message)
+                if photos:
+                    value["photo"] = self._photo_value(message)
                 events.append({"event_id": event["event_id"], "conversation_id": event["conversation_id"],
-                    "peer_user_id": policy["peer_user_id"], "message": self._message_value(message)})
+                    "peer_user_id": policy["peer_user_id"], "message": value})
                 if len(events) == request.limit:
                     break
             return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
                     "events": events, "next_event_id": cursor, "has_more": cursor < runtime["next_event_id"]}
+
+    def photo_chunk(self, actor: str, request: BusinessBotPhotoChunkRequestPayload) -> dict:
+        with self._chat.message_mutation():
+            settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
+            if not runtime["photo_access"]:
+                raise self._denied()
+            if (not valid_runtime_text(request.conversation_id, 128)
+                    or not valid_runtime_text(request.message_id, 256)
+                    or not valid_runtime_text(request.attachment_id, 256)
+                    or type(request.pause_revision) is not int
+                    or not 0 <= request.pause_revision <= MAX_RUNTIME_REVISION
+                    or type(request.offset_bytes) is not int
+                    or not 0 <= request.offset_bytes <= MAX_RUNTIME_REVISION
+                    or type(request.limit_bytes) is not int or request.limit_bytes <= 0):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            policy = self._chats.get(request.owner_user_id, request.conversation_id)
+            if request.pause_revision != policy["pause_revision"]:
+                raise ServiceError(ErrorCode.BUSINESS_BOTS_CONFLICT,
+                                   "Bot chat controls changed on another device.")
+            if not policy["execution_permissions"] & 1 or not any(
+                event["conversation_id"] == request.conversation_id
+                and event["message_id"] == request.message_id for event in runtime["events"]
+            ):
+                raise self._denied()
+            message = self._chat.business_photo_message(
+                request.conversation_id, request.owner_user_id, request.message_id)
+            if message is None or message["attachment_id"] != request.attachment_id:
+                raise self._denied()
+            chunk = self._chat.fetch_attachment_chunk(
+                attachment_id=request.attachment_id, requester_user_id=request.owner_user_id,
+                offset_bytes=request.offset_bytes, limit_bytes=request.limit_bytes,
+            )
+            # The current visible reference grants bytes, not the original
+            # upload's conversation or uploader metadata (which may be private).
+            photo = {**self._photo_value(message), "offset_bytes": chunk.offset_bytes,
+                     "complete": chunk.complete, "content_b64": chunk.content_b64}
+            return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
+                    "conversation_id": request.conversation_id, "peer_user_id": policy["peer_user_id"],
+                    "message_id": request.message_id, "photo": photo}
 
     @contextmanager
     def stage_messages(self, conversation: ConversationRecord, messages: list[dict]) -> Iterator[None]:
@@ -278,7 +332,8 @@ class BusinessBotExecutionService:
                 except ServiceError:
                     # An unavailable bot connection never prevents an ordinary message.
                     continue
-                selected = [message for message in messages if self._chat.is_business_text(message)]
+                selected = [message for message in messages if self._chat.is_business_text(message)
+                            or (current["photo_access"] and self._chat.is_business_photo(message))]
                 if not selected:
                     continue
                 previous[owner] = features

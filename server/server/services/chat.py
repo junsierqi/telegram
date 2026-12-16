@@ -829,6 +829,42 @@ class ChatService:
             return None
         return message if self.is_business_text(message) else None
 
+    def is_business_photo(self, message: dict) -> bool:
+        text = message.get("text")
+        attachment = self._state.attachments.get(message.get("attachment_id", ""))
+        if (not isinstance(text, str) or attachment is None or message.get("scheduled")
+                or message.get("deleted") or any(message.get(key) for key in (
+                    "contact_card", "poll", "checklist", "call_action", "pin_action"))
+                or not isinstance(attachment.mime_type, str)
+                or attachment.mime_type.split(";", 1)[0].strip().lower() not in (
+                    "image/png", "image/jpeg")
+                or type(attachment.size_bytes) is not int
+                or not 0 < attachment.size_bytes <= MAX_CHUNKED_UPLOAD_BYTES
+                or not isinstance(attachment.filename, str) or not attachment.filename
+                or attachment_permission(attachment.filename, attachment.mime_type,
+                                         message.get("document_media")) != GroupPermission.PHOTO):
+            return False
+        try:
+            return (len(text.encode("utf-16-le")) <= 8192
+                    and len(attachment.filename.encode("utf-8")) <= 4096
+                    and not any(ord(char) < 32 for char in attachment.filename)
+                    and not any(ord(char) < 32 and char not in "\r\n\t" for char in text))
+        except UnicodeError:
+            return False
+
+    def business_photo_message(self, conversation_id: str, actor: str, message_id: str) -> dict | None:
+        conversation = self._require_participant(conversation_id, actor)
+        if (conversation.effective_peer_kind != "user"
+                or len(conversation.participant_user_ids) != 2
+                or any(self._blocks_profile_pair(actor, peer)
+                       for peer in conversation.participant_user_ids if peer != actor)):
+            return None
+        try:
+            message = self._find_visible_message(conversation, message_id, actor)
+        except ServiceError:
+            return None
+        return message if self.is_business_photo(message) else None
+
     def business_sent_message(self, conversation_id: str, owner: str,
                               message_id: str, bot_id: str) -> dict | None:
         conversation = self._require_participant(conversation_id, owner)
@@ -2024,16 +2060,21 @@ class ChatService:
                         if next_scheduled is not None:
                             conversation.messages.append(next_scheduled)
                         try:
-                            self._record_change(
-                                conversation,
-                                kind="message_deliver",
-                                message_id=message["message_id"],
-                                sender_user_id=message["sender_user_id"],
-                                text=message["text"],
-                                reply_to_message_id=str(message.get("reply_to_message_id", "")),
-                                silent=bool(message.get("silent")),
-                            )
-                            self._save_message_batch()
+                            # Queued photos become observable only at publication.
+                            # Keep their event references in the same guarded save.
+                            photos = [item for item in (message, *replies) if self.is_business_photo(item)]
+                            with (self._stage_business_bot_messages(conversation, photos)
+                                  if photos and self._stage_business_bot_messages is not None else nullcontext()):
+                                self._record_change(
+                                    conversation,
+                                    kind="message_deliver",
+                                    message_id=message["message_id"],
+                                    sender_user_id=message["sender_user_id"],
+                                    text=message["text"],
+                                    reply_to_message_id=str(message.get("reply_to_message_id", "")),
+                                    silent=bool(message.get("silent")),
+                                )
+                                self._save_message_batch()
                             self._queue_expiration(conversation, message)
                             for reply in replies:
                                 self._queue_expiration(conversation, reply)

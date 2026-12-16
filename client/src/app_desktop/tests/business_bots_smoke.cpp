@@ -21,6 +21,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QImage>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -171,6 +173,127 @@ QDialog* visible_dialog(const char* name) {
         }
     }
     return nullptr;
+}
+
+void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
+    const QDir directory(actions.evidence);
+    const auto scenario = parameters.value("case").toString();
+    const bool read_only = scenario == "read-only";
+    require(actions.open_photo_sender && actions.open_message_photo && actions.message_photo_image
+        && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
+        && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
+        "Actual media workflow adapter/theme/scale differs");
+    const auto signal = [&](const QString& name) {
+        QFile file(directory.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Media checkpoint failed");
+    };
+    const auto await = [&](const QString& name) {
+        require(wait_for([&] { return QFile::exists(directory.filePath(name)); }, 15000),
+            "Actual media SDK checkpoint missing");
+    };
+    const auto capture = [&](const QString& name) { capture_business_host(actions.host, directory, name); };
+    const auto open_settings = [&]() -> QDialog* {
+        auto* page = actions.open_page();
+        require(page && wait_for([&] {
+            auto* reply = page->findChild<QCheckBox*>("businessBotPermission_2");
+            return reply && reply->isEnabled() && page->findChild<QPushButton*>("businessBotSelected");
+        }), "Actual media settings did not load");
+        return page;
+    };
+    QPointer<QDialog> page(open_settings());
+    auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+    if (scenario == "legacy") {
+        require(caption && caption->text().contains("Change and save this configuration")
+            && !caption->text().contains("PNG/JPEG photo access is enabled."),
+            "Legacy connection silently acquired photo access");
+        capture("media-legacy-pending");
+        signal("media-legacy-ready");
+        await("media-legacy-checked");
+    } else {
+        require(caption && caption->text().contains("PNG/JPEG photo access is enabled."),
+            "Current media capability missing");
+        capture("media-initial-settings");
+    }
+    auto* reply = page->findChild<QCheckBox*>("businessBotPermission_2");
+    if (!reply->isVisible()) {
+        click(page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_messages"));
+    }
+    require(wait_for([&] { return reply->isVisible() && reply->isEnabled(); })
+        && reply->isChecked() == read_only, "Actual media configuration fixture differs");
+    click(reply);
+    require(reply->isChecked() == !read_only, "Actual media configuration did not change");
+    leave_page(page);
+    if (scenario == "save-failure") {
+        require(wait_for([&] {
+            auto* error = page ? page->findChild<QLabel*>("businessBotError") : nullptr;
+            return page && page->isVisible() && reply->isEnabled() && reply->isChecked()
+                && error && !error->text().isEmpty() && status_visible(page, error);
+        }), "Failed media configuration did not preserve an actionable draft");
+        capture("media-save-failure");
+        leave_page(page);
+    }
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Actual media configuration did not save");
+    page = open_settings();
+    require(wait_for([&] {
+        auto* current = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        return current && current->text().contains("PNG/JPEG photo access is enabled.")
+            && !current->text().contains("Change and save this configuration")
+            && page->findChild<QCheckBox*>("businessBotPermission_2")->isChecked() == !read_only;
+    }), "Actual media configuration did not restore authoritative state");
+    capture("media-active-settings");
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Unchanged media settings did not close");
+    actions.select_chat(true);
+    QPointer<QDialog> preview(actions.open_photo_sender(parameters.value("photo_file").toString(),
+                                                       parameters.value("caption").toString()));
+    auto* send = preview ? preview->findChild<QPushButton*>("sendFilesSend") : nullptr;
+    require(wait_for([&] { return preview && preview->isVisible() && send && send->isEnabled(); }),
+            "Actual photo sending preview did not become ready");
+    capture("media-photo-preview");
+    click(send);
+    require(wait_for([&] { return !preview || !preview->isVisible(); }), "Actual photo Send did not close preview");
+    signal("media-desktop-sent");
+    await("media-read-checked");
+    QFile canonical(directory.filePath("media-canonical-message.json"));
+    require(canonical.open(QIODevice::ReadOnly), "Actual persisted desktop photo identity missing");
+    const auto identity = QJsonDocument::fromJson(canonical.readAll()).object();
+    QPointer<QWidget> viewer;
+    const auto pixels_ready = [&] {
+        if (!viewer) {
+            viewer = actions.open_message_photo(identity.value("message_id").toString());
+        }
+        const auto image = actions.message_photo_image();
+        if (!viewer || !viewer->isVisible() || image.isNull()) {
+            return false;
+        }
+        const auto pixel = image.pixelColor(image.width() / 2, image.height() / 2);
+        const auto expected = parameters.value("photo_color").toArray();
+        return expected.size() == 3 && qAbs(pixel.red() - expected[0].toInt()) <= 8
+            && qAbs(pixel.green() - expected[1].toInt()) <= 8 && qAbs(pixel.blue() - expected[2].toInt()) <= 8
+            && animations_finished(viewer);
+    };
+    require(wait_for([&] { qApp->processEvents(); return pixels_ready(); }),
+            "Actual persisted desktop photo did not decode in its visible viewer");
+    require(viewer->grab().save(directory.filePath("media-photo-viewer.png")), "Original media viewer capture failed");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(viewer, &escape);
+    require(wait_for([&] { return !viewer || !viewer->isVisible(); }), "Actual media viewer did not close");
+    capture("media-photo-timeline");
+    page = open_settings();
+    click(page->findChild<QPushButton*>("businessBotRemove"));
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Actual media disconnect did not save");
+    signal("media-revoked-ready");
+    await("media-revoked-checked");
+    page = actions.open_page();
+    require(page && wait_for([&] {
+        auto* search = page->findChild<QLineEdit*>("businessBotUsername");
+        return search && search->isVisible() && search->isEnabled()
+            && !page->findChild<QPushButton*>("businessBotSelected");
+    }), "Actual disconnected media configuration did not restore");
+    capture("media-revoked-settings");
+    leave_page(page);
+    std::cout << "[bots-media] " << scenario.toStdString() << " actual photo UI/Core/service/SDK ok\n";
 }
 
 void verify_business_bot_photo(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
@@ -1795,6 +1918,12 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile media_input(directory.filePath("business-bot-media-input.json"));
+    if (media_input.exists()) {
+        require(media_input.open(QIODevice::ReadOnly), "Owned media input missing");
+        verify_business_bot_media(actions, QJsonDocument::fromJson(media_input.readAll()).object());
+        return;
+    }
     QFile username_input(directory.filePath("business-bot-username-input.json"));
     if (username_input.exists()) {
         require(username_input.open(QIODevice::ReadOnly), "Owned username input missing");
