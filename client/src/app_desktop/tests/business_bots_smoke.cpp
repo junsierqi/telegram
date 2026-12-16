@@ -30,6 +30,9 @@
 #include <QRegularExpression>
 #include <QRadioButton>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QThread>
 #include <QToolButton>
 #include <iostream>
@@ -163,6 +166,208 @@ QDialog* visible_dialog(const char* name) {
         }
     }
     return nullptr;
+}
+
+void verify_business_bot_bio(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
+    const QDir directory(actions.evidence);
+    const auto scenario = parameters.value("case").toString();
+    require(actions.open_bio && actions.open_self && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
+        && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
+        "Actual bio workflow adapter/theme/scale differs");
+    const auto signal = [&](const QString& name) {
+        QFile file(directory.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Bio barrier failed");
+    };
+    const auto await = [&](const QString& name) {
+        require(wait_for([&] { return QFile::exists(directory.filePath(name)); }, 15000),
+            "Actual Bot bio device checkpoint missing");
+    };
+    const auto open_settings = [&]() -> QDialog* {
+        auto* page = actions.open_page();
+        require(page && wait_for([&] {
+            auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+            auto* checkbox = page->findChild<QCheckBox*>("businessBotPermission_64");
+            return caption && checkbox && checkbox->isEnabled();
+        }), "Actual bio permission page did not load");
+        return page;
+    };
+    const auto toggle_bio = [&](QDialog* page, bool expected) {
+        click(page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_profile"));
+        auto* checkbox = page->findChild<QCheckBox*>("businessBotPermission_64");
+        require(wait_for([&] { return checkbox && checkbox->isVisible() && checkbox->isEnabled(); })
+            && checkbox->isChecked() != expected, "Actual requested bio permission differs");
+        click(checkbox);
+        require(checkbox->isChecked() == expected, "Actual bio checkbox did not change");
+        QPointer<QDialog> pending(page);
+        leave_page(page);
+        require(wait_for([&] { return !pending || !pending->isVisible(); }), "Actual bio consent save failed");
+    };
+    QPointer<QDialog> page(open_settings());
+    if (scenario == "upgrade") {
+        auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        require(caption->text().contains("edit profile bio")
+            && caption->text().contains("Change and save permissions")
+            && !caption->text().contains("Profile bio editing is enabled."), "Old63 silently enabled64");
+        capture_business_host(actions.host, directory, "bio-upgrade-pending");
+        signal("bio-legacy-ready");
+        await("bio-legacy-checked");
+        toggle_bio(page, false);
+        page = open_settings();
+    }
+    toggle_bio(page, true);
+    page = open_settings();
+    require(wait_for([&] {
+        auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        return caption && caption->text().contains("Profile bio editing is enabled.")
+            && !caption->text().contains("Change and save permissions");
+    }), "Actual bio capability not enabled after owner consent");
+    capture_business_host(actions.host, directory, "bio-authorized-settings");
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Bio settings did not close");
+    signal("bio-consent-ready");
+    await("bio-committed");
+    QPointer<QWidget> editor(actions.open_bio());
+    const auto field = [&]() -> NativeTaggedTextEdit* {
+        return editor ? editor->findChild<NativeTaggedTextEdit*>("accountInformationBio") : nullptr;
+    };
+    const auto ready_bio = [&](const QString& value) {
+        return wait_for([&] { return field() && field()->isEnabled() && field()->toPlainText() == value; });
+    };
+    const auto capture_editor = [&](const QString& frame) {
+        require(editor && editor->grab().save(directory.filePath(frame + ".png")), "Actual bio editor capture failed");
+    };
+    const auto close_editor = [&] {
+        require(editor, "Actual bio editor missing");
+        qobject_cast<QDialog*>(editor.data())->reject();
+        require(wait_for([&] { return !editor || !editor->isVisible(); }), "Actual bio editor did not close");
+    };
+    require(ready_bio("Bot Multi Word Bio"), "Actual owner bio did not load after Bot update");
+    capture_editor("bio-owner-loaded");
+    signal("bio-live-ready");
+    await("bio-live-committed");
+    require(ready_bio("Live Bot Bio"), "Clean owner editor did not refresh from Bot hint");
+    capture_editor("bio-owner-live");
+    field()->setPlainText("Unsaved local draft");
+    signal("bio-dirty-ready");
+    await("bio-dirty-committed");
+    auto* status = editor->findChild<QLabel*>("accountProjectBioStatus");
+    auto* save = editor->findChild<QPushButton*>("accountProjectBioSave");
+    require(wait_for([&] { return status && status->text() == "Bio changed. Your draft was kept."; })
+        && field()->toPlainText() == "Unsaved local draft" && save && save->isEnabled(),
+        "External bio change lost the unsaved owner draft");
+    capture_editor("bio-owner-draft-kept");
+    close_editor();
+    editor = actions.open_bio();
+    require(ready_bio("Other Bot Bio"), "Reopened bio differs from canonical external value");
+    capture_editor("bio-owner-reopened");
+    close_editor();
+    QPointer<QWidget> self(actions.open_self());
+    require(self && wait_for([&] { return self->property("projectProfileBio").toString() == "Other Bot Bio"; }),
+        "Actual self profile initial bio did not load");
+    signal("bio-self-ready");
+    await("bio-self-committed");
+    require(wait_for([&] { return self->property("projectProfileBio").toString() == "Self Profile Bot Bio"; }),
+        "Actual self profile did not refresh from Bot hint");
+    const auto rendered_bio = [&]() -> NativeTaggedTextEdit* {
+        return self ? self->findChild<NativeTaggedTextEdit*>("profileModalBio") : nullptr;
+    };
+    const auto describe_render = [&](const char* phase) {
+        const auto* value = rendered_bio();
+        std::cout << "[bio-self-render] " << phase << " page_visible=" << bool(self && self->isVisible())
+            << " field_exists=" << bool(value) << " field_visible=" << bool(value && value->isVisible())
+            << " text=" << (value ? value->toPlainText().toUtf8().toStdString() : "<missing>") << '\n';
+    };
+    describe_render("initial");
+    const bool render_ready = wait_for([&] {
+        const auto* value = rendered_bio();
+        return value && value->isVisible() && value->toPlainText() == "Self Profile Bot Bio"
+            && animations_finished(self->window());
+    });
+    describe_render("settled");
+    if (!render_ready && self) {
+        self->grab().save(directory.filePath("bio-self-failed.png"));
+    }
+    require(render_ready, "Actual self profile bio presentation differs from loaded value");
+    require(self->grab().save(directory.filePath("bio-self-live.png")), "Actual self bio capture failed");
+    qobject_cast<QDialog*>(self.data())->reject();
+    require(wait_for([&] { return !self || !self->isVisible(); }), "Actual self profile did not close");
+    signal("bio-boundary-ready");
+    await("bio-boundary-committed");
+    editor = actions.open_bio();
+    const auto boundary = QString::fromUcs4(U"\U0001f600").repeated(140);
+    require(ready_bio(boundary), "Actual owner bio did not restore140 supplementary characters");
+    auto* counter = editor->findChild<QLabel*>("accountInformationBioRemaining");
+    save = editor->findChild<QPushButton*>("accountProjectBioSave");
+    require(counter && counter->text() == "0" && save && !save->isEnabled(), "Bio scalar140 count/no-op differs");
+    field()->setPlainText(boundary + QString::fromUcs4(U"\U0001f600"));
+    require(counter->text() == "-1" && !save->isEnabled(), "Bio141 supplementary enabled Save");
+    field()->setPlainText(boundary);
+    const auto header_layout = [&] {
+        auto* cover = editor->findChild<QWidget*>("accountInformationCover");
+        auto* identity = editor->findChild<QWidget*>("accountInformationIdentity");
+        auto* name = editor->findChild<QLabel*>("accountInformationName");
+        auto* online = editor->findChild<QLabel*>("accountInformationStatus");
+        const auto bounds = [&](QWidget* widget) {
+            return widget ? QRect(widget->mapTo(editor, QPoint()), widget->size()) : QRect();
+        };
+        const bool ready = cover && identity && name && online && field()
+            && bounds(cover).contains(bounds(identity)) && bounds(identity).contains(bounds(name))
+            && bounds(identity).contains(bounds(online)) && bounds(cover).bottom() < bounds(field()).top();
+        return QJsonObject{{"ready", ready}, {"cover", rectangle_json(bounds(cover))},
+            {"identity", rectangle_json(bounds(identity))}, {"name", rectangle_json(bounds(name))},
+            {"online", rectangle_json(bounds(online))}, {"bio", rectangle_json(bounds(field()))}};
+    };
+    std::cout << "[bio-editor-layout] initial "
+        << QJsonDocument(header_layout()).toJson(QJsonDocument::Compact).constData() << '\n';
+    const bool header_ready = wait_for([&] { return header_layout().value("ready").toBool(); });
+    std::cout << "[bio-editor-layout] settled "
+        << QJsonDocument(header_layout()).toJson(QJsonDocument::Compact).constData() << '\n';
+    if (!header_ready) {
+        capture_editor("bio-owner-140-failed");
+    }
+    require(header_ready, "Long bio overlaps or clips the owner identity cover");
+    field()->moveCursor(QTextCursor::End);
+    field()->ensureCursorVisible();
+    const auto describe_cursor = [&](const char* phase) {
+        std::cout << "[bio-editor-scroll] " << phase << " position=" << field()->textCursor().position()
+            << " document_characters=" << field()->document()->characterCount()
+            << " logical_utf16=" << field()->toPlainText().size() << " at_end=" << field()->textCursor().atEnd()
+            << " cursor=" << QJsonDocument(rectangle_json(field()->cursorRect())).toJson(QJsonDocument::Compact).constData()
+            << " viewport=" << QJsonDocument(rectangle_json(field()->viewport()->rect())).toJson(QJsonDocument::Compact).constData()
+            << " value=" << field()->verticalScrollBar()->value()
+            << " maximum=" << field()->verticalScrollBar()->maximum() << '\n';
+    };
+    describe_cursor("initial");
+    // Inline emoji use physical document objects; logical Unicode indices differ.
+    const bool end_ready = wait_for([&] {
+        return field()->textCursor().atEnd() && field()->viewport()->rect().contains(field()->cursorRect());
+    });
+    describe_cursor("settled");
+    if (!end_ready) {
+        capture_editor("bio-owner-140-end-failed");
+    }
+    require(end_ready, "Restored140-character bio end is not reachable in the bounded editor");
+    capture_editor("bio-owner-140");
+    close_editor();
+    signal("bio-clear-ready");
+    await("bio-clear-committed");
+    editor = actions.open_bio();
+    require(ready_bio(QString()), "Actual owner cleared bio did not reload");
+    capture_editor("bio-owner-cleared");
+    close_editor();
+    page = open_settings();
+    toggle_bio(page, false);
+    page = open_settings();
+    require(wait_for([&] {
+        auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        return caption && !caption->text().contains("Profile bio editing is enabled.");
+    }), "Revoked64 still advertised enabled");
+    capture_business_host(actions.host, directory, "bio-revoked-settings");
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Revoked bio page did not close");
+    signal("bio-revoked-ready");
+    await("bio-revoked-checked");
+    std::cout << "[bots-bio] " << scenario.toStdString() << " ok\n";
 }
 
 void verify_business_bot_name(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
@@ -834,6 +1039,12 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile bio_input(directory.filePath("business-bot-bio-input.json"));
+    if (bio_input.exists()) {
+        require(bio_input.open(QIODevice::ReadOnly), "Owned bio input missing");
+        verify_business_bot_bio(actions, QJsonDocument::fromJson(bio_input.readAll()).object());
+        return;
+    }
     QFile name_input(directory.filePath("business-bot-name-input.json"));
     if (name_input.exists()) {
         require(name_input.open(QIODevice::ReadOnly), "Owned name input missing");

@@ -620,6 +620,8 @@ class MessageType(StrEnum):
     BUSINESS_BOT_EVENTS_RESPONSE = "business_bot_events_response"
     BUSINESS_BOT_REPLY_REQUEST = "business_bot_reply_request"
     BUSINESS_BOT_REPLY_RESPONSE = "business_bot_reply_response"
+    BUSINESS_BOT_SET_BIO_REQUEST = "business_bot_set_bio_request"
+    BUSINESS_BOT_SET_BIO_RESPONSE = "business_bot_set_bio_response"
     BUSINESS_BOT_SET_NAME_REQUEST = "business_bot_set_name_request"
     BUSINESS_BOT_SET_NAME_RESPONSE = "business_bot_set_name_response"
     BUSINESS_BOT_MARK_READ_REQUEST = "business_bot_mark_read_request"
@@ -1437,6 +1439,13 @@ class BusinessBotDeleteMessagesRequestPayload:
     conversation_id: str
     message_ids: list[str]
     request_id: str
+
+
+@dataclass(slots=True)
+class BusinessBotSetBioRequestPayload:
+    owner_user_id: str
+    connection_id: str
+    bio: str
 
 
 @dataclass(slots=True)
@@ -3525,6 +3534,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 "message_ids", "request_id"}:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return BusinessBotDeleteMessagesRequestPayload(**payload)
+    if message_type == MessageType.BUSINESS_BOT_SET_BIO_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {"owner_user_id", "connection_id", "bio"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return BusinessBotSetBioRequestPayload(**payload)
     if message_type == MessageType.BUSINESS_BOT_SET_NAME_REQUEST:
         if not isinstance(payload, dict) or set(payload) != {
                 "owner_user_id", "connection_id", "first_name", "last_name"}:

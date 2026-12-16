@@ -14,7 +14,8 @@ from ..message_sends import intent_fingerprint, validate_send_request_id
 from ..protocol import (
     BusinessBotConnectionsRequestPayload, BusinessBotEventsRequestPayload,
     BusinessBotDeleteMessagesRequestPayload, BusinessBotMarkReadRequestPayload,
-    BusinessBotReplyRequestPayload, BusinessBotSetNameRequestPayload, ConversationDescriptor,
+    BusinessBotReplyRequestPayload, BusinessBotSetBioRequestPayload,
+    BusinessBotSetNameRequestPayload, ConversationDescriptor,
     ErrorCode, MessageDeleteBatchResponsePayload,
     MessageDeliverPayload, MessageReadUpdatePayload, ServiceError,
 )
@@ -63,6 +64,38 @@ class BusinessBotExecutionService:
         if runtime is None:
             raise self._denied()
         return settings, runtime
+
+    def set_bio(self, actor: str, request: BusinessBotSetBioRequestPayload) -> dict:
+        if self._auth is None:
+            raise self._denied()
+        if (not isinstance(request.bio, str)
+                or any(0xD800 <= ord(char) <= 0xDFFF for char in request.bio)):
+            raise ServiceError(ErrorCode.INVALID_PROFILE_BIO)
+        result: dict = {}
+
+        @contextmanager
+        def related_update() -> Iterator[None]:
+            # Credential-first ordering matches ordinary owner profile writes.
+            with self._chat.message_mutation():
+                settings, _ = self._connection(actor, request.owner_user_id, request.connection_id)
+                if not settings["execution_permissions"] & 64:
+                    raise self._denied()
+                user = self._state.users[request.owner_user_id]
+                previous = user.bio
+                yield
+                result.update({
+                    "bot_user_id": actor, "owner_user_id": user.user_id,
+                    "connection_id": request.connection_id,
+                    "configuration_revision": settings["revision"],
+                    "execution_permissions": settings["execution_permissions"],
+                    "bio": user.bio, "bio_limit": self._auth.profile_bio_limit(user.user_id),
+                    "changed": previous != user.bio,
+                })
+
+        self._auth.update_profile_bio(
+            request.owner_user_id, request.bio, related_update=related_update(),
+        )
+        return result
 
     def set_name(self, actor: str, request: BusinessBotSetNameRequestPayload
                  ) -> tuple[dict, list[ConversationDescriptor]]:

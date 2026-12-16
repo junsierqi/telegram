@@ -2403,3 +2403,17 @@ working-tree/isolated-candidate acceptance evidence belongs in the ledger.
 Full-page/platform/provider acceptance, other9 Bot rights and complete desktop1/
 Python2 remain open. Live PostgreSQL runtime remains unverified; Android/iOS3
 and Wallet4 are discussed after desktop acceptance.
+
+### TASK-316 / REQ-70: delegated canonical owner bio
+
+Global EditBio64 uses the same Auth-owned user bio record and existing durable
+stores/export/deletion paths as ordinary owner edits, with no new table or Bot
+bio store. A credential-first related context checks the current registered Bot,
+owner connection and entitlement under the existing Chat/account/persistence
+locks; detached snapshots and a narrow result preserve each write's response.
+Save failures restore the canonical bio. Visibility-filtered invalidation hints
+carry only user_id, additionally reaching owner sessions; fresh peer reads retain
+privacy and block checks. Current global ceiling127 preserves historical63 and
+older consent until genuine owner change; per-chat message31 remains separate.
+Actual/isolated validation evidence belongs in the idea-to-code ledger. Live
+PostgreSQL execution and complete service/stage acceptance remain unverified.

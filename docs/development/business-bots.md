@@ -381,3 +381,41 @@ establish acceptance: exact builds, results and remaining work are recorded in
 the idea-to-code ledger. Full media/events, the other9 rights, external
 providers, complete pages/platforms and stages1/2 remain open; mobile3 and
 Wallet4 keep their agreed later order.
+
+## Global owner bio editing (TASK-316 / REQ-70)
+
+The additive `business_bot_set_bio_request` accepts exactly `owner_user_id`,
+`connection_id` and `bio` from the registered Bot's own session. Current owner,
+connection incarnation, deployment opt-in, Premium, trusted business identity
+and activated EditBio64 are checked inside the canonical credential-first bio
+transaction. Global profile editing is independent of per-chat message controls.
+
+The existing owner bio normalization replaces CRLF, CR and LF with spaces and
+trims surrounding Unicode whitespace; the service retains70/140 scalar limits,
+empty clear, one durable save and rollback. Exact no-op has no save or hint.
+The response contains only Bot/owner/CID/revision/effective rights, the submitted
+canonical bio, its limit and changed. It grants no prior private bio/profile read.
+The optional Qt-free SDK checks exact response shape, current session/actor,
+connection identity, activated64, canonical intent and bounds before returning.
+Standard set semantics apply; uncertain writes are not retried automatically.
+
+TASK316 advances the current genuine-owner-edit ceiling from63 to127; historical
+3/7/15/31/63 survive GET, no-op and restrictive internal/cleanup rotations.
+Requested new rights remain pending until an actual owner change. Global
+settings/connections now allow127/pending124; per-chat messages stay31/pending28.
+The earlier TASK315 name32 SDK also accepts the new global ceiling.
+
+Changed bios publish existing user_id-only invalidation hints to previous/current
+privacy-visible peers and owner sessions. Peer reads still enforce current
+privacy and blocking; no private bio is sent in the hint. Native self profiles
+and clean owner editors reload. An editor with an unsaved draft retains its text
+and updates its saved comparison value; in-flight saves and account/session
+changes fence stale callbacks. The established project Save Bio action remains.
+
+Maintained acceptance drivers are `validate_business_bot_bio.py` and
+`validate_desktop_business_bot_bio.py`. Their trusted registry/Premium, historical
+ceilings, injected faults and corrupted SDK ACKs are named fixtures. Build/runtime
+acceptance and remaining work are recorded in the idea-to-code ledger; this
+implementation description does not claim verification or stage completion.
+Other8 right consumers, complete media/events/pages/platforms/providers and both
+stage checkpoints remain open. Android/iOS3 and Wallet4 follow later discussion.

@@ -11,7 +11,7 @@ from .protocol import ErrorCode, ServiceError
 
 BUSINESS_BOT_RUNTIME_FEATURE = "business_bot_runtime"
 TEXT_EXECUTION_PERMISSIONS = 31
-IMPLEMENTED_EXECUTION_PERMISSIONS = TEXT_EXECUTION_PERMISSIONS | 32
+IMPLEMENTED_EXECUTION_PERMISSIONS = TEXT_EXECUTION_PERMISSIONS | 32 | 64
 MAX_BOT_DELETION_RECEIPTS = 4096
 MAX_RUNTIME_REVISION = (1 << 53) - 1
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", re.ASCII)
@@ -55,7 +55,7 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
              "activation_permissions", "deletions"})
             or type(value.get("activation_permissions", 3)) is not int
             or value.get("activation_permissions", 3) not in (
-                3, 7, 15, TEXT_EXECUTION_PERMISSIONS, IMPLEMENTED_EXECUTION_PERMISSIONS)
+                3, 7, 15, TEXT_EXECUTION_PERMISSIONS, 63, IMPLEMENTED_EXECUTION_PERMISSIONS)
             or ("deletions" not in value and value.get("activation_permissions", 3) not in (3, 7))
             or not isinstance(value.get("deletions", {}), dict)
             or len(value.get("deletions", {})) > MAX_BOT_DELETION_RECEIPTS

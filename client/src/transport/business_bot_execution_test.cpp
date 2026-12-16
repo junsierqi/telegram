@@ -44,7 +44,23 @@ int main(int argc, char** argv) {
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
-        if (mode == "set-name") {
+        if (mode == "set-bio") {
+            const backend::BusinessBotBioRequest request{
+                text("owner_user_id"), text("connection_id"), text("bio")};
+            const auto result = client.business_bot_set_bio(request);
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
+                    && result.owner_user_id.empty() && result.connection_id.empty() && result.bio.empty()
+                    && result.configuration_revision == 0 && result.execution_permissions == 0
+                    && result.bio_limit == 0 && !result.changed, "Bio failure retained partial owner data");
+            } else {
+                require(result.ok && result.bot_user_id == client.user_id()
+                    && result.owner_user_id == request.owner_user_id && result.connection_id == request.connection_id
+                    && result.bio == text("expected_bio") && result.bio_limit == number("expected_limit", 140)
+                    && (result.execution_permissions & 64) && result.changed == bool(number("expected_changed", 1)),
+                    "Actual global Bot bio result differs");
+            }
+        } else if (mode == "set-name") {
             const backend::BusinessBotNameRequest request{text("owner_user_id"), text("connection_id"),
                 {text("first_name"), text("last_name")}};
             const auto result = client.business_bot_set_name(request);

@@ -931,7 +931,10 @@ class ServerApplication:
                     old_bio = self.state.users[session.user_id].bio
                     user = self.auth_service.update_profile_bio(session.user_id, payload.bio)
                     if user.bio != old_bio:
-                        self._notify_profile_bio_change(session.user_id, previous | self._profile_bio_viewers(session.user_id))
+                        self._notify_profile_bio_change(
+                            session.user_id, previous | self._profile_bio_viewers(session.user_id)
+                            | {session.user_id},
+                        )
                 elif message_type == MessageType.PROFILE_USERNAME_UPDATE_REQUEST:
                     assert isinstance(payload, ProfileUsernamePayload)
                     user = self.auth_service.update_profile_username(session.user_id, payload.username)
@@ -1996,14 +1999,27 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
-        if message_type in (MessageType.BUSINESS_BOT_SET_NAME_REQUEST,
+        if message_type in (MessageType.BUSINESS_BOT_SET_BIO_REQUEST,
+                            MessageType.BUSINESS_BOT_SET_NAME_REQUEST,
                             MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST,
                             MessageType.BUSINESS_BOT_EVENTS_REQUEST, MessageType.BUSINESS_BOT_REPLY_REQUEST,
                             MessageType.BUSINESS_BOT_MARK_READ_REQUEST,
                             MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST,
                             MessageType.BUSINESS_BOT_DELETE_RECEIVED_MESSAGES_REQUEST):
             try:
-                if message_type == MessageType.BUSINESS_BOT_SET_NAME_REQUEST:
+                if message_type == MessageType.BUSINESS_BOT_SET_BIO_REQUEST:
+                    # These are invalidation hints only; reads still enforce current privacy.
+                    previous = self._profile_bio_viewers(payload.owner_user_id) if isinstance(
+                        payload.owner_user_id, str) else set()
+                    result = self.business_bot_execution.set_bio(session.user_id, payload)
+                    if result["changed"]:
+                        self._notify_profile_bio_change(
+                            payload.owner_user_id,
+                            previous | self._profile_bio_viewers(payload.owner_user_id)
+                            | {payload.owner_user_id},
+                        )
+                    response_type = MessageType.BUSINESS_BOT_SET_BIO_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_SET_NAME_REQUEST:
                     result, name_updates = self.business_bot_execution.set_name(session.user_id, payload)
                     for update in name_updates:
                         self._fanout_to_conversation(

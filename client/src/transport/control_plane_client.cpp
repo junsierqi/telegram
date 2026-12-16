@@ -2856,17 +2856,10 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     return result;
 }
 
-bool valid_profile_name_part(const std::string& value, bool allow_empty) {
-    if (value.empty()) {
-        return allow_empty;
-    }
-    std::size_t count = 0;
-    const auto whitespace = [](std::uint32_t point) {
-        return point == 0x20 || point == 0x85 || point == 0xa0 || point == 0x1680
-            || (point >= 0x2000 && point <= 0x200a) || point == 0x2028 || point == 0x2029
-            || point == 0x202f || point == 0x205f || point == 0x3000;
-    };
+template <typename Accept>
+bool visit_profile_text(const std::string& value, Accept accept) {
     for (std::size_t offset = 0; offset < value.size();) {
+        const auto start = offset;
         const auto lead = static_cast<unsigned char>(value[offset++]);
         std::uint32_t point = lead;
         int continuation = 0;
@@ -2897,12 +2890,73 @@ bool valid_profile_name_part(const std::string& value, bool allow_empty) {
             point = (point << 6) | (byte & 0x3f);
         }
         if (point < minimum || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)
-            || point < 0x20 || (point >= 0x7f && point <= 0x9f)
-            || ((count == 0 || offset == value.size()) && whitespace(point)) || ++count > 64) {
+            || !accept(point, start, offset)) {
             return false;
         }
     }
     return true;
+}
+
+bool profile_whitespace(std::uint32_t point) {
+    // Python str.strip's Unicode whitespace, including its four ASCII separators.
+    return point == 0x20 || (point >= 9 && point <= 13) || (point >= 0x1c && point <= 0x1f)
+        || point == 0x85 || point == 0xa0 || point == 0x1680 || (point >= 0x2000 && point <= 0x200a)
+        || point == 0x2028 || point == 0x2029 || point == 0x202f || point == 0x205f || point == 0x3000;
+}
+
+bool valid_profile_name_part(const std::string& value, bool allow_empty) {
+    if (value.empty()) {
+        return allow_empty;
+    }
+    std::size_t count = 0;
+    return visit_profile_text(value, [&](std::uint32_t point, std::size_t start, std::size_t end) {
+        return point >= 0x20 && !(point >= 0x7f && point <= 0x9f)
+            && !((start == 0 || end == value.size()) && profile_whitespace(point)) && ++count <= 64;
+    });
+}
+
+std::optional<std::string> normalized_profile_bio(const std::string& value) {
+    std::string result;
+    std::size_t first = std::string::npos;
+    std::size_t last = 0;
+    std::size_t characters = 0;
+    std::size_t last_character = 0;
+    std::size_t first_character = 0;
+    bool carriage_return = false;
+    if (!visit_profile_text(value, [&](std::uint32_t point, std::size_t start, std::size_t end) {
+        if (!point) {
+            return false;
+        }
+        if (point == '\n' && carriage_return) {
+            carriage_return = false;
+            return true;
+        }
+        carriage_return = point == '\r';
+        ++characters;
+        if (!profile_whitespace(point)) {
+            if (first == std::string::npos) {
+                first = result.size();
+                first_character = characters;
+            }
+            last = result.size() + end - start;
+            last_character = characters;
+        }
+        if (point == '\r' || point == '\n') {
+            result += ' ';
+        } else {
+            result.append(value, start, end - start);
+        }
+        return true;
+    })) {
+        return std::nullopt;
+    }
+    if (first == std::string::npos) {
+        return std::string();
+    }
+    if (last_character - first_character + 1 > 140) {
+        return std::nullopt;
+    }
+    return result.substr(first, last - first);
 }
 
 ProfileResult parse_profile_response(const std::string& response) {
@@ -5691,7 +5745,7 @@ backend::BusinessBotConfiguration canonical_bot_configuration(backend::BusinessB
 }
 
 bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t& permissions, bool& reconnect,
-                        std::uint32_t& pending, std::uint32_t mask = 63) {
+                        std::uint32_t& pending, std::uint32_t mask = 127) {
     const auto* entry = find_member(object, "execution_permissions");
     const auto parsed = entry ? read_nonnegative_integer(object, "execution_permissions", mask) : std::optional<long long>(0);
     if (!parsed || (*parsed != 0 && !(*parsed & 1)) || available != (*parsed != 0)) {
@@ -5718,7 +5772,7 @@ bool read_bot_execution(const JsonObject& object, bool available, std::uint32_t&
 bool read_bot_connection(const JsonObject& object, const std::string& actor, backend::BusinessBotConnection& result) {
     const auto revision = read_nonnegative_integer(object, "configuration_revision");
     const auto paused = read_nonnegative_integer(object, "pause_revision");
-    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 63);
+    const auto permissions = read_nonnegative_integer(object, "execution_permissions", 127);
     if (!read_bot_text(object, "owner_user_id", result.owner_user_id, 1024) || result.owner_user_id == actor
         || !read_bot_text(object, "owner_name", result.owner_name, 516)
         || !read_bot_text(object, "connection_id", result.connection_id, 512)
@@ -5793,6 +5847,57 @@ std::optional<JsonObject> ControlPlaneClient::request_business_bots(const std::s
     return *body;
 }
 
+backend::BusinessBotBio ControlPlaneClient::business_bot_set_bio(const backend::BusinessBotBioRequest& request) {
+    backend::BusinessBotBio failed;
+    const auto actor = user_id();
+    const auto session = session_id();
+    const auto bio = normalized_profile_bio(request.bio);
+    if (!valid_business_bot_identifier(request.owner_user_id) || request.owner_user_id == actor
+        || !valid_business_bot_identifier(request.connection_id, 512) || !bio) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    const auto body = request_business_bots("business_bot_set_bio_request",
+        "{\"owner_user_id\":" + quote(request.owner_user_id)
+            + ",\"connection_id\":" + quote(request.connection_id)
+            + ",\"bio\":" + quote(request.bio) + '}',
+        "business_bot_set_bio_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotBio parsed;
+    const auto revision = read_nonnegative_integer(*body, "configuration_revision");
+    const auto permissions = read_nonnegative_integer(*body, "execution_permissions", 127);
+    const auto limit = read_nonnegative_integer(*body, "bio_limit", 140);
+    const auto* value = find_member(*body, "bio");
+    const auto* returned = value ? value->as_string() : nullptr;
+    if (body->size() != 8 || !revision || !*revision || !permissions || !(*permissions & 1)
+        || !(*permissions & 64) || !limit || (*limit != 70 && *limit != 140)
+        || !returned || *returned != *bio
+        || !read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
+        || !read_bot_text(*body, "owner_user_id", parsed.owner_user_id, 1024)
+        || parsed.owner_user_id != request.owner_user_id
+        || !read_bot_text(*body, "connection_id", parsed.connection_id, 512)
+        || parsed.connection_id != request.connection_id
+        || parsed.connection_id != "business:" + parsed.owner_user_id + ':' + std::to_string(*revision)
+        || !read_bot_flag(*body, "changed", parsed.changed)
+        || user_id() != actor || session_id() != session) {
+        return failed;
+    }
+    const auto count = std::count_if(bio->begin(), bio->end(), [](unsigned char byte) {
+        return (byte & 0xc0) != 0x80;
+    });
+    if (count > *limit) {
+        return failed;
+    }
+    parsed.configuration_revision = *revision;
+    parsed.execution_permissions = static_cast<std::uint32_t>(*permissions);
+    parsed.bio = *bio;
+    parsed.bio_limit = static_cast<int>(*limit);
+    parsed.ok = true;
+    return parsed;
+}
+
 backend::BusinessBotName ControlPlaneClient::business_bot_set_name(const backend::BusinessBotNameRequest& request) {
     backend::BusinessBotName failed;
     const auto actor = user_id();
@@ -5815,7 +5920,7 @@ backend::BusinessBotName ControlPlaneClient::business_bot_set_name(const backend
     }
     backend::BusinessBotName parsed;
     const auto revision = read_nonnegative_integer(*body, "configuration_revision");
-    const auto permissions = read_nonnegative_integer(*body, "execution_permissions", 63);
+    const auto permissions = read_nonnegative_integer(*body, "execution_permissions", 127);
     const auto full_name = request.names.first_name
         + (request.names.last_name.empty() ? std::string() : " " + request.names.last_name);
     if (body->size() != 9 || !revision || !*revision || !permissions || !(*permissions & 1)

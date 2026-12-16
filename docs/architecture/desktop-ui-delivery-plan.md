@@ -3790,3 +3790,18 @@ working-tree/isolated-candidate acceptance evidence belongs in the ledger.
 Full-page/platform/provider acceptance, other9 Bot rights and complete desktop1/
 Python2 remain open. Live PostgreSQL runtime remains unverified; Android/iOS3
 and Wallet4 are discussed after desktop acceptance.
+
+### TASK-316 / REQ-70: global Bot bio editing and owner refresh
+
+The next bounded MB7 consumer connects native owner EditBio64 consent through
+Qt-free typed Core and the Python canonical bio API/permissions/persistence.
+Current global127 retains historical3/7/15/31/63; message-only chat31 is unchanged.
+Existing name32 remains compatible with the expanded global ACK. Real owner
+editor/self-profile invalidations reload current bio while preserving unsaved
+drafts and fencing retired/in-flight callbacks. Existing project manual Save Bio
+and70/140 scalar counter remain; pinned source autosave is not claimed here.
+New maintained TCP/SDK/native drivers require actual set/clear, old63 upgrade,
+minimal65, limits/fault/revoke and fresh/live owner presentation. Full-page,
+platform/provider and other8 rights remain open. Acceptance requires ledger
+build/runtime/image/regression evidence; stages1/2 are not complete, and mobile3/
+Wallet4 remain for later discussion.

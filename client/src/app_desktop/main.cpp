@@ -17481,6 +17481,10 @@ private:
             || type == "peer_emoji_status_changed") {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
             const auto user = payload.value("user_id").toString();
+            if (type == "peer_profile_bio_changed" && user == qstr(store_.current_user_id())
+                && uses_project_backend()) {
+                refresh_project_own_bio();
+            }
             if (type == "peer_profile_photo_changed" && user_avatar_images_) {
                 user_avatar_images_->invalidate(user);
             }
@@ -26385,6 +26389,30 @@ protected:
         refresh(); reflow(); present_dialog(dialog);
     }
 
+    void refresh_project_own_bio() {
+        const auto revision = ++project_profile_bio_revision_;
+        const auto actor = store_.current_user_id();
+        for (auto* page : findChildren<QDialog*>("accountInformationModal")) {
+            if (auto* reload = page->findChild<QAction*>("projectBioReload")) {
+                reload->trigger();
+            }
+        }
+        for (auto* page : findChildren<QDialog*>("profileModal")) {
+            if (!self_profile_owner_current(page)) {
+                continue;
+            }
+            run_project_invite_task(page, [](auto& api) { return api.profile_get(); },
+                [this, page, actor, revision](const auto& profile) {
+                    if (revision != project_profile_bio_revision_ || !self_profile_owner_current(page)
+                        || !profile.ok || profile.user_id != actor) {
+                        return;
+                    }
+                    page->setProperty("projectProfileBio", qstr(profile.bio));
+                    refresh_self_profile_details(page);
+                }, false);
+        }
+    }
+
     void show_account_information_dialog() {
         // settings/sections/settings_information.cpp Information::setupContent.
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
@@ -26428,32 +26456,77 @@ protected:
             sheet.body->addWidget(status);
             sheet.body->addWidget(save);
             const auto before = std::make_shared<QString>();
+            const auto reload_revision = std::make_shared<quint64>(0);
+            const auto saving = std::make_shared<bool>(false);
+            const auto reload_pending = std::make_shared<bool>(false);
+            auto* reload = new QAction(page);
+            reload->setObjectName("projectBioReload");
             const auto updateSave = [before, bio, save] {
                 save->setEnabled(bio->isEnabled() && bio->remainingCharacters()>=0 && bio->toPlainText().trimmed()!=*before);
             };
             connect(bio, &QTextEdit::textChanged, page, updateSave);
-            applyProjectBio = [actor, bio, status, before, updateSave](const auto& profile) {
+            const auto apply_bio = [actor, bio, status, before, updateSave](const auto& profile) {
                 if (!profile.ok || profile.user_id!=actor || profile.bio_limit<=0) {
                     status->setText(profile.ok ? "Bio editing is unavailable." : "Could not load the bio.");
                     return;
                 }
+                const bool dirty = bio->isEnabled() && bio->toPlainText().trimmed() != *before;
+                const bool unchanged = *before == qstr(profile.bio);
                 *before = qstr(profile.bio);
                 bio->setCharacterLimit(profile.bio_limit);
-                bio->setPlainText(*before);
+                if (!dirty) {
+                    bio->setPlainText(*before);
+                }
                 bio->countdown()->show();
                 bio->setEnabled(true);
-                status->clear();
+                if (dirty) {
+                    status->setText("Bio changed. Your draft was kept.");
+                } else if (status->text() != "Bio saved." || !unchanged) {
+                    status->clear();
+                }
                 updateSave();
             };
-            connect(save, &QPushButton::clicked, page, [this, page, bio, save, status, before, updateSave, actor, owner, generation, accountScope] {
-                if (!save->isEnabled() || owner!=client_ || generation!=session_generation_ || accountScope!=store_.account_scope()) return;
+            applyProjectBio = [apply_bio, reload_revision](const auto& profile) {
+                if (*reload_revision == 0) {
+                    apply_bio(profile);
+                }
+            };
+            connect(reload, &QAction::triggered, page,
+                [this, page, reload_revision, saving, reload_pending, apply_bio,
+                    owner, generation, actor, accountScope] {
+                    if (owner != client_ || generation != session_generation_
+                        || actor != store_.current_user_id() || accountScope != store_.account_scope()) {
+                        return;
+                    }
+                    const auto revision = ++*reload_revision;
+                    if (*saving) {
+                        *reload_pending = true;
+                        return;
+                    }
+                    run_project_invite_task(page, [](auto& api) { return api.profile_get(); },
+                        [revision, reload_revision, saving, apply_bio](const auto& profile) {
+                            if (revision == *reload_revision && !*saving) {
+                                apply_bio(profile);
+                            }
+                        }, false);
+                });
+            connect(save, &QPushButton::clicked, page,
+                [this, page, bio, save, status, before, updateSave, actor, owner,
+                    generation, accountScope, saving, reload_pending, reload_revision, reload] {
+                if (!save->isEnabled() || owner != client_ || generation != session_generation_
+                    || actor != store_.current_user_id() || accountScope != store_.account_scope()) {
+                    return;
+                }
                 const auto value = str(bio->toPlainText());
+                *saving = true;
+                ++*reload_revision;
                 ++project_profile_bio_revision_;
                 bio->setEnabled(false);
                 updateSave();
                 status->setText("Saving bio...");
                 run_project_invite_task(page, [value](auto& backend) { return backend.profile_bio_update(value); },
-                    [this, bio, status, before, updateSave, actor](const auto& profile) {
+                    [this, bio, status, before, updateSave, actor, saving, reload_pending, reload](const auto& profile) {
+                        *saving = false;
                         bio->setEnabled(true);
                         if (profile.ok && profile.user_id==actor && profile.bio_limit>0) {
                             *before = qstr(profile.bio);
@@ -26469,6 +26542,10 @@ protected:
                             status->setText(profile.error_message.empty() ? "Could not save the bio." : qstr(profile.error_message));
                         }
                         updateSave();
+                        if (*reload_pending) {
+                            *reload_pending = false;
+                            reload->trigger();
+                        }
                     }, false);
             });
         }
@@ -26480,8 +26557,9 @@ protected:
             const auto control = QPointer<NativeSettingsRow>(email);
             const auto page = QPointer<QDialog>(sheet.dialog);
             const auto window = QPointer<DesktopWindow>(this);
-            const auto current = [window, control, page, owner, generation] {
+            const auto current = [window, control, page, owner, generation, actor, accountScope] {
                 return window && control && page && window->client_ == owner && window->session_generation_ == generation
+                    && window->store_.current_user_id() == actor && window->store_.account_scope() == accountScope
                     && !window->shutting_down_;
             };
             connect(email, &QPushButton::clicked, sheet.dialog, [this, current, page, control] {
@@ -34742,6 +34820,9 @@ protected:
             if (live->snapshot.pending_execution_permissions & 32) {
                 pending_bot_actions.push_back("edit profile name");
             }
+            if (live->snapshot.pending_execution_permissions & 64) {
+                pending_bot_actions.push_back("edit profile bio");
+            }
             execution->setText(live->enabled && live->snapshot.execution_available
                 ? (QString(live->snapshot.execution_permissions & 2
                     ? "Text access and replies are enabled. " : "Text access is enabled. ")
@@ -34751,6 +34832,7 @@ protected:
                     + (live->snapshot.execution_permissions & 16
                         ? "Deletion of received messages is enabled. " : "")
                     + (live->snapshot.execution_permissions & 32 ? "Profile name editing is enabled. " : "")
+                    + (live->snapshot.execution_permissions & 64 ? "Profile bio editing is enabled. " : "")
                     + (pending_bot_actions.isEmpty() ? QString()
                         : "Change and save permissions to enable: " + pending_bot_actions.join(", ") + ". ")
                     + "Other bot actions are unavailable.")
@@ -34843,7 +34925,7 @@ protected:
                     live->loading = false;
                     const bool valid_reply = reply.ok && reply.user_id == actor
                         && reply.configuration_available
-                        && !(reply.execution_permissions & ~63U)
+                        && !(reply.execution_permissions & ~127U)
                         && (!reply.execution_permissions || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
@@ -51069,6 +51151,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.host = this;
             actions.evidence = qstr(args_.smoke_save_dir);
             actions.open_page = [this] { return show_native_business_bots(); };
+            actions.open_bio = [this]() -> QWidget* {
+                show_account_information_dialog();
+                return first_top_level("accountInformationModal");
+            };
+            actions.open_self = [this]() -> QWidget* {
+                show_profile_reference_dialog();
+                return first_top_level("profileModal");
+            };
             actions.open_name = [this]() -> QWidget* {
                 show_edit_profile_dialog({});
                 return first_top_level("editProfileModal");
