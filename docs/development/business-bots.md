@@ -419,3 +419,36 @@ acceptance and remaining work are recorded in the idea-to-code ledger; this
 implementation description does not claim verification or stage completion.
 Other8 right consumers, complete media/events/pages/platforms/providers and both
 stage checkpoints remain open. Android/iOS3 and Wallet4 follow later discussion.
+
+## Static main profile photos (TASK-317 / REQ-71)
+
+`business_bot_set_photo_request` accepts exactly `owner_user_id`, `connection_id`
+and `content_b64`. A registered Bot uses its own session; current eligible owner,
+deployment source, connection incarnation, Premium and activated EditUserpic128
+are checked inside the existing Chat mutation lock scope. The initial consumer
+supports square PNG main photos using the existing upload validation and durable
+owner-bound blobs. Empty content removes only the current main photo through the
+existing revisioned deletion path, restoring the previous photo when present.
+It does not clear the complete history. Removing an absent main photo is a no-op.
+
+The six-field response contains Bot/owner/connection IDs, configuration revision,
+effective execution permissions and `changed`. It never returns prior/current
+private photo identifiers, bytes, history or the owner's private profile. Existing
+photo privacy and attachment access checks remain authoritative. The additive
+Qt-free SDK accepts PNG bytes, checks the response envelope and exact schema, and
+does not automatically retry an uncertain write.
+
+Genuine owner configuration changes establish ceiling255. Historical ceilings
+3/7/15/31/63/127 remain unchanged on reads, no-op saves and internal restrictions
+or cleanup; newly requested128 stays pending until a real owner change. Per-chat
+message permissions remain31. Existing name and bio consumers accept ceiling255.
+Changed main photos send user_id-only invalidation hints to prior/current visible
+peers and owner sessions. Native own-photo labels and open history views reload
+through existing session/provider/scope guards; photo revisions fence stale loads.
+
+This is a static main-photo slice. Public fallback and video photo modes remain
+unimplemented and unaccepted; enabling128 does not claim complete EditUserpic
+parity. The maintained service/native drivers are `validate_business_bot_photo.py`
+and `validate_desktop_business_bot_photo.py`; their registry/Premium/legacy/fault
+inputs are explicit fixtures. Build, runtime and image acceptance belong in the
+idea-to-code ledger. Full pages/platforms/providers and stages1/2 remain open.

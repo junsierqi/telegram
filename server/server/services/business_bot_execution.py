@@ -15,7 +15,7 @@ from ..protocol import (
     BusinessBotConnectionsRequestPayload, BusinessBotEventsRequestPayload,
     BusinessBotDeleteMessagesRequestPayload, BusinessBotMarkReadRequestPayload,
     BusinessBotReplyRequestPayload, BusinessBotSetBioRequestPayload,
-    BusinessBotSetNameRequestPayload, ConversationDescriptor,
+    BusinessBotSetNameRequestPayload, BusinessBotSetPhotoRequestPayload, ConversationDescriptor,
     ErrorCode, MessageDeleteBatchResponsePayload,
     MessageDeliverPayload, MessageReadUpdatePayload, ServiceError,
 )
@@ -64,6 +64,29 @@ class BusinessBotExecutionService:
         if runtime is None:
             raise self._denied()
         return settings, runtime
+
+    def set_photo(self, actor: str, request: BusinessBotSetPhotoRequestPayload) -> dict:
+        # Reuse canonical main-photo history; empty upload would clear all history.
+        with self._chat.message_mutation():
+            settings, _ = self._connection(actor, request.owner_user_id, request.connection_id)
+            if not settings["execution_permissions"] & 128:
+                raise self._denied()
+            user = self._state.users[request.owner_user_id]
+            if request.content_b64 == "":
+                changed = bool(user.avatar_attachment_id)
+                if changed:
+                    self._chat.delete_profile_photo(
+                        user.user_id, user.avatar_attachment_id, user.profile_photo_revision,
+                    )
+            else:
+                self._chat.upload_avatar(user.user_id, "", request.content_b64)
+                changed = True
+            return {
+                "bot_user_id": actor, "owner_user_id": user.user_id,
+                "connection_id": request.connection_id,
+                "configuration_revision": settings["revision"],
+                "execution_permissions": settings["execution_permissions"], "changed": changed,
+            }
 
     def set_bio(self, actor: str, request: BusinessBotSetBioRequestPayload) -> dict:
         if self._auth is None:

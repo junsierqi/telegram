@@ -17485,6 +17485,10 @@ private:
                 && uses_project_backend()) {
                 refresh_project_own_bio();
             }
+            if (type == "peer_profile_photo_changed" && user == qstr(store_.current_user_id())
+                && uses_project_backend()) {
+                refresh_project_own_photo();
+            }
             if (type == "peer_profile_photo_changed" && user_avatar_images_) {
                 user_avatar_images_->invalidate(user);
             }
@@ -22719,6 +22723,58 @@ protected:
         for(const auto& name:{"drawerAvatar","profileModalAvatar","settingsAccountAvatar","accountInformationAvatar"})for(auto* label:findChildren<QLabel*>(QString::fromLatin1(name)))update_own_photo_label(label);
         for(auto* widget:findChildren<QToolButton*>())if(auto* action=dynamic_cast<NativeOwnPhotoAction*>(widget))action->refreshAvailability();
     }
+    void apply_project_own_photo(const backend::ProfileResult& profile, const QImage& image) {
+        const auto actor = store_.current_user_id();
+        if (!profile.ok || profile.user_id != actor) {
+            return;
+        }
+        own_photo_preview_ = {image, client_, session_generation_, actor, store_.account_scope()};
+        refresh_own_photo_preview();
+        for (const auto* name : {"accountInformationAvatar", "profileModalAvatar"}) {
+            for (auto* label : findChildren<QLabel*>(QString::fromLatin1(name))) {
+                if (label->property("ownPhotoActor").toString() != qstr(actor)
+                    || label->property("ownPhotoScope").toString() != qstr(store_.account_scope())
+                    || label->property("ownPhotoGeneration").toULongLong() != session_generation_
+                    || label->property("ownPhotoProvider").toULongLong() != quintptr(client_.get())) {
+                    continue;
+                }
+                label->setProperty("projectAvatarLoadedAttachment",
+                    image.isNull() ? QString() : qstr(profile.avatar_attachment_id));
+            }
+        }
+    }
+
+    void refresh_project_own_photo() {
+        const auto revision = ++project_profile_photo_revision_;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto current = [this, provider, generation, actor, scope, revision] {
+            return !shutting_down_ && !presentation_closed_ && uses_project_backend()
+                && client_ == provider && session_generation_ == generation
+                && store_.current_user_id() == actor && store_.account_scope() == scope
+                && project_profile_photo_revision_ == revision;
+        };
+        own_photo_preview_ = {};
+        refresh_own_photo_preview();
+        run_project_widget_task(this, current, [](auto& api) {
+            const auto profile = api.profile_get();
+            QImage image;
+            if (profile.ok && !profile.avatar_attachment_id.empty()) {
+                image = decode_project_avatar(api.fetch_attachment(profile.avatar_attachment_id));
+            }
+            return std::pair{profile, image};
+        }, [this](const auto& result) {
+            apply_project_own_photo(result.first, result.second);
+        });
+        for (auto* viewer : findChildren<QWidget*>("ownProfilePhotoViewer")) {
+            if (auto* reload = viewer->findChild<QAction*>("projectOwnPhotoReload")) {
+                reload->trigger();
+            }
+        }
+    }
+
     void choose_own_photo(QDialog* page,std::function<bool()> valid) {
         if(!valid()||!page->isVisible())return;
         if (uses_project_backend()) {
@@ -22956,7 +23012,7 @@ protected:
         viewer->saveRequested = [save](int) { save(telegram_like::client::downloads::SaveIntent::SaveAs); };
         viewer->downloadRequested = [save](int) { save(telegram_like::client::downloads::SaveIntent::Download); };
         const auto apply = [this, guarded, current, snapshot](const backend::ProfilePhotosResult& result, const QImage& image) {
-            if (!current() || result.user_id != store_.current_user_id()) {
+            if (!current() || result.user_id != store_.current_user_id() || result.revision < snapshot->revision) {
                 return;
             }
             *snapshot = result;
@@ -22970,6 +23026,25 @@ protected:
                 guarded->updateProfileCollection(project_own_photo_items(result), static_cast<int>(result.photo_ids.size()), 0);
             }
         };
+        auto* reload = new QAction(viewer);
+        reload->setObjectName("projectOwnPhotoReload");
+        QObject::connect(reload, &QAction::triggered, viewer, [this, guarded, current, apply] {
+            if (!current()) {
+                return;
+            }
+            run_project_widget_task(guarded, current, [](auto& api) {
+                const auto photos = api.profile_photos();
+                QImage image;
+                if (photos.ok && !photos.current_photo_id.empty()) {
+                    image = decode_project_avatar(api.fetch_attachment(photos.current_photo_id));
+                }
+                return std::pair{photos, image};
+            }, [apply](const auto& result) {
+                if (result.first.ok) {
+                    apply(result.first, result.second);
+                }
+            });
+        });
         const auto remove = [this, guarded, current, valid, snapshot, busy](int) {
             if (!current() || *busy) {
                 return;
@@ -23364,7 +23439,17 @@ protected:
         if(auto* gift=row->findChild<QLabel*>("profileBirthdayGift")){gift->setVisible(today&&preview);gift->setGeometry(row->width()-44,9+std::max(0,field->height()+37-40)/2,24,24);}
         row->setFixedHeight(field->height()+37);row->setGiftAvailability(preview && today,true);
         row->button()->setAccessibleName("Date of birth: "+self_profile_birthday_text(value,now,true));row->refreshPalette();
-        if(auto* fields=page->findChild<QWidget*>("profileModalFields")){fields->setFixedHeight(fields->height()+row->height()-oldHeight);if(fields->layout())fields->layout()->activate();if(auto* content=page->findChild<QWidget*>("profileModalContent"))content->setMinimumHeight(fields->height()+85);const QSize preferred(392,fields->height()+269);page->resize(preferred);if(modal_host_->activeDialog()==page)modal_host_->present(page,preferred,20);}
+        if (auto* fields = page->findChild<QWidget*>("profileModalFields")) {
+            fields->setFixedHeight(fields->height() + row->height() - oldHeight);
+            if (fields->layout()) {
+                fields->layout()->activate();
+            }
+            const QSize preferred(392, fields->height() + 269);
+            page->resize(preferred);
+            if (modal_host_->activeDialog() == page) {
+                modal_host_->present(page, preferred, 20);
+            }
+        }
     }
 
     bool self_profile_owner_current(QDialog* page) const {
@@ -23487,7 +23572,6 @@ protected:
             QObject::connect(birthdayRow->button(),&QPushButton::clicked,page,[this,valid,actor,row=QPointer<QWidget>(item)]{if(!valid()||!row||!row->property("profileBirthdayEligible").toBool())return;desktop_ui::DesktopConversation self;self.conversation_id="self-profile-"+actor;self.peer_kind="user";self.title=str(display_name_->text());self.participant_user_ids={actor};send_gift_to_peer(self);});
         }
         fields->setFixedHeight(total);body->activate();
-        if(auto* content=page->findChild<QWidget*>("profileModalContent"))content->setMinimumHeight(total+85+128);
         const QSize preferred(392,total+269);page->resize(preferred);
         if(modal_host_->activeDialog()==page)modal_host_->present(page,preferred,20);
         refresh_native_profile_palette(page);
@@ -23982,7 +24066,15 @@ protected:
         if(previous){auto* back=new QToolButton(hero);back->setObjectName("profileModalBack");back->setProperty("nativeSettingsHeaderIcon","back");back->setProperty("nativeSettingsHeaderIconTone","body");back->setIcon(line_icon("back",24,native_settings_body_ink()));back->setGeometry(0,0,60,56);back->setAccessibleName("Back");QObject::connect(back,&QToolButton::clicked,dlg,[page=QPointer<QDialog>(dlg),valid]{if(valid())page->reject();});}
         dlg->setProperty("nativeProfileAccountScope",qstr(scope));
         auto* scroll=new NativeSettingsScrollArea(dlg);scroll->setObjectName("profileModalScroll");scroll->setMinimumHeight(0);scroll->setWidgetResizable(true);scroll->setHeaderInset(56);root->addWidget(scroll,1);
-        auto* content=new QWidget();content->setObjectName("profileModalContent");auto* contentLayout=new QVBoxLayout(content);contentLayout->setContentsMargins(0,0,0,0);contentLayout->setSpacing(0);contentLayout->addSpacing(128);scroll->setWidget(content);
+        auto* content = new QWidget();
+        content->setObjectName("profileModalContent");
+        auto* contentLayout = new QVBoxLayout(content);
+        contentLayout->setContentsMargins(0, 0, 0, 0);
+        contentLayout->setSpacing(0);
+        // Keep fixed rows and the cover spacer intact as asynchronous fields change.
+        contentLayout->setSizeConstraint(QLayout::SetMinimumSize);
+        contentLayout->addSpacing(hero->height() - 56);
+        scroll->setWidget(content);
         auto* fields_block=new QWidget(content);fields_block->setObjectName("profileModalFields");auto* fields_layout=new QVBoxLayout(fields_block);fields_layout->setContentsMargins(0,7,0,13);fields_layout->setSpacing(0);contentLayout->addWidget(fields_block);
         auto* divider=new NativeSettingsDivider();divider->setObjectName("profileDivider");contentLayout->addWidget(divider);
         if (uses_project_backend()) {
@@ -24695,15 +24787,18 @@ protected:
             }
         }
         page->setProperty("projectAvatarBusy", true);
-        if (id.empty()) ++project_profile_photo_revision_;
+        const auto photo_revision = id.empty()
+            ? ++project_profile_photo_revision_ : project_profile_photo_revision_;
         run_project_invite_task(page, [id, content=bytes.toStdString()](auto& backend) { return backend.upload_avatar(id, content); },
-            [this, page, id, image=std::move(image)](const auto& result) {
+            [this, page, id, photo_revision, image=std::move(image)](const auto& result) {
                 page->setProperty("projectAvatarBusy", false);
                 if (!result.ok) {
                     show_native_toast(result.error_message.empty() ? "Could not save the photo." : qstr(result.error_message), page);
                     return;
                 }
-                if (id.empty()) {
+                if (id.empty() && photo_revision != project_profile_photo_revision_) {
+                    refresh_project_own_photo();
+                } else if (id.empty()) {
                     own_photo_preview_ = {image, client_, session_generation_, store_.current_user_id(), store_.account_scope()};
                     refresh_own_photo_preview();
                     if (auto* avatar = page->findChild<QLabel*>("profileModalAvatar")) {
@@ -26565,9 +26660,15 @@ protected:
             connect(email, &QPushButton::clicked, sheet.dialog, [this, current, page, control] {
                 if (current()) show_verified_email_form(page, nullptr, nullptr, nullptr, {}, 0, control);
             });
-            std::thread([this, owner, current, page, control, actor, applyProjectBio] {
+            const auto photo_revision = project_profile_photo_revision_;
+            std::thread([this, owner, current, page, control, actor, photo_revision, applyProjectBio] {
                 const auto profile = owner->profile_get();
-                QMetaObject::invokeMethod(qApp, [this, current, page, control, actor, profile, applyProjectBio] {
+                QImage image;
+                if (profile.ok && profile.user_id == actor && !profile.avatar_attachment_id.empty()) {
+                    image = decode_project_avatar(owner->fetch_attachment(profile.avatar_attachment_id));
+                }
+                QMetaObject::invokeMethod(qApp, [this, current, page, control, actor, profile,
+                    image, photo_revision, applyProjectBio] {
                     if (!current()) return;
                     control->setValue(profile.ok && profile.user_id==actor ? (profile.email.empty() ? QString("Add") : qstr(profile.email))
                                                                           : QString("Could not load"));
@@ -26580,6 +26681,9 @@ protected:
                         }
                     }
                     if (applyProjectBio) applyProjectBio(profile);
+                    if (photo_revision == project_profile_photo_revision_) {
+                        apply_project_own_photo(profile, image);
+                    }
                 }, Qt::QueuedConnection);
             }).detach();
         }
@@ -34823,6 +34927,9 @@ protected:
             if (live->snapshot.pending_execution_permissions & 64) {
                 pending_bot_actions.push_back("edit profile bio");
             }
+            if (live->snapshot.pending_execution_permissions & 128) {
+                pending_bot_actions.push_back("edit main profile photo (static PNG)");
+            }
             execution->setText(live->enabled && live->snapshot.execution_available
                 ? (QString(live->snapshot.execution_permissions & 2
                     ? "Text access and replies are enabled. " : "Text access is enabled. ")
@@ -34833,6 +34940,7 @@ protected:
                         ? "Deletion of received messages is enabled. " : "")
                     + (live->snapshot.execution_permissions & 32 ? "Profile name editing is enabled. " : "")
                     + (live->snapshot.execution_permissions & 64 ? "Profile bio editing is enabled. " : "")
+                    + (live->snapshot.execution_permissions & 128 ? "Static main profile photo editing is enabled. " : "")
                     + (pending_bot_actions.isEmpty() ? QString()
                         : "Change and save permissions to enable: " + pending_bot_actions.join(", ") + ". ")
                     + "Other bot actions are unavailable.")
@@ -34925,7 +35033,7 @@ protected:
                     live->loading = false;
                     const bool valid_reply = reply.ok && reply.user_id == actor
                         && reply.configuration_available
-                        && !(reply.execution_permissions & ~127U)
+                        && !(reply.execution_permissions & ~255U)
                         && (!reply.execution_permissions || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
@@ -51151,6 +51259,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.host = this;
             actions.evidence = qstr(args_.smoke_save_dir);
             actions.open_page = [this] { return show_native_business_bots(); };
+            actions.open_peer = [this]() -> QWidget* {
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                set_details_panel_visible(true);
+                return detail_avatar_label_;
+            };
             actions.open_bio = [this]() -> QWidget* {
                 show_account_information_dialog();
                 return first_top_level("accountInformationModal");

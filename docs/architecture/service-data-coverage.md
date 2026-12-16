@@ -2417,3 +2417,16 @@ privacy and block checks. Current global ceiling127 preserves historical63 and
 older consent until genuine owner change; per-chat message31 remains separate.
 Actual/isolated validation evidence belongs in the idea-to-code ledger. Live
 PostgreSQL execution and complete service/stage acceptance remain unverified.
+### TASK-317 / REQ-71: delegated static main profile photos
+
+The Python business-Bot executor adds a narrow static-main photo mutation using
+the canonical Chat upload/current-photo deletion methods under the existing
+mutation locks. Owner-bound blobs, history, revisions, rollback and persistence
+retain their established storage. Current128 authority is checked in the same
+scope; no owner session impersonation, duplicate store or private photo read grant
+is introduced. Empty content removes current and preserves history fallback.
+Global255 preserves historical127 and older consent; message scope stays31.
+Owner/visible-peer invalidations contain only user_id and trigger policy-filtered
+reads. Public fallback/video modes and full service/platform acceptance remain
+open. Verification evidence is recorded separately in the active idea-to-code
+ledger; this implementation description is not an acceptance result.

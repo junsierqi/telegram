@@ -168,6 +168,265 @@ QDialog* visible_dialog(const char* name) {
     return nullptr;
 }
 
+void verify_business_bot_photo(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
+    const QDir directory(actions.evidence);
+    const auto scenario = parameters.value("case").toString();
+    require(actions.open_bio && actions.open_self && actions.open_peer
+        && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
+        && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
+        "Actual photo workflow adapter/theme/scale differs");
+    const auto signal = [&](const QString& name) {
+        QFile file(directory.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Photo barrier failed");
+    };
+    const auto await = [&](const QString& name) {
+        require(wait_for([&] { return QFile::exists(directory.filePath(name)); }, 15000),
+            "Actual Bot photo device checkpoint missing");
+    };
+    const auto colored = [](QLabel* label, QColor color) {
+        if (!label || !label->isVisible() || label->pixmap().isNull()) {
+            return false;
+        }
+        const auto image = label->pixmap().toImage();
+        return image.pixelColor(image.width() / 2, image.height() / 2).rgb() == color.rgb();
+    };
+    const auto red = QColor(205, 45, 70);
+    const auto blue = QColor(30, 85, 210);
+    const auto capture_self = [&](QWidget* page, const QString& frame) {
+        auto* scroll = page ? page->findChild<QScrollArea*>("profileModalScroll") : nullptr;
+        auto* hero = page ? page->findChild<QWidget*>("profileModalHero") : nullptr;
+        const auto state = [&] {
+            QLabel* username = nullptr;
+            if (page) {
+                for (auto* label : page->findChildren<QLabel*>("profileLink")) {
+                    if (label->property("nativeProfileLinkTarget").toString() == "username") {
+                        username = label;
+                        break;
+                    }
+                }
+            }
+            const auto hero_bottom = hero ? hero->mapTo(page, hero->rect().bottomLeft()).y() : -1;
+            const auto username_top = username ? username->mapTo(page, QPoint()).y() : -1;
+            auto* empty = page ? page->findChild<QLabel*>("profileModalStoriesEmpty") : nullptr;
+            const bool loaded = empty && empty->text() != "Loading...";
+            return QJsonObject{{"scroll", scroll ? scroll->verticalScrollBar()->value() : -1},
+                {"hero_bottom", hero_bottom}, {"username_top", username_top}, {"stories_loaded", loaded},
+                {"ready", scroll && hero && username && username->isVisible() && loaded
+                    && username_top > hero_bottom && animations_finished(page)}};
+        };
+        std::cout << "[photo-self-layout] initial " << QJsonDocument(state()).toJson(QJsonDocument::Compact).constData() << '\n';
+        if (scroll) {
+            scroll->verticalScrollBar()->setValue(0);
+        }
+        const auto ready = wait_for([&] { return state().value("ready").toBool(); });
+        std::cout << "[photo-self-layout] settled " << QJsonDocument(state()).toJson(QJsonDocument::Compact).constData() << '\n';
+        require(page && page->grab().save(directory.filePath(frame + (ready ? ".png" : "-failed.png"))),
+            "Self photo page capture failed");
+        require(ready, "Self photo page layout did not settle at its canonical top position");
+    };
+    if (scenario == "restore") {
+        QPointer<QWidget> editor(actions.open_bio());
+        const auto restored = editor && wait_for([&] {
+            return colored(editor->findChild<QLabel*>("accountInformationAvatar"), red);
+        });
+        if (!restored && editor) {
+            editor->grab().save(directory.filePath("photo-restored-editor-failed.png"));
+        }
+        require(restored, "Fresh desktop edit page did not restore the persisted main photo");
+        require(editor->grab().save(directory.filePath("photo-restored-editor.png")), "Restored editor capture failed");
+        auto* photo_action = editor->findChild<QToolButton*>("accountInformationPhotoAction");
+        require(wait_for([&] {
+            return photo_action && photo_action->isVisible()
+                && !photo_action->testAttribute(Qt::WA_TransparentForMouseEvents);
+        }), "Fresh desktop persisted photo did not become openable");
+        click(photo_action);
+        QPointer<QWidget> restored_gallery;
+        require(wait_for([&] {
+            restored_gallery = actions.host->findChild<QWidget*>("ownProfilePhotoViewer");
+            if (!restored_gallery || !restored_gallery->isVisible()
+                || restored_gallery->property("projectOwnPhotoRevision").toLongLong() != 1) {
+                return false;
+            }
+            const auto image = restored_gallery->grab().toImage();
+            return !image.isNull()
+                && image.pixelColor(image.width() / 2, image.height() / 2).rgb() == red.rgb();
+        }), "Fresh desktop could not open the persisted photo history");
+        require(restored_gallery->grab().save(directory.filePath("photo-restored-gallery.png")), "Restored gallery capture failed");
+        restored_gallery->close();
+        require(wait_for([&] { return !restored_gallery || !restored_gallery->isVisible(); }), "Restored history did not close");
+        qobject_cast<QDialog*>(editor.data())->reject();
+        require(wait_for([&] { return !editor || !editor->isVisible(); }), "Restored editor did not close");
+        QPointer<QWidget> self(actions.open_self());
+        require(self && wait_for([&] {
+            return colored(self->findChild<QLabel*>("profileModalAvatar"), red);
+        }), "Fresh desktop self profile did not restore the persisted main photo");
+        capture_self(self, "photo-restored-self");
+        std::cout << "[bots-photo] restore ok\n";
+        return;
+    }
+    if (scenario.startsWith("peer-")) {
+        auto* avatar = qobject_cast<QLabel*>(actions.open_peer());
+        const bool visible = scenario == "peer-visible";
+        const auto expected = [&](QColor color) {
+            return avatar && avatar->isVisible()
+                && (visible ? colored(avatar, color) : !colored(avatar, red) && !colored(avatar, blue));
+        };
+        const auto diagnostic = [&](const char* stage) {
+            const auto image = avatar ? avatar->pixmap().toImage() : QImage();
+            const QJsonObject state{
+                {"exists", bool(avatar)}, {"visible", avatar && avatar->isVisible()},
+                {"loaded", avatar ? avatar->property("projectAvatarLoadedAttachment").toString() : QString()},
+                {"expected", parameters.value("initial_photo_id").toString()},
+                {"image_width", image.width()}, {"image_height", image.height()},
+                {"center", image.isNull() ? QString() : image.pixelColor(image.width() / 2, image.height() / 2).name()},
+                {"red", red.name()}, {"blue", blue.name()}};
+            std::cout << "[photo-peer-render] " << stage << ' '
+                << QJsonDocument(state).toJson(QJsonDocument::Compact).constData() << '\n';
+        };
+        diagnostic("initial");
+        const auto ready = wait_for([&] { return expected(red); });
+        diagnostic("settled");
+        if (!ready) {
+            capture_business_host(actions.host, directory, "photo-peer-initial-failed");
+        }
+        require(ready, "Actual peer initial photo violates visibility");
+        capture_business_host(actions.host, directory, "photo-peer-loaded");
+        signal("photo-peer-ready");
+        await("photo-peer-committed");
+        QFile result(directory.filePath("peer-result.json"));
+        require(result.open(QIODevice::ReadOnly), "Actual peer photo result missing");
+        const auto id = QJsonDocument::fromJson(result.readAll()).object().value("photo_id").toString();
+        require(!id.isEmpty(), "Committed peer photo identity missing");
+        require(wait_for([&] { return expected(blue); }), "Actual peer photo did not refresh safely");
+        capture_business_host(actions.host, directory, "photo-peer-live");
+        std::cout << "[bots-photo] " << scenario.toStdString() << " ok\n";
+        return;
+    }
+    const auto open_settings = [&]() -> QDialog* {
+        auto* page = actions.open_page();
+        require(page && wait_for([&] {
+            auto* checkbox = page->findChild<QCheckBox*>("businessBotPermission_128");
+            return checkbox && checkbox->isEnabled();
+        }), "Actual photo permission page did not load");
+        return page;
+    };
+    const auto toggle = [&](QDialog* page, bool expected) {
+        click(page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_profile"));
+        auto* checkbox = page->findChild<QCheckBox*>("businessBotPermission_128");
+        require(wait_for([&] { return checkbox && checkbox->isVisible() && checkbox->isEnabled(); })
+            && checkbox->isChecked() != expected, "Actual requested photo permission differs");
+        click(checkbox);
+        require(checkbox->isChecked() == expected, "Actual photo checkbox did not change");
+        QPointer<QDialog> pending(page);
+        leave_page(page);
+        require(wait_for([&] { return !pending || !pending->isVisible(); }), "Actual photo consent save failed");
+    };
+    QPointer<QDialog> page(open_settings());
+    if (scenario == "upgrade") {
+        auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        require(caption && caption->text().contains("edit main profile photo")
+            && caption->text().contains("Change and save permissions")
+            && !caption->text().contains("Static main profile photo editing is enabled."),
+            "Old127 silently enabled128");
+        capture_business_host(actions.host, directory, "photo-upgrade-pending");
+        signal("photo-legacy-ready");
+        await("photo-legacy-checked");
+        toggle(page, false);
+        page = open_settings();
+    }
+    toggle(page, true);
+    page = open_settings();
+    require(wait_for([&] {
+        auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        return caption && caption->text().contains("Static main profile photo editing is enabled.")
+            && !caption->text().contains("Change and save permissions");
+    }), "Actual static main photo capability not enabled");
+    capture_business_host(actions.host, directory, "photo-authorized-settings");
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Photo settings did not close");
+    signal("photo-consent-ready");
+    await("photo-committed");
+    QPointer<QWidget> editor(actions.open_bio());
+    const auto editor_photo = [&] { return editor ? editor->findChild<QLabel*>("accountInformationAvatar") : nullptr; };
+    require(wait_for([&] { return colored(editor_photo(), red); }), "Owner photo did not load after Bot write");
+    require(editor->grab().save(directory.filePath("photo-owner-loaded.png")), "Owner photo capture failed");
+    signal("photo-live-ready");
+    await("photo-live-committed");
+    require(wait_for([&] { return colored(editor_photo(), blue); }), "Live owner photo did not refresh");
+    require(editor->grab().save(directory.filePath("photo-owner-live.png")), "Live owner photo capture failed");
+    qobject_cast<QDialog*>(editor.data())->reject();
+    require(wait_for([&] { return !editor || !editor->isVisible(); }), "Owner photo editor did not close");
+    editor = actions.open_bio();
+    require(wait_for([&] { return colored(editor_photo(), blue); }), "Reopened owner photo differs");
+    require(editor->grab().save(directory.filePath("photo-owner-reopened.png")), "Reopened photo capture failed");
+    qobject_cast<QDialog*>(editor.data())->reject();
+    require(wait_for([&] { return !editor || !editor->isVisible(); }), "Reopened editor did not close");
+    QPointer<QWidget> self(actions.open_self());
+    const auto self_photo = [&] { return self ? self->findChild<QLabel*>("profileModalAvatar") : nullptr; };
+    require(wait_for([&] { return colored(self_photo(), blue); }), "Self profile did not load current photo");
+    QPointer<QWidget> gallery;
+    if (scenario == "normal") {
+        click(self->findChild<QToolButton*>("profileModalPhotoAction"));
+        const auto gallery_color = [&](QColor color) {
+            if (!gallery || !gallery->isVisible()) {
+                return false;
+            }
+            const auto image = gallery->grab().toImage();
+            return !image.isNull()
+                && image.pixelColor(image.width() / 2, image.height() / 2).rgb() == color.rgb();
+        };
+        require(wait_for([&] {
+            gallery = actions.host->findChild<QWidget*>("ownProfilePhotoViewer");
+            return gallery && gallery->property("projectOwnPhotoRevision").toLongLong() == 2
+                && gallery_color(blue);
+        }), "Actual own history did not open the selected blue photo");
+        require(gallery->grab().save(directory.filePath("photo-gallery-opened.png")), "Gallery capture failed");
+        signal("photo-gallery-new-ready");
+        await("photo-gallery-new-committed");
+        require(wait_for([&] {
+            return gallery && gallery->property("projectOwnPhotoRevision").toLongLong() == 3
+                && gallery_color(blue) && colored(self_photo(), QColor(20, 170, 110));
+        }), "New main photo lost history selection or failed to refresh the own profile");
+        require(gallery->grab().save(directory.filePath("photo-gallery-selection-kept.png")), "Updated gallery capture failed");
+        signal("photo-gallery-remove-ready");
+        await("photo-gallery-remove-committed");
+        require(wait_for([&] {
+            return gallery && gallery->property("projectOwnPhotoRevision").toLongLong() == 4
+                && gallery_color(blue) && colored(self_photo(), blue);
+        }), "Removing a different current photo lost the viewed history selection");
+        require(gallery->grab().save(directory.filePath("photo-gallery-fallback.png")), "Gallery fallback capture failed");
+    }
+    signal("photo-remove-ready");
+    await("photo-remove-committed");
+    if (scenario == "normal") {
+        require(wait_for([&] { return !gallery || !gallery->isVisible(); }),
+            "Removed selected photo remained open in the actual history viewer");
+    }
+    require(wait_for([&] { return colored(self_photo(), red); }), "Remove-current did not restore previous photo");
+    capture_self(self, "photo-self-restored");
+    signal("photo-clear-ready");
+    await("photo-clear-committed");
+    require(wait_for([&] {
+        return self_photo() && self_photo()->isVisible()
+            && self_photo()->property("projectAvatarLoadedAttachment").toString().isEmpty()
+            && self_photo()->property("selectedAvatarImage").value<QImage>().isNull()
+            && !colored(self_photo(), red) && !colored(self_photo(), blue);
+    }), "Last photo removal retained a stale image");
+    capture_self(self, "photo-self-cleared");
+    qobject_cast<QDialog*>(self.data())->reject();
+    require(wait_for([&] { return !self || !self->isVisible(); }), "Self photo profile did not close");
+    page = open_settings();
+    toggle(page, false);
+    page = open_settings();
+    auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+    require(caption && !caption->text().contains("Static main profile photo editing is enabled."),
+        "Revoked photo permission remained enabled");
+    capture_business_host(actions.host, directory, "photo-revoked-settings");
+    signal("photo-revoked-ready");
+    await("photo-revoked-checked");
+    std::cout << "[bots-photo] " << scenario.toStdString() << " ok\n";
+}
+
 void verify_business_bot_bio(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
     const QDir directory(actions.evidence);
     const auto scenario = parameters.value("case").toString();
@@ -1039,6 +1298,12 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile photo_input(directory.filePath("business-bot-photo-input.json"));
+    if (photo_input.exists()) {
+        require(photo_input.open(QIODevice::ReadOnly), "Owned photo input missing");
+        verify_business_bot_photo(actions, QJsonDocument::fromJson(photo_input.readAll()).object());
+        return;
+    }
     QFile bio_input(directory.filePath("business-bot-bio-input.json"));
     if (bio_input.exists()) {
         require(bio_input.open(QIODevice::ReadOnly), "Owned bio input missing");

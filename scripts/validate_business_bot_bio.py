@@ -337,11 +337,11 @@ def check_legacy(directory: Path, binary: Path | None) -> dict:
             assert runtime["activation_permissions"] == ceiling
             connect(owner, identities["studio"], permissions=65)
             assert app.business_bots.get("u_alice")["execution_permissions"] == 65
-            assert app.state.account_features["u_alice"]["business_bot_runtime"]["activation_permissions"] == 127
+            assert app.state.account_features["u_alice"]["business_bot_runtime"]["activation_permissions"] == 255
             ceilings.append(ceiling)
         connection = connections(bot)["connections"][0]
         payload(bot.request(SET_BIO, intent(connection)), RESPONSE)
-    return {"historical_ceilings": ceilings, "genuine_owner_change127": True,
+    return {"historical_ceilings": ceilings, "genuine_owner_change255": True,
             "get_noop_internal_restriction_preserve": True}
 
 

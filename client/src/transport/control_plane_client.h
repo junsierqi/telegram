@@ -436,6 +436,7 @@ public:
     [[nodiscard]] backend::BusinessBotEvents business_bot_events(const backend::BusinessBotEventsQuery& query) override;
     [[nodiscard]] backend::BusinessBotDeletion business_bot_delete_messages(const backend::BusinessBotDeleteRequest& request) override;
     [[nodiscard]] backend::BusinessBotDeletion business_bot_delete_received_messages(const backend::BusinessBotDeleteRequest& request) override;
+    [[nodiscard]] backend::BusinessBotPhoto business_bot_set_photo(const backend::BusinessBotPhotoRequest& request) override;
     [[nodiscard]] backend::BusinessBotBio business_bot_set_bio(const backend::BusinessBotBioRequest& request) override;
     [[nodiscard]] backend::BusinessBotName business_bot_set_name(const backend::BusinessBotNameRequest& request) override;
     [[nodiscard]] backend::BusinessBotRead business_bot_mark_read(const backend::BusinessBotReadRequest& request) override;

@@ -3805,3 +3805,17 @@ minimal65, limits/fault/revoke and fresh/live owner presentation. Full-page,
 platform/provider and other8 rights remain open. Acceptance requires ledger
 build/runtime/image/regression evidence; stages1/2 are not complete, and mobile3/
 Wallet4 remain for later discussion.
+### TASK-317 / REQ-71: static main Bot profile photos
+
+Continue MB-7 after accepted name/bio slices with real registered-Bot static PNG
+main-photo set/current removal, canonical Python history/rollback and a narrow
+Qt-free SDK. Native owner consent distinguishes pending128 from active static-main
+support; genuine changes activate255 while old127 and older ceilings remain on
+reads/no-op/internal restrictions. Per-chat31 stays independent. Existing account,
+self and privacy-visible peer photo paths refresh from user_id hints, with photo
+revision and account/provider/scope guards. Ordinary upload/gallery interfaces
+remain compatible. Static-main service/native drivers cover real TCP/SQLite and
+owned fixture authority/faults; actual acceptance and original images are tracked
+in the idea-to-code ledger. Public fallback/video photos, other right consumers,
+complete pages/platforms/providers and whole desktop1/Python2 remain open; mobile3
+and Wallet4 are discussed only after the desktop/service checkpoints.

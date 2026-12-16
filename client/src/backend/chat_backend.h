@@ -1037,6 +1037,11 @@ public:
         result.error_message = "Structured profile names are unavailable for this provider.";
         return result;
     }
+    virtual BusinessBotPhoto business_bot_set_photo(const BusinessBotPhotoRequest&) {
+        BusinessBotPhoto result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual BusinessBotBio business_bot_set_bio(const BusinessBotBioRequest&) {
         BusinessBotBio result;
         result.error_code = "unsupported_provider";

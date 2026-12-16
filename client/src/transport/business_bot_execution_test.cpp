@@ -44,7 +44,28 @@ int main(int argc, char** argv) {
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
-        if (mode == "set-bio") {
+        if (mode == "set-photo") {
+            std::string png_bytes;
+            if (!text("png_file").empty()) {
+                std::ifstream image(text("png_file"), std::ios::binary);
+                require(bool(image), "Owned PNG fixture missing");
+                png_bytes.assign(std::istreambuf_iterator<char>(image), std::istreambuf_iterator<char>());
+            }
+            const backend::BusinessBotPhotoRequest request{
+                text("owner_user_id"), text("connection_id"), png_bytes};
+            const auto result = client.business_bot_set_photo(request);
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
+                    && result.owner_user_id.empty() && result.connection_id.empty()
+                    && result.configuration_revision == 0 && result.execution_permissions == 0 && !result.changed,
+                    "Photo failure retained partial owner data");
+            } else {
+                require(result.ok && result.bot_user_id == client.user_id()
+                    && result.owner_user_id == request.owner_user_id && result.connection_id == request.connection_id
+                    && (result.execution_permissions & 128) && result.changed == bool(number("expected_changed", 1)),
+                    "Actual global Bot photo result differs");
+            }
+        } else if (mode == "set-bio") {
             const backend::BusinessBotBioRequest request{
                 text("owner_user_id"), text("connection_id"), text("bio")};
             const auto result = client.business_bot_set_bio(request);
