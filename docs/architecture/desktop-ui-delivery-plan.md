@@ -3819,3 +3819,13 @@ owned fixture authority/faults; actual acceptance and original images are tracke
 in the idea-to-code ledger. Public fallback/video photos, other right consumers,
 complete pages/platforms/providers and whole desktop1/Python2 remain open; mobile3
 and Wallet4 are discussed only after the desktop/service checkpoints.
+
+### TASK-318 / REQ-72: static public photo desktop integration
+
+Existing128 status reports main editing and conditional public service support,
+with no new permission checkbox or mask. Verify real owner privacy reopen/removal and stale-save draft
+conflict, plus peers that see main, public fallback or neither after blocking.
+The existing photo native driver covers both themes/DPR and preserves retained
+main/name/bio/message workflows. Original frames precede final overall regression.
+Acceptance belongs in idea-to-code; this description is not a pass claim. Video,
+full-font/page/platform/service coverage and stages1/2 remain open before3/4.

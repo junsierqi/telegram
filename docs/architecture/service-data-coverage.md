@@ -2430,3 +2430,14 @@ Owner/visible-peer invalidations contain only user_id and trigger policy-filtere
 reads. Public fallback/video modes and full service/platform acceptance remain
 open. Verification evidence is recorded separately in the active idea-to-code
 ledger; this implementation description is not an acceptance result.
+
+### TASK-318 / REQ-72: static public Bot photo integration
+
+The public-specific strict three-field request reuses current128 authority and
+canonical Chat public-photo/PeoplePrivacy persistence. Main history and audience/
+exceptions remain unchanged; public replacement/removal uses existing rollback.
+Owner-only privacy snapshots and current-policy photo hints preserve read ACLs.
+The default-false Core mode keeps the main wire path unchanged. See
+[business-bots.md](../development/business-bots.md) for the contract. Runtime,
+SDK, durable-store and native evidence remain subject to ledger acceptance;
+video/full128, livePG and stages1/2 remain open.

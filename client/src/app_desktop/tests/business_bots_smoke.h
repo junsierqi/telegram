@@ -18,6 +18,7 @@ struct BusinessBotsSmokeActions {
     std::function<QWidget*()> open_bio;
     std::function<QWidget*()> open_self;
     std::function<QWidget*()> open_peer;
+    std::function<QWidget*()> open_privacy;
 };
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions);

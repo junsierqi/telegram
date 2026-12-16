@@ -1999,7 +1999,8 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
-        if message_type in (MessageType.BUSINESS_BOT_SET_PHOTO_REQUEST,
+        if message_type in (MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST,
+                            MessageType.BUSINESS_BOT_SET_PHOTO_REQUEST,
                             MessageType.BUSINESS_BOT_SET_BIO_REQUEST,
                             MessageType.BUSINESS_BOT_SET_NAME_REQUEST,
                             MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST,
@@ -2008,17 +2009,30 @@ class ServerApplication:
                             MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST,
                             MessageType.BUSINESS_BOT_DELETE_RECEIVED_MESSAGES_REQUEST):
             try:
-                if message_type == MessageType.BUSINESS_BOT_SET_PHOTO_REQUEST:
+                if message_type in (MessageType.BUSINESS_BOT_SET_PHOTO_REQUEST,
+                                    MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST):
+                    public_photo = message_type == MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST
                     previous = self._profile_photo_viewers(payload.owner_user_id) if isinstance(
                         payload.owner_user_id, str) else set()
-                    result = self.business_bot_execution.set_photo(session.user_id, payload)
+                    result = self.business_bot_execution.set_photo(
+                        session.user_id, payload, public_photo=public_photo,
+                    )
                     if result["changed"]:
+                        if public_photo:
+                            self._fanout_to_users(
+                                user_ids=[payload.owner_user_id], origin_session_id=session_id,
+                                actor_user_id=payload.owner_user_id,
+                                message_type=MessageType.PROFILE_PHOTO_PRIVACY_CHANGED,
+                                payload=self.chat_service.profile_photo_privacy.get(payload.owner_user_id),
+                                correlation_id="push_profile_photo_privacy_changed",
+                            )
                         self._notify_profile_photo_change(
                             payload.owner_user_id,
                             previous | self._profile_photo_viewers(payload.owner_user_id)
                             | {payload.owner_user_id},
                         )
-                    response_type = MessageType.BUSINESS_BOT_SET_PHOTO_RESPONSE
+                    response_type = (MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_RESPONSE if public_photo
+                                     else MessageType.BUSINESS_BOT_SET_PHOTO_RESPONSE)
                 elif message_type == MessageType.BUSINESS_BOT_SET_BIO_REQUEST:
                     # These are invalidation hints only; reads still enforce current privacy.
                     previous = self._profile_bio_viewers(payload.owner_user_id) if isinstance(

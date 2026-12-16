@@ -1419,8 +1419,9 @@ struct BusinessBotDeletion : AckResult {
 struct BusinessBotPhotoRequest {
     std::string owner_user_id;
     std::string connection_id;
-    // Square PNG bytes; empty removes only the current main photo.
+    // Square PNG bytes; empty removes only the selected main or public photo.
     std::string png_bytes;
+    bool is_public {false};
 };
 
 struct BusinessBotPhoto : AckResult {

@@ -446,9 +446,45 @@ Changed main photos send user_id-only invalidation hints to prior/current visibl
 peers and owner sessions. Native own-photo labels and open history views reload
 through existing session/provider/scope guards; photo revisions fence stale loads.
 
-This is a static main-photo slice. Public fallback and video photo modes remain
-unimplemented and unaccepted; enabling128 does not claim complete EditUserpic
+TASK-317 accepted a static main-photo slice. Public fallback is extended below;
+video photo modes remain unimplemented and unaccepted; enabling128 does not claim complete EditUserpic
 parity. The maintained service/native drivers are `validate_business_bot_photo.py`
 and `validate_desktop_business_bot_photo.py`; their registry/Premium/legacy/fault
 inputs are explicit fixtures. Build, runtime and image acceptance belong in the
 idea-to-code ledger. Full pages/platforms/providers and stages1/2 remain open.
+
+## TASK-318 / REQ-72: delegated static public fallback photos
+
+The additive `business_bot_set_public_photo_request` / response reuse the existing
+exact three-field photo DTO and six-field acknowledgement. The established main
+photo route is unchanged. `BusinessBotPhotoRequest.is_public` defaults to false;
+true selects the distinct public route and expected response in the existing
+Qt-free SDK. An older provider rejects the unknown public request before any main
+photo mutation. The SDK never retries an uncertain mutation automatically.
+
+Python requires the current trusted Bot, eligible owner, connection, deployment,
+Premium and activated EditUserpic128 under the existing Chat mutation lock. Public
+set/remove reuses `Chat.update_profile_photo_privacy`, preserving the current
+audience, direct/group exceptions and main photo history/revision. It replaces or
+removes only the single public blob through the existing save/rollback path.
+Absent public removal is a no-op. No new store, permission bit or activation
+ceiling is added: global255, historical127 and earlier ceilings, and chat31 retain
+their established meaning. Bot acknowledgements contain no photo identifiers,
+private history or owner privacy rules.
+
+Changed public photos publish the established privacy snapshot only to owner
+sessions, plus user-id-only photo invalidations to prior/current visible peers.
+Reads continue to enforce current blocks and privacy: allowed viewers see main;
+other unblocked viewers can see public fallback; blocked pairs see neither.
+Native status reports main editing and qualifies public photos as requiring a
+compatible service: older services can advertise128 while implementing main only.
+The dedicated request rejects unsupported providers safely. The existing privacy
+editor reopens current data; an already open draft keeps the established revision
+conflict behavior instead of silently overwriting a newer public photo.
+
+The existing photo service/native drivers cover this bounded extension; build,
+runtime and original-frame evidence must be accepted separately in idea-to-code.
+This implementation description does not establish acceptance. Video photos,
+complete EditUserpic parity, other rights/events/media, full-page/font/platform/
+provider coverage, live PostgreSQL and whole stages1/2 remain open. Android/iOS3
+and Wallet4 follow later discussion after desktop completion. No push is implied.

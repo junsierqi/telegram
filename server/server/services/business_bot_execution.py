@@ -65,14 +65,20 @@ class BusinessBotExecutionService:
             raise self._denied()
         return settings, runtime
 
-    def set_photo(self, actor: str, request: BusinessBotSetPhotoRequestPayload) -> dict:
+    def set_photo(self, actor: str, request: BusinessBotSetPhotoRequestPayload,
+                  *, public_photo: bool = False) -> dict:
         # Reuse canonical main-photo history; empty upload would clear all history.
         with self._chat.message_mutation():
             settings, _ = self._connection(actor, request.owner_user_id, request.connection_id)
             if not settings["execution_permissions"] & 128:
                 raise self._denied()
             user = self._state.users[request.owner_user_id]
-            if request.content_b64 == "":
+            if public_photo:
+                current = self._chat.profile_photo_privacy.get(user.user_id)
+                _, changed = self._chat.update_profile_photo_privacy(user.user_id, {
+                    **current, "public_photo_content_b64": request.content_b64,
+                })
+            elif request.content_b64 == "":
                 changed = bool(user.avatar_attachment_id)
                 if changed:
                     self._chat.delete_profile_photo(

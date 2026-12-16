@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
-        if (mode == "set-photo") {
+        if (mode == "set-photo" || mode == "set-public-photo") {
             std::string png_bytes;
             if (!text("png_file").empty()) {
                 std::ifstream image(text("png_file"), std::ios::binary);
@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
                 png_bytes.assign(std::istreambuf_iterator<char>(image), std::istreambuf_iterator<char>());
             }
             const backend::BusinessBotPhotoRequest request{
-                text("owner_user_id"), text("connection_id"), png_bytes};
+                text("owner_user_id"), text("connection_id"), png_bytes, mode == "set-public-photo"};
             const auto result = client.business_bot_set_photo(request);
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()

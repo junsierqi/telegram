@@ -5857,11 +5857,13 @@ backend::BusinessBotPhoto ControlPlaneClient::business_bot_set_photo(const backe
         failed.error_code = "invalid_input_payload";
         return failed;
     }
-    const auto body = request_business_bots("business_bot_set_photo_request",
+    const auto body = request_business_bots(request.is_public
+        ? "business_bot_set_public_photo_request" : "business_bot_set_photo_request",
         "{\"owner_user_id\":" + quote(request.owner_user_id)
             + ",\"connection_id\":" + quote(request.connection_id)
             + ",\"content_b64\":" + quote(base64_encode(request.png_bytes)) + '}',
-        "business_bot_set_photo_response", failed);
+        request.is_public ? "business_bot_set_public_photo_response"
+                          : "business_bot_set_photo_response", failed);
     if (!body) {
         return failed;
     }

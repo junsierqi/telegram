@@ -1,4 +1,4 @@
-"""Real delegated static main photos, private history and durable authority."""
+"""Real delegated static main/public photos, privacy and durable authority."""
 from __future__ import annotations
 
 import argparse
@@ -22,7 +22,7 @@ from scripts.validate_business_bot_chats import CHAT, connect, get, update
 from scripts.validate_business_bot_execution import child_service, connections, fixture, incoming
 from scripts.validate_business_bot_name import sdk_run
 from scripts.validate_business_bots import error, payload
-from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_connection_resume import Peer, drop_first_reply, local_server
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
@@ -46,7 +46,8 @@ def intent(connection: dict, image: bytes = b"") -> dict:
 
 def photo_state(app: ServerApplication) -> dict:
     return deepcopy({"users": {key: asdict(value) for key, value in app.state.users.items()},
-                     "blobs": app.state.avatar_blobs, "features": app.state.account_features})
+                     "blobs": app.state.avatar_blobs, "features": app.state.account_features,
+                     "account_settings": app.state.account_settings})
 
 
 def sdk(endpoint: tuple, binary: Path | None, directory: Path, connection: dict,
@@ -60,7 +61,9 @@ def sdk(endpoint: tuple, binary: Path | None, directory: Path, connection: dict,
 
 
 def malformed_acks(app, endpoint: tuple, directory: Path, binary: Path | None,
-                   connection: dict) -> int:
+                   connection: dict, *, public_photo: bool = False) -> int:
+    route = MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST if public_photo else SET_PHOTO
+    expected_response = "business_bot_set_public_photo_response" if public_photo else RESPONSE
     if binary is None:
         return 0
     original = app.dispatch
@@ -72,12 +75,15 @@ def malformed_acks(app, endpoint: tuple, directory: Path, binary: Path | None,
         ("current_photo_id", "private"), ("content_b64", "private")]]
     cases += [("envelope", "actor_user_id", "u_bob"), ("envelope", "session_id", "foreign"),
               ("envelope", "type", "profile_response")]
+    if public_photo:
+        cases += [("envelope", "type", "business_bot_set_photo_response"),
+                  ("payload", "is_public", False)]
     for index, (scope, key, value) in enumerate(cases):
         seen = []
         def corrupted(message, **kwargs):
             response = original(message, **kwargs)
-            if message.get("type") == SET_PHOTO.value:
-                assert response["type"] == RESPONSE and not response["payload"]["changed"]
+            if message.get("type") == route.value:
+                assert response["type"] == expected_response and not response["payload"]["changed"]
                 response = deepcopy(response)
                 (response["payload"] if scope == "payload" else response)[key] = value
                 seen.append(True)
@@ -85,7 +91,8 @@ def malformed_acks(app, endpoint: tuple, directory: Path, binary: Path | None,
         before = photo_state(app)
         with patch.object(app, "dispatch", corrupted):
             sdk(endpoint, binary, directory, connection, "malformed-" + str(index),
-                expected_error="bad_response")
+                expected_error="bad_response",
+                mode="set-public-photo" if public_photo else "set-photo")
         assert seen == [True] and photo_state(app) == before
     return len(cases)
 
@@ -246,6 +253,8 @@ def check_legacy() -> list[int]:
             assert photo_state(app) == before
             connection = connections(bot)["connections"][0]
             error(bot.request(SET_PHOTO, intent(connection, photo_png())), "conversation_permission_denied")
+            error(bot.request(MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST,
+                              intent(connection, photo_png())), "conversation_permission_denied")
             assert photo_state(app) == before
             # Internal restrictive cleanup cannot silently activate a new right.
             payload(update(owner, get(owner), "remove"), "business_bot_chat_response")
@@ -256,7 +265,9 @@ def check_legacy() -> list[int]:
     return seen
 
 
-def check_authority_race() -> dict:
+def check_authority_race(*, public_photo: bool = False) -> dict:
+    route = MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST if public_photo else SET_PHOTO
+    response_name = "business_bot_set_public_photo_response" if public_photo else RESPONSE
     app, _, identities = fixture({})
     entered, release, attempted, revoked = (threading.Event() for _ in range(4))
     save, dispatch = app.state.save_runtime_state, app.dispatch
@@ -278,7 +289,7 @@ def check_authority_race() -> dict:
         current = payload(owner.request(MessageType.BUSINESS_BOTS_GET_REQUEST, {}))
         def write():
             try:
-                results["photo"] = payload(bot.request(SET_PHOTO, intent(connection, photo_png())), RESPONSE)
+                results["photo"] = payload(bot.request(route, intent(connection, photo_png())), response_name)
             except BaseException as exc:
                 errors.append(repr(exc))
         def revoke():
@@ -306,9 +317,247 @@ def check_authority_race() -> dict:
         assert not writer.is_alive() and not revoker.is_alive() and not errors, errors
         assert results["photo"]["changed"] and revoked.is_set()
         before = photo_state(app)
-        error(bot.request(SET_PHOTO, intent(connection, photo_png())), "conversation_permission_denied")
+        error(bot.request(route, intent(connection, photo_png())), "conversation_permission_denied")
         assert photo_state(app) == before
     return {"held_save_serializes_revoke": True, "old_cid_denied_unchanged": True}
+
+
+def restart_public(options: dict, registrations: tuple, connection: dict,
+                   expected_rule: dict, expected_main: dict, image: bytes,
+                   binary: Path | None, directory: Path) -> None:
+    context = multiprocessing.get_context("spawn")
+    ready, release = context.Queue(), context.Event()
+    process = context.Process(target=child_service, args=(options, registrations, ready, release))
+    process.start()
+    try:
+        address = ready.get(timeout=10)
+        assert address["pid"] == process.pid != multiprocessing.current_process().pid
+        endpoint = tuple(address["endpoint"])
+        with Peer(endpoint) as owner, Peer(endpoint) as bot, Peer(endpoint) as bob:
+            owner.login("alice")
+            bot.login("studio")
+            bob.login("bob")
+            assert payload(owner.request(MessageType.PROFILE_PHOTO_PRIVACY_GET_REQUEST, {}),
+                           "profile_photo_privacy_response") == expected_rule
+            assert payload(owner.request(MessageType.PROFILE_PHOTOS_GET_REQUEST, {}),
+                           "profile_photos_response") == expected_main
+            visible = payload(bob.request(MessageType.USER_AVATAR_GET_REQUEST, {"user_id": "u_alice"}),
+                              "user_avatar_response")["avatar_attachment_id"]
+            assert visible == expected_rule["public_avatar_attachment_id"]
+            fetched = payload(bob.request(MessageType.ATTACHMENT_FETCH_REQUEST,
+                                         {"attachment_id": visible}), "attachment_fetch_response")
+            assert base64.b64decode(fetched["content_b64"]) == image
+            if binary:
+                sdk(endpoint, binary, directory, connection, "public-child-remove",
+                    mode="set-public-photo")
+            else:
+                assert payload(bot.request(MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST,
+                                           intent(connection)),
+                               "business_bot_set_public_photo_response")["changed"]
+            cleared = payload(owner.request(MessageType.PROFILE_PHOTO_PRIVACY_GET_REQUEST, {}),
+                              "profile_photo_privacy_response")
+            assert not cleared["public_avatar_attachment_id"]
+    finally:
+        release.set()
+        process.join(15)
+    assert process.exitcode == 0
+    restored = ServerApplication(**options, business_bot_registrations=registrations,
+                                 business_bot_execution_enabled=True)
+    assert restored.chat_service.profile_photos("u_alice") == expected_main
+    assert restored.chat_service.profile_photo_privacy.get("u_alice") == cleared
+    assert visible not in restored.state.avatar_blobs
+
+
+def check_public_store(label: str, directory: Path, binary: Path | None) -> dict:
+    directory.mkdir()
+    options = {} if label == "memory" else {
+        "state_file" if label == "json" else "db_file": str(
+            directory / ("state.json" if label == "json" else "state.sqlite3"))}
+    app, registrations, identities = fixture(options)
+    route = MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST
+    response = "business_bot_set_public_photo_response"
+    privacy_get = MessageType.PROFILE_PHOTO_PRIVACY_GET_REQUEST
+    privacy_update = MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST
+    red, blue, green = photo_png(205, 45, 70), photo_png(30, 85, 210), photo_png(20, 170, 110)
+    with local_server(app) as endpoint, Peer(endpoint) as owner, Peer(endpoint) as bot, Peer(endpoint) as bob:
+        owner.login("alice")
+        bot.login("studio")
+        bob.login("bob")
+        connect(owner, identities["studio"], permissions=129)
+        connection = connections(bot)["connections"][0]
+        assert connection["execution_permissions"] == 129
+        groups = []
+        for title in ("Public preserved allow group", "Public preserved deny group"):
+            groups.append(payload(owner.request(MessageType.CONVERSATION_CREATE, {
+                "title": title, "peer_kind": "group", "participant_user_ids": [bob.actor],
+            }), "conversation_updated")["conversation_id"])
+        current = payload(owner.request(privacy_get, {}), "profile_photo_privacy_response")
+        rule = payload(owner.request(privacy_update, {
+            "revision": current["revision"], "audience": "contacts",
+            "always": [identities["studio_extra"]], "never": [bob.actor],
+            "always_group_ids": groups[:1], "never_group_ids": groups[1:],
+        }), "profile_photo_privacy_response")
+        for image in (red, green):
+            payload(owner.request(MessageType.AVATAR_UPLOAD_REQUEST, {
+                "content_b64": base64.b64encode(image).decode("ascii"),
+            }), "avatar_upload_response")
+        main = app.chat_service.profile_photos("u_alice")
+        main_users = deepcopy(app.state.users)
+        invariant = {key: value for key, value in rule.items()
+                     if key not in ("revision", "public_avatar_attachment_id")}
+
+        def assert_main_and_rules() -> dict:
+            assert app.chat_service.profile_photos("u_alice") == main
+            assert app.state.users == main_users
+            saved = payload(owner.request(privacy_get, {}), "profile_photo_privacy_response")
+            assert {key: saved[key] for key in invariant} == invariant
+            return saved
+
+        malformed = malformed_acks(app, endpoint, directory, binary, connection, public_photo=True)
+        before = photo_state(app)
+        for actor in (owner, bob):
+            error(actor.request(route, intent(connection, red)), "conversation_permission_denied")
+        for context in (patch.object(app.business_bots, "execution_enabled", False),
+                        patch.dict(app.state.account_features["u_alice"], {"premium": False}),
+                        patch.dict(app.business_bots._registrations, {}, clear=True)):
+            with context:
+                error(bot.request(route, intent(connection, red)), "conversation_permission_denied")
+            assert photo_state(app) == before
+        runtime = app.state.account_features["u_alice"]["business_bot_runtime"]
+        for ceiling in (3, 7, 15, 31, 63, 127):
+            with patch.dict(runtime, {"activation_permissions": ceiling}):
+                old = photo_state(app)
+                error(bot.request(route, intent(connection, red)), "conversation_permission_denied")
+                assert photo_state(app) == old
+        for value in (None, 1, [], "!base64!", base64.b64encode(b"not PNG").decode()):
+            error(bot.request(route, {**intent(connection), "content_b64": value}),
+                  "invalid_attachment_payload")
+        error(bot.request(route, {**intent(connection, red), "is_public": True}))
+        assert photo_state(app) == before
+        with patch.object(app.state, "save_runtime_state", wraps=app.state.save_runtime_state) as save:
+            assert not payload(bot.request(route, intent(connection)), response)["changed"]
+            assert save.call_count == 0
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("owned public fault")):
+            error(bot.request(route, intent(connection, red)), "unknown")
+        assert photo_state(app) == before
+        with patch.object(app.state, "save_runtime_state", wraps=app.state.save_runtime_state) as save:
+            ack = payload(bot.request(route, intent(connection, red)), response)
+            assert save.call_count == 1 and ack["changed"]
+        assert set(ack) == {"bot_user_id", "owner_user_id", "connection_id",
+                            "configuration_revision", "execution_permissions", "changed"}
+        saved = assert_main_and_rules()
+        first = saved["public_avatar_attachment_id"]
+        assert first and first not in main["photo_ids"]
+        assert any(event["type"] == "profile_photo_privacy_changed" and event["payload"] == saved
+                   for event in owner.pending)
+        assert not any(event["type"] == "profile_photo_privacy_changed" for event in bot.pending)
+        error(owner.request(privacy_update, rule), "profile_photo_privacy_conflict")
+        visible = payload(bob.request(MessageType.USER_AVATAR_GET_REQUEST, {"user_id": "u_alice"}),
+                          "user_avatar_response")["avatar_attachment_id"]
+        assert visible == first
+        assert payload(bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": first}),
+                       "attachment_fetch_response")["content_b64"] == base64.b64encode(red).decode()
+        error(bob.request(MessageType.ATTACHMENT_FETCH_REQUEST,
+                          {"attachment_id": main["current_photo_id"]}), "attachment_access_denied")
+        if binary:
+            sdk(endpoint, binary, directory, connection, "public-blue", blue, mode="set-public-photo")
+        else:
+            payload(bot.request(route, intent(connection, blue)), response)
+        saved = assert_main_and_rules()
+        second = saved["public_avatar_attachment_id"]
+        assert second != first and first not in app.state.avatar_blobs
+        error(owner.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": first}),
+              "unknown_attachment")
+        visible_rule = payload(owner.request(privacy_update, {
+            **saved, "audience": "everybody", "never": [], "never_group_ids": [],
+        }), "profile_photo_privacy_response")
+        payload(bot.request(route, intent(connection, red)), response)
+        visible_saved = payload(owner.request(privacy_get, {}), "profile_photo_privacy_response")
+        assert {key: visible_saved[key] for key in invariant} == {
+            key: visible_rule[key] for key in invariant}
+        assert app.chat_service.profile_photos("u_alice") == main and app.state.users == main_users
+        assert payload(bob.request(MessageType.USER_AVATAR_GET_REQUEST, {"user_id": "u_alice"}),
+                       "user_avatar_response")["avatar_attachment_id"] == main["current_photo_id"]
+        assert payload(bob.request(MessageType.ATTACHMENT_FETCH_REQUEST,
+                                   {"attachment_id": main["current_photo_id"]}),
+                       "attachment_fetch_response")["content_b64"] == base64.b64encode(green).decode()
+        assert second not in app.state.avatar_blobs
+        second = visible_saved["public_avatar_attachment_id"]
+        payload(owner.request(privacy_update, {**visible_saved, **invariant}),
+                "profile_photo_privacy_response")
+        assert_main_and_rules()
+        for blocker, target in ((bob, owner), (owner, bob)):
+            payload(blocker.request(MessageType.BLOCK_USER_REQUEST, {"target_user_id": target.actor}),
+                    "block_user_ack")
+            assert not payload(bob.request(MessageType.USER_AVATAR_GET_REQUEST,
+                                           {"user_id": "u_alice"}),
+                               "user_avatar_response")["avatar_attachment_id"]
+            error(bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": second}),
+                  "attachment_access_denied")
+            payload(blocker.request(MessageType.UNBLOCK_USER_REQUEST,
+                                    {"target_user_id": target.actor}), "block_user_ack")
+        before = photo_state(app)
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("owned public remove fault")):
+            error(bot.request(route, intent(connection)), "unknown")
+        assert photo_state(app) == before
+        assert payload(bot.request(route, intent(connection)), response)["changed"]
+        cleared = assert_main_and_rules()
+        assert not cleared["public_avatar_attachment_id"] and second not in app.state.avatar_blobs
+        with patch.object(app.state, "save_runtime_state", wraps=app.state.save_runtime_state) as save:
+            assert not payload(bot.request(route, intent(connection)), response)["changed"]
+            assert save.call_count == 0
+        if binary:
+            sdk(endpoint, binary, directory, connection, "public-noop", mode="set-public-photo",
+                expected_changed=0)
+        assert not payload(bob.request(MessageType.USER_AVATAR_GET_REQUEST, {"user_id": "u_alice"}),
+                           "user_avatar_response")["avatar_attachment_id"]
+        payload(bot.request(route, intent(connection, blue)), response)
+        final_rule = assert_main_and_rules()
+    if options:
+        restart_public(options, registrations, connection, final_rule, main, blue, binary, directory)
+    return {"store": label, "public_only_rule_main_history_rollback": True,
+            "groups_and_direct_exceptions_preserved": True, "both_block_directions": True,
+            "owner_only_privacy_snapshot": True, "legacy_ceilings_denied": [3, 7, 15, 31, 63, 127],
+            "malformed_acks": malformed, "new_process": bool(options)}
+
+
+def check_public_lost_ack(binary: Path | None, directory: Path) -> dict:
+    if binary is None:
+        return {"verified": False, "reason": "Requires freshly built typed Core SDK"}
+    directory.mkdir()
+    app, _, identities = fixture({})
+    dropped, observed = [], []
+    armed = threading.Event()
+    original = app.dispatch
+    def configure(server):
+        dropped.append(drop_first_reply(server, lambda response: armed.is_set()
+            and response.get("type") == "business_bot_set_public_photo_response", "connection_id"))
+    def traced(message, **kwargs):
+        if armed.is_set() and message.get("type") == "business_bot_set_public_photo_request":
+            observed.append(deepcopy(message["payload"]))
+        return original(message, **kwargs)
+    with local_server(app, configure) as endpoint, Peer(endpoint) as owner, Peer(endpoint) as bot:
+        owner.login("alice")
+        bot.login("studio")
+        connect(owner, identities["studio"], permissions=129)
+        connection = connections(bot)["connections"][0]
+        payload(owner.request(MessageType.AVATAR_UPLOAD_REQUEST,
+            {"content_b64": intent(connection, photo_png(20, 170, 110))["content_b64"]}),
+            "avatar_upload_response")
+        main = app.chat_service.profile_photos("u_alice")
+        payload(bot.request(MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST,
+                            intent(connection, photo_png())), "business_bot_set_public_photo_response")
+        before = app.chat_service.profile_photo_privacy.get("u_alice")
+        with patch.object(app, "dispatch", traced):
+            armed.set()
+            sdk(endpoint, binary, directory, connection, "lost-public-remove-ack",
+                mode="set-public-photo", expected_error="transport_error")
+        after = app.chat_service.profile_photo_privacy.get("u_alice")
+        assert dropped == [[connection["connection_id"]]] and len(observed) == 1
+        assert not after["public_avatar_attachment_id"] and after["revision"] == before["revision"] + 1
+        assert before["public_avatar_attachment_id"] not in app.state.avatar_blobs
+        assert app.chat_service.profile_photos("u_alice") == main
+    return {"verified": True, "requests": 1, "main_unchanged": True, "uncertain_ack_not_retried": True}
 
 
 def main() -> None:
@@ -317,12 +566,19 @@ def main() -> None:
     parser.add_argument("--sdk-binary", type=Path)
     args = parser.parse_args()
     args.evidence_dir.mkdir(parents=True, exist_ok=False)
-    proof = {"stores": []}
+    proof = {"stores": [], "public_stores": []}
     for label in ("memory", "json", "sqlite"):
         proof["stores"].append(check_store(label, args.evidence_dir / label, args.sdk_binary))
         print("[ok] actual static main Bot photo", label, flush=True)
+    for label in ("memory", "json", "sqlite"):
+        proof["public_stores"].append(check_public_store(
+            label, args.evidence_dir / ("public-" + label), args.sdk_binary))
+        print("[ok] actual static public Bot photo", label, flush=True)
     proof["legacy"] = check_legacy()
     proof["authority_race"] = check_authority_race()
+    proof["public_authority_race"] = check_authority_race(public_photo=True)
+    proof["public_lost_ack"] = check_public_lost_ack(
+        args.sdk_binary, args.evidence_dir / "public-lost-ack")
     proof["sdk_sha256"] = hashlib.sha256(args.sdk_binary.read_bytes()).hexdigest() if args.sdk_binary else None
     (args.evidence_dir / "proof.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
 

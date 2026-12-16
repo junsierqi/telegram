@@ -622,6 +622,8 @@ class MessageType(StrEnum):
     BUSINESS_BOT_REPLY_RESPONSE = "business_bot_reply_response"
     BUSINESS_BOT_SET_PHOTO_REQUEST = "business_bot_set_photo_request"
     BUSINESS_BOT_SET_PHOTO_RESPONSE = "business_bot_set_photo_response"
+    BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST = "business_bot_set_public_photo_request"
+    BUSINESS_BOT_SET_PUBLIC_PHOTO_RESPONSE = "business_bot_set_public_photo_response"
     BUSINESS_BOT_SET_BIO_REQUEST = "business_bot_set_bio_request"
     BUSINESS_BOT_SET_BIO_RESPONSE = "business_bot_set_bio_response"
     BUSINESS_BOT_SET_NAME_REQUEST = "business_bot_set_name_request"
@@ -3543,7 +3545,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 "message_ids", "request_id"}:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return BusinessBotDeleteMessagesRequestPayload(**payload)
-    if message_type == MessageType.BUSINESS_BOT_SET_PHOTO_REQUEST:
+    if message_type in (MessageType.BUSINESS_BOT_SET_PHOTO_REQUEST,
+                        MessageType.BUSINESS_BOT_SET_PUBLIC_PHOTO_REQUEST):
         if not isinstance(payload, dict) or set(payload) != {"owner_user_id", "connection_id", "content_b64"}:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return BusinessBotSetPhotoRequestPayload(**payload)

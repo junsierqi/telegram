@@ -13,6 +13,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFontDatabase>
+#include <QFontMetricsF>
 #include <QGlyphRun>
 #include <QTextLayout>
 #include <QJsonArray>
@@ -264,6 +265,34 @@ void verify_business_bot_photo(const BusinessBotsSmokeActions& actions, const QJ
         std::cout << "[bots-photo] restore ok\n";
         return;
     }
+    if (scenario == "public-visible" || scenario == "public-hidden") {
+        const auto main_visible = scenario == "public-visible";
+        auto* avatar = qobject_cast<QLabel*>(actions.open_peer());
+        const auto green = QColor(20, 170, 110);
+        const auto empty = [&] {
+            return avatar && avatar->isVisible() && !colored(avatar, red)
+                && !colored(avatar, blue) && !colored(avatar, green);
+        };
+        require(wait_for([&] { return colored(avatar, main_visible ? green : red); }),
+            "Initial peer main/public photo differs from current privacy");
+        capture_business_host(actions.host, directory, "public-peer-loaded");
+        signal("public-peer-ready");
+        await("public-peer-committed");
+        require(wait_for([&] { return colored(avatar, main_visible ? green : blue); }),
+            "Peer public update did not respect main-photo visibility");
+        capture_business_host(actions.host, directory, "public-peer-live");
+        signal("public-peer-remove-ready");
+        await("public-peer-remove-committed");
+        require(wait_for([&] { return main_visible ? colored(avatar, green) : empty(); }),
+            "Public removal exposed a private main photo or retained the public photo");
+        capture_business_host(actions.host, directory, "public-peer-cleared");
+        signal("public-peer-block-ready");
+        await("public-peer-blocked");
+        require(wait_for(empty), "Blocked peer retained a main or public photo");
+        capture_business_host(actions.host, directory, "public-peer-blocked");
+        std::cout << "[bots-photo] " << scenario.toStdString() << " ok\n";
+        return;
+    }
     if (scenario.startsWith("peer-")) {
         auto* avatar = qobject_cast<QLabel*>(actions.open_peer());
         const bool visible = scenario == "peer-visible";
@@ -324,7 +353,7 @@ void verify_business_bot_photo(const BusinessBotsSmokeActions& actions, const QJ
     QPointer<QDialog> page(open_settings());
     if (scenario == "upgrade") {
         auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
-        require(caption && caption->text().contains("edit main profile photo")
+        require(caption && caption->text().contains("edit main and public profile photos")
             && caption->text().contains("Change and save permissions")
             && !caption->text().contains("Static main profile photo editing is enabled."),
             "Old127 silently enabled128");
@@ -339,6 +368,7 @@ void verify_business_bot_photo(const BusinessBotsSmokeActions& actions, const QJ
     require(wait_for([&] {
         auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
         return caption && caption->text().contains("Static main profile photo editing is enabled.")
+            && caption->text().contains("Public photos require a compatible service.")
             && !caption->text().contains("Change and save permissions");
     }), "Actual static main photo capability not enabled");
     capture_business_host(actions.host, directory, "photo-authorized-settings");
@@ -346,6 +376,131 @@ void verify_business_bot_photo(const BusinessBotsSmokeActions& actions, const QJ
     require(wait_for([&] { return !page || !page->isVisible(); }), "Photo settings did not close");
     signal("photo-consent-ready");
     await("photo-committed");
+    if (scenario == "public-editor") {
+        require(bool(actions.open_privacy), "Public-photo privacy adapter missing");
+        QPointer<QWidget> owner(actions.open_bio());
+        require(owner && wait_for([&] {
+            return colored(owner->findChild<QLabel*>("accountInformationAvatar"), QColor(20, 170, 110));
+        }), "Public Bot write replaced the owner's main photo");
+        require(owner->grab().save(directory.filePath("public-owner-main-unchanged.png")),
+            "Public owner main-photo capture failed");
+        qobject_cast<QDialog*>(owner.data())->reject();
+        require(wait_for([&] { return !owner || !owner->isVisible(); }), "Owner editor did not close");
+        const auto open_privacy = [&]() -> QDialog* {
+            auto* parent = actions.open_privacy();
+            auto* row = parent ? parent->findChild<QPushButton*>("liveProfilePhotoPrivacy") : nullptr;
+            require(wait_for([&] { return row && row->isVisible() && row->isEnabled(); }),
+                "Real profile-photo privacy row missing");
+            if (auto* scroll = parent->findChild<QScrollArea*>()) {
+                scroll->ensureWidgetVisible(row);
+            }
+            click(row);
+            const auto ready = wait_for([&] {
+                auto* child = visible_dialog("privacyRuleModal");
+                return child && child->property("privacyRuleId").toString() == "photo";
+            });
+            if (!ready) {
+                actions.host->grab().save(directory.filePath("public-privacy-open-failed.png"));
+                QJsonArray visible;
+                for (auto* widget : QApplication::allWidgets()) {
+                    if (widget->isVisible() && qobject_cast<QDialog*>(widget)) {
+                        visible.append(widget->objectName());
+                    }
+                }
+                std::cout << "[public-privacy-open] "
+                    << QJsonDocument(visible).toJson(QJsonDocument::Compact).constData() << '\n';
+            }
+            require(ready, "Real profile-photo privacy editor did not open");
+            return visible_dialog("privacyRuleModal");
+        };
+        const auto reveal = [&](QDialog* child, QWidget* control) {
+            require(child && control && control->isVisible(), "Public-photo editor control missing");
+            if (auto* scroll = child->findChild<QScrollArea*>()) {
+                scroll->ensureWidgetVisible(control);
+                require(wait_for([&] {
+                    return scroll->viewport()->rect().contains(QRect(
+                        control->mapTo(scroll->viewport(), QPoint()), control->size()));
+                }), "Public-photo control remains outside the actual viewport");
+            }
+        };
+        const auto cancel = [&](QDialog* child) {
+            QPointer<QDialog> guarded(child);
+            QPushButton* control = nullptr;
+            for (auto* button : child->findChildren<QPushButton*>()) {
+                if (button->text() == "Cancel" && button->isVisible()) {
+                    control = button;
+                    break;
+                }
+            }
+            reveal(child, control);
+            click(control);
+            require(wait_for([&] {
+                return (!guarded || !guarded->isVisible()) && animations_finished(actions.host);
+            }), "Public-photo privacy Cancel did not close the editor");
+        };
+        QPointer<QDialog> privacy(open_privacy());
+        auto* remove = privacy->findChild<QPushButton*>("projectPublicProfilePhotoRemove");
+        auto* set = privacy->findChild<QPushButton*>("projectPublicProfilePhoto");
+        require(remove && remove->isVisible() && set && set->text() == "Update Public Photo",
+            "Reopened owner privacy did not restore the public photo");
+        reveal(privacy, remove);
+        bool public_help = false;
+        for (auto* label : privacy->findChildren<QLabel*>()) {
+            if (label->property("nativeSettingsHelp").toBool()) {
+                public_help |= label->text().contains("public photo") && label->text().contains("Blocked users");
+            }
+        }
+        require(public_help, "Public-photo privacy help contradicts fallback or block behavior");
+        auto* footer_save = privacy->findChild<QPushButton*>("privacyRuleSave");
+        require(footer_save && footer_save->height() >= QFontMetricsF(footer_save->font()).height() + 7,
+            "Public-photo privacy footer clips the text below its source top inset");
+        capture_business_host(actions.host, directory, "public-owner-settings");
+        click(remove);
+        require(!remove->isVisible() && set->text() == "Set Public Photo",
+            "Local public-photo removal draft did not remain local");
+        capture_business_host(actions.host, directory, "public-owner-draft");
+        signal("public-live-ready");
+        await("public-live-committed");
+        auto* save = privacy->findChild<QPushButton*>("privacyRuleSave");
+        reveal(privacy, save);
+        click(save);
+        await("public-stale-response");
+        require(wait_for([&] { return privacy && privacy->isVisible() && save->isEnabled(); })
+            && set->text() == "Set Public Photo" && !remove->isVisible(),
+            "Stale privacy save discarded the draft or closed as success");
+        capture_business_host(actions.host, directory, "public-owner-conflict");
+        signal("public-stale-checked");
+        cancel(privacy);
+        privacy = open_privacy();
+        remove = privacy->findChild<QPushButton*>("projectPublicProfilePhotoRemove");
+        set = privacy->findChild<QPushButton*>("projectPublicProfilePhoto");
+        require(remove && remove->isVisible() && set && set->text() == "Update Public Photo",
+            "Privacy reopen did not show the newer public photo after conflict");
+        reveal(privacy, remove);
+        capture_business_host(actions.host, directory, "public-owner-reopened");
+        signal("public-remove-ready");
+        await("public-remove-committed");
+        cancel(privacy);
+        privacy = open_privacy();
+        remove = privacy->findChild<QPushButton*>("projectPublicProfilePhotoRemove");
+        set = privacy->findChild<QPushButton*>("projectPublicProfilePhoto");
+        require(remove && !remove->isVisible() && set && set->text() == "Set Public Photo",
+            "Privacy reopen retained the removed public photo");
+        reveal(privacy, set);
+        capture_business_host(actions.host, directory, "public-owner-cleared");
+        cancel(privacy);
+        page = open_settings();
+        toggle(page, false);
+        page = open_settings();
+        auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        require(caption && !caption->text().contains("Static main profile photo editing is enabled."),
+            "Revoked public-photo capability remains enabled");
+        capture_business_host(actions.host, directory, "public-revoked-settings");
+        signal("public-revoked-ready");
+        await("public-revoked-checked");
+        std::cout << "[bots-photo] public-editor ok\n";
+        return;
+    }
     QPointer<QWidget> editor(actions.open_bio());
     const auto editor_photo = [&] { return editor ? editor->findChild<QLabel*>("accountInformationAvatar") : nullptr; };
     require(wait_for([&] { return colored(editor_photo(), red); }), "Owner photo did not load after Bot write");

@@ -28044,7 +28044,10 @@ protected:
         auto* saveButton = new NativeBoxButton("Save", page);
         saveButton->setObjectName("privacyRuleSave");
         saveButton->setVisible(settings.can_edit);
-        for (auto* button : {cancel, saveButton}) style_native_box_button(button);
+        for (auto* button : {cancel, saveButton}) {
+            style_native_box_button(button);
+            button->setFixedHeight(34);
+        }
         actions->addStretch();
         actions->addWidget(cancel);
         actions->addWidget(saveButton);
@@ -28132,7 +28135,8 @@ protected:
              "People outside this audience can forward a message with your display name.",
              "liveForwardPrivacy", "projectForwardPrivacyReload", &backend::ChatBackend::forward_privacy},
             {"photo", "Profile Photos", "Who can see my profile photo",
-             "People outside this audience see your initials. Account exceptions override this setting.",
+             "People who cannot see your main photo see your public photo when set, otherwise initials. "
+             "Blocked users see neither photo.",
              "liveProfilePhotoPrivacy", "projectPhotoPrivacyReload", &backend::ChatBackend::profile_photo_privacy},
             {"bio", "Bio", "Who can see my bio",
              "Account exceptions override who can see your profile bio.",
@@ -34928,7 +34932,7 @@ protected:
                 pending_bot_actions.push_back("edit profile bio");
             }
             if (live->snapshot.pending_execution_permissions & 128) {
-                pending_bot_actions.push_back("edit main profile photo (static PNG)");
+                pending_bot_actions.push_back("edit main and public profile photos (static PNG)");
             }
             execution->setText(live->enabled && live->snapshot.execution_available
                 ? (QString(live->snapshot.execution_permissions & 2
@@ -34940,7 +34944,9 @@ protected:
                         ? "Deletion of received messages is enabled. " : "")
                     + (live->snapshot.execution_permissions & 32 ? "Profile name editing is enabled. " : "")
                     + (live->snapshot.execution_permissions & 64 ? "Profile bio editing is enabled. " : "")
-                    + (live->snapshot.execution_permissions & 128 ? "Static main profile photo editing is enabled. " : "")
+                    + (live->snapshot.execution_permissions & 128
+                        ? "Static main profile photo editing is enabled. "
+                          "Public photos require a compatible service. " : "")
                     + (pending_bot_actions.isEmpty() ? QString()
                         : "Change and save permissions to enable: " + pending_bot_actions.join(", ") + ". ")
                     + "Other bot actions are unavailable.")
@@ -51259,6 +51265,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.host = this;
             actions.evidence = qstr(args_.smoke_save_dir);
             actions.open_page = [this] { return show_native_business_bots(); };
+            actions.open_privacy = [this]() -> QWidget* {
+                auto* page = modal_host_ ? modal_host_->activeDialog() : nullptr;
+                if (page && page->objectName() == "privacySettingsModal") {
+                    return page;
+                }
+                show_native_privacy_page();
+                page = modal_host_ ? modal_host_->activeDialog() : nullptr;
+                return page && page->objectName() == "privacySettingsModal" ? page : nullptr;
+            };
             actions.open_peer = [this]() -> QWidget* {
                 store_.set_selected_conversation("conv_alice_bob");
                 conversation_->setText("conv_alice_bob");

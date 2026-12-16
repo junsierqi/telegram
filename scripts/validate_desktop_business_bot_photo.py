@@ -1,4 +1,4 @@
-"""Real native consent, live static main photos and Bot-session SDK over SQLite."""
+"""Real native consent, live static main/public photos and Bot-session SDK over SQLite."""
 from __future__ import annotations
 
 import argparse
@@ -46,7 +46,11 @@ def run_case(args) -> dict:
     errors, trace = [], []
     original = app.dispatch
     fault_seen = False
-    peer_case = args.case.startswith("peer-")
+    public_peer = args.case in ("public-visible", "public-hidden")
+    public_editor = args.case == "public-editor"
+    peer_case = args.case.startswith("peer-") or public_peer
+    main_snapshot = None
+    public_rule_snapshot = None
 
     def dispatch(message, **kwargs):
         nonlocal fault_seen
@@ -60,8 +64,14 @@ def run_case(args) -> dict:
             fault_seen = True
         else:
             response = original(message, **kwargs)
+        if (public_editor and operation == "profile_photo_privacy_update_request"
+                and response["type"] == "error"
+                and response["payload"]["code"] == "profile_photo_privacy_conflict"):
+            release("public-stale-response")
         if operation.startswith("business_bot") or operation in (
-                "profile_get_request", "user_avatar_get_request", "profile_photos_get_request", "attachment_fetch_request"):
+                "profile_get_request", "user_avatar_get_request", "profile_photos_get_request",
+                "profile_photo_privacy_get_request", "profile_photo_privacy_update_request",
+                "attachment_fetch_request"):
             trace.append({"type": operation, "request": deepcopy(message.get("payload", {})),
                           "response_type": response["type"]})
         return response
@@ -86,6 +96,72 @@ def run_case(args) -> dict:
                 bot.login("studio")
                 owner.login("alice")
                 bob.login("bob")
+                if public_editor:
+                    barrier("photo-consent-ready")
+                    connection = connections(bot)["connections"][0]
+                    assert connection["execution_permissions"] == 129
+                    write(endpoint, connection, "sdk-public-set", red, mode="set-public-photo")
+                    assert app.chat_service.profile_photos("u_alice") == main_snapshot
+                    release("photo-committed")
+                    barrier("public-live-ready")
+                    write(endpoint, connection, "sdk-public-live", blue, mode="set-public-photo")
+                    live_id = app.chat_service.profile_photo_privacy.get("u_alice")["public_avatar_attachment_id"]
+                    release("public-live-committed")
+                    barrier("public-stale-checked")
+                    assert app.chat_service.profile_photo_privacy.get("u_alice")["public_avatar_attachment_id"] == live_id
+                    assert app.chat_service.profile_photos("u_alice") == main_snapshot
+                    barrier("public-remove-ready")
+                    write(endpoint, connection, "sdk-public-remove", mode="set-public-photo")
+                    write(endpoint, connection, "sdk-public-noop", mode="set-public-photo", expected_changed=0)
+                    assert not app.chat_service.profile_photo_privacy.get("u_alice")["public_avatar_attachment_id"]
+                    release("public-remove-committed")
+                    barrier("public-revoked-ready")
+                    before = photo_state(app)
+                    write(endpoint, connection, "sdk-public-old-cid", red, mode="set-public-photo",
+                          expected_error="conversation_permission_denied")
+                    current = connections(bot)["connections"][0]
+                    write(endpoint, current, "sdk-public-revoked", red, mode="set-public-photo",
+                          expected_error="conversation_permission_denied")
+                    assert photo_state(app) == before
+                    assert app.chat_service.profile_photos("u_alice") == main_snapshot
+                    release("public-revoked-checked")
+                    return
+                if public_peer:
+                    connection = connections(bot)["connections"][0]
+                    visible_main = args.case == "public-visible"
+                    def assert_peer() -> str:
+                        assert app.chat_service.profile_photos("u_alice") == main_snapshot
+                        rule = app.chat_service.profile_photo_privacy.get("u_alice")
+                        assert {key: value for key, value in rule.items()
+                                if key not in ("revision", "public_avatar_attachment_id")} == public_rule_snapshot
+                        return payload(bob.request(MessageType.USER_AVATAR_GET_REQUEST,
+                                                  {"user_id": "u_alice"}),
+                                       "user_avatar_response")["avatar_attachment_id"]
+                    barrier("public-peer-ready")
+                    write(endpoint, connection, "sdk-public-peer-live", blue, mode="set-public-photo")
+                    public_id = app.chat_service.profile_photo_privacy.get("u_alice")["public_avatar_attachment_id"]
+                    expected = main_snapshot["current_photo_id"] if visible_main else public_id
+                    assert assert_peer() == expected
+                    fetched = payload(bob.request(MessageType.ATTACHMENT_FETCH_REQUEST,
+                                                 {"attachment_id": expected}), "attachment_fetch_response")
+                    assert fetched["content_b64"] == intent(connection, green if visible_main else blue)["content_b64"]
+                    release("public-peer-committed")
+                    barrier("public-peer-remove-ready")
+                    write(endpoint, connection, "sdk-public-peer-remove", mode="set-public-photo")
+                    assert assert_peer() == (main_snapshot["current_photo_id"] if visible_main else "")
+                    removed = owner.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": public_id})
+                    assert removed["type"] == "error" and removed["payload"]["code"] == "unknown_attachment"
+                    release("public-peer-remove-committed")
+                    barrier("public-peer-block-ready")
+                    write(endpoint, connection, "sdk-public-peer-block-seed", blue, mode="set-public-photo")
+                    public_id = app.chat_service.profile_photo_privacy.get("u_alice")["public_avatar_attachment_id"]
+                    payload(owner.request(MessageType.BLOCK_USER_REQUEST, {"target_user_id": bob.actor}),
+                            "block_user_ack")
+                    assert not assert_peer()
+                    denied = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": public_id})
+                    assert denied["type"] == "error" and denied["payload"]["code"] == "attachment_access_denied"
+                    release("public-peer-blocked")
+                    return
                 if peer_case:
                     barrier("photo-peer-ready")
                     connection = connections(bot)["connections"][0]
@@ -155,19 +231,34 @@ def run_case(args) -> dict:
             bot.login("studio")
             bob.login("bob")
             if args.case != "restore":
-                connect(owner, identities["studio"], permissions=129 if peer_case else (1 if args.case == "photo-only" else 127))
+                connect(owner, identities["studio"], permissions=129 if peer_case else (1 if args.case in ("photo-only", "public-editor") else 127))
                 incoming(bob, "Actual recent peer message for photo permission tests")
             if args.case == "upgrade":
                 connect(owner, identities["studio"], permissions=255)
                 app.state.account_features["u_alice"]["business_bot_runtime"]["activation_permissions"] = 127
                 app.state.save_runtime_state()
-            if peer_case:
+            if args.case.startswith("peer-"):
                 write(endpoint, connections(bot)["connections"][0], "sdk-peer-initial", red)
                 if args.case == "peer-visible":
                     privacy = payload(owner.request(MessageType.PROFILE_PHOTO_PRIVACY_GET_REQUEST, {}),
                                       "profile_photo_privacy_response")
                     payload(owner.request(MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST,
                         {"revision": privacy["revision"], "audience": "everybody"}), "profile_photo_privacy_response")
+            if public_peer or public_editor:
+                payload(owner.request(MessageType.AVATAR_UPLOAD_REQUEST,
+                                      {"content_b64": intent(connections(bot)["connections"][0], green)["content_b64"]}),
+                        "avatar_upload_response")
+                main_snapshot = app.chat_service.profile_photos("u_alice")
+                if public_peer:
+                    write(endpoint, connections(bot)["connections"][0], "sdk-public-peer-initial", red,
+                          mode="set-public-photo")
+                    privacy = payload(owner.request(MessageType.PROFILE_PHOTO_PRIVACY_GET_REQUEST, {}),
+                                      "profile_photo_privacy_response")
+                    if args.case == "public-visible":
+                        privacy = payload(owner.request(MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST,
+                            {**privacy, "audience": "everybody"}), "profile_photo_privacy_response")
+                    public_rule_snapshot = {key: value for key, value in privacy.items()
+                                            if key not in ("revision", "public_avatar_attachment_id")}
         parameters = {"case": args.case, "theme": args.theme, "scale": args.scale,
                       "initial_photo_id": app.state.users["u_alice"].avatar_attachment_id}
         (evidence / "business-bot-photo-input.json").write_text(json.dumps(parameters), encoding="utf-8")
@@ -219,12 +310,16 @@ def run_case(args) -> dict:
                    and entry["request"].get("attachment_id") == parameters["initial_photo_id"] for entry in trace)
     images = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in evidence.glob("*.png")
               if not path.name.startswith("sdk-")}
-    assert len(images) == (2 if peer_case else (3 if args.case == "restore" else (10 if args.case == "normal" else (8 if args.case == "upgrade" else 7)))), images
+    expected_images = {
+        "public-visible": 4, "public-hidden": 4, "public-editor": 8,
+        "peer-visible": 2, "peer-hidden": 2, "restore": 3, "normal": 10, "upgrade": 8,
+    }.get(args.case, 7)
+    assert len(images) == expected_images, images
     proof = {"case": args.case, "theme": args.theme, "scale": args.scale,
         "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
         "sdk_sha256": hashlib.sha256(args.sdk_binary.read_bytes()).hexdigest(),
         "fault_witnessed": fault_seen, "images": images,
-        "boundary": "Actual native owner consent/main PNG/live account/self/history removal or peer visibility via Python SQLite and own Bot SDK. Named registry/Premium/old127/fault fixtures. Static MAIN only; public/video/platform/full-stage gates remain open."}
+        "boundary": "Actual native static main/public PNG, owner consent/privacy editor and current-policy peer integration via Python SQLite and own Bot SDK. Named registry/Premium/old127/fault fixtures. Static MAIN/public only; video/platform/full-stage gates remain open."}
     (evidence / "proof.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
     print("[ok] actual native Bot static main photo", args.case, args.theme, args.scale, flush=True)
     return proof
@@ -238,7 +333,9 @@ def main() -> None:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
-    parser.add_argument("--case", choices=("normal", "photo-only", "upgrade", "save-failure", "peer-visible", "peer-hidden", "restore"), default="normal")
+    parser.add_argument("--case", choices=(
+        "normal", "photo-only", "upgrade", "save-failure", "peer-visible", "peer-hidden",
+        "restore", "public-editor", "public-visible", "public-hidden"), default="normal")
     run_case(parser.parse_args())
 
 
