@@ -1416,6 +1416,23 @@ struct BusinessBotDeletion : AckResult {
     bool replayed = false;
 };
 
+struct BusinessBotNameRequest {
+    std::string owner_user_id;
+    std::string connection_id;
+    ProfileNameParts names;
+};
+
+struct BusinessBotName : AckResult {
+    std::string bot_user_id;
+    std::string owner_user_id;
+    std::string connection_id;
+    long long configuration_revision = 0;
+    std::uint32_t execution_permissions = 0;
+    ProfileNameParts names;
+    std::string display_name;
+    bool changed = false;
+};
+
 struct BusinessBotReadRequest {
     std::string owner_user_id;
     std::string connection_id;

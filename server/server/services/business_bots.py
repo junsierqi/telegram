@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 
 from ..business_bot_runtime import (
-    BUSINESS_BOT_RUNTIME_FEATURE, TEXT_EXECUTION_PERMISSIONS, bot_runtime, runtime_after_configuration,
+    BUSINESS_BOT_RUNTIME_FEATURE, IMPLEMENTED_EXECUTION_PERMISSIONS, bot_runtime,
+    runtime_after_configuration,
     prune_bot_runtime,
 )
 from ..protocol import BusinessBotsUpdateRequestPayload, ErrorCode, ServiceError
@@ -193,8 +194,8 @@ class BusinessBotsService:
                             and identity["supports_business"] and not self.registered_user(actor))
             runtime = bot_runtime(features, configuration["bot_id"], revision) if eligible else None
             execution = (configuration["permissions"] & runtime["activation_permissions"]
-                         & TEXT_EXECUTION_PERMISSIONS) if runtime else 0
-            pending = (configuration["permissions"] & TEXT_EXECUTION_PERMISSIONS
+                         & IMPLEMENTED_EXECUTION_PERMISSIONS) if runtime else 0
+            pending = (configuration["permissions"] & IMPLEMENTED_EXECUTION_PERMISSIONS
                        & ~runtime["activation_permissions"]) if runtime else 0
             return {
                 "user_id": actor, "revision": revision, "premium": premium,

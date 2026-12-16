@@ -138,7 +138,8 @@ disconnect/reconnect the configuration to establish explicit consent.
 The requested 15-bit configuration remains canonical. Effective
 `execution_permissions` is zero when unavailable, otherwise includes mandatory
 plaintext ViewMessages1 and implemented requested bits Reply2, MarkAsRead4,
-DeleteSent8 and DeleteReceived16. Effective masks are odd subsets of31, subject to
+DeleteSent8, DeleteReceived16 and global EditName32. Global effective masks are odd subsets of63;
+per-chat message masks remain odd subsets of31. Both are subject to
 current policy and deployment activation. Per-chat permissions also require eligible ordinary private peers,
 current recipient rules and an unpaused connection. Replies require incoming
 non-Bot text/history in the last 24 hours. The project's agreed owner Premium
@@ -186,7 +187,7 @@ font acceptance. Final task verification and its exact frozen inputs live in the
 idea-to-code ledger; these commands or
 source changes alone do not establish acceptance.
 
-The remaining 10 right consumers, media/ViewMessages completion, business edit
+The remaining 9 right consumers, media/ViewMessages completion, business edit
 and delete events, external providers, full-page/platform/hardware acceptance,
 MB-7/MB-8 and complete desktop1/Python2 remain open. Mobile3 and Wallet4 retain
 their later order.
@@ -337,3 +338,46 @@ broader contract; no implicit all-owner-output grant or external interoperabilit
 is claimed. Other10 right consumers, full media View/event feed, business edit/delete
 events, whole-page/platform/hardware/provider coverage and full desktop/service
 checkpoints remain open. Mobile3 and Wallet4 follow later user discussion.
+
+## Global owner name editing (TASK-315 / REQ-69)
+
+`business_bot_set_name_request` has exactly `owner_user_id`, `connection_id`,
+`first_name` and `last_name`. The registered business-capable Bot uses its own
+session. Current owner selection, connection incarnation, deployment opt-in,
+Premium and activated EditName32 are checked inside the canonical mutation.
+A connection identifier is not a credential. This global profile permission
+has no per-chat recipient, pause, incoming-message or 24-hour requirement;
+chat controls continue to restrict message actions independently.
+
+The optional Qt-free `business_bot_set_name` method accepts canonical names:
+first1..64 and last0..64 Unicode scalars, using the same validation and durable
+Auth/Chat name transaction as self edits. The joined public name can reach129.
+Exact no-op does not save; a different split with the same full name saves the
+private parts without a public-name delta. Actual public changes publish the
+ordinary owner-attributed conversation updates after the durable commit. Save
+failure rolls back names and public versions together. Standard set semantics
+apply; no automatic uncertain-write retry or separate Bot name store is added.
+
+The narrow response returns Bot/owner/connection IDs, configuration revision,
+effective permissions, canonical first/last/display name and `changed`. It
+never returns the owner's private ProfileResponse, email or credentials. SDK
+validation checks current envelope actor/session, exact payload/identity/name
+intent and activated32 before exposing any result.
+
+New genuine owner configuration changes establish ceiling63. Historical
+ceilings3/7/15/31 remain unchanged on GET, no-op saves, internal restrictions
+and account-cleanup rotations. Newly implemented requested32 remains pending
+until a genuine owner edit. Global settings/connections expose63/pending60;
+per-chat message status remains31/pending28. Native global settings shows
+actual enabled or pending name authority; per-chat Pause does not advertise
+control over global profile permissions.
+
+`scripts/validate_business_bot_name.py` checks actual TCP stores and the optional
+Bot SDK. `scripts/validate_desktop_business_bot_name.py` drives real owner
+checkbox/save/upgrade, actual Bot SDK mutation and exact owner dialog reopen.
+Trusted registry, Premium, historical-runtime, fault and malformed-ACK inputs
+are explicitly named fixtures. Source changes and command descriptions do not
+establish acceptance: exact builds, results and remaining work are recorded in
+the idea-to-code ledger. Full media/events, the other9 rights, external
+providers, complete pages/platforms and stages1/2 remain open; mobile3 and
+Wallet4 keep their agreed later order.

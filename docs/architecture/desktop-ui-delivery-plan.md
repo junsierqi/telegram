@@ -3776,3 +3776,17 @@ hardware/providers/MB7/MB8/full first checkpoints remain open; mobile3/Wallet4 l
 公开名称由姓名组合得到，沿用 Auth → Chat → 持久化的单次事务和公开作者投影。仅改变姓名分界时保存个人字段，不增加公开名称版本；旧接口同名请求保留已知分界，真正改名后清除未知分界。失败回滚姓名、显示名和相关会话变更。JSON / SQLite 保存独立字段，PostgreSQL 同步增加可空列及用户写入、读取、单行更新映射；账号导出保留这些个人资料。当前环境 PostgreSQL 服务和驱动缺失，其实际数据库运行验证仍未完成，游标夹具仅验证映射。Core 保持无 Qt，新增可选接口及严格的账号、会话、能力和姓名 ACK 检查。桌面异步读取最新资料后允许编辑，关闭或失效账号的加载结果不能回填；旧提供方保留旧接口。
 
 本项是后续 Business Bot EditName32 的基础，未启用该权限或新的执行上限。其余 Bot 权限、完整页面与跨平台验收仍开放；桌面第一阶段与 Python 第二阶段继续按功能共同开发，Android/iOS 第三阶段和 Wallet 第四阶段随后安排。验证由 `validate_profile_names.py`、`validate_desktop_profile_names.py`、既有公开名称及完整回归共同提供；完成状态以 idea-to-code 账本和实际证据为准。
+
+### TASK-315 / REQ-69: global Bot owner-name mutation
+
+The bounded next consumer adds global EditName32 through the existing canonical
+first/last64 Auth transaction, Qt-free optional SDK and actual native owner
+consent/status/name reload. Python owns authority and persistence; no client
+permission store, owner impersonation or duplicate name data. New genuine owner
+edits use ceiling63; historical3/7/15/31 remain conservative. Global settings
+can expose32 while per-chat message execution remains31 and does not control
+global profile mutation. Compatibility, failure, current-authority and actual
+working-tree/isolated-candidate acceptance evidence belongs in the ledger.
+Full-page/platform/provider acceptance, other9 Bot rights and complete desktop1/
+Python2 remain open. Live PostgreSQL runtime remains unverified; Android/iOS3
+and Wallet4 are discussed after desktop acceptance.

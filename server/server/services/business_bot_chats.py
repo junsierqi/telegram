@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..business_bot_runtime import bot_runtime
+from ..business_bot_runtime import TEXT_EXECUTION_PERMISSIONS, bot_runtime
 from ..protocol import BusinessBotChatUpdateRequestPayload, ErrorCode, ServiceError
 from ..state import InMemoryState
 from .business_bots import BUSINESS_BOT_CHATS_FEATURE, MAX_REVISION, BusinessBotsService
@@ -87,7 +87,8 @@ class BusinessBotChatsService:
                 recipients["all_except"] or peer in recipients["include_users"]
                 or categories.intersection(recipients["include_types"]))
             paused = eligible and peer in paused_users
-            execution = settings["execution_permissions"] if eligible and not paused else 0
+            execution = (settings["execution_permissions"] & TEXT_EXECUTION_PERMISSIONS
+                         if eligible and not paused else 0)
             if execution & 2 and not self._chat.business_reply_recent(conversation_id, actor, peer):
                 execution &= ~2
             if execution & 4 and not self._chat.business_chat_recent(conversation_id, actor):
@@ -101,7 +102,7 @@ class BusinessBotChatsService:
                 "can_remove": eligible, "execution_available": bool(execution),
                 "execution_permissions": execution,
                 "execution_reconnect_required": settings["execution_reconnect_required"],
-                "pending_execution_permissions": settings["pending_execution_permissions"],
+                "pending_execution_permissions": settings["pending_execution_permissions"] & 28,
             }
 
     def update(self, actor: str, request: BusinessBotChatUpdateRequestPayload) -> tuple[dict, bool]:

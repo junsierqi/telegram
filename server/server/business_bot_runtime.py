@@ -11,6 +11,7 @@ from .protocol import ErrorCode, ServiceError
 
 BUSINESS_BOT_RUNTIME_FEATURE = "business_bot_runtime"
 TEXT_EXECUTION_PERMISSIONS = 31
+IMPLEMENTED_EXECUTION_PERMISSIONS = TEXT_EXECUTION_PERMISSIONS | 32
 MAX_BOT_DELETION_RECEIPTS = 4096
 MAX_RUNTIME_REVISION = (1 << 53) - 1
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", re.ASCII)
@@ -32,7 +33,7 @@ def connection_scope(owner: str, revision: int) -> str:
 
 
 def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str],
-                    *, activation_permissions: int = TEXT_EXECUTION_PERMISSIONS) -> dict:
+                    *, activation_permissions: int = IMPLEMENTED_EXECUTION_PERMISSIONS) -> dict:
     return {
         "bot_id": bot_id, "configuration_revision": revision,
         "existing_users": sorted(set(existing_users)), "next_event_id": 0,
@@ -53,7 +54,8 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts",
              "activation_permissions", "deletions"})
             or type(value.get("activation_permissions", 3)) is not int
-            or value.get("activation_permissions", 3) not in (3, 7, 15, TEXT_EXECUTION_PERMISSIONS)
+            or value.get("activation_permissions", 3) not in (
+                3, 7, 15, TEXT_EXECUTION_PERMISSIONS, IMPLEMENTED_EXECUTION_PERMISSIONS)
             or ("deletions" not in value and value.get("activation_permissions", 3) not in (3, 7))
             or not isinstance(value.get("deletions", {}), dict)
             or len(value.get("deletions", {})) > MAX_BOT_DELETION_RECEIPTS

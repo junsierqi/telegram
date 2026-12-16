@@ -14,6 +14,7 @@ struct BusinessBotsSmokeActions {
     std::function<QDialog*()> open_page;
     std::function<void()> retire_context;
     std::function<void(bool)> select_chat;
+    std::function<QWidget*()> open_name;
 };
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions);

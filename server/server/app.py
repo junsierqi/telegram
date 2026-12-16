@@ -369,7 +369,8 @@ class ServerApplication:
         )
         self.business_bot_chats = BusinessBotChatsService(self.state, self.business_bots, self.chat_service)
         self.business_bot_execution = BusinessBotExecutionService(
-            self.state, self.business_bots, self.business_bot_chats, self.chat_service)
+            self.state, self.business_bots, self.business_bot_chats, self.chat_service,
+            auth=self.auth_service)
         self.notification_tones = NotificationTonesService(
             self.state, attachments, self.chat_service, decoder=NotificationAudioDecoder(notification_audio_decoder),
             limits=notification_tone_limits, clock=self.clock,
@@ -1995,13 +1996,23 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
-        if message_type in (MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST,
+        if message_type in (MessageType.BUSINESS_BOT_SET_NAME_REQUEST,
+                            MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST,
                             MessageType.BUSINESS_BOT_EVENTS_REQUEST, MessageType.BUSINESS_BOT_REPLY_REQUEST,
                             MessageType.BUSINESS_BOT_MARK_READ_REQUEST,
                             MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST,
                             MessageType.BUSINESS_BOT_DELETE_RECEIVED_MESSAGES_REQUEST):
             try:
-                if message_type == MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST:
+                if message_type == MessageType.BUSINESS_BOT_SET_NAME_REQUEST:
+                    result, name_updates = self.business_bot_execution.set_name(session.user_id, payload)
+                    for update in name_updates:
+                        self._fanout_to_conversation(
+                            conversation_id=update.conversation_id, origin_session_id=session_id,
+                            actor_user_id=payload.owner_user_id, message_type=MessageType.CONVERSATION_UPDATED,
+                            payload=update, correlation_id=f"push_user_name_{update.conversation_id}_{update.version}",
+                        )
+                    response_type = MessageType.BUSINESS_BOT_SET_NAME_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_CONNECTIONS_REQUEST:
                     result = self.business_bot_execution.connections(session.user_id, payload)
                     response_type = MessageType.BUSINESS_BOT_CONNECTIONS_RESPONSE
                 elif message_type == MessageType.BUSINESS_BOT_EVENTS_REQUEST:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Callable, Iterator
 
 from ..business_bot_runtime import (
     BUSINESS_BOT_RUNTIME_FEATURE, MAX_BOT_DELETION_RECEIPTS, MAX_RUNTIME_REVISION, bot_runtime,
@@ -14,13 +14,15 @@ from ..message_sends import intent_fingerprint, validate_send_request_id
 from ..protocol import (
     BusinessBotConnectionsRequestPayload, BusinessBotEventsRequestPayload,
     BusinessBotDeleteMessagesRequestPayload, BusinessBotMarkReadRequestPayload,
-    BusinessBotReplyRequestPayload, ErrorCode, MessageDeleteBatchResponsePayload,
+    BusinessBotReplyRequestPayload, BusinessBotSetNameRequestPayload, ConversationDescriptor,
+    ErrorCode, MessageDeleteBatchResponsePayload,
     MessageDeliverPayload, MessageReadUpdatePayload, ServiceError,
 )
 from ..state import ConversationRecord, InMemoryState
 from .message_deletion_receipts import MessageDeletionReceipts
 
 if TYPE_CHECKING:
+    from .auth import AuthService
     from .business_bots import BusinessBotsService
     from .business_bot_chats import BusinessBotChatsService
     from .chat import ChatService
@@ -28,11 +30,13 @@ if TYPE_CHECKING:
 
 class BusinessBotExecutionService:
     def __init__(self, state: InMemoryState, bots: BusinessBotsService,
-                 chats: BusinessBotChatsService, chat: ChatService) -> None:
+                 chats: BusinessBotChatsService, chat: ChatService,
+                 *, auth: AuthService | None = None) -> None:
         self._state = state
         self._bots = bots
         self._chats = chats
         self._chat = chat
+        self._auth = auth
 
     @staticmethod
     def _denied() -> ServiceError:
@@ -59,6 +63,41 @@ class BusinessBotExecutionService:
         if runtime is None:
             raise self._denied()
         return settings, runtime
+
+    def set_name(self, actor: str, request: BusinessBotSetNameRequestPayload
+                 ) -> tuple[dict, list[ConversationDescriptor]]:
+        if self._auth is None:
+            raise self._denied()
+        updates: list[ConversationDescriptor] = []
+        result: dict = {}
+
+        @contextmanager
+        def related_update() -> Iterator[Callable[[], None]]:
+            # Auth enters this after its credential lock, matching self-name edits.
+            # Global profile consent does not depend on a particular chat's pause.
+            with self._chat.message_mutation():
+                settings, _ = self._connection(actor, request.owner_user_id, request.connection_id)
+                if not settings["execution_permissions"] & 32:
+                    raise self._denied()
+                user = self._state.users[request.owner_user_id]
+                previous = (user.display_name, user.first_name, user.last_name)
+                with self._chat.user_name_update(request.owner_user_id, updates) as mark_related:
+                    yield mark_related
+                result.update({
+                    "bot_user_id": actor, "owner_user_id": user.user_id,
+                    "connection_id": request.connection_id,
+                    "configuration_revision": settings["revision"],
+                    "execution_permissions": settings["execution_permissions"],
+                    "first_name": user.first_name, "last_name": user.last_name,
+                    "display_name": user.public_display_name,
+                    "changed": previous != (user.display_name, user.first_name, user.last_name),
+                })
+
+        self._auth.update_name_parts(
+            request.owner_user_id, request.first_name, request.last_name,
+            related_update=related_update(),
+        )
+        return result, updates
 
     def _connection_value(self, owner: str, settings: dict) -> dict:
         pauses = self._chats.pause_revision(owner, settings["configuration"]["bot_id"])

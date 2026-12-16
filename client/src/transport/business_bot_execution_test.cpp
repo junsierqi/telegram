@@ -44,7 +44,28 @@ int main(int argc, char** argv) {
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
-        if (mode == "connections") {
+        if (mode == "set-name") {
+            const backend::BusinessBotNameRequest request{text("owner_user_id"), text("connection_id"),
+                {text("first_name"), text("last_name")}};
+            const auto result = client.business_bot_set_name(request);
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
+                    && result.owner_user_id.empty() && result.connection_id.empty()
+                    && result.names.first_name.empty() && result.names.last_name.empty()
+                    && result.display_name.empty() && result.configuration_revision == 0
+                    && result.execution_permissions == 0 && !result.changed,
+                    "Name failure retained partial owner data");
+            } else {
+                const auto display = request.names.first_name
+                    + (request.names.last_name.empty() ? std::string() : " " + request.names.last_name);
+                require(result.ok && result.bot_user_id == client.user_id()
+                    && result.owner_user_id == request.owner_user_id && result.connection_id == request.connection_id
+                    && result.names.first_name == request.names.first_name
+                    && result.names.last_name == request.names.last_name && result.display_name == display
+                    && (result.execution_permissions & 32) && result.changed == bool(number("expected_changed", 1)),
+                    "Actual global Bot name result differs");
+            }
+        } else if (mode == "connections") {
             const auto result = client.business_bot_connections({text("after_owner_user_id"), int(number("limit", 30))});
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.connections.empty()
@@ -131,7 +152,7 @@ int main(int argc, char** argv) {
             require(settings.ok && policy.ok && settings.execution_permissions == number("expected_mask")
                 && policy.execution_permissions == number("expected_chat_mask")
                 && settings.pending_execution_permissions == number("expected_pending_mask")
-                && policy.pending_execution_permissions == number("expected_pending_mask"),
+                && policy.pending_execution_permissions == number("expected_chat_pending_mask", number("expected_pending_mask")),
                 "Actual owner effective and pending policy differs");
         } else if (mode == "owner-deleted") {
             const auto sync = client.conversation_sync();

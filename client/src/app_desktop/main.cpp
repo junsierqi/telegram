@@ -34739,6 +34739,9 @@ protected:
             if (live->snapshot.pending_execution_permissions & 16) {
                 pending_bot_actions.push_back("delete received messages");
             }
+            if (live->snapshot.pending_execution_permissions & 32) {
+                pending_bot_actions.push_back("edit profile name");
+            }
             execution->setText(live->enabled && live->snapshot.execution_available
                 ? (QString(live->snapshot.execution_permissions & 2
                     ? "Text access and replies are enabled. " : "Text access is enabled. ")
@@ -34747,6 +34750,7 @@ protected:
                         ? "Deletion of this bot's sent messages is enabled. " : "")
                     + (live->snapshot.execution_permissions & 16
                         ? "Deletion of received messages is enabled. " : "")
+                    + (live->snapshot.execution_permissions & 32 ? "Profile name editing is enabled. " : "")
                     + (pending_bot_actions.isEmpty() ? QString()
                         : "Change and save permissions to enable: " + pending_bot_actions.join(", ") + ". ")
                     + "Other bot actions are unavailable.")
@@ -34839,7 +34843,7 @@ protected:
                     live->loading = false;
                     const bool valid_reply = reply.ok && reply.user_id == actor
                         && reply.configuration_available
-                        && !(reply.execution_permissions & ~31U)
+                        && !(reply.execution_permissions & ~63U)
                         && (!reply.execution_permissions || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
@@ -51065,6 +51069,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.host = this;
             actions.evidence = qstr(args_.smoke_save_dir);
             actions.open_page = [this] { return show_native_business_bots(); };
+            actions.open_name = [this]() -> QWidget* {
+                show_edit_profile_dialog({});
+                return first_top_level("editProfileModal");
+            };
             actions.select_chat = [this](bool selected) {
                 const auto id = selected ? std::string("conv_alice_bob") : std::string();
                 store_.set_selected_conversation(id);

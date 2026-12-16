@@ -36,7 +36,7 @@ def fixture(options: dict) -> tuple:
     app.business_bots = BusinessBotsService(app.state, registrations=registrations, execution_enabled=True)
     app.business_bot_chats = BusinessBotChatsService(app.state, app.business_bots, app.chat_service)
     app.business_bot_execution = BusinessBotExecutionService(
-        app.state, app.business_bots, app.business_bot_chats, app.chat_service)
+        app.state, app.business_bots, app.business_bot_chats, app.chat_service, auth=app.auth_service)
     return app, registrations, identities
 
 

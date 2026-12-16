@@ -1037,6 +1037,12 @@ public:
         result.error_message = "Structured profile names are unavailable for this provider.";
         return result;
     }
+    virtual BusinessBotName business_bot_set_name(const BusinessBotNameRequest&) {
+        BusinessBotName result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot profile name editing is unavailable.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

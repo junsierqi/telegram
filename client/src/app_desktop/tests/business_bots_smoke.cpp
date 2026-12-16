@@ -3,6 +3,7 @@
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_business.h"
+#include "app_desktop/desktop_widgets.h"
 #include <QApplication>
 #include <QAbstractAnimation>
 #include <QCheckBox>
@@ -162,6 +163,97 @@ QDialog* visible_dialog(const char* name) {
         }
     }
     return nullptr;
+}
+
+void verify_business_bot_name(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
+    const QDir directory(actions.evidence);
+    const auto scenario = parameters.value("case").toString();
+    require(actions.open_name && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
+        && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
+        "Actual name workflow adapter/theme/scale differs");
+    const auto signal = [&](const QString& name) {
+        QFile file(directory.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Name barrier failed");
+    };
+    const auto await = [&](const QString& name) {
+        require(wait_for([&] { return QFile::exists(directory.filePath(name)); }, 15000),
+            "Actual Bot name device checkpoint missing");
+    };
+    const auto open_settings = [&]() -> QDialog* {
+        auto* page = actions.open_page();
+        require(page && wait_for([&] {
+            auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+            auto* checkbox = page->findChild<QCheckBox*>("businessBotPermission_32");
+            return caption && checkbox && checkbox->isEnabled();
+        }), "Actual name permission page did not load");
+        return page;
+    };
+    const auto toggle_name = [&](QDialog* page, bool expected) {
+        click(page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_profile"));
+        auto* checkbox = page->findChild<QCheckBox*>("businessBotPermission_32");
+        require(wait_for([&] { return checkbox && checkbox->isVisible() && checkbox->isEnabled(); })
+            && checkbox->isChecked() != expected, "Actual requested name permission differs");
+        click(checkbox);
+        require(checkbox->isChecked() == expected, "Actual name checkbox did not change");
+        QPointer<QDialog> pending(page);
+        leave_page(page);
+        require(wait_for([&] { return !pending || !pending->isVisible(); }), "Actual name consent save failed");
+    };
+    QPointer<QDialog> page(open_settings());
+    if (scenario == "upgrade") {
+        auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        require(caption->text().contains("edit profile name")
+            && caption->text().contains("Change and save permissions")
+            && !caption->text().contains("Profile name editing is enabled."), "Old31 silently enabled32");
+        capture_business_host(actions.host, directory, "name-upgrade-pending");
+        signal("name-legacy-ready");
+        await("name-legacy-checked");
+        toggle_name(page, false);
+        page = open_settings();
+    }
+    toggle_name(page, true);
+    page = open_settings();
+    require(wait_for([&] {
+        auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        return caption && caption->text().contains("Profile name editing is enabled.")
+            && !caption->text().contains("Change and save permissions");
+    }), "Actual name capability not enabled after owner consent");
+    capture_business_host(actions.host, directory, "name-authorized-settings");
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Name settings did not close");
+    signal("name-consent-ready");
+    await("name-committed");
+    const auto check_name = [&](const QString& first, const QString& last, const QString& frame) {
+        QPointer<QWidget> dialog(actions.open_name());
+        require(dialog && wait_for([&] { return dialog->property("profileNameLoaded").toBool(); }),
+            "Actual owner name did not load after Bot update");
+        auto* first_input = dialog->findChild<NativeTaggedTextEdit*>("profileEditFirstName");
+        auto* last_input = dialog->findChild<NativeTaggedTextEdit*>("profileEditLastName");
+        require(first_input && last_input && first_input->toPlainText() == first && last_input->toPlainText() == last,
+            "Actual owner name boundaries differ after Bot update");
+        require(dialog->grab().save(directory.filePath(frame + ".png")), "Actual owner name capture failed");
+        static_cast<QDialog*>(dialog.data())->reject();
+        require(wait_for([&] { return !dialog || !dialog->isVisible(); }), "Actual owner name did not close");
+    };
+    check_name("Bot Multi Word", "Family Multi Word", "name-owner-loaded");
+    check_name("Bot Multi Word", "Family Multi Word", "name-owner-reopened");
+    signal("name-boundary-ready");
+    await("name-boundary-committed");
+    check_name(QString::fromUcs4(U"\U0001f600").repeated(64), QString::fromUcs4(U"\U0001f680").repeated(64),
+        "name-owner-64-each");
+    page = open_settings();
+    toggle_name(page, false);
+    page = open_settings();
+    require(wait_for([&] {
+        auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+        return caption && !caption->text().contains("Profile name editing is enabled.");
+    }), "Revoked32 still advertised enabled");
+    capture_business_host(actions.host, directory, "name-revoked-settings");
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Revoked name page did not close");
+    signal("name-revoked-ready");
+    await("name-revoked-checked");
+    std::cout << "[bots-name] " << scenario.toStdString() << " ok\n";
 }
 
 void verify_business_bot_deletion(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
@@ -742,6 +834,12 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile name_input(directory.filePath("business-bot-name-input.json"));
+    if (name_input.exists()) {
+        require(name_input.open(QIODevice::ReadOnly), "Owned name input missing");
+        verify_business_bot_name(actions, QJsonDocument::fromJson(name_input.readAll()).object());
+        return;
+    }
     QFile deletion_input(directory.filePath("business-bot-deletion-input.json"));
     if (deletion_input.exists()) {
         require(deletion_input.open(QIODevice::ReadOnly), "Owned deletion input missing");
