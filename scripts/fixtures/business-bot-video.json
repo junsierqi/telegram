@@ -1,0 +1,59 @@
+{
+  "purpose": "Synthetic ordinary video with H264 solid-blue frames and AAC sine audio; no camera or user content.",
+  "command": [
+    "ffmpeg",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-f",
+    "lavfi",
+    "-i",
+    "color=c=0x0088ff:s=128x72:r=4:d=1",
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=440:sample_rate=16000:duration=1",
+    "-map",
+    "0:v:0",
+    "-map",
+    "1:a:0",
+    "-c:v",
+    "libx264",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "32k",
+    "-shortest",
+    "-movflags",
+    "+faststart",
+    "scripts/fixtures/business-bot-video.mp4"
+  ],
+  "sha256": "bcfdb6608ab16c9dd9e94d59a0274d3cd9911b7c7f66df7eee5cdf445ec91aa6",
+  "width": 128,
+  "height": 72,
+  "duration_ms": 1000,
+  "has_audio": true,
+  "sample_rate": 16000,
+  "center_rgb": [
+    0,
+    135,
+    254
+  ],
+  "streams": [
+    {
+      "codec_name": "h264",
+      "codec_type": "video",
+      "width": 128,
+      "height": 72,
+      "duration": "1.000000"
+    },
+    {
+      "codec_name": "aac",
+      "codec_type": "audio",
+      "sample_rate": "16000",
+      "duration": "1.000000"
+    }
+  ]
+}

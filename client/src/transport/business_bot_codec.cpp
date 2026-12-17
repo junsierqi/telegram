@@ -114,7 +114,7 @@ bool read_attachment_fields(const JsonObject& object, backend::MessageResult& me
     return true;
 }
 
-enum class BusinessBotDocumentKind { File, Voice, Music };
+enum class BusinessBotDocumentKind { File, Voice, Music, Video };
 
 bool read_business_document_metadata(const JsonObject& object, backend::MessageResult& message,
         BusinessBotDocumentKind kind) {
@@ -138,7 +138,8 @@ bool read_business_document_metadata(const JsonObject& object, backend::MessageR
                 && parsed_kind != media::DocumentMediaKind::Regular)
             || (kind == BusinessBotDocumentKind::Voice && parsed_kind != media::DocumentMediaKind::Voice)
             || (kind == BusinessBotDocumentKind::Music && parsed_kind != media::DocumentMediaKind::Music
-                && parsed_kind != media::DocumentMediaKind::Regular)) {
+                && parsed_kind != media::DocumentMediaKind::Regular)
+            || (kind == BusinessBotDocumentKind::Video && parsed_kind != media::DocumentMediaKind::Regular)) {
             return false;
         }
     }
@@ -154,6 +155,10 @@ bool read_business_document_metadata(const JsonObject& object, backend::MessageR
         }
     } else if (kind == BusinessBotDocumentKind::Music) {
         if (!media::is_music(parsed.document_media, mime, parsed.filename)) {
+            return false;
+        }
+    } else if (kind == BusinessBotDocumentKind::Video) {
+        if (!mime.starts_with("video/") || media::is_video_note(parsed.document_media, mime, parsed.filename)) {
             return false;
         }
     } else if (!media::is_sent_as_file(parsed.document_media)
@@ -283,6 +288,22 @@ bool read_business_music_message(const JsonObject& object, backend::MessageResul
     const auto* music = entry ? entry->as_object() : nullptr;
     if (object.size() != 7 || !music || music->size() != 5 || !read_message_fields(object, parsed, true)
         || !read_business_music_metadata(*music, parsed)) {
+        return false;
+    }
+    message = std::move(parsed);
+    return true;
+}
+
+bool read_business_video_metadata(const JsonObject& object, backend::MessageResult& message) {
+    return read_business_document_metadata(object, message, BusinessBotDocumentKind::Video);
+}
+
+bool read_business_video_message(const JsonObject& object, backend::MessageResult& message) {
+    backend::MessageResult parsed;
+    const auto* entry = find_member(object, "video");
+    const auto* video = entry ? entry->as_object() : nullptr;
+    if (object.size() != 7 || !video || video->size() != 5 || !read_message_fields(object, parsed, true)
+        || !read_business_video_metadata(*video, parsed)) {
         return false;
     }
     message = std::move(parsed);

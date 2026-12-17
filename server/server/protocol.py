@@ -634,6 +634,10 @@ class MessageType(StrEnum):
     BUSINESS_BOT_MUSIC_EVENTS_RESPONSE = "business_bot_music_events_response"
     BUSINESS_BOT_MUSIC_CHUNK_REQUEST = "business_bot_music_chunk_request"
     BUSINESS_BOT_MUSIC_CHUNK_RESPONSE = "business_bot_music_chunk_response"
+    BUSINESS_BOT_VIDEO_EVENTS_REQUEST = "business_bot_video_events_request"
+    BUSINESS_BOT_VIDEO_EVENTS_RESPONSE = "business_bot_video_events_response"
+    BUSINESS_BOT_VIDEO_CHUNK_REQUEST = "business_bot_video_chunk_request"
+    BUSINESS_BOT_VIDEO_CHUNK_RESPONSE = "business_bot_video_chunk_response"
     BUSINESS_BOT_REPLY_REQUEST = "business_bot_reply_request"
     BUSINESS_BOT_REPLY_RESPONSE = "business_bot_reply_response"
     BUSINESS_BOT_SET_USERNAME_REQUEST = "business_bot_set_username_request"
@@ -3585,13 +3589,14 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return BusinessBotConnectionsRequestPayload(**payload)
     if message_type in (MessageType.BUSINESS_BOT_EVENTS_REQUEST, MessageType.BUSINESS_BOT_PHOTO_EVENTS_REQUEST,
                         MessageType.BUSINESS_BOT_FILE_EVENTS_REQUEST, MessageType.BUSINESS_BOT_VOICE_EVENTS_REQUEST,
-                        MessageType.BUSINESS_BOT_MUSIC_EVENTS_REQUEST):
+                        MessageType.BUSINESS_BOT_MUSIC_EVENTS_REQUEST, MessageType.BUSINESS_BOT_VIDEO_EVENTS_REQUEST):
         if not isinstance(payload, dict) or set(payload) != {
                 "owner_user_id", "connection_id", "after_event_id", "limit"}:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return BusinessBotEventsRequestPayload(**payload)
     if message_type in (MessageType.BUSINESS_BOT_PHOTO_CHUNK_REQUEST, MessageType.BUSINESS_BOT_FILE_CHUNK_REQUEST,
-                        MessageType.BUSINESS_BOT_VOICE_CHUNK_REQUEST, MessageType.BUSINESS_BOT_MUSIC_CHUNK_REQUEST):
+                        MessageType.BUSINESS_BOT_VOICE_CHUNK_REQUEST, MessageType.BUSINESS_BOT_MUSIC_CHUNK_REQUEST,
+                        MessageType.BUSINESS_BOT_VIDEO_CHUNK_REQUEST):
         if not isinstance(payload, dict) or set(payload) != {
                 "owner_user_id", "connection_id", "pause_revision", "conversation_id",
                 "message_id", "attachment_id", "offset_bytes", "limit_bytes"}:

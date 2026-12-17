@@ -2525,3 +2525,25 @@ file fixtures and object reconstruction remain distinct from hardware and servic
 PID restart evidence. Actual/candidate, memory/JSON/SQLite, new-PID durability,
 legacy/fault/SDK/native checks and current original images belong in the ledger;
 live PostgreSQL, full metadata/providers and whole stages 1/2 remain open.
+
+### Ordinary Business Bot VIDEO read contract
+
+Ordinary video uses the existing canonical message/blob state, event cursor and
+authorization/transaction paths. The current VIDEO classifier accepts null or
+Regular video metadata while preserving unknown values, valid dimensions and
+legacy round-filename precedence. Explicit File, VideoNote and Animation retain
+their distinct meanings. Responses expose the observed visible message and its
+attachment bytes rather than private upload ownership or origin metadata.
+
+Missing `video_access` stays false through reads, no-op saves, cleanup and failed
+activation. Genuine successful configuration enables future observations only.
+All older markers and permission ceilings remain intact. Every range rechecks
+current authority; scheduled observations publish in the existing guarded commit.
+Video reads do not save or mark read. No new table, schema or authority store is
+introduced, and optional Qt-free Core methods reuse generic attachment results.
+
+The synthetic native AV fixture, decoded frames and source/owner/SDK byte equality
+are explicit evidence boundaries. Object reconstruction and actual service PID
+restart require separate proofs. Actual/candidate and memory/JSON/SQLite checks,
+faults, legacy compatibility, current images and overall regressions belong in
+the ledger; live PostgreSQL and whole stages 1/2 remain open.

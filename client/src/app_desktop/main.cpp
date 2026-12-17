@@ -35077,6 +35077,9 @@ protected:
                     + (live->snapshot.music_access_available ? "Music access is enabled. " : "")
                     + (live->snapshot.music_access_pending
                         ? "Change and save this configuration to enable music access. " : "")
+                    + (live->snapshot.video_access_available ? "Video access is enabled. " : "")
+                    + (live->snapshot.video_access_pending
+                        ? "Change and save this configuration to enable video access. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35180,6 +35183,9 @@ protected:
                             || (reply.execution_permissions & 1))
                         && !(reply.music_access_available && reply.music_access_pending)
                         && (!(reply.music_access_available || reply.music_access_pending)
+                            || (reply.execution_permissions & 1))
+                        && !(reply.video_access_available && reply.video_access_pending)
+                        && (!(reply.video_access_available || reply.video_access_pending)
                             || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {

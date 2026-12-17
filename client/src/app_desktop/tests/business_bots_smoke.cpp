@@ -175,7 +175,7 @@ QDialog* visible_dialog(const char* name) {
     return nullptr;
 }
 
-enum class BusinessBotMediaKind { Photo, File, Voice, Music };
+enum class BusinessBotMediaKind { Photo, File, Voice, Music, Video };
 
 void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters,
         BusinessBotMediaKind kind = BusinessBotMediaKind::Photo) {
@@ -185,17 +185,22 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     const bool files = kind == BusinessBotMediaKind::File;
     const bool voices = kind == BusinessBotMediaKind::Voice;
     const bool music = kind == BusinessBotMediaKind::Music;
+    const bool video = kind == BusinessBotMediaKind::Video;
     require((voices ? actions.start_voice_recording && actions.recorded_voice && actions.compose_text && actions.messages
                     : files || music ? bool(actions.open_file_sender) && actions.messages
                     : actions.open_photo_sender && actions.open_message_photo && actions.message_photo_image)
+        && (!video || actions.messages)
         && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
         && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
         "Actual media workflow adapter/theme/scale differs");
-    const auto qualify = [files, voices, music](QString name) {
+    const auto qualify = [files, voices, music, video](QString name) {
+        if (video) {
+            return name.replace("media-photo", "videos-video").replace("media-", "videos-");
+        }
         return music ? name.replace("media-", "music-")
             : voices ? name.replace("media-", "voices-") : files ? name.replace("media-", "files-") : name;
     };
-    const auto capability = music ? QString("Music access is enabled.")
+    const auto capability = video ? QString("Video access is enabled.") : music ? QString("Music access is enabled.")
                                   : voices ? QString("Voice message access is enabled.") : files ? QString("File access is enabled.")
                                   : QString("PNG/JPEG photo access is enabled.");
     const auto signal = [&](const QString& name) {
@@ -222,7 +227,7 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     if (scenario == "legacy") {
         require(caption && caption->text().contains("Change and save this configuration")
             && !caption->text().contains(capability),
-            "Legacy connection silently acquired photo access");
+            "Legacy connection silently acquired media access");
         capture("media-legacy-pending");
         signal("media-legacy-ready");
         await("media-legacy-checked");
@@ -292,7 +297,7 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
             "Actual voice capture source bytes missing");
     } else {
         const auto& sender = files || music ? actions.open_file_sender : actions.open_photo_sender;
-        QPointer<QDialog> preview(sender(parameters.value(files || music ? "file" : "photo_file").toString(),
+        QPointer<QDialog> preview(sender(parameters.value(video ? "video_file" : files || music ? "file" : "photo_file").toString(),
                                         parameters.value("caption").toString()));
         auto* send = preview ? preview->findChild<QPushButton*>("sendFilesSend") : nullptr;
         require(wait_for([&] { return preview && preview->isVisible() && send && send->isEnabled(); }),
@@ -369,6 +374,56 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
         require(output.open(QIODevice::WriteOnly)
             && output.write(QJsonDocument(witness).toJson()) > 0, "Actual media card witness failed");
     } else {
+        if (video) {
+            auto* view = actions.messages;
+            QJsonObject witness;
+            const auto video_ready = [&] {
+                if (!view || !view->isVisible() || !view->model()
+                    || !identity.value("document_media").isNull()) {
+                    return false;
+                }
+                for (int row = 0; row < view->model()->rowCount(); ++row) {
+                    const auto index = view->model()->index(row, 0);
+                    if (index.data(BubbleMessageModel::MessageIdRole).toString()
+                        != identity.value("message_id").toString()) {
+                        continue;
+                    }
+                    if (index.data(BubbleMessageModel::AttachmentIdRole).toString()
+                            != identity.value("attachment_id").toString()
+                        || index.data(BubbleMessageModel::FilenameRole).toString()
+                            != identity.value("filename").toString()
+                        || index.data(BubbleMessageModel::AttachmentMimeRole).toString() != "video/mp4"
+                        || index.data(BubbleMessageModel::TextRole).toString() != parameters.value("caption").toString()
+                        || index.data(BubbleMessageModel::AnimatedDocumentRole).toBool()
+                        || index.data(BubbleMessageModel::VideoNoteDocumentRole).toBool()
+                        || index.data(BubbleMessageModel::VoiceDocumentRole).toBool()
+                        || index.data(BubbleMessageModel::MusicDocumentRole).toBool()) {
+                        return false;
+                    }
+                    view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+                    QStyleOptionViewItem option;
+                    option.initFrom(view);
+                    option.rect = view->visualRect(index);
+                    const auto* delegate = qobject_cast<BubbleDelegate*>(view->itemDelegate());
+                    const auto frame = delegate ? delegate->photoRect(option, index) : QRect();
+                    const bool visible = frame.width() > 60 && frame.height() > 40
+                        && view->viewport()->rect().contains(frame);
+                    witness = {{"message_id", identity.value("message_id")},
+                        {"attachment_id", identity.value("attachment_id")}, {"filename", identity.value("filename")},
+                        {"mime_type", index.data(BubbleMessageModel::AttachmentMimeRole).toString()},
+                        {"animated_document", false}, {"video_note_document", false},
+                        {"voice_document", false}, {"music_document", false},
+                        {"frame", rectangle_json(frame)}, {"visible", visible},
+                        {"video_duration_ms", index.data(BubbleMessageModel::VideoDurationRole).toLongLong()}};
+                    return visible;
+                }
+                return false;
+            };
+            capture_business_host(actions.host, directory, qualify("media-photo-timeline"), video_ready);
+            QFile output(directory.filePath("videos-video-frame.json"));
+            require(output.open(QIODevice::WriteOnly)
+                && output.write(QJsonDocument(witness).toJson()) > 0, "Actual video frame witness failed");
+        }
         QPointer<QWidget> viewer;
         const auto pixels_ready = [&] {
             if (!viewer) {
@@ -379,14 +434,14 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
                 return false;
             }
             const auto pixel = image.pixelColor(image.width() / 2, image.height() / 2);
-            const auto expected = parameters.value("photo_color").toArray();
+            const auto expected = parameters.value(video ? "frame_color" : "photo_color").toArray();
             return expected.size() == 3 && qAbs(pixel.red() - expected[0].toInt()) <= 8
                 && qAbs(pixel.green() - expected[1].toInt()) <= 8 && qAbs(pixel.blue() - expected[2].toInt()) <= 8
                 && animations_finished(viewer);
         };
         require(wait_for([&] { qApp->processEvents(); return pixels_ready(); }),
-                "Actual persisted desktop photo did not decode in its visible viewer");
-        require(viewer->grab().save(directory.filePath("media-photo-viewer.png")), "Original media viewer capture failed");
+                "Actual persisted desktop media did not decode in its visible viewer");
+        require(viewer->grab().save(directory.filePath(qualify("media-photo-viewer.png"))), "Original media viewer capture failed");
         QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QApplication::sendEvent(viewer, &escape);
         require(wait_for([&] { return !viewer || !viewer->isVisible(); }), "Actual media viewer did not close");
@@ -406,7 +461,7 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     }), "Actual disconnected media configuration did not restore");
     capture("media-revoked-settings");
     leave_page(page);
-    std::cout << (music ? "[bots-music] " : voices ? "[bots-voice] " : files ? "[bots-files] " : "[bots-media] ") << scenario.toStdString()
+    std::cout << (video ? "[bots-video] " : music ? "[bots-music] " : voices ? "[bots-voice] " : files ? "[bots-files] " : "[bots-media] ") << scenario.toStdString()
         << " actual UI/Core/service/SDK ok\n";
 }
 
@@ -2032,6 +2087,12 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile video_input(directory.filePath("business-bot-video-input.json"));
+    if (video_input.exists()) {
+        require(video_input.open(QIODevice::ReadOnly), "Owned video input missing");
+        verify_business_bot_media(actions, QJsonDocument::fromJson(video_input.readAll()).object(), BusinessBotMediaKind::Video);
+        return;
+    }
     QFile music_input(directory.filePath("business-bot-music-input.json"));
     if (music_input.exists()) {
         require(music_input.open(QIODevice::ReadOnly), "Owned music input missing");

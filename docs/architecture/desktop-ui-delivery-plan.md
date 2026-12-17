@@ -3937,3 +3937,28 @@ must be inspected before the unchanged overall regressions. Protected programs
 retain separate executable outputs. Full pages/platforms/providers/system
 integration, other media/events and whole stages 1/2 remain open; Android/iOS and
 Wallet remain for the agreed later discussion.
+
+### TASK-325: scoped ordinary Business Bot VIDEO reads
+
+REQ-79 continues MB-7 with the existing native video media Send and viewer,
+Qt-free optional Core methods and canonical Python VIDEO observations/chunks.
+Existing upload, rendering, authority and publication transactions are reused.
+Null/Regular metadata, unknown values and legacy round-filename precedence remain
+canonical; no Video document kind, permission bit or durable store is added.
+Missing Video consent remains false until a genuine successful configuration
+change, preserving old markers and future-only observation semantics.
+
+Native input is a hash-bound synthetic H264/AAC clip. An audio track avoids the
+existing small-silent-H264 animation classification. Tests require the actual
+modal/Send, ordinary video frame and viewer, canonical IDs/classification and
+source/owner/Bot SDK byte equality. The API multi-range fixture uses a valid
+ISO-BMFF free box with separately verified unchanged decoded content. No camera,
+physical audio or universal playback acceptance is implied.
+
+Verify actual and isolated candidate inputs/builds separately, preserve existing
+programs and use independent executable outputs. Core/API checks precede native
+integration, affected service/media regressions and actual original-image review.
+Run the unchanged overall regressions after those queues finish, retaining any
+failure without guessing its cause. This is a bounded milestone; other media,
+full pages/platforms/system integration and stage 1/2 acceptance remain open.
+Android/iOS and Wallet retain the agreed later discussion.

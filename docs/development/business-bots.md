@@ -671,3 +671,32 @@ contains one second and the player later resolves a duration. Separate ledger
 evidence is required for Core/SDK, actual/candidate, process durability, current
 original images and overall regressions. Hardware, universal playback/formats,
 full song metadata, other media/events, full pages and stages 1/2 remain open.
+
+## Ordinary delegated video reads
+
+`business_bot_video_events_request` and `business_bot_video_chunk_request` expose
+ordinary canonical VIDEO messages under ViewMessages. They reuse the current
+connection, event cursor, observed visible message and attachment identity, pause
+revision and guarded publication transaction. Each range rechecks trusted source,
+Premium, recipients and both block directions. Limits remain 64 MiB per source and
+64 KiB per range. Reads neither save state nor mark messages read.
+
+The mandatory nullable `document_media` is null or `regular`; there is no new
+Video document kind. Unknown dimensions or duration zero remain valid. Explicit
+Regular metadata overrides the legacy `video-message.` filename convention;
+absent metadata retains that round-video convention. Explicit File, VideoNote,
+Animation, Sticker, Voice and Music keep their separate classifications. Old
+text/photo/file/voice/music interfaces retain their meanings.
+
+Missing private `video_access` is false through GET, no-op configuration, cleanup
+and failed activation. A genuine successful configuration change enables future
+observations, preserving all older consent markers and permission ceilings.
+No new permission bit, durable store or schema is introduced.
+
+Native checks use the existing media Send modal and video-capable viewer. The
+synthetic H264/AAC fixture has an audio track because the existing desktop treats
+small silent H264 as animation. A valid ISO-BMFF free box supplies multi-range API
+input without changing decoded content. Source, owner and SDK bytes must match;
+decoded frame checks remain separate from physical playback or camera acceptance.
+Actual/candidate, process durability, original-image and overall evidence belongs
+in the ledger. Other media/events, full pages/platforms and stages 1/2 remain open.

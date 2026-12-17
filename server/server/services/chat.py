@@ -841,6 +841,9 @@ class ChatService:
     def is_business_music(self, message: dict) -> bool:
         return self._is_business_attachment(message, permission=GroupPermission.MUSIC)
 
+    def is_business_video(self, message: dict) -> bool:
+        return self._is_business_attachment(message, permission=GroupPermission.VIDEO)
+
     def _is_business_attachment(self, message: dict, *, permission: GroupPermission) -> bool:
         text = message.get("text")
         attachment = self._state.attachments.get(message.get("attachment_id", ""))
@@ -858,7 +861,8 @@ class ChatService:
         if permission == GroupPermission.PHOTO and mime not in ("image/png", "image/jpeg"):
             return False
         try:
-            if permission in (GroupPermission.FILE, GroupPermission.VOICE, GroupPermission.MUSIC):
+            if permission in (GroupPermission.FILE, GroupPermission.VOICE,
+                              GroupPermission.MUSIC, GroupPermission.VIDEO):
                 if (not mime or len(mime.encode("utf-8")) > 255
                         or any(ord(char) < 32 for char in mime)):
                     return False
@@ -867,6 +871,7 @@ class ChatService:
                     GroupPermission.FILE: ("regular", "file"),
                     GroupPermission.VOICE: ("voice",),
                     GroupPermission.MUSIC: ("regular", "music"),
+                    GroupPermission.VIDEO: ("regular",),
                 }[permission]
                 if document is not None and validate_document_media(document, mime)["kind"] not in kinds:
                     return False
@@ -892,6 +897,10 @@ class ChatService:
     def business_music_message(self, conversation_id: str, actor: str, message_id: str) -> dict | None:
         return self._business_attachment_message(
             conversation_id, actor, message_id, permission=GroupPermission.MUSIC)
+
+    def business_video_message(self, conversation_id: str, actor: str, message_id: str) -> dict | None:
+        return self._business_attachment_message(
+            conversation_id, actor, message_id, permission=GroupPermission.VIDEO)
 
     def _business_attachment_message(self, conversation_id: str, actor: str,
                                      message_id: str, *, permission: GroupPermission) -> dict | None:
@@ -2106,7 +2115,8 @@ class ChatService:
                             # Keep their event references in the same guarded save.
                             attachments = [item for item in (message, *replies)
                                            if self.is_business_photo(item) or self.is_business_file(item)
-                                           or self.is_business_voice(item) or self.is_business_music(item)]
+                                           or self.is_business_voice(item) or self.is_business_music(item)
+                                           or self.is_business_video(item)]
                             with (self._stage_business_bot_messages(conversation, attachments)
                                   if attachments and self._stage_business_bot_messages is not None else nullcontext()):
                                 self._record_change(
