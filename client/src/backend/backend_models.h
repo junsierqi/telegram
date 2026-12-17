@@ -1308,6 +1308,8 @@ struct BusinessBots : AckResult {
     std::uint32_t pending_execution_permissions = 0;
     bool photo_access_available = false;
     bool photo_access_pending = false;
+    bool file_access_available = false;
+    bool file_access_pending = false;
 };
 
 enum class BusinessBotChatAction { Pause, Resume, Remove };
@@ -1412,6 +1414,25 @@ struct BusinessBotPhotoChunk : AckResult {
     long long offset_bytes = 0;
     bool complete = false;
     std::string content;
+};
+
+// Keep the established photo request type while sharing its range coordinates.
+using BusinessBotAttachmentChunkRequest = BusinessBotPhotoChunkRequest;
+
+struct BusinessBotAttachmentChunk : AckResult {
+    std::string bot_user_id;
+    BusinessBotConnection connection;
+    std::string conversation_id;
+    std::string peer_user_id;
+    std::string message_id;
+    std::string attachment_id;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes = 0;
+    long long offset_bytes = 0;
+    bool complete = false;
+    std::string content;
+    std::optional<media::DocumentMedia> document_media;
 };
 
 struct BusinessBotTextReply {

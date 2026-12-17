@@ -1,4 +1,5 @@
 #include "transport/business_bot_codec.h"
+#include "transport/document_media_codec.h"
 
 #include <cstdint>
 #include <utility>
@@ -95,6 +96,24 @@ bool read_message_fields(const JsonObject& object, backend::MessageResult& parse
     return true;
 }
 
+bool read_attachment_fields(const JsonObject& object, backend::MessageResult& message, bool photos) {
+    backend::MessageResult parsed;
+    const auto* filename_entry = find_member(object, "filename");
+    const auto* filename = filename_entry ? filename_entry->as_string() : nullptr;
+    const auto size = read_nonnegative_integer(object, "size_bytes", backend::attachment_upload_max_bytes);
+    if (!size || !*size || !label(object, "attachment_id", parsed.attachment_id, 1024)
+        || !filename || filename->empty() || filename->size() > 4096 || !decode(*filename, false)
+        || !label(object, "mime_type", parsed.mime_type, photos ? 128 : 255)
+        || (photos && parsed.mime_type != "image/png" && parsed.mime_type != "image/jpeg")) {
+        return false;
+    }
+    message.attachment_id = std::move(parsed.attachment_id);
+    message.filename = *filename;
+    message.mime_type = std::move(parsed.mime_type);
+    message.size_bytes = *size;
+    return true;
+}
+
 } // namespace
 
 bool valid_business_bot_text(std::string_view text) {
@@ -152,21 +171,7 @@ bool read_business_text_message(const JsonObject& object, backend::MessageResult
 }
 
 bool read_business_photo_metadata(const JsonObject& object, backend::MessageResult& message) {
-    backend::MessageResult parsed;
-    const auto* filename_entry = find_member(object, "filename");
-    const auto* filename = filename_entry ? filename_entry->as_string() : nullptr;
-    const auto size = read_nonnegative_integer(object, "size_bytes", backend::attachment_upload_max_bytes);
-    if (!size || !*size || !label(object, "attachment_id", parsed.attachment_id, 1024)
-        || !filename || filename->empty() || filename->size() > 4096 || !decode(*filename, false)
-        || !label(object, "mime_type", parsed.mime_type, 128)
-        || (parsed.mime_type != "image/png" && parsed.mime_type != "image/jpeg")) {
-        return false;
-    }
-    message.attachment_id = std::move(parsed.attachment_id);
-    message.filename = *filename;
-    message.mime_type = std::move(parsed.mime_type);
-    message.size_bytes = *size;
-    return true;
+    return read_attachment_fields(object, message, true);
 }
 
 bool read_business_photo_message(const JsonObject& object, backend::MessageResult& message) {
@@ -175,6 +180,56 @@ bool read_business_photo_message(const JsonObject& object, backend::MessageResul
     const auto* photo = entry ? entry->as_object() : nullptr;
     if (object.size() != 7 || !photo || photo->size() != 4
         || !read_message_fields(object, parsed, true) || !read_business_photo_metadata(*photo, parsed)) {
+        return false;
+    }
+    message = std::move(parsed);
+    return true;
+}
+
+bool read_business_file_metadata(const JsonObject& object, backend::MessageResult& message) {
+    backend::MessageResult parsed;
+    const auto* document = find_member(object, "document_media");
+    if (!document || !read_attachment_fields(object, parsed, false)) {
+        return false;
+    }
+    if (!std::holds_alternative<std::nullptr_t>(document->storage)) {
+        const auto* fields = document->as_object();
+        if (!fields || fields->size() != 4 || !find_member(*fields, "width")
+            || !find_member(*fields, "height") || !find_member(*fields, "duration_ms")) {
+            return false;
+        }
+        parsed.document_media = read_document_media(object);
+        if (!parsed.document_media || (parsed.document_media->kind != media::DocumentMediaKind::File
+            && parsed.document_media->kind != media::DocumentMediaKind::Regular)) {
+            return false;
+        }
+    }
+    auto mime = parsed.mime_type;
+    for (auto& character : mime) {
+        if (character >= 'A' && character <= 'Z') {
+            character = static_cast<char>(character + ('a' - 'A'));
+        }
+    }
+    // Match canonical FILE classification, including explicit file overrides.
+    if (!media::is_sent_as_file(parsed.document_media)
+        && (mime.starts_with("image/") || mime.starts_with("video/") || mime.starts_with("audio/")
+            || mime == "application/x-tgsticker" || mime == "application/x-telegram-sticker")) {
+        return false;
+    }
+    message.attachment_id = std::move(parsed.attachment_id);
+    message.filename = std::move(parsed.filename);
+    message.mime_type = std::move(parsed.mime_type);
+    message.size_bytes = parsed.size_bytes;
+    message.document_media = std::move(parsed.document_media);
+    return true;
+}
+
+bool read_business_file_message(const JsonObject& object, backend::MessageResult& message) {
+    backend::MessageResult parsed;
+    const auto* entry = find_member(object, "file");
+    const auto* file = entry ? entry->as_object() : nullptr;
+    if (object.size() != 7 || !file || file->size() != 5 || !read_message_fields(object, parsed, true)
+        || !read_business_file_metadata(*file, parsed)) {
         return false;
     }
     message = std::move(parsed);

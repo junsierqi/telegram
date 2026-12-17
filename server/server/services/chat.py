@@ -830,29 +830,53 @@ class ChatService:
         return message if self.is_business_text(message) else None
 
     def is_business_photo(self, message: dict) -> bool:
+        return self._is_business_attachment(message, files=False)
+
+    def is_business_file(self, message: dict) -> bool:
+        return self._is_business_attachment(message, files=True)
+
+    def _is_business_attachment(self, message: dict, *, files: bool) -> bool:
         text = message.get("text")
         attachment = self._state.attachments.get(message.get("attachment_id", ""))
         if (not isinstance(text, str) or attachment is None or message.get("scheduled")
                 or message.get("deleted") or any(message.get(key) for key in (
                     "contact_card", "poll", "checklist", "call_action", "pin_action"))
                 or not isinstance(attachment.mime_type, str)
-                or attachment.mime_type.split(";", 1)[0].strip().lower() not in (
-                    "image/png", "image/jpeg")
                 or type(attachment.size_bytes) is not int
                 or not 0 < attachment.size_bytes <= MAX_CHUNKED_UPLOAD_BYTES
                 or not isinstance(attachment.filename, str) or not attachment.filename
                 or attachment_permission(attachment.filename, attachment.mime_type,
-                                         message.get("document_media")) != GroupPermission.PHOTO):
+                                         message.get("document_media")) != (
+                                             GroupPermission.FILE if files else GroupPermission.PHOTO)):
+            return False
+        mime = attachment.mime_type.split(";", 1)[0].strip().lower()
+        if not files and mime not in ("image/png", "image/jpeg"):
             return False
         try:
+            if files:
+                if (not mime or len(mime.encode("utf-8")) > 255
+                        or any(ord(char) < 32 for char in mime)):
+                    return False
+                document = message.get("document_media")
+                if document is not None and validate_document_media(document, mime)["kind"] not in (
+                    "regular", "file"
+                ):
+                    return False
             return (len(text.encode("utf-16-le")) <= 8192
                     and len(attachment.filename.encode("utf-8")) <= 4096
                     and not any(ord(char) < 32 for char in attachment.filename)
                     and not any(ord(char) < 32 and char not in "\r\n\t" for char in text))
-        except UnicodeError:
+        except (UnicodeError, ServiceError):
             return False
 
     def business_photo_message(self, conversation_id: str, actor: str, message_id: str) -> dict | None:
+        return self._business_attachment_message(conversation_id, actor, message_id, files=False)
+
+    def business_file_message(self, conversation_id: str, actor: str, message_id: str) -> dict | None:
+        return self._business_attachment_message(conversation_id, actor, message_id, files=True)
+
+    def _business_attachment_message(self, conversation_id: str, actor: str,
+                                     message_id: str, *, files: bool) -> dict | None:
         conversation = self._require_participant(conversation_id, actor)
         if (conversation.effective_peer_kind != "user"
                 or len(conversation.participant_user_ids) != 2
@@ -863,7 +887,7 @@ class ChatService:
             message = self._find_visible_message(conversation, message_id, actor)
         except ServiceError:
             return None
-        return message if self.is_business_photo(message) else None
+        return message if self._is_business_attachment(message, files=files) else None
 
     def business_sent_message(self, conversation_id: str, owner: str,
                               message_id: str, bot_id: str) -> dict | None:
@@ -2060,11 +2084,12 @@ class ChatService:
                         if next_scheduled is not None:
                             conversation.messages.append(next_scheduled)
                         try:
-                            # Queued photos become observable only at publication.
+                            # Queued attachments become observable only at publication.
                             # Keep their event references in the same guarded save.
-                            photos = [item for item in (message, *replies) if self.is_business_photo(item)]
-                            with (self._stage_business_bot_messages(conversation, photos)
-                                  if photos and self._stage_business_bot_messages is not None else nullcontext()):
+                            attachments = [item for item in (message, *replies)
+                                           if self.is_business_photo(item) or self.is_business_file(item)]
+                            with (self._stage_business_bot_messages(conversation, attachments)
+                                  if attachments and self._stage_business_bot_messages is not None else nullcontext()):
                                 self._record_change(
                                     conversation,
                                     kind="message_deliver",

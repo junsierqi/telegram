@@ -1,0 +1,542 @@
+"""Scoped Bot file reads through actual TCP, durable stores and the Qt-free SDK."""
+from __future__ import annotations
+
+import argparse
+import base64
+from copy import deepcopy
+import hashlib
+import json
+import multiprocessing
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import time
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from scripts.validate_attachment_send_once import complete, prepare
+from scripts.validate_business_bot_chats import CHAT, connect, get, update
+from scripts.validate_business_bot_execution import (
+    child_service, connections, events, fixture, incoming, reply_intent,
+)
+from scripts.validate_business_bot_media import (
+    media_state, owner_photo_bytes as owner_attachment_bytes, photo_events,
+    photo_intent as attachment_intent,
+)
+from scripts.validate_business_bot_name import sdk_run
+from scripts.validate_business_bot_photo import photo_png
+from scripts.validate_business_bots import error, payload
+from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_direct_conversations import open_chat
+from scripts.validation_media import upload_document
+from server.server.app import ServerApplication
+from server.server.business_bot_runtime import prune_bot_runtime
+from server.server.protocol import MessageType
+
+FILE_EVENTS = MessageType.BUSINESS_BOT_FILE_EVENTS_REQUEST
+FILE_CHUNK = MessageType.BUSINESS_BOT_FILE_CHUNK_REQUEST
+
+
+def file_events(bot: Peer, connection: dict, after: int = 0, limit: int = 30) -> dict:
+    return payload(bot.request(FILE_EVENTS, {
+        "owner_user_id": "u_alice", "connection_id": connection["connection_id"],
+        "after_event_id": after, "limit": limit,
+    }), "business_bot_file_events_response")
+
+
+def file_bytes(bot: Peer, connection: dict, message: dict, limit: int = 65536) -> bytes:
+    result = b""
+    while True:
+        chunk = payload(bot.request(FILE_CHUNK, attachment_intent(connection, message, len(result), limit)),
+                        "business_bot_file_chunk_response")
+        assert len(chunk) == 11 and chunk["conversation_id"] == CHAT
+        assert chunk["owner_user_id"] == "u_alice" and chunk["message_id"] == message["message_id"]
+        attachment = chunk["file"]
+        assert set(attachment) == {"attachment_id", "filename", "mime_type", "size_bytes",
+                                   "document_media", "offset_bytes", "complete", "content_b64"}
+        assert attachment["document_media"] == message.get("document_media")
+        part = base64.b64decode(attachment["content_b64"], validate=True)
+        assert attachment["offset_bytes"] == len(result) and len(part) <= limit
+        result += part
+        assert attachment["complete"] == (len(result) == attachment["size_bytes"])
+        if attachment["complete"]:
+            return result
+        assert part
+
+
+def document_expectation(message: dict) -> dict:
+    document = message.get("document_media")
+    if document is None:
+        return {}
+    return {"expected_document_kind": document["kind"], **{
+        "document_" + key: document[key] for key in ("width", "height", "duration_ms")}}
+
+
+def sdk_file(binary: Path | None, endpoint: tuple, directory: Path, connection: dict,
+             message: dict, reference: Path, name: str, **extra) -> None:
+    sdk_run(binary, endpoint, directory, {
+        "mode": "file-download", **attachment_intent(connection, message), "peer_user_id": "u_bob",
+        "filename": message["filename"], "mime_type": message["mime_type"],
+        "expected_attachment_file": str(reference), **document_expectation(message), **extra,
+    }, name)
+
+
+def check_sdk_shapes(app: ServerApplication, endpoint: tuple, directory: Path, binary: Path | None,
+                     connection: dict, message: dict, reference: Path) -> dict:
+    if binary is None:
+        return {"exercised": False}
+    original = app.dispatch
+    chunks = [("root", key, value) for key, value in (
+        ("bot_user_id", "u_bob"), ("owner_user_id", "u_bob"), ("connection_id", "old"),
+        ("configuration_revision", 0), ("configuration_revision", True), ("pause_revision", 99),
+        ("execution_permissions", 0), ("execution_permissions", 512), ("execution_permissions", True),
+        ("conversation_id", "conv_saved_alice"), ("peer_user_id", "u_alice"),
+        ("message_id", "foreign"), ("file", None), ("private_login", "not-permitted"))]
+    chunks += [("file", key, value) for key, value in (
+        ("attachment_id", "foreign"), ("filename", None), ("filename", "bad\nname"),
+        ("mime_type", "image/png"), ("size_bytes", 0), ("size_bytes", True),
+        ("size_bytes", 64 * 1024 * 1024 + 1), ("offset_bytes", 1), ("complete", 1),
+        ("content_b64", "!"), ("uploader_user_id", "private"),
+        ("document_media", []), ("document_media", {"kind": "file"}),
+        ("document_media", {"kind": "voice", "width": 0, "height": 0, "duration_ms": 0}),
+        ("document_media", {"kind": "file", "width": True, "height": 0, "duration_ms": 0}),
+        ("document_media", {"kind": "file", "width": 0, "height": 0, "duration_ms": -1}))]
+    chunks += [("envelope", key, value) for key, value in (
+        ("actor_user_id", "u_bob"), ("session_id", "foreign"), ("type", "attachment_fetch_chunk_response"))]
+    chunks += [("missing-file", key, None) for key in (
+        "attachment_id", "filename", "mime_type", "size_bytes", "document_media",
+        "offset_bytes", "complete", "content_b64")]
+    event_cases = [("root", "next_event_id", 0), ("root", "events", None),
+                   ("root", "private_profile", {}), ("event-message", "file", None),
+                   ("event-message", "text", None), ("event-message", "text", "x" * 4097),
+                   ("event-message", "sender_user_id", "u_studio"),
+                   ("envelope", "type", "business_bot_events_response")]
+    flags = [("root", "file_access_available", None), ("root", "file_access_available", 1),
+             ("root", "file_access_pending", True), ("root", "file_access_pending", []),
+             ("missing-root", "file_access_available", None),
+             ("missing-root", "file_access_pending", None)]
+    for mode, route, cases in (("file-chunk", FILE_CHUNK, chunks),
+                               ("file-events", FILE_EVENTS, event_cases),
+                               ("file-settings", MessageType.BUSINESS_BOTS_GET_REQUEST, flags)):
+        for index, (scope, key, value) in enumerate(cases):
+            witnessed = []
+
+            def dispatch(request, **kwargs):
+                response = original(request, **kwargs)
+                if request.get("type") == route.value:
+                    assert response["type"] != "error"
+                    response = deepcopy(response)
+                    body = response["payload"]
+                    target = response if scope == "envelope" else body
+                    if scope in ("file", "missing-file"):
+                        target = body["file"]
+                    if scope == "event-message":
+                        target = body["events"][0]["message"]
+                    if scope.startswith("missing-"):
+                        del target[key]
+                    else:
+                        target[key] = value
+                    witnessed.append(True)
+                return response
+
+            before = media_state(app)
+            with patch.object(app, "dispatch", dispatch):
+                if mode == "file-chunk":
+                    sdk_file(binary, endpoint, directory, connection, message, reference,
+                             f"malformed-{mode}-{index}", mode=mode, expected_error="bad_response")
+                else:
+                    sdk_run(binary, endpoint, directory, {
+                        "mode": mode, "username": "alice" if mode == "file-settings" else "studio",
+                        "owner_user_id": "u_alice",
+                        "connection_id": connection["connection_id"], "expected_error": "bad_response",
+                    }, f"malformed-{mode}-{index}")
+            assert witnessed == [True] and media_state(app) == before
+    return {"exercised": True, "chunks": len(chunks), "events": len(event_cases), "flags": len(flags)}
+
+
+def restart(options: dict, registrations: tuple, message: dict, expected: bytes) -> dict:
+    context = multiprocessing.get_context("spawn")
+    ready, release = context.Queue(), context.Event()
+    process = context.Process(target=child_service, args=(options, registrations, ready, release))
+    process.start()
+    try:
+        started = ready.get(timeout=20)
+        assert started["pid"] == process.pid != os.getpid()
+        with Peer(started["endpoint"]) as bot:
+            bot.login("studio")
+            connection = connections(bot)["connections"][0]
+            page = file_events(bot, connection)
+            assert [item["message"]["message_id"] for item in page["events"]] == [message["message_id"]]
+            assert page["events"][0]["message"]["file"]["document_media"] == message["document_media"]
+            assert file_bytes(bot, connection, message, 17) == expected
+        return {"child_pid": process.pid, "parent_pid": os.getpid(), "events_attributes_bytes": True}
+    finally:
+        release.set()
+        process.join(10)
+        assert not process.is_alive() and process.exitcode == 0
+
+
+def check_store(label: str, directory: Path, binary: Path | None, legacy_sdk: Path | None) -> dict:
+    directory.mkdir()
+    options = {"attachment_dir": str(directory / "blobs")}
+    if label != "memory":
+        options["state_file" if label == "json" else "db_file"] = str(
+            directory / ("state.json" if label == "json" else "state.sqlite3"))
+    app, registrations, identities = fixture(options)
+    app.state.conversations[CHAT].messages.clear()
+    large = random.Random(75).randbytes(1024 * 1024 + 19)
+    reference = directory / "canonical-large.bin"
+    reference.write_bytes(large)
+    with local_server(app) as endpoint, Peer(endpoint) as owner, Peer(endpoint) as bot, Peer(endpoint) as peer:
+        owner.login("alice")
+        bot.login("studio")
+        peer.login("bob")
+        configured = connect(owner, identities["studio"], permissions=1)
+        assert configured["file_access_available"] and not configured["file_access_pending"]
+        connection = connections(bot)["connections"][0]
+        text = incoming(peer, "Actual interleaved text")
+        picture = upload_document(peer, conversation_id=CHAT, filename="control.png", mime_type="image/png",
+                                  contents=photo_png(), caption="Preserved photo control")
+        file = upload_document(peer, conversation_id=CHAT, filename=" 独立文件.bin",
+                               mime_type="application/octet-stream", contents=large, request_id="file-large")
+        assert owner_attachment_bytes(owner, file["attachment_id"]) == reference.read_bytes()
+        before = media_state(app)
+        with patch.object(app.state, "save_runtime_state", wraps=app.state.save_runtime_state) as saved:
+            page = file_events(bot, connection, limit=1)
+            assert len(page) == 10 and len(page["events"]) == 1
+            message = page["events"][0]["message"]
+            assert message["message_id"] == file["message_id"] and len(message) == 7
+            assert len(message["file"]) == 5 and message["file"]["document_media"] is None
+            assert file_bytes(bot, connection, file) == large
+            eof = payload(bot.request(FILE_CHUNK, attachment_intent(connection, file, len(large))),
+                          "business_bot_file_chunk_response")["file"]
+            assert eof["complete"] and eof["content_b64"] == ""
+            assert saved.call_count == 0 and media_state(app) == before
+        assert [item["message"]["message_id"] for item in events(bot, connection)["events"]] == [text["message_id"]]
+        assert [item["message"]["message_id"] for item in photo_events(bot, connection)["events"]] == [picture["message_id"]]
+        assert not file_events(bot, connection, page["next_event_id"])["events"]
+        sdk_file(binary, endpoint, directory, connection, file, reference, "whole-file")
+        sdk_file(binary, endpoint, directory, connection, file, reference, "eof",
+                 mode="file-chunk", offset_bytes=len(large))
+        sdk_run(binary, endpoint, directory, {"mode": "file-settings", "username": "alice",
+            "expected_file_available": 1, "expected_photo_available": 1}, "capability")
+        if legacy_sdk:
+            sdk_run(legacy_sdk, endpoint, directory, {"mode": "settings", "username": "alice",
+                "expected_photo_available": 1}, "accepted320-settings")
+            sdk_run(legacy_sdk, endpoint, directory, {"mode": "photo-events", "owner_user_id": "u_alice",
+                "connection_id": connection["connection_id"], "expected_count": 1,
+                "expected_text": picture["text"], **{key: picture[key] for key in (
+                    "message_id", "attachment_id", "filename", "mime_type", "size_bytes")}},
+                "accepted320-photo-events")
+        shapes = check_sdk_shapes(app, endpoint, directory, binary, connection, file, reference)
+        request = attachment_intent(connection, file)
+        for fields, code in (({"owner_user_id": "u_bob"}, "conversation_permission_denied"),
+                             ({"connection_id": "old"}, "conversation_permission_denied"),
+                             ({"attachment_id": "foreign"}, "conversation_permission_denied"),
+                             ({"message_id": picture["message_id"]}, "conversation_permission_denied"),
+                             ({"pause_revision": True}, "invalid_input_payload"),
+                             ({"offset_bytes": True}, "invalid_input_payload"),
+                             ({"limit_bytes": 65537}, "invalid_attachment_payload"),
+                             ({"offset_bytes": len(large) + 1}, "invalid_attachment_payload")):
+            error(bot.request(FILE_CHUNK, {**request, **fields}), code)
+        error(owner.request(FILE_CHUNK, request), "conversation_permission_denied")
+        error(bot.request(MessageType.BUSINESS_BOT_PHOTO_CHUNK_REQUEST, request), "conversation_permission_denied")
+        error(bot.request(MessageType.ATTACHMENT_FETCH_REQUEST,
+            {"attachment_id": file["attachment_id"]}), "attachment_access_denied")
+        error(bot.request(MessageType.BUSINESS_BOT_REPLY_REQUEST, reply_intent(connection)),
+              "conversation_permission_denied")
+        error(bot.request(MessageType.BUSINESS_BOT_MARK_READ_REQUEST, {
+            "owner_user_id": "u_alice", "connection_id": connection["connection_id"],
+            "pause_revision": connection["pause_revision"], "conversation_id": CHAT,
+            "message_id": file["message_id"],
+        }), "conversation_permission_denied")
+        for index, (mime, document, contents) in enumerate((
+                ("image/png", {"kind": "file", "width": 32, "height": 32, "duration_ms": 0}, photo_png()),
+                ("text/plain", {"kind": "regular", "width": 0, "height": 0, "duration_ms": 0}, b"Real text"))):
+            attached = upload_document(peer, conversation_id=CHAT, filename=f"attributes-{index}.bin",
+                                       mime_type=mime, contents=contents, document=document)
+            assert file_bytes(bot, connection, attached, 17) == contents
+            attribute_reference = directory / f"canonical-attributes-{index}.bin"
+            attribute_reference.write_bytes(owner_attachment_bytes(owner, attached["attachment_id"]))
+            sdk_file(binary, endpoint, directory, connection, attached, attribute_reference, f"attributes-{index}")
+        for mime in ("image/png", "image/gif", "video/mp4", "audio/ogg", "application/x-tgsticker"):
+            upload_document(peer, conversation_id=CHAT, filename="excluded.bin", mime_type=mime, contents=photo_png())
+        assert len(file_events(bot, connection)["events"]) == 3
+        queued = upload_document(peer, conversation_id=CHAT, filename="queued.txt", mime_type="text/plain",
+                                 contents=b"Scheduled file", options={
+                                     "scheduled_at_ms": int(time.time() * 1000) + 3600_000})
+        assert queued["scheduled"] and len(file_events(bot, connection)["events"]) == 3
+        before = media_state(app)
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned scheduled file fault")):
+            error(peer.request(MessageType.SCHEDULED_MESSAGE_SEND_NOW_REQUEST,
+                {"conversation_id": CHAT, "message_id": queued["message_id"]}), "unknown")
+        assert media_state(app) == before
+        published = payload(peer.request(MessageType.SCHEDULED_MESSAGE_SEND_NOW_REQUEST,
+            {"conversation_id": CHAT, "message_id": queued["message_id"]}), "message_deliver")
+        assert not published["scheduled"] and file_bytes(bot, connection, published) == b"Scheduled file"
+        count = len(app.state.account_features["u_alice"]["business_bot_runtime"]["events"])
+        assert app.chat_service.release_due_scheduled(now_ms=queued["scheduled_at_ms"] + 1) == []
+        assert len(app.state.account_features["u_alice"]["business_bot_runtime"]["events"]) == count
+        key = "atomic-file"
+        upload = prepare(peer, key, contents=b"Atomic file", filename="atomic.bin", mime_type="text/plain")
+        before = media_state(app)
+        blobs = set(Path(options["attachment_dir"]).glob("*.bin"))
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned file commit fault")):
+            error(complete(peer, upload, key), "unknown")
+        assert media_state(app) == before and set(Path(options["attachment_dir"]).glob("*.bin")) == blobs
+        committed = upload_document(peer, conversation_id=CHAT, filename="atomic.bin", mime_type="text/plain",
+                                    contents=b"Atomic file", caption="Owned reliable file", request_id=key)
+        replay = upload_document(peer, conversation_id=CHAT, filename="atomic.bin", mime_type="text/plain",
+                                 contents=b"Atomic file", caption="Owned reliable file", request_id=key)
+        assert replay["replayed"] and replay["message_id"] == committed["message_id"]
+        assert sum(item["message"]["message_id"] == committed["message_id"]
+                   for item in file_events(bot, connection)["events"]) == 1
+        saved_conversation = open_chat(owner, owner.actor)["conversation_id"]
+        private = upload_document(owner, conversation_id=saved_conversation, filename="private.txt",
+                                  mime_type="text/plain", contents=b"Private source file")
+        forwarded = payload(owner.request(MessageType.MESSAGE_FORWARD, {
+            "source_conversation_id": saved_conversation, "source_message_id": private["message_id"],
+            "target_conversation_id": CHAT,
+        }), "message_deliver")
+        assert file_bytes(bot, connection, forwarded) == b"Private source file"
+        payload(owner.request(MessageType.MESSAGE_DELETE_BATCH_REQUEST, {"conversation_id": CHAT,
+            "message_ids": [forwarded["message_id"]], "for_everyone": False, "request_id": "8" * 32}),
+            "message_delete_batch_response")
+        error(bot.request(FILE_CHUNK, attachment_intent(connection, forwarded)), "conversation_permission_denied")
+        assert owner_attachment_bytes(owner, private["attachment_id"]) == b"Private source file"
+        connect(owner, identities["studio"], permissions=3)
+        connection = connections(bot)["connections"][0]
+        policy = upload_document(peer, conversation_id=CHAT, filename="policy.bin", mime_type="text/plain", contents=large)
+        replied = payload(bot.request(MessageType.BUSINESS_BOT_REPLY_REQUEST,
+            reply_intent(connection, reply_to_message_id=policy["message_id"])), "business_bot_reply_response")
+        assert replied["message"]["reply_to_message_id"] == policy["message_id"]
+        original = app.dispatch
+        paused = []
+
+        def pause_after_chunk(message, **kwargs):
+            response = original(message, **kwargs)
+            if message.get("type") == FILE_CHUNK.value and not paused:
+                paused.append(payload(update(owner, get(owner), "pause"), "business_bot_chat_response"))
+            return response
+
+        if binary:
+            with patch.object(app, "dispatch", pause_after_chunk):
+                sdk_file(binary, endpoint, directory, connection, policy, reference, "pause-between-chunks",
+                         expected_error="business_bots_conflict", expected_error_after_chunks=1)
+            assert len(paused) == 1
+        else:
+            paused.append(payload(update(owner, get(owner), "pause"), "business_bot_chat_response"))
+        connection = connections(bot)["connections"][0]
+        assert not file_events(bot, connection)["events"]
+        error(bot.request(FILE_CHUNK, attachment_intent(connection, policy)), "conversation_permission_denied")
+        payload(update(owner, get(owner), "resume"), "business_bot_chat_response")
+        connection = connections(bot)["connections"][0]
+        assert file_bytes(bot, connection, policy) == large
+        for blocker, target in ((owner, "u_bob"), (peer, "u_alice")):
+            payload(blocker.request(MessageType.BLOCK_USER_REQUEST, {"target_user_id": target}), "block_user_ack")
+            assert not file_events(bot, connection)["events"]
+            error(bot.request(FILE_CHUNK, attachment_intent(connection, policy)), "conversation_permission_denied")
+            payload(blocker.request(MessageType.UNBLOCK_USER_REQUEST, {"target_user_id": target}), "block_user_ack")
+            assert file_bytes(bot, connection, policy) == large
+        app.state.account_features["u_alice"]["premium"] = False
+        error(bot.request(FILE_CHUNK, attachment_intent(connection, policy)), "conversation_permission_denied")
+        app.state.account_features["u_alice"]["premium"] = True
+        registration = app.business_bots._registrations.pop(identities["studio"])
+        error(bot.request(FILE_CHUNK, attachment_intent(connection, policy)), "conversation_permission_denied")
+        app.business_bots._registrations[identities["studio"]] = registration
+        assert file_bytes(bot, connection, policy) == large
+        excluded = payload(update(owner, get(owner), "remove"), "business_bot_chat_response")
+        assert not excluded["eligible"]
+        error(bot.request(FILE_CHUNK, attachment_intent(connection, policy)), "conversation_permission_denied")
+        connect(owner, "")
+        error(bot.request(FILE_CHUNK, attachment_intent(connection, policy)), "conversation_permission_denied")
+        connect(owner, identities["studio"], permissions=1)
+        connection = connections(bot)["connections"][0]
+        assert not file_events(bot, connection)["events"]
+        durable = upload_document(peer, conversation_id=CHAT, filename="durable.txt", mime_type="text/plain",
+                                  contents=b"Persisted file", document={
+                                      "kind": "file", "width": 0, "height": 0, "duration_ms": 0})
+        assert file_bytes(bot, connection, durable) == b"Persisted file"
+    restarted = restart(options, registrations, durable, b"Persisted file") if label != "memory" else None
+    return {"store": label, "large_file_bytes": len(large), "sdk_shapes": shapes,
+            "text_photo_cursors_preserved": True, "nullable_and_file_regular_attributes": True,
+            "minimal_view1_reply_mark_read_denied": True, "reply2_can_reply_to_observed_file": True,
+            "reads_zero_saves": True,
+            "scheduled_publish_rollback_no_duplicate": True, "atomic_send_once_event": True,
+            "forward_reference_hidden_denial": True, "per_chunk_pause": binary is not None,
+            "both_block_directions": True, "premium_source_recipient_revocation": True,
+            "new_connection_no_history": True, "restart": restarted}
+
+
+def check_legacy(directory: Path, binary: Path | None) -> dict:
+    directory.mkdir()
+    app, _, identities = fixture({})
+    with local_server(app) as endpoint, Peer(endpoint) as owner, Peer(endpoint) as bot:
+        owner.login("alice")
+        bot.login("studio")
+        for ceiling in (3, 7, 15, 31, 63, 127, 255, 511):
+            connect(owner, "")
+            connect(owner, identities["studio"], permissions=511)
+            runtime = app.state.account_features["u_alice"]["business_bot_runtime"]
+            runtime["activation_permissions"] = ceiling
+            runtime.pop("file_access")
+            before = media_state(app)
+            with patch.object(app.state, "save_runtime_state", wraps=app.state.save_runtime_state) as saved:
+                current = payload(owner.request(MessageType.BUSINESS_BOTS_GET_REQUEST, {}))
+                assert current["file_access_pending"] and not current["file_access_available"]
+                assert current["photo_access_available"]
+                same = connect(owner, identities["studio"], permissions=511)
+                assert same["revision"] == current["revision"] and same["execution_permissions"] == ceiling
+                assert saved.call_count == 0 and media_state(app) == before
+            connection = connections(bot)["connections"][0]
+            error(bot.request(FILE_EVENTS, {"owner_user_id": "u_alice", "connection_id": connection["connection_id"],
+                                          "after_event_id": 0, "limit": 30}), "conversation_permission_denied")
+            copied = deepcopy(app.state.account_features["u_alice"])
+            prune_bot_runtime(copied, "unrelated", bot_id=identities["studio"], revision=current["revision"] + 1)
+            assert copied["business_bot_runtime"]["file_access"] is False
+            sdk_run(binary, endpoint, directory, {"mode": "file-settings", "username": "alice",
+                "expected_file_pending": 1, "expected_photo_available": 1}, "legacy-" + str(ceiling))
+            changed = connect(owner, identities["studio"], permissions=1)
+            assert changed["file_access_available"] and not changed["file_access_pending"]
+        runtime = app.state.account_features["u_alice"]["business_bot_runtime"]
+        for invalid in (None, 0, 1, [], "true"):
+            runtime["file_access"] = invalid
+            error(owner.request(MessageType.BUSINESS_BOTS_GET_REQUEST, {}), "unknown")
+        runtime["file_access"] = True
+    return {"ceilings": [3, 7, 15, 31, 63, 127, 255, 511], "no_get_noop_prune_upgrade": True,
+            "photo_consent_preserved": True, "genuine_change_activates": True, "invalid_types": 5}
+
+
+def check_failed_consent(label: str, directory: Path) -> dict:
+    directory.mkdir()
+    options = {"state_file" if label == "json" else "db_file": str(
+        directory / ("state.json" if label == "json" else "state.sqlite3")),
+        "attachment_dir": str(directory / "blobs")}
+    app, registrations, identities = fixture(options)
+    with local_server(app) as endpoint, Peer(endpoint) as owner:
+        owner.login("alice")
+        connect(owner, identities["studio"], permissions=1)
+        app.state.account_features["u_alice"]["business_bot_runtime"].pop("file_access")
+        app.state.save_runtime_state()
+        before = media_state(app)
+        current = payload(owner.request(MessageType.BUSINESS_BOTS_GET_REQUEST, {}))
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned file consent fault")):
+            error(owner.request(MessageType.BUSINESS_BOTS_UPDATE_REQUEST, {
+                "revision": current["revision"], "configuration": {
+                    **current["configuration"], "permissions": 3,
+                },
+            }), "unknown")
+        assert media_state(app) == before
+        assert payload(owner.request(MessageType.BUSINESS_BOTS_GET_REQUEST, {})) == current
+    restored = ServerApplication(**options, business_bot_registrations=registrations,
+                                 business_bot_execution_enabled=True)
+    assert restored.business_bots.get("u_alice")["file_access_pending"]
+    assert restored.business_bots.get("u_alice")["photo_access_available"]
+    return {"store": label, "failed_activation_rollback": True, "reload_still_pending": True}
+
+
+def check_legacy_provider(directory: Path, binary: Path | None, source: Path | None) -> dict:
+    if binary is None or source is None:
+        return {"exercised": False}
+    directory.mkdir()
+    ready = directory / "ready.json"
+    release = directory / "release"
+    trace_file = directory / "trace.json"
+    child = directory / "legacy_provider.py"
+    child.write_text('''from pathlib import Path
+import json
+import sys
+import time
+sys.path.insert(0, sys.argv[1])
+from scripts.validate_business_bot_execution import fixture
+from scripts.validate_connection_resume import local_server
+app, _, _ = fixture({})
+original = app.dispatch
+trace = []
+def dispatch(message, **kwargs):
+    trace.append(message.get("type"))
+    return original(message, **kwargs)
+app.dispatch = dispatch
+directory = Path(sys.argv[2])
+with local_server(app) as endpoint:
+    (directory / "ready.json").write_text(json.dumps(endpoint), encoding="utf-8")
+    deadline = time.monotonic() + 60
+    while not (directory / "release").exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError("Owned legacy provider was not released")
+        time.sleep(.01)
+(directory / "trace.json").write_text(json.dumps(trace), encoding="utf-8")
+''', encoding="utf-8")
+    with (directory / "provider.log").open("wb") as log:
+        process = subprocess.Popen([sys.executable, str(child), str(source.resolve()),
+                                    str(directory.resolve())], stdout=log, stderr=subprocess.STDOUT,
+                                   cwd=source)
+        try:
+            deadline = time.monotonic() + 20
+            while not ready.exists() and time.monotonic() < deadline and process.poll() is None:
+                time.sleep(.01)
+            assert ready.exists(), "Owned legacy provider did not start"
+            endpoint = tuple(json.loads(ready.read_text(encoding="utf-8")))
+            with Peer(endpoint) as owner, Peer(endpoint) as bot:
+                owner.login("alice")
+                bot.login("studio")
+                looked_up = payload(owner.request(MessageType.BUSINESS_BOTS_LOOKUP_REQUEST,
+                    {"query": "studio"}), "business_bots_lookup_response")
+                connect(owner, looked_up["bots"][0]["id"], permissions=1)
+                current = payload(owner.request(MessageType.BUSINESS_BOTS_GET_REQUEST, {}))
+                assert "file_access_available" not in current and "file_access_pending" not in current
+                connection = connections(bot)["connections"][0]
+                sdk_run(binary, endpoint, directory, {"mode": "file-settings", "username": "alice", "expected_photo_available": 1},
+                        "old-provider-absent-flags")
+                sdk_run(binary, endpoint, directory, {"mode": "file-events", "owner_user_id": "u_alice",
+                    "connection_id": connection["connection_id"], "expected_error": "unsupported_provider"},
+                    "old-provider-file-events")
+                sdk_run(binary, endpoint, directory, {"mode": "file-chunk",
+                    **attachment_intent(connection, {"message_id": "3", "attachment_id": "a_file"}),
+                    "expected_error": "unsupported_provider"}, "old-provider-file-chunk")
+        finally:
+            release.write_text("release", encoding="utf-8")
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                process.wait(timeout=10)
+                raise
+        assert process.returncode == 0
+    trace = json.loads(trace_file.read_text(encoding="utf-8"))
+    assert trace.count(FILE_EVENTS.value) == trace.count(FILE_CHUNK.value) == 1
+    assert not any(kind.startswith("attachment_fetch") for kind in trace)
+    return {"exercised": True, "source": str(source.resolve()), "child_pid": process.pid,
+            "absent_flags_false": True, "unknown_file_routes_unsupported": True,
+            "no_general_attachment_fallback": True}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence-dir", type=Path, required=True)
+    parser.add_argument("--sdk-binary", type=Path)
+    parser.add_argument("--legacy-sdk-binary", type=Path)
+    parser.add_argument("--legacy-provider-root", type=Path)
+    args = parser.parse_args()
+    directory = args.evidence_dir.resolve()
+    directory.mkdir(parents=True, exist_ok=False)
+    stores = [check_store(label, directory / label, args.sdk_binary, args.legacy_sdk_binary)
+              for label in ("memory", "json", "sqlite")]
+    proof = {"stores": stores, "legacy": check_legacy(directory / "legacy", args.sdk_binary),
+             "failed_consent": [check_failed_consent(label, directory / ("failed-consent-" + label))
+                                for label in ("json", "sqlite")],
+             "legacy_provider": check_legacy_provider(directory / "legacy-provider", args.sdk_binary,
+                                                     args.legacy_provider_root),
+             "sdk_sha256": hashlib.sha256(args.sdk_binary.read_bytes()).hexdigest() if args.sdk_binary else None,
+             "legacy_sdk_sha256": hashlib.sha256(args.legacy_sdk_binary.read_bytes()).hexdigest() if args.legacy_sdk_binary else None,
+             "boundary": "Real API/store/process paths with named registry/Premium/legacy/fault fixtures. SDK only exercised when supplied. Native, isolated candidate and full stages remain separate."}
+    (directory / "proof.json").write_text(json.dumps(proof, indent=2), encoding="utf-8")
+    print("[ok] actual Bot file API/stores/processes" + (" and Core SDK" if args.sdk_binary else "; Core unverified"))
+
+
+if __name__ == "__main__":
+    main()

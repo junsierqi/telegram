@@ -2467,3 +2467,20 @@ configuration change, preserving all existing permission ceilings. Reads, no-op
 saves and internal cleanup cannot upgrade consent. API/store/process/Core/native
 evidence is required separately in the ledger. Other media and complete service,
 live PostgreSQL and stage acceptance remain open.
+
+### TASK-321 / REQ-75: ordinary delegated file reads
+
+File event projections and per-range reads reuse canonical messages, attachment
+attributes/blobs and durable Bot event transactions. Scheduled files stage only
+on publication; failure rollback and send-once receipts share the existing save.
+No second file store or general Bot attachment grant is added. Each range checks
+current authority and the observed visible message, including both block directions;
+forwarded replies omit the original source and uploader. Nullable canonical
+regular/file attributes distinguish ordinary files from other media.
+
+Historical records without `file_access` remain pending until genuine owner
+configuration; photo consent and existing global/chat ceilings stay compatible.
+Reads/no-op saves/internal cleanup cannot upgrade file consent. The optional
+Core file API preserves existing photo public interfaces. Actual store/process,
+SDK, candidate and native acceptance require ledger evidence; complete service,
+live PostgreSQL and both stage checkpoints remain open.

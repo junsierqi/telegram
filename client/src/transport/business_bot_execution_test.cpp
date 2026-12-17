@@ -38,23 +38,42 @@ int main(int argc, char** argv) {
         };
         const auto mode = text("mode");
         const auto expected_error = text("expected_error");
+        const auto verify_document = [&](const std::optional<telegram_like::client::media::DocumentMedia>& value) {
+            const auto expected = text("expected_document_kind");
+            require(value.has_value() == !expected.empty(), "Canonical file attributes presence differs");
+            if (value) {
+                require(telegram_like::client::media::document_media_kind_name(value->kind) == expected
+                    && value->width == number("document_width") && value->height == number("document_height")
+                    && value->duration_ms == number("document_duration_ms"), "Canonical file attributes differ");
+            }
+        };
         const auto username = text("username").empty() ? "studio" : text("username");
         transport::ControlPlaneClient client;
         const auto port = std::stoi(argv[1]);
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
-        if (mode == "settings") {
+        if (mode == "settings" || mode == "file-settings") {
             const auto result = client.business_bot_settings();
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.user_id.empty()
-                    && !result.current_bot && !result.photo_access_available && !result.photo_access_pending,
-                    "Failed settings retained partial photo capability");
+                    && !result.current_bot && !result.photo_access_available && !result.photo_access_pending
+                    && !result.file_access_available && !result.file_access_pending,
+                    "Failed settings retained partial content capability");
             } else {
-                require(result.ok && result.user_id == client.user_id()
-                    && result.photo_access_available == bool(number("expected_photo_available"))
-                    && result.photo_access_pending == bool(number("expected_photo_pending")),
-                    "Actual photo capability differs");
+                require(result.ok && result.user_id == client.user_id(), "Actual settings identity differs");
+                if (mode == "settings" || transport::find_member(input, "expected_photo_available")
+                    || transport::find_member(input, "expected_photo_pending")) {
+                    require(result.photo_access_available == bool(number("expected_photo_available"))
+                        && result.photo_access_pending == bool(number("expected_photo_pending")),
+                        "Actual photo capability differs");
+                }
+                if (mode == "file-settings" || transport::find_member(input, "expected_file_available")
+                    || transport::find_member(input, "expected_file_pending")) {
+                    require(result.file_access_available == bool(number("expected_file_available"))
+                        && result.file_access_pending == bool(number("expected_file_pending")),
+                        "Actual file capability differs");
+                }
             }
         } else if (mode == "photo-chunk" || mode == "photo-download" || mode == "invalid-photo-chunk") {
             backend::BusinessBotPhotoChunkRequest request{
@@ -107,6 +126,61 @@ int main(int argc, char** argv) {
                     break;
                 }
                 require(!result.content.empty(), "Incomplete photo read made no progress");
+                request.offset_bytes += result.content.size();
+            }
+        } else if (mode == "file-chunk" || mode == "file-download" || mode == "invalid-file-chunk") {
+            backend::BusinessBotAttachmentChunkRequest request{
+                text("owner_user_id"), text("connection_id"), text("conversation_id"), text("message_id"),
+                text("attachment_id"), number("pause_revision"), number("offset_bytes"),
+                static_cast<std::size_t>(number("limit_bytes", backend::attachment_chunk_max_bytes))};
+            if (mode == "invalid-file-chunk") {
+                request.offset_bytes = -1;
+            }
+            std::string reference;
+            if (!text("expected_attachment_file").empty()) {
+                std::ifstream reference_stream(text("expected_attachment_file"), std::ios::binary);
+                require(bool(reference_stream), "Owned canonical file reference missing");
+                reference.assign(std::istreambuf_iterator<char>(reference_stream), std::istreambuf_iterator<char>());
+            }
+            std::string downloaded;
+            long long chunks = 0;
+            for (;;) {
+                const auto result = client.business_bot_file_chunk(request);
+                if (!expected_error.empty() && chunks == number("expected_error_after_chunks")) {
+                    require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
+                        && result.connection.owner_user_id.empty() && result.connection.connection_id.empty()
+                        && result.conversation_id.empty() && result.peer_user_id.empty() && result.message_id.empty()
+                        && result.attachment_id.empty() && result.filename.empty() && result.mime_type.empty()
+                        && result.size_bytes == 0 && result.offset_bytes == 0 && !result.complete
+                        && result.content.empty() && !result.document_media,
+                        "Failed file read retained partial authority, attributes or bytes");
+                    break;
+                }
+                require(result.ok && result.bot_user_id == client.user_id()
+                    && result.connection.owner_user_id == request.owner_user_id
+                    && result.connection.connection_id == request.connection_id
+                    && result.connection.pause_revision == request.pause_revision
+                    && (result.connection.execution_permissions & 1)
+                    && result.conversation_id == request.conversation_id && result.message_id == request.message_id
+                    && result.attachment_id == request.attachment_id && result.filename == text("filename")
+                    && result.mime_type == text("mime_type") && result.size_bytes == static_cast<long long>(reference.size())
+                    && result.offset_bytes == request.offset_bytes
+                    && (text("peer_user_id").empty() || result.peer_user_id == text("peer_user_id")),
+                    "Actual file chunk identity or metadata differs");
+                verify_document(result.document_media);
+                const auto expected = reference.substr(static_cast<std::size_t>(request.offset_bytes), request.limit_bytes);
+                require(result.content == expected && result.complete == (request.offset_bytes + expected.size() == reference.size()),
+                    "Actual file bytes or EOF differs from independent owner reference");
+                downloaded += result.content;
+                ++chunks;
+                if (mode != "file-download" || result.complete) {
+                    require(expected_error.empty(), "Expected later file error did not occur");
+                    if (mode == "file-download") {
+                        require(downloaded == reference, "Whole file differs from canonical owner reference");
+                    }
+                    break;
+                }
+                require(!result.content.empty(), "Incomplete file read made no progress");
                 request.offset_bytes += result.content.size();
             }
         } else if (mode == "set-username") {
@@ -205,10 +279,11 @@ int main(int argc, char** argv) {
                         && result.connections.front().connection_id == text("connection_id"), "Connection identity differs");
                 }
             }
-        } else if (mode == "events" || mode == "photo-events") {
+        } else if (mode == "events" || mode == "photo-events" || mode == "file-events") {
             const backend::BusinessBotEventsQuery query{text("owner_user_id"), text("connection_id"),
                 number("after_event_id"), int(number("limit", 30))};
-            const auto result = mode == "photo-events" ? client.business_bot_photo_events(query) : client.business_bot_events(query);
+            const auto result = mode == "file-events" ? client.business_bot_file_events(query)
+                : mode == "photo-events" ? client.business_bot_photo_events(query) : client.business_bot_events(query);
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.events.empty()
                     && result.bot_user_id.empty() && result.connection.owner_user_id.empty(), "Event failure retained partial data");
@@ -218,11 +293,14 @@ int main(int argc, char** argv) {
                 if (!result.events.empty() && !text("message_id").empty()) {
                     require(result.events.front().message.message_id == text("message_id")
                         && result.events.front().message.text == text("expected_text"), "Actual text event differs");
-                    if (mode == "photo-events") {
+                    if (mode == "photo-events" || mode == "file-events") {
                         const auto& message = result.events.front().message;
                         require(message.attachment_id == text("attachment_id") && message.filename == text("filename")
                             && message.mime_type == text("mime_type") && message.size_bytes == number("size_bytes"),
-                            "Actual photo event metadata differs");
+                            "Actual attachment event metadata differs");
+                        if (mode == "file-events") {
+                            verify_document(message.document_media);
+                        }
                     }
                 }
             }

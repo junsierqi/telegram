@@ -15,6 +15,7 @@ from ..protocol import (
     BusinessBotConnectionsRequestPayload, BusinessBotEventsRequestPayload,
     BusinessBotDeleteMessagesRequestPayload, BusinessBotMarkReadRequestPayload,
     BusinessBotPhotoChunkRequestPayload,
+    BusinessBotAttachmentChunkRequestPayload,
     BusinessBotReplyRequestPayload, BusinessBotSetBioRequestPayload,
     BusinessBotSetNameRequestPayload, BusinessBotSetPhotoRequestPayload,
     BusinessBotSetUsernameRequestPayload, ConversationDescriptor,
@@ -23,6 +24,7 @@ from ..protocol import (
 )
 from ..state import ConversationRecord, InMemoryState
 from .message_deletion_receipts import MessageDeletionReceipts
+from .document_media import validate_document_media
 
 if TYPE_CHECKING:
     from .auth import AuthService
@@ -232,18 +234,29 @@ class BusinessBotExecutionService:
                 "reply_to_message_id": message.get("reply_to_message_id", ""),
                 "business_bot": stored_bot_author(message.get("business_bot"))}
 
-    def _photo_value(self, message: dict) -> dict:
+    def _attachment_value(self, message: dict, *, files: bool) -> dict:
         attachment = self._state.attachments[message["attachment_id"]]
-        return {
+        value = {
             "attachment_id": attachment.attachment_id, "filename": attachment.filename,
             "mime_type": attachment.mime_type.split(";", 1)[0].strip().lower(),
             "size_bytes": attachment.size_bytes,
         }
+        if files:
+            document = message.get("document_media")
+            value["document_media"] = (
+                validate_document_media(document, value["mime_type"]) if document is not None else None)
+        return value
 
     def events(self, actor: str, request: BusinessBotEventsRequestPayload, *, photos: bool = False) -> dict:
+        return self._events(actor, request, kind="photo" if photos else "text")
+
+    def file_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+        return self._events(actor, request, kind="file")
+
+    def _events(self, actor: str, request: BusinessBotEventsRequestPayload, *, kind: str) -> dict:
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
-            if photos and not runtime["photo_access"]:
+            if kind != "text" and not runtime[kind + "_access"]:
                 raise self._denied()
             if (type(request.after_event_id) is not int
                     or not 0 <= request.after_event_id <= runtime["next_event_id"]
@@ -259,7 +272,11 @@ class BusinessBotExecutionService:
                     policy = self._chats.get(request.owner_user_id, event["conversation_id"])
                     if not policy["execution_permissions"] & 1:
                         continue
-                    read_message = self._chat.business_photo_message if photos else self._chat.business_text_message
+                    read_message = {
+                        "text": self._chat.business_text_message,
+                        "photo": self._chat.business_photo_message,
+                        "file": self._chat.business_file_message,
+                    }[kind]
                     message = read_message(
                         event["conversation_id"], request.owner_user_id, event["message_id"])
                 except ServiceError:
@@ -267,8 +284,8 @@ class BusinessBotExecutionService:
                 if message is None:
                     continue
                 value = self._message_value(message)
-                if photos:
-                    value["photo"] = self._photo_value(message)
+                if kind != "text":
+                    value[kind] = self._attachment_value(message, files=kind == "file")
                 events.append({"event_id": event["event_id"], "conversation_id": event["conversation_id"],
                     "peer_user_id": policy["peer_user_id"], "message": value})
                 if len(events) == request.limit:
@@ -277,9 +294,18 @@ class BusinessBotExecutionService:
                     "events": events, "next_event_id": cursor, "has_more": cursor < runtime["next_event_id"]}
 
     def photo_chunk(self, actor: str, request: BusinessBotPhotoChunkRequestPayload) -> dict:
+        return self._attachment_chunk(actor, request, files=False)
+
+    def file_chunk(self, actor: str, request: BusinessBotAttachmentChunkRequestPayload) -> dict:
+        return self._attachment_chunk(actor, request, files=True)
+
+    def _attachment_chunk(self, actor: str,
+                          request: BusinessBotPhotoChunkRequestPayload | BusinessBotAttachmentChunkRequestPayload,
+                          *, files: bool) -> dict:
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
-            if not runtime["photo_access"]:
+            kind = "file" if files else "photo"
+            if not runtime[kind + "_access"]:
                 raise self._denied()
             if (not valid_runtime_text(request.conversation_id, 128)
                     or not valid_runtime_text(request.message_id, 256)
@@ -299,7 +325,8 @@ class BusinessBotExecutionService:
                 and event["message_id"] == request.message_id for event in runtime["events"]
             ):
                 raise self._denied()
-            message = self._chat.business_photo_message(
+            read_message = self._chat.business_file_message if files else self._chat.business_photo_message
+            message = read_message(
                 request.conversation_id, request.owner_user_id, request.message_id)
             if message is None or message["attachment_id"] != request.attachment_id:
                 raise self._denied()
@@ -309,11 +336,11 @@ class BusinessBotExecutionService:
             )
             # The current visible reference grants bytes, not the original
             # upload's conversation or uploader metadata (which may be private).
-            photo = {**self._photo_value(message), "offset_bytes": chunk.offset_bytes,
-                     "complete": chunk.complete, "content_b64": chunk.content_b64}
+            attachment = {**self._attachment_value(message, files=files), "offset_bytes": chunk.offset_bytes,
+                          "complete": chunk.complete, "content_b64": chunk.content_b64}
             return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
                     "conversation_id": request.conversation_id, "peer_user_id": policy["peer_user_id"],
-                    "message_id": request.message_id, "photo": photo}
+                    "message_id": request.message_id, kind: attachment}
 
     @contextmanager
     def stage_messages(self, conversation: ConversationRecord, messages: list[dict]) -> Iterator[None]:
@@ -333,7 +360,8 @@ class BusinessBotExecutionService:
                     # An unavailable bot connection never prevents an ordinary message.
                     continue
                 selected = [message for message in messages if self._chat.is_business_text(message)
-                            or (current["photo_access"] and self._chat.is_business_photo(message))]
+                            or (current["photo_access"] and self._chat.is_business_photo(message))
+                            or (current["file_access"] and self._chat.is_business_file(message))]
                 if not selected:
                     continue
                 previous[owner] = features

@@ -570,3 +570,36 @@ acceptance belong in the ledger. This contract does not establish a test pass.
 Other media, grouped-album parity, edited/deleted events, complete ViewMessages
 parity, gifts, Stars, all pages/platforms and stages1/2 remain open. Mobile3 and
 Wallet4 await the agreed later discussion.
+
+## Delegated ordinary file reads (TASK-321 / REQ-75)
+
+`business_bot_file_events_request` uses the existing owner/connection/cursor query
+and a separate response with caption and a `file` member. File metadata contains
+attachment ID, filename, MIME type, size and mandatory nullable `document_media`.
+Existing canonical regular/file attributes are preserved. Explicitly sending an
+image as a file uses this path; photos, video, audio, animation and stickers keep
+their existing classification. Text and photo event response shapes stay unchanged.
+
+`business_bot_file_chunk_request` takes the same eight scoped coordinates as the
+photo request and returns separate file metadata, offset, completion and bytes.
+Each range checks the trusted Bot, current owner/source/Premium, connection,
+recipient, both block directions, pause and ViewMessages1, plus the observed,
+still-visible message and matching attachment. It reuses the canonical owner
+range reader under existing locks, with 64KiB ranges and the 64MiB attachment limit.
+Forwarded references expose no original source conversation or uploader. Reads
+neither persist state nor mark messages read, and grant no ordinary attachment ACL.
+
+The private `file_access` marker defaults false when absent. GET, no-op saves and
+internal cleanup preserve old consent and permission ceilings; genuine owner
+configuration activates future file events. `photo_access` keeps its meaning.
+Optional paired `file_access_available`/`file_access_pending` flags follow the same
+strict boolean/ViewMessages1 rules as photo flags. Older providers with both
+fields absent report neither capability. Unknown file routes remain unsupported;
+the SDK never falls back to general attachment access or owner credentials.
+
+The Qt-free Core adds optional file methods and a generic attachment result while
+preserving published photo types and methods. Native settings show active/pending
+file access. `validate_business_bot_files.py` and
+`validate_desktop_business_bot_files.py` cover the bounded API and real native
+send/card/SDK path; run evidence and acceptance belong in the ledger. External file
+opening, all media/event semantics, full pages/platforms and stages1/2 remain open.

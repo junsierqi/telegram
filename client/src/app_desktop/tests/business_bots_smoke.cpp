@@ -175,23 +175,32 @@ QDialog* visible_dialog(const char* name) {
     return nullptr;
 }
 
-void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
+void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters,
+        bool files = false) {
     const QDir directory(actions.evidence);
     const auto scenario = parameters.value("case").toString();
     const bool read_only = scenario == "read-only";
-    require(actions.open_photo_sender && actions.open_message_photo && actions.message_photo_image
+    require((files ? bool(actions.open_file_sender) && actions.messages
+                    : actions.open_photo_sender && actions.open_message_photo && actions.message_photo_image)
         && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
         && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
         "Actual media workflow adapter/theme/scale differs");
+    const auto qualify = [files](QString name) {
+        return files ? name.replace("media-", "files-") : name;
+    };
+    const auto capability = files ? QString("File access is enabled.")
+                                  : QString("PNG/JPEG photo access is enabled.");
     const auto signal = [&](const QString& name) {
-        QFile file(directory.filePath(name));
+        QFile file(directory.filePath(qualify(name)));
         require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Media checkpoint failed");
     };
     const auto await = [&](const QString& name) {
-        require(wait_for([&] { return QFile::exists(directory.filePath(name)); }, 15000),
+        require(wait_for([&] { return QFile::exists(directory.filePath(qualify(name))); }, 15000),
             "Actual media SDK checkpoint missing");
     };
-    const auto capture = [&](const QString& name) { capture_business_host(actions.host, directory, name); };
+    const auto capture = [&](const QString& name) {
+        capture_business_host(actions.host, directory, qualify(name));
+    };
     const auto open_settings = [&]() -> QDialog* {
         auto* page = actions.open_page();
         require(page && wait_for([&] {
@@ -204,13 +213,13 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     auto* caption = page->findChild<QLabel*>("businessBotExecutionUnavailable");
     if (scenario == "legacy") {
         require(caption && caption->text().contains("Change and save this configuration")
-            && !caption->text().contains("PNG/JPEG photo access is enabled."),
+            && !caption->text().contains(capability),
             "Legacy connection silently acquired photo access");
         capture("media-legacy-pending");
         signal("media-legacy-ready");
         await("media-legacy-checked");
     } else {
-        require(caption && caption->text().contains("PNG/JPEG photo access is enabled."),
+        require(caption && caption->text().contains(capability),
             "Current media capability missing");
         capture("media-initial-settings");
     }
@@ -236,7 +245,7 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     page = open_settings();
     require(wait_for([&] {
         auto* current = page->findChild<QLabel*>("businessBotExecutionUnavailable");
-        return current && current->text().contains("PNG/JPEG photo access is enabled.")
+        return current && current->text().contains(capability)
             && !current->text().contains("Change and save this configuration")
             && page->findChild<QCheckBox*>("businessBotPermission_2")->isChecked() == !read_only;
     }), "Actual media configuration did not restore authoritative state");
@@ -244,8 +253,9 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     leave_page(page);
     require(wait_for([&] { return !page || !page->isVisible(); }), "Unchanged media settings did not close");
     actions.select_chat(true);
-    QPointer<QDialog> preview(actions.open_photo_sender(parameters.value("photo_file").toString(),
-                                                       parameters.value("caption").toString()));
+    const auto& sender = files ? actions.open_file_sender : actions.open_photo_sender;
+    QPointer<QDialog> preview(sender(parameters.value(files ? "file" : "photo_file").toString(),
+                                    parameters.value("caption").toString()));
     auto* send = preview ? preview->findChild<QPushButton*>("sendFilesSend") : nullptr;
     require(wait_for([&] { return preview && preview->isVisible() && send && send->isEnabled(); }),
             "Actual photo sending preview did not become ready");
@@ -254,31 +264,75 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     require(wait_for([&] { return !preview || !preview->isVisible(); }), "Actual photo Send did not close preview");
     signal("media-desktop-sent");
     await("media-read-checked");
-    QFile canonical(directory.filePath("media-canonical-message.json"));
+    QFile canonical(directory.filePath(qualify("media-canonical-message.json")));
     require(canonical.open(QIODevice::ReadOnly), "Actual persisted desktop photo identity missing");
     const auto identity = QJsonDocument::fromJson(canonical.readAll()).object();
-    QPointer<QWidget> viewer;
-    const auto pixels_ready = [&] {
-        if (!viewer) {
-            viewer = actions.open_message_photo(identity.value("message_id").toString());
-        }
-        const auto image = actions.message_photo_image();
-        if (!viewer || !viewer->isVisible() || image.isNull()) {
+    if (files) {
+        auto* view = actions.messages;
+        QJsonObject witness;
+        const auto ready = [&] {
+            if (!view || !view->isVisible() || !view->model()) {
+                return false;
+            }
+            for (int row = 0; row < view->model()->rowCount(); ++row) {
+                const auto index = view->model()->index(row, 0);
+                if (index.data(BubbleMessageModel::MessageIdRole).toString()
+                    != identity.value("message_id").toString()) {
+                    continue;
+                }
+                if (index.data(BubbleMessageModel::FilenameRole).toString()
+                        != identity.value("filename").toString()
+                    || index.data(BubbleMessageModel::TextRole).toString()
+                        != parameters.value("caption").toString()
+                    || index.data(BubbleMessageModel::AttachmentIdRole).toString()
+                        != identity.value("attachment_id").toString()) {
+                    return false;
+                }
+                view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+                QStyleOptionViewItem option;
+                option.initFrom(view);
+                option.rect = view->visualRect(index);
+                const auto* delegate = qobject_cast<BubbleDelegate*>(view->itemDelegate());
+                const auto card = delegate ? delegate->attachmentCardRect(option, index) : QRect();
+                const bool visible = card.width() > 60 && card.height() == 44
+                    && view->viewport()->rect().contains(card);
+                witness = {{"message_id", identity.value("message_id")},
+                    {"attachment_id", identity.value("attachment_id")},
+                    {"filename", index.data(BubbleMessageModel::FilenameRole).toString()},
+                    {"caption", index.data(BubbleMessageModel::TextRole).toString()},
+                    {"card", rectangle_json(card)}, {"visible", visible}};
+                return visible;
+            }
             return false;
-        }
-        const auto pixel = image.pixelColor(image.width() / 2, image.height() / 2);
-        const auto expected = parameters.value("photo_color").toArray();
-        return expected.size() == 3 && qAbs(pixel.red() - expected[0].toInt()) <= 8
-            && qAbs(pixel.green() - expected[1].toInt()) <= 8 && qAbs(pixel.blue() - expected[2].toInt()) <= 8
-            && animations_finished(viewer);
-    };
-    require(wait_for([&] { qApp->processEvents(); return pixels_ready(); }),
-            "Actual persisted desktop photo did not decode in its visible viewer");
-    require(viewer->grab().save(directory.filePath("media-photo-viewer.png")), "Original media viewer capture failed");
-    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
-    QApplication::sendEvent(viewer, &escape);
-    require(wait_for([&] { return !viewer || !viewer->isVisible(); }), "Actual media viewer did not close");
-    capture("media-photo-timeline");
+        };
+        capture_business_host(actions.host, directory, "files-file-timeline", ready);
+        QFile output(directory.filePath("files-file-card.json"));
+        require(output.open(QIODevice::WriteOnly)
+            && output.write(QJsonDocument(witness).toJson()) > 0, "Actual file card witness failed");
+    } else {
+        QPointer<QWidget> viewer;
+        const auto pixels_ready = [&] {
+            if (!viewer) {
+                viewer = actions.open_message_photo(identity.value("message_id").toString());
+            }
+            const auto image = actions.message_photo_image();
+            if (!viewer || !viewer->isVisible() || image.isNull()) {
+                return false;
+            }
+            const auto pixel = image.pixelColor(image.width() / 2, image.height() / 2);
+            const auto expected = parameters.value("photo_color").toArray();
+            return expected.size() == 3 && qAbs(pixel.red() - expected[0].toInt()) <= 8
+                && qAbs(pixel.green() - expected[1].toInt()) <= 8 && qAbs(pixel.blue() - expected[2].toInt()) <= 8
+                && animations_finished(viewer);
+        };
+        require(wait_for([&] { qApp->processEvents(); return pixels_ready(); }),
+                "Actual persisted desktop photo did not decode in its visible viewer");
+        require(viewer->grab().save(directory.filePath("media-photo-viewer.png")), "Original media viewer capture failed");
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(viewer, &escape);
+        require(wait_for([&] { return !viewer || !viewer->isVisible(); }), "Actual media viewer did not close");
+        capture("media-photo-timeline");
+    }
     page = open_settings();
     click(page->findChild<QPushButton*>("businessBotRemove"));
     leave_page(page);
@@ -293,7 +347,8 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     }), "Actual disconnected media configuration did not restore");
     capture("media-revoked-settings");
     leave_page(page);
-    std::cout << "[bots-media] " << scenario.toStdString() << " actual photo UI/Core/service/SDK ok\n";
+    std::cout << (files ? "[bots-files] " : "[bots-media] ") << scenario.toStdString()
+        << " actual UI/Core/service/SDK ok\n";
 }
 
 void verify_business_bot_photo(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
@@ -1918,6 +1973,12 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile files_input(directory.filePath("business-bot-files-input.json"));
+    if (files_input.exists()) {
+        require(files_input.open(QIODevice::ReadOnly), "Owned file input missing");
+        verify_business_bot_media(actions, QJsonDocument::fromJson(files_input.readAll()).object(), true);
+        return;
+    }
     QFile media_input(directory.filePath("business-bot-media-input.json"));
     if (media_input.exists()) {
         require(media_input.open(QIODevice::ReadOnly), "Owned media input missing");

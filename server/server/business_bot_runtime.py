@@ -34,12 +34,12 @@ def connection_scope(owner: str, revision: int) -> str:
 
 def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str],
                     *, activation_permissions: int = IMPLEMENTED_EXECUTION_PERMISSIONS,
-                    photo_access: bool = True) -> dict:
+                    photo_access: bool = True, file_access: bool = True) -> dict:
     return {
         "bot_id": bot_id, "configuration_revision": revision,
         "existing_users": sorted(set(existing_users)), "next_event_id": 0,
         "events": [], "receipts": {}, "activation_permissions": activation_permissions,
-        "deletions": {}, "photo_access": photo_access,
+        "deletions": {}, "photo_access": photo_access, "file_access": file_access,
     }
 
 
@@ -48,13 +48,14 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
     if value is None:
         return None
     invalid = ServiceError(ErrorCode.UNKNOWN, "Stored bot message connection is invalid.")
-    if (not isinstance(value, dict) or set(value) - {"photo_access"} not in (
+    if (not isinstance(value, dict) or set(value) - {"photo_access", "file_access"} not in (
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts"},
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts",
              "activation_permissions"},
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts",
              "activation_permissions", "deletions"})
             or type(value.get("photo_access", False)) is not bool
+            or type(value.get("file_access", False)) is not bool
             or type(value.get("activation_permissions", 3)) is not int
             or value.get("activation_permissions", 3) not in (
                 3, 7, 15, TEXT_EXECUTION_PERMISSIONS, 63, 127, 255, IMPLEMENTED_EXECUTION_PERMISSIONS)
@@ -105,7 +106,8 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
                 or receipt["permissions"] & value.get("activation_permissions", 3) != receipt["permissions"]):
             raise invalid
     return {**value, "activation_permissions": value.get("activation_permissions", 3),
-            "deletions": value.get("deletions", {}), "photo_access": value.get("photo_access", False)}
+            "deletions": value.get("deletions", {}), "photo_access": value.get("photo_access", False),
+            "file_access": value.get("file_access", False)}
 
 
 def runtime_after_configuration(
@@ -120,7 +122,7 @@ def runtime_after_configuration(
     if previous is not None and previous_bot == bot_id:
         return new_bot_runtime(bot_id, revision, previous["existing_users"],
                                activation_permissions=previous["activation_permissions"],
-                               photo_access=previous["photo_access"])
+                               photo_access=previous["photo_access"], file_access=previous["file_access"])
     return None
 
 
@@ -165,7 +167,8 @@ def prune_bot_runtime(
         # A changed canonical recipient policy creates a new incarnation.
         value = new_bot_runtime(bot_id, revision, value.get("existing_users", []),
                                 activation_permissions=value.get("activation_permissions", 3),
-                                photo_access=value.get("photo_access", False))
+                                photo_access=value.get("photo_access", False),
+                                file_access=value.get("file_access", False))
     value["existing_users"] = [peer for peer in value["existing_users"] if peer != user_id]
     if conversation_ids is not None:
         value["events"] = [event for event in value["events"]

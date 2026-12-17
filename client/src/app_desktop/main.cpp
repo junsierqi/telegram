@@ -35064,6 +35064,9 @@ protected:
                     + (live->snapshot.photo_access_available ? "PNG/JPEG photo access is enabled. " : "")
                     + (live->snapshot.photo_access_pending
                         ? "Change and save this configuration to enable PNG/JPEG photo access. " : "")
+                    + (live->snapshot.file_access_available ? "File access is enabled. " : "")
+                    + (live->snapshot.file_access_pending
+                        ? "Change and save this configuration to enable file access. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35158,6 +35161,9 @@ protected:
                         && (!reply.execution_permissions || (reply.execution_permissions & 1))
                         && !(reply.photo_access_available && reply.photo_access_pending)
                         && (!(reply.photo_access_available || reply.photo_access_pending)
+                            || (reply.execution_permissions & 1))
+                        && !(reply.file_access_available && reply.file_access_pending)
+                        && (!(reply.file_access_available || reply.file_access_pending)
                             || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
@@ -51423,6 +51429,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 send_attachment(path, true);
                 return qobject_cast<QDialog*>(first_top_level("sendFilesModal"));
             };
+            actions.open_file_sender = [this](const QString& path, const QString& caption) -> QDialog* {
+                composer_->setText(caption);
+                send_attachment(path, false);
+                return qobject_cast<QDialog*>(first_top_level("sendFilesModal"));
+            };
+            actions.messages = messages_;
             actions.open_message_photo = [this](const QString& message_id) -> QWidget* {
                 if (!open_photo_viewer(message_id)) {
                     return nullptr;

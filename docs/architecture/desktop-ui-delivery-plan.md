@@ -3854,3 +3854,18 @@ Both themes and DPR scales, original-frame inspection, retained workflows and th
 final overall regression require separate recorded evidence. This scope does not
 accept all media/events, full pages/fonts/platforms/system integration or stages1/2;
 mobile3 and Wallet4 remain for the later agreed discussion.
+
+### TASK-321 / REQ-75: ordinary file read desktop integration
+
+Existing Bot settings expose active/pending file access under ViewMessages1,
+without another checkbox. Verify genuine save, read-only access, legacy no-op
+consent, save failure/retry and disconnect through actual Core/Python state.
+The file native driver uses the real file-send preview/composer, confirms the
+persisted message/filename/caption and visible custom-painted file card, and
+compares scoped Bot SDK downloads with independently fetched canonical bytes.
+An image explicitly sent as a file is a separate case; no photo viewer is claimed.
+
+Both themes/DPR, actual original-frame inspection, retained workflows and final
+overall regression need separate evidence. This scope does not accept OS chooser
+or external opening, every media/event, full pages/platforms/system integration,
+or stages1/2. Mobile3 and Wallet4 remain for the agreed later discussion.

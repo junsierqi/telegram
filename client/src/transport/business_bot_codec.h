@@ -18,5 +18,7 @@ namespace telegram_like::client::transport {
 [[nodiscard]] bool read_business_text_message(const JsonObject& object, backend::MessageResult& message);
 [[nodiscard]] bool read_business_photo_metadata(const JsonObject& object, backend::MessageResult& message);
 [[nodiscard]] bool read_business_photo_message(const JsonObject& object, backend::MessageResult& message);
+[[nodiscard]] bool read_business_file_metadata(const JsonObject& object, backend::MessageResult& message);
+[[nodiscard]] bool read_business_file_message(const JsonObject& object, backend::MessageResult& message);
 
 } // namespace telegram_like::client::transport

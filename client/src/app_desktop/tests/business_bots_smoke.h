@@ -9,6 +9,8 @@ class QWidget;
 
 namespace telegram_like::client::app_desktop {
 
+class BubbleListView;
+
 struct BusinessBotsSmokeActions {
     QWidget* host = nullptr;
     QString evidence;
@@ -22,6 +24,8 @@ struct BusinessBotsSmokeActions {
     std::function<QWidget*()> open_privacy;
     std::function<QWidget*()> open_username;
     std::function<QDialog*(const QString&, const QString&)> open_photo_sender;
+    std::function<QDialog*(const QString&, const QString&)> open_file_sender;
+    BubbleListView* messages = nullptr;
     std::function<QWidget*(const QString&)> open_message_photo;
     std::function<QImage()> message_photo_image;
 };

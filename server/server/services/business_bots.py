@@ -206,6 +206,8 @@ class BusinessBotsService:
                 "execution_reconnect_required": eligible and runtime is None,
                 "photo_access_available": bool(execution & 1 and runtime["photo_access"]),
                 "photo_access_pending": bool(execution & 1 and not runtime["photo_access"]),
+                "file_access_available": bool(execution & 1 and runtime["file_access"]),
+                "file_access_pending": bool(execution & 1 and not runtime["file_access"]),
                 "configuration": configuration,
                 "current_bot": self._identity(configuration["bot_id"], actor),
             }
