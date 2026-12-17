@@ -2605,3 +2605,22 @@ new permission bit, renderer, schema or catalogue entitlement is introduced.
 Acceptance requires native workflow, persistence, an independently validated commit
 candidate, current images and overall regression; evidence is recorded in the task ledger.
 Desktop/Python stages, full pages, other platforms and system integration remain open.
+
+## Ordinary plaintext edit observations (TASK-329 / REQ-83)
+
+The optional `business_bot_edit_events_request`/`response` uses the existing query
+and current plaintext projection with an independent edit cursor. Python retains
+only connection-scoped message references, never historical body snapshots. Every
+read resolves current visible content under current authority. Rich entity payloads,
+attachment captions and deletion notifications remain separate work.
+
+Private edit consent is conservative for existing runtimes. Reads, no-op saves,
+automatic pruning and failed saves never enable it. Successful explicit configuration
+changes enable future edits to messages observed by the new connection. Current
+recipients, pause, both blocks, source activation and Premium gate capture and reads.
+The existing canonical message transaction saves the edit and reference atomically;
+failure restores both. No new permission bit, schema, store or general access grant.
+
+Acceptance requires actual UI/Core/API integration, JSON/SQLite new-process checks,
+separate actual/candidate verification, current native images and overall regression.
+The ledger records results; full service, desktop and other platform acceptance stays open.

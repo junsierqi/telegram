@@ -37,7 +37,8 @@ def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str],
                     photo_access: bool = True, file_access: bool = True,
                     voice_access: bool = True, music_access: bool = True,
                     video_access: bool = True, video_note_access: bool = True,
-                    animation_access: bool = True, sticker_access: bool = True) -> dict:
+                    animation_access: bool = True, sticker_access: bool = True,
+                    edit_access: bool = True) -> dict:
     return {
         "bot_id": bot_id, "configuration_revision": revision,
         "existing_users": sorted(set(existing_users)), "next_event_id": 0,
@@ -46,6 +47,7 @@ def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str],
         "voice_access": voice_access, "music_access": music_access, "video_access": video_access,
         "video_note_access": video_note_access, "animation_access": animation_access,
         "sticker_access": sticker_access,
+        "edit_access": edit_access, "next_edit_event_id": 0, "edit_events": [],
     }
 
 
@@ -55,7 +57,8 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
         return None
     invalid = ServiceError(ErrorCode.UNKNOWN, "Stored bot message connection is invalid.")
     if (not isinstance(value, dict) or set(value) - {
-            "photo_access", "file_access", "voice_access", "music_access", "video_access", "video_note_access", "animation_access", "sticker_access"} not in (
+            "photo_access", "file_access", "voice_access", "music_access", "video_access", "video_note_access",
+            "animation_access", "sticker_access", "edit_access", "next_edit_event_id", "edit_events"} not in (
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts"},
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts",
              "activation_permissions"},
@@ -95,6 +98,26 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
                 or not valid_runtime_text(event["message_id"], 256)):
             raise invalid
         previous = event["event_id"]
+    edit_fields = {"edit_access", "next_edit_event_id", "edit_events"}
+    present = edit_fields.intersection(value)
+    edit_access = value.get("edit_access", False)
+    edit_cursor = value.get("next_edit_event_id", 0)
+    edit_events = value.get("edit_events", [])
+    if ((present and present != edit_fields) or type(edit_access) is not bool
+            or type(edit_cursor) is not int or not 0 <= edit_cursor <= MAX_RUNTIME_REVISION
+            or not isinstance(edit_events, list) or (not edit_access and (edit_cursor or edit_events))):
+        raise invalid
+    observed = {(event["conversation_id"], event["message_id"]) for event in value["events"]}
+    previous = 0
+    for event in edit_events:
+        if (not isinstance(event, dict) or set(event) != {"event_id", "conversation_id", "message_id"}
+                or type(event["event_id"]) is not int
+                or not previous < event["event_id"] <= edit_cursor
+                or not valid_runtime_text(event["conversation_id"], 128)
+                or not valid_runtime_text(event["message_id"], 256)
+                or (event["conversation_id"], event["message_id"]) not in observed):
+            raise invalid
+        previous = event["event_id"]
     for key, receipt in value["receipts"].items():
         if (not isinstance(key, str) or _REQUEST_ID.fullmatch(key) is None
                 or not isinstance(receipt, dict)
@@ -125,7 +148,8 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
             "video_access": value.get("video_access", False),
             "video_note_access": value.get("video_note_access", False),
             "animation_access": value.get("animation_access", False),
-            "sticker_access": value.get("sticker_access", False)}
+            "sticker_access": value.get("sticker_access", False),
+            "edit_access": edit_access, "next_edit_event_id": edit_cursor, "edit_events": edit_events}
 
 
 def runtime_after_configuration(
@@ -145,7 +169,7 @@ def runtime_after_configuration(
                                video_access=previous["video_access"],
                                video_note_access=previous["video_note_access"],
                                animation_access=previous["animation_access"],
-                               sticker_access=previous["sticker_access"])
+                               sticker_access=previous["sticker_access"], edit_access=previous["edit_access"])
     return None
 
 
@@ -197,11 +221,15 @@ def prune_bot_runtime(
                                 video_access=value.get("video_access", False),
                                 video_note_access=value.get("video_note_access", False),
                                 animation_access=value.get("animation_access", False),
-                                sticker_access=value.get("sticker_access", False))
+                                sticker_access=value.get("sticker_access", False),
+                                edit_access=value.get("edit_access", False))
     value["existing_users"] = [peer for peer in value["existing_users"] if peer != user_id]
     if conversation_ids is not None:
         value["events"] = [event for event in value["events"]
                            if event["conversation_id"] in conversation_ids]
+        if "edit_events" in value:
+            value["edit_events"] = [event for event in value["edit_events"]
+                                    if event["conversation_id"] in conversation_ids]
         value["receipts"] = {key: receipt for key, receipt in value["receipts"].items()
                              if receipt["conversation_id"] in conversation_ids}
         if "deletions" in value:

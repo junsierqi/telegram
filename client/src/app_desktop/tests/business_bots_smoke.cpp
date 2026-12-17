@@ -177,6 +177,121 @@ QDialog* visible_dialog(const char* name) {
     return nullptr;
 }
 
+void verify_business_bot_edits(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
+    const QDir directory(actions.evidence);
+    const auto scenario = parameters.value("case").toString();
+    const bool read_only = scenario == "read-only";
+    require(actions.open_text_editor && actions.compose_text && actions.messages
+        && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
+        && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
+        "Actual text edit adapter/theme/scale differs");
+    const auto signal = [&](const QString& name) {
+        QFile file(directory.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Text edit checkpoint failed");
+    };
+    const auto await = [&](const QString& name) {
+        require(wait_for([&] { return QFile::exists(directory.filePath(name)); }, 15000),
+            "Actual text edit SDK checkpoint missing");
+    };
+    const auto capture = [&](const QString& name) { capture_business_host(actions.host, directory, name); };
+    const auto open_settings = [&]() -> QDialog* {
+        auto* page = actions.open_page();
+        require(page && wait_for([&] {
+            auto* reply = page->findChild<QCheckBox*>("businessBotPermission_2");
+            return reply && reply->isEnabled() && page->findChild<QPushButton*>("businessBotSelected");
+        }), "Actual edit settings did not load");
+        return page;
+    };
+    const auto capability = QStringLiteral("Text message edit events are enabled.");
+    QPointer<QDialog> page(open_settings());
+    auto* status = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+    if (scenario == "legacy") {
+        require(status && status->text().contains("enable text message edit events")
+            && !status->text().contains(capability), "Legacy connection silently acquired edit events");
+        capture("edit-legacy-pending");
+        signal("edit-legacy-ready");
+        await("edit-legacy-checked");
+    } else {
+        require(status && status->text().contains(capability), "Current edit capability missing");
+        capture("edit-initial-settings");
+    }
+    auto* reply = page->findChild<QCheckBox*>("businessBotPermission_2");
+    if (!reply->isVisible()) {
+        click(page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_messages"));
+    }
+    require(wait_for([&] { return reply->isVisible() && reply->isEnabled(); })
+        && reply->isChecked() == read_only, "Actual edit configuration fixture differs");
+    click(reply);
+    require(reply->isChecked() == !read_only, "Actual edit configuration did not change");
+    leave_page(page);
+    if (scenario == "save-failure") {
+        require(wait_for([&] {
+            auto* error = page ? page->findChild<QLabel*>("businessBotError") : nullptr;
+            return page && page->isVisible() && reply->isEnabled() && reply->isChecked()
+                && error && !error->text().isEmpty() && status_visible(page, error);
+        }), "Failed edit configuration lost its actionable draft");
+        capture("edit-save-failure");
+        leave_page(page);
+    }
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Actual edit configuration did not save");
+    page = open_settings();
+    status = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+    require(status && status->text().contains(capability)
+        && !status->text().contains("enable text message edit events")
+        && page->findChild<QCheckBox*>("businessBotPermission_2")->isChecked() == !read_only,
+        "Reopened edit settings differ from authoritative consent");
+    capture("edit-active-settings");
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Unchanged edit settings did not close");
+    actions.select_chat(true);
+    signal("edit-active-ready");
+    await("edit-target-ready");
+    QFile target_file(directory.filePath("edit-target.json"));
+    require(target_file.open(QIODevice::ReadOnly), "Actual edit target missing");
+    const auto target = QJsonDocument::fromJson(target_file.readAll()).object();
+    const auto message_id = target.value("message_id").toString();
+    const auto find_message = [&]() -> QModelIndex {
+        auto* model = actions.messages->model();
+        for (int row = 0; model && row < model->rowCount(); ++row) {
+            const auto index = model->index(row, 0);
+            if (index.data(BubbleMessageModel::MessageIdRole).toString() == message_id) return index;
+        }
+        return {};
+    };
+    require(!message_id.isEmpty() && wait_for([&] {
+        const auto index = find_message();
+        return index.isValid() && index.data(BubbleMessageModel::TextRole).toString()
+            == target.value("original_text").toString();
+    }), "Actual owner edit target did not reach the timeline");
+    QPointer<NativeTaggedTextEdit> editor(qobject_cast<NativeTaggedTextEdit*>(
+        actions.open_text_editor(message_id, parameters.value("draft").toString())));
+    require(editor && editor->isVisible() && editor->objectName() == "composerInput"
+        && editor->toPlainText() == target.value("original_text").toString(),
+        "Actual native Edit entry did not load the canonical text");
+    editor->setPlainText(parameters.value("edited_text").toString());
+    capture("edit-before-submit");
+    auto* send = actions.host->findChild<QPushButton*>("composerSend");
+    require(send && send->isVisible() && send->isEnabled(), "Actual edit Send control unavailable");
+    click(send);
+    const auto ready = [&] {
+        const auto index = find_message();
+        if (!index.isValid() || index.data(BubbleMessageModel::TextRole).toString()
+                != parameters.value("edited_text").toString()
+                || !index.data(BubbleMessageModel::EditedRole).toBool()
+                || actions.compose_text() != parameters.value("draft").toString()) return false;
+        actions.messages->scrollTo(index, QAbstractItemView::PositionAtCenter);
+        return actions.messages->viewport()->rect().intersects(actions.messages->visualRect(index));
+    };
+    capture_business_host(actions.host, directory, "edit-after-submit", ready);
+    QFile witness(directory.filePath("edit-frame.json"));
+    require(witness.open(QIODevice::WriteOnly) && witness.write(QJsonDocument(QJsonObject{
+        {"message_id", message_id}, {"edited_text", parameters.value("edited_text")},
+        {"draft_preserved", true}, {"edited_role", true}, {"actual_ui_submit", true}}).toJson()) > 0,
+        "Actual native edit witness missing");
+    signal("edit-ui-submitted");
+    await("edit-sdk-checked");
+}
+
 enum class BusinessBotMediaKind { Photo, File, Voice, Music, Video, VideoNote, Animation, Sticker };
 
 void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters,
@@ -2292,6 +2407,13 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile edit_input(directory.filePath("business-bot-edit-input.json"));
+    if (edit_input.exists()) {
+        require(edit_input.open(QIODevice::ReadOnly), "Owned text edit parameters missing");
+        verify_business_bot_edits(actions, QJsonDocument::fromJson(edit_input.readAll()).object());
+        std::cout << "[bots-edits] actual native Edit/settings/Bot events verified\n";
+        return;
+    }
     QFile sticker_input(directory.filePath("business-bot-sticker-input.json"));
     if (sticker_input.exists()) {
         require(sticker_input.open(QIODevice::ReadOnly), "Owned sticker parameters missing");

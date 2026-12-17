@@ -58,13 +58,17 @@ int main(int argc, char** argv) {
         };
         const auto username = text("username").empty() ? "studio" : text("username");
         transport::ControlPlaneClient client;
+        const auto unavailable = client.ChatBackend::business_bot_edit_events({});
+        require(!unavailable.ok && unavailable.error_code == "unsupported_provider"
+            && unavailable.events.empty() && unavailable.bot_user_id.empty()
+            && unavailable.connection.owner_user_id.empty(), "Default edit method granted authority");
         const auto port = std::stoi(argv[1]);
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
         if (mode == "settings" || mode == "file-settings" || mode == "voice-settings"
             || mode == "music-settings" || mode == "video-settings" || mode == "video-note-settings"
-            || mode == "animation-settings" || mode == "sticker-settings") {
+            || mode == "animation-settings" || mode == "sticker-settings" || mode == "edit-settings") {
             const auto result = client.business_bot_settings();
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.user_id.empty()
@@ -75,7 +79,8 @@ int main(int argc, char** argv) {
                     && !result.video_access_available && !result.video_access_pending
                     && !result.video_note_access_available && !result.video_note_access_pending
                     && !result.animation_access_available && !result.animation_access_pending
-                    && !result.sticker_access_available && !result.sticker_access_pending,
+                    && !result.sticker_access_available && !result.sticker_access_pending
+                    && !result.edit_access_available && !result.edit_access_pending,
                     "Failed settings retained partial content capability");
             } else {
                 require(result.ok && result.user_id == client.user_id(), "Actual settings identity differs");
@@ -126,6 +131,12 @@ int main(int argc, char** argv) {
                     require(result.sticker_access_available == bool(number("expected_sticker_available"))
                         && result.sticker_access_pending == bool(number("expected_sticker_pending")),
                         "Actual sticker capability differs");
+                }
+                if (mode == "edit-settings" || transport::find_member(input, "expected_edit_available")
+                    || transport::find_member(input, "expected_edit_pending")) {
+                    require(result.edit_access_available == bool(number("expected_edit_available"))
+                        && result.edit_access_pending == bool(number("expected_edit_pending")),
+                        "Actual text edit capability differs");
                 }
             }
         } else if (mode == "photo-chunk" || mode == "photo-download" || mode == "invalid-photo-chunk") {
@@ -360,10 +371,11 @@ int main(int argc, char** argv) {
             }
         } else if (mode == "events" || mode == "photo-events" || mode == "file-events" || mode == "voice-events"
             || mode == "music-events" || mode == "video-events" || mode == "video-note-events"
-            || mode == "animation-events" || mode == "sticker-events") {
+            || mode == "animation-events" || mode == "sticker-events" || mode == "edit-events") {
             const backend::BusinessBotEventsQuery query{text("owner_user_id"), text("connection_id"),
                 number("after_event_id"), int(number("limit", 30))};
-            const auto result = mode == "sticker-events" ? client.business_bot_sticker_events(query)
+            const auto result = mode == "edit-events" ? client.business_bot_edit_events(query)
+                : mode == "sticker-events" ? client.business_bot_sticker_events(query)
                 : mode == "animation-events" ? client.business_bot_animation_events(query)
                 : mode == "video-note-events" ? client.business_bot_video_note_events(query)
                 : mode == "video-events" ? client.business_bot_video_events(query)
@@ -377,6 +389,10 @@ int main(int argc, char** argv) {
             } else {
                 require(result.ok && result.bot_user_id == client.user_id()
                     && result.events.size() == number("expected_count"), "Actual text event page differs");
+                if (transport::find_member(input, "expected_next_event_id")) {
+                    require(result.next_event_id == number("expected_next_event_id")
+                        && result.has_more == bool(number("expected_has_more")), "Actual event cursor differs");
+                }
                 if (!result.events.empty() && !text("message_id").empty()) {
                     require(result.events.front().message.message_id == text("message_id")
                         && result.events.front().message.text == text("expected_text"), "Actual text event differs");

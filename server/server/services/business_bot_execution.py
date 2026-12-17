@@ -271,18 +271,23 @@ class BusinessBotExecutionService:
     def sticker_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
         return self._events(actor, request, kind="sticker")
 
+    def edit_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+        return self._events(actor, request, kind="edit")
+
     def _events(self, actor: str, request: BusinessBotEventsRequestPayload, *, kind: str) -> dict:
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
             if kind != "text" and not runtime[kind + "_access"]:
                 raise self._denied()
+            last_event = runtime["next_edit_event_id"] if kind == "edit" else runtime["next_event_id"]
+            references = runtime["edit_events"] if kind == "edit" else runtime["events"]
             if (type(request.after_event_id) is not int
-                    or not 0 <= request.after_event_id <= runtime["next_event_id"]
+                    or not 0 <= request.after_event_id <= last_event
                     or type(request.limit) is not int or not 1 <= request.limit <= 30):
                 raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
             events = []
             cursor = request.after_event_id
-            for event in runtime["events"]:
+            for event in references:
                 if event["event_id"] <= cursor:
                     continue
                 cursor = event["event_id"]
@@ -292,6 +297,7 @@ class BusinessBotExecutionService:
                         continue
                     read_message = {
                         "text": self._chat.business_text_message,
+                        "edit": self._chat.business_edited_text_message,
                         "photo": self._chat.business_photo_message,
                         "file": self._chat.business_file_message,
                         "voice": self._chat.business_voice_message,
@@ -308,14 +314,16 @@ class BusinessBotExecutionService:
                 if message is None:
                     continue
                 value = self._message_value(message)
-                if kind != "text":
+                if kind not in ("text", "edit"):
                     value[kind] = self._attachment_value(message, documents=kind != "photo")
                 events.append({"event_id": event["event_id"], "conversation_id": event["conversation_id"],
                     "peer_user_id": policy["peer_user_id"], "message": value})
                 if len(events) == request.limit:
                     break
+            if kind == "edit" and len(events) < request.limit:
+                cursor = last_event
             return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
-                    "events": events, "next_event_id": cursor, "has_more": cursor < runtime["next_event_id"]}
+                    "events": events, "next_event_id": cursor, "has_more": cursor < last_event}
 
     def photo_chunk(self, actor: str, request: BusinessBotPhotoChunkRequestPayload) -> dict:
         return self._attachment_chunk(actor, request, kind="photo")
@@ -435,6 +443,48 @@ class BusinessBotExecutionService:
             yield
         except BaseException:
             for owner, features in previous.items():
+                self._state.account_features[owner] = features
+            raise
+
+    @contextmanager
+    def stage_message_edit(self, conversation: ConversationRecord, previous: dict, message: dict) -> Iterator[None]:
+        """Stage references only; the canonical edit transaction owns the save."""
+        saved_features = {}
+        changed = (previous.get("text") != message.get("text")
+                   or previous.get("formatting") != message.get("formatting"))
+        if (changed and self._bots.execution_enabled and conversation.effective_peer_kind == "user"
+                and self._chat.is_business_text(previous) and self._chat.is_business_text(message)):
+            for owner in conversation.participant_user_ids:
+                try:
+                    policy = self._chats.get(owner, conversation.conversation_id)
+                    if not policy["execution_permissions"] & 1:
+                        continue
+                    features = self._state.account_features.get(owner, {})
+                    current = bot_runtime(features, policy["bot_id"], policy["configuration_revision"])
+                    if current is None or not current["edit_access"] or not any(
+                            event["conversation_id"] == conversation.conversation_id
+                            and event["message_id"] == message["message_id"] for event in current["events"]):
+                        continue
+                    if self._chat.business_edited_text_message(
+                            conversation.conversation_id, owner, message["message_id"]) is None:
+                        continue
+                except ServiceError:
+                    # An unavailable Bot must not prevent an ordinary owner/peer edit.
+                    continue
+                saved_features[owner] = features
+                if current["next_edit_event_id"] == MAX_RUNTIME_REVISION:
+                    self._state.account_features[owner] = {
+                        key: value for key, value in features.items() if key != BUSINESS_BOT_RUNTIME_FEATURE}
+                    continue
+                updated = deepcopy(current)
+                updated["next_edit_event_id"] += 1
+                updated["edit_events"].append({"event_id": updated["next_edit_event_id"],
+                    "conversation_id": conversation.conversation_id, "message_id": message["message_id"]})
+                self._state.account_features[owner] = {**features, BUSINESS_BOT_RUNTIME_FEATURE: updated}
+        try:
+            yield
+        except BaseException:
+            for owner, features in saved_features.items():
                 self._state.account_features[owner] = features
             raise
 

@@ -35089,6 +35089,9 @@ protected:
                         ? "Change and save this configuration to enable GIF and animation access. " : "")
                     + (live->snapshot.sticker_access_pending
                         ? "Change and save this configuration to enable sticker access. " : "")
+                    + (live->snapshot.edit_access_available ? "Text message edit events are enabled. " : "")
+                    + (live->snapshot.edit_access_pending
+                        ? "Change and save this configuration to enable text message edit events. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35204,6 +35207,9 @@ protected:
                             || (reply.execution_permissions & 1))
                         && !(reply.sticker_access_available && reply.sticker_access_pending)
                         && (!(reply.sticker_access_available || reply.sticker_access_pending)
+                            || (reply.execution_permissions & 1))
+                        && !(reply.edit_access_available && reply.edit_access_pending)
+                        && (!(reply.edit_access_available || reply.edit_access_pending)
                             || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
@@ -51528,6 +51534,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 render_store();
             };
             actions.retire_context = [this] { ++session_generation_; };
+            actions.open_text_editor = [this](const QString& message_id, const QString& draft) -> QWidget* {
+                composer_->setText(draft);
+                show_composer_reply_bar(message_id, "Edit");
+                load_message_into_composer(message_id);
+                return composer_;
+            };
             desktop_ui::verify_business_bots(actions);
             qApp->exit(0);
         } catch (const std::exception& error) {

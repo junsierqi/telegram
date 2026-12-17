@@ -664,13 +664,16 @@ public:
     [[nodiscard]] const std::string& session_id() const noexcept { return session_id_; }
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
+    [[nodiscard]] backend::BusinessBotEvents business_bot_edit_events(
+        const backend::BusinessBotEventsQuery& query) override;
+
 private:
     [[nodiscard]] backend::BusinessBotDeletion request_business_bot_deletion(
         const backend::BusinessBotDeleteRequest& request, std::uint32_t permission,
         const std::string& operation, const std::string& response_type);
     [[nodiscard]] std::optional<JsonObject> request_business_bots(const std::string& operation,
         const std::string& payload, const std::string& response_type, backend::AckResult& result);
-    enum class BusinessBotContent { Text, Photo, File, Voice, Music, Video, VideoNote, Animation, Sticker };
+    enum class BusinessBotContent { Text, Photo, File, Voice, Music, Video, VideoNote, Animation, Sticker, Edit };
     [[nodiscard]] backend::BusinessBotEvents request_business_bot_events(
         const backend::BusinessBotEventsQuery& query, BusinessBotContent kind);
     [[nodiscard]] backend::BusinessBotAttachmentChunk request_business_bot_attachment_chunk(

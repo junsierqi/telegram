@@ -178,6 +178,8 @@ class ChatService:
         uploads: AttachmentUploads | None = None,
         stage_business_bot_messages: Callable[
             [ConversationRecord, list[dict]], AbstractContextManager[None]] | None = None,
+        stage_business_bot_message_edit: Callable[
+            [ConversationRecord, dict, dict], AbstractContextManager[None]] | None = None,
     ) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
@@ -185,6 +187,7 @@ class ChatService:
         self._voice_privacy = voice_privacy or VoicePrivacyService(state)
         self._business_automation = business_automation
         self._stage_business_bot_messages = stage_business_bot_messages
+        self._stage_business_bot_message_edit = stage_business_bot_message_edit
         self.forward_privacy = PeoplePrivacy(
             state,
             "forward_privacy",
@@ -828,6 +831,13 @@ class ChatService:
         except ServiceError:
             return None
         return message if self.is_business_text(message) else None
+
+    def business_edited_text_message(self, conversation_id: str, actor: str, message_id: str) -> dict | None:
+        conversation = self._require_participant(conversation_id, actor)
+        if any(self._blocks_profile_pair(actor, peer)
+               for peer in conversation.participant_user_ids if peer != actor):
+            return None
+        return self.business_text_message(conversation_id, actor, message_id)
 
     def is_business_photo(self, message: dict) -> bool:
         return self._is_business_attachment(message, permission=GroupPermission.PHOTO)
@@ -3839,7 +3849,7 @@ class ChatService:
                 raise ServiceError(ErrorCode.EMPTY_MESSAGE)
             formatting = message_formatting(new_text, formatting)
             scheduled = bool(message.get("scheduled"))
-            with self._save_message_mutation(conversation, message):
+            with self._save_message_mutation(conversation, message, business_edit=not scheduled):
                 message["text"] = new_text
                 if formatting is None:
                     message.pop("formatting", None)
@@ -4048,13 +4058,15 @@ class ChatService:
         return result
 
     @contextmanager
-    def _save_message_mutation(self, conversation: ConversationRecord, message: dict):
+    def _save_message_mutation(self, conversation: ConversationRecord, message: dict, *, business_edit: bool = False):
         with self._state.persistence_guard():
             previous = dict(message)
             sequence, changes = conversation.change_seq, list(conversation.changes)
             try:
                 yield
-                self._state.save_runtime_state()
+                with (self._stage_business_bot_message_edit(conversation, previous, message)
+                      if business_edit and self._stage_business_bot_message_edit is not None else nullcontext()):
+                    self._state.save_runtime_state()
             except Exception:
                 message.clear()
                 message.update(previous)

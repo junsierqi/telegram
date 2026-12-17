@@ -6092,6 +6092,8 @@ backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optio
                                     parsed.animation_access_available, parsed.animation_access_pending)
         || !read_bot_content_access(*body, parsed.execution_permissions, "sticker_access_available", "sticker_access_pending",
                                     parsed.sticker_access_available, parsed.sticker_access_pending)
+        || !read_bot_content_access(*body, parsed.execution_permissions, "edit_access_available", "edit_access_pending",
+                                    parsed.edit_access_available, parsed.edit_access_pending)
         || !read_bot_configuration(*configuration, actor, parsed.configuration)
         || parsed.can_disconnect != !parsed.configuration.bot_id.empty()) {
         return failed;
@@ -6296,6 +6298,10 @@ backend::BusinessBotEvents ControlPlaneClient::business_bot_sticker_events(const
     return request_business_bot_events(query, BusinessBotContent::Sticker);
 }
 
+backend::BusinessBotEvents ControlPlaneClient::business_bot_edit_events(const backend::BusinessBotEventsQuery& query) {
+    return request_business_bot_events(query, BusinessBotContent::Edit);
+}
+
 backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
         const backend::BusinessBotEventsQuery& query, BusinessBotContent kind) {
     backend::BusinessBotEvents failed;
@@ -6307,7 +6313,9 @@ backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
     const bool video_note = kind == BusinessBotContent::VideoNote;
     const bool animation = kind == BusinessBotContent::Animation;
     const bool sticker = kind == BusinessBotContent::Sticker;
+    const bool edits = kind == BusinessBotContent::Edit;
     const bool attachments = photos || files || voices || music || video || video_note || animation || sticker;
+    const bool strict = attachments || edits;
     const auto actor = user_id();
     const auto session = session_id();
     if (!valid_business_bot_identifier(query.owner_user_id) || query.owner_user_id == actor
@@ -6317,7 +6325,8 @@ backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
         failed.error_code = "invalid_input_payload";
         return failed;
     }
-    const auto body = request_business_bots(sticker ? "business_bot_sticker_events_request" : animation ? "business_bot_animation_events_request"
+    const auto body = request_business_bots(edits ? "business_bot_edit_events_request"
+        : sticker ? "business_bot_sticker_events_request" : animation ? "business_bot_animation_events_request"
         : video_note ? "business_bot_video_note_events_request"
         : video ? "business_bot_video_events_request"
         : music ? "business_bot_music_events_request"
@@ -6326,7 +6335,7 @@ backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
         : photos ? "business_bot_photo_events_request" : "business_bot_events_request",
         "{\"owner_user_id\":" + quote(query.owner_user_id) + ",\"connection_id\":" + quote(query.connection_id)
             + ",\"after_event_id\":" + std::to_string(query.after_event_id) + ",\"limit\":" + std::to_string(query.limit) + '}',
-        sticker ? "business_bot_sticker_events_response" : animation ? "business_bot_animation_events_response" : video_note ? "business_bot_video_note_events_response" : video ? "business_bot_video_events_response" : music ? "business_bot_music_events_response"
+        edits ? "business_bot_edit_events_response" : sticker ? "business_bot_sticker_events_response" : animation ? "business_bot_animation_events_response" : video_note ? "business_bot_video_note_events_response" : video ? "business_bot_video_events_response" : music ? "business_bot_music_events_response"
             : voices ? "business_bot_voice_events_response" : files ? "business_bot_file_events_response"
             : photos ? "business_bot_photo_events_response" : "business_bot_events_response", failed);
     if (!body) {
@@ -6336,7 +6345,7 @@ backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
     const auto next = read_nonnegative_integer(*body, "next_event_id");
     const auto* entry = find_member(*body, "events");
     const auto* values = entry ? entry->as_array() : nullptr;
-    if ((attachments && body->size() != 10)
+    if ((strict && body->size() != 10)
         || !read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
         || !read_bot_connection(*body, actor, parsed.connection)
         || parsed.connection.owner_user_id != query.owner_user_id || parsed.connection.connection_id != query.connection_id
@@ -6351,7 +6360,7 @@ backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
         const auto identifier = object ? read_nonnegative_integer(*object, "event_id") : std::nullopt;
         const auto* message_entry = object ? find_member(*object, "message") : nullptr;
         const auto* message = message_entry ? message_entry->as_object() : nullptr;
-        if (!object || (attachments && object->size() != 4) || !identifier || *identifier <= previous || *identifier > *next
+        if (!object || (strict && object->size() != 4) || !identifier || *identifier <= previous || *identifier > *next
             || !read_bot_text(*object, "conversation_id", event.conversation_id, 512)
             || !read_bot_text(*object, "peer_user_id", event.peer_user_id, 1024)
             || event.peer_user_id == actor || event.peer_user_id == query.owner_user_id

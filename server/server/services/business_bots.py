@@ -220,6 +220,8 @@ class BusinessBotsService:
                 "sticker_access_available": bool(execution & 1 and runtime["sticker_access"]),
                 "animation_access_pending": bool(execution & 1 and not runtime["animation_access"]),
                 "sticker_access_pending": bool(execution & 1 and not runtime["sticker_access"]),
+                "edit_access_available": bool(execution & 1 and runtime["edit_access"]),
+                "edit_access_pending": bool(execution & 1 and not runtime["edit_access"]),
                 "configuration": configuration,
                 "current_bot": self._identity(configuration["bot_id"], actor),
             }

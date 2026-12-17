@@ -4021,3 +4021,22 @@ new permission bit, renderer, schema or catalogue entitlement is introduced.
 Acceptance requires native workflow, persistence, an independently validated commit
 candidate, current images and overall regression; evidence is recorded in the task ledger.
 Desktop/Python stages, full pages, other platforms and system integration remain open.
+
+## Ordinary plaintext edit observations (TASK-329 / REQ-83)
+
+The existing native Edit bar, composer and Send control edit an ordinary owner
+message through the Qt-free Core and Python API. The ordinary draft must return
+after acknowledgement. Settings report actual edit-event availability or pending
+explicit consent; they do not infer capability from requested rights alone.
+
+The optional Bot edit feed reuses existing query/event/message types and defaults
+to unsupported on older providers. It has an independent cursor and returns current
+visible plaintext for connection-observed messages. Canonical changes and event
+references commit together under Python authority. Recipients, pause, both blocks,
+source activation and Premium apply; reads grant neither reply nor mark-read rights.
+Created/media feed semantics and public interface order remain preserved.
+
+Acceptance requires actual native edit/draft/role checks, the Bot's own SDK session,
+durability, separate actual/candidate verification, current original images and final
+overall regression. Evidence belongs in the ledger. Rich edit payloads, captions,
+deletion events, full pages, platforms, system integration and stages1/2 remain open.

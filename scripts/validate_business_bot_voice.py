@@ -504,7 +504,9 @@ def dispatch(message, **kwargs):
 app.dispatch = dispatch
 directory = Path(sys.argv[2])
 with local_server(app) as endpoint:
-    (directory / "ready.json").write_text(json.dumps(endpoint), encoding="utf-8")
+    temporary = directory / "ready.tmp"
+    temporary.write_text(json.dumps(endpoint), encoding="utf-8")
+    temporary.replace(directory / "ready.json")
     deadline = time.monotonic() + 60
     while not (directory / "release").exists():
         if time.monotonic() > deadline:
