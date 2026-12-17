@@ -8,6 +8,8 @@
 #include <QDir>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QLabel>
@@ -94,10 +96,46 @@ void verify_archive_search_ui(const ArchiveSearchUiSmokeActions& a) {
     const auto complete = [&] { return !a.controller->state().loading; };
     const auto query = [&](const QString& text) { a.input->setText(text); };
     query("archive-ui-token");
+    QElapsedTimer pagination_timer;
+    pagination_timer.start();
+    const auto pagination_snapshot = [&](const char* phase) {
+        const auto* scroll_bar = a.list->verticalScrollBar();
+        const auto& state = a.controller->state();
+        const QJsonObject snapshot{
+            {"phase", phase},
+            {"elapsed_ms", pagination_timer.elapsed()},
+            {"rows", a.list->count()},
+            {"results", static_cast<int>(state.results.size())},
+            {"loading", state.loading},
+            {"has_more", state.has_more},
+            {"visible", a.list->isVisible()},
+            {"minimum", scroll_bar->minimum()},
+            {"maximum", scroll_bar->maximum()},
+            {"value", scroll_bar->value()},
+            {"page_step", scroll_bar->pageStep()},
+            {"viewport_height", a.list->viewport()->height()},
+        };
+        qInfo().noquote() << "[archive-pagination]" << QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
+    };
+    bool first_data_seen = false;
     try {
-        wait([&] { return complete() && a.controller->state().results.size() == 20 && a.list->count() == 20; },
-             "Real inline archive first page did not render");
+        wait(
+            [&] {
+                if (!complete() || a.controller->state().results.size() != 20 || a.list->count() != 20) {
+                    return false;
+                }
+                if (!first_data_seen) {
+                    pagination_snapshot("first-data");
+                    first_data_seen = true;
+                }
+                const auto* scroll_bar = a.list->verticalScrollBar();
+                return a.list->isVisible() && a.list->viewport()->height() > 0 &&
+                       scroll_bar->maximum() > scroll_bar->minimum() &&
+                       scroll_bar->value() == scroll_bar->minimum();
+            },
+            "Real inline archive first page did not render with a usable scrollbar");
     } catch (...) {
+        pagination_snapshot("first-failure");
         qWarning() << "Archive first page diagnostic" << a.controller->state().query << a.controller->state().error
                    << a.controller->state().loading << a.controller->state().results.size() << a.list->count();
         for (int row = 0; row < a.list->count(); ++row) {
@@ -107,6 +145,7 @@ void verify_archive_search_ui(const ArchiveSearchUiSmokeActions& a) {
         a.archive_window->grab().save(QDir(a.evidence).filePath("archive-search-first-failure.png"));
         throw;
     }
+    pagination_snapshot("first-ready");
     require(a.controller->state().has_more, "The actual archive page lost its continuation");
     for (int row = 0; row < a.list->count(); ++row) {
         require(a.list->item(row)->data(Qt::UserRole).toString() == "archive_ui_peer" &&
@@ -117,8 +156,16 @@ void verify_archive_search_ui(const ArchiveSearchUiSmokeActions& a) {
             "Search loaded the cold target prematurely or stole primary selection");
     const int scroll = a.list->verticalScrollBar()->maximum();
     a.list->verticalScrollBar()->setValue(scroll);
-    wait([&] { return complete() && a.controller->state().results.size() == 25 && a.list->count() == 25; },
-         "Native bottom scrolling did not load the real second archive page");
+    pagination_snapshot("scrolled");
+    try {
+        wait([&] { return complete() && a.controller->state().results.size() == 25 && a.list->count() == 25; },
+             "Native bottom scrolling did not load the real second archive page");
+    } catch (...) {
+        pagination_snapshot("second-failure");
+        a.archive_window->grab().save(QDir(a.evidence).filePath("archive-search-second-failure.png"));
+        throw;
+    }
+    pagination_snapshot("second-ready");
     require(!a.controller->state().has_more && a.list->verticalScrollBar()->value() == scroll,
             "Appending archive results reset the scroll or repeated the final page");
     auto* first = a.list->item(0);

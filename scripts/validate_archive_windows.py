@@ -153,6 +153,27 @@ def main() -> int:
     assert "[ok] real archive search UI:" in log
     assert "[ok] real multiwindow passcode:" in log
     assert "[ok] real shared user names:" in log
+    pagination = [json.loads(line.removeprefix("[archive-pagination] "))
+                  for line in log.splitlines() if line.startswith("[archive-pagination] ")]
+    assert [item["phase"] for item in pagination] == [
+        "first-data", "first-ready", "scrolled", "second-ready",
+    ], pagination
+    first_data, first_ready, scrolled, second_ready = pagination
+    for item in pagination[1:]:
+        assert item["visible"] and item["viewport_height"] > 0, item
+        assert item["minimum"] <= item["value"] <= item["maximum"], item
+    assert [item["elapsed_ms"] for item in pagination] == sorted(
+        item["elapsed_ms"] for item in pagination
+    ), pagination
+    for item in (first_data, first_ready, scrolled):
+        assert item["rows"] == item["results"] == 20 and item["has_more"], item
+    assert not first_ready["loading"] and first_ready["maximum"] > first_ready["minimum"], first_ready
+    assert first_ready["value"] == first_ready["minimum"], first_ready
+    assert scrolled["value"] == scrolled["maximum"] == first_ready["maximum"], scrolled
+    assert scrolled["value"] > first_ready["value"], pagination
+    assert second_ready["rows"] == second_ready["results"] == 25, second_ready
+    assert not second_ready["loading"] and not second_ready["has_more"], second_ready
+    assert second_ready["value"] == scrolled["value"], pagination
     assert search_events.count("archive-ui-retry") == 2
     assert "archive-ui-unconfirmed" in search_events and "archive-ui-slow" in search_events
     restored = InMemoryState(db_file=str(database), seed_defaults=False)
@@ -176,6 +197,7 @@ def main() -> int:
         "remote_push": received.is_set(),
         "public_name_rename": renamed.is_set(),
         "archive_queries": search_events,
+        "archive_pagination": pagination,
         "boundary": "Active-account archive/search/local-window-lock increment; inactive-account runtime and full native geometry remain open",
     }, indent=2) + "\n", encoding="utf-8")
     print("[ok] Native archive window lifecycle, real shared-provider messaging and independent SQLite reload")

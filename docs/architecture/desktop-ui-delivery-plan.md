@@ -3869,3 +3869,27 @@ Both themes/DPR, actual original-frame inspection, retained workflows and final
 overall regression need separate evidence. This scope does not accept OS chooser
 or external opening, every media/event, full pages/platforms/system integration,
 or stages1/2. Mobile3 and Wallet4 remain for the agreed later discussion.
+
+### TASK-322 / REQ-76: bounded Archive pagination readiness and diagnostics
+
+TASK321 retained one native Archive second-page failure. The unchanged script
+subsequently passed its current diagnostic and two current repetitions; two
+accepted320 controls also passed. The original failure did not record scrollbar
+state. Its cause remains unverified; these results do not establish a product fix.
+
+The native test now includes a visible list and usable scrollbar range at the
+top in its existing first-page readiness predicate. It still drives the actual
+scrollbar and requires exactly20 then25 results, final continuation exhaustion
+and preserved scroll position. Structured first-data, first-ready, scrolled and
+second-ready observations expose actual geometry/counts/loading state without
+account or message identifiers. First-data may precede settled layout; the
+maintained Python driver checks the settled transitions independently. Failure
+states and native screenshots remain available. Existing10-second readiness and
+75-second process deadlines and all other assertions remain unchanged.
+
+This is a test-readiness and diagnostic contract. Production layout/controller,
+Qt-free Core, public APIs and Python durable authority are unchanged. Separate
+actual/candidate compilation, native transitions/original frames and final
+overall regression still require runtime evidence. Persistent pagination failure
+must be preserved and investigated; no statistical stability, whole-page or
+stage1/2 acceptance follows from this bounded work.
