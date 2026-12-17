@@ -35080,6 +35080,9 @@ protected:
                     + (live->snapshot.video_access_available ? "Video access is enabled. " : "")
                     + (live->snapshot.video_access_pending
                         ? "Change and save this configuration to enable video access. " : "")
+                    + (live->snapshot.video_note_access_available ? "Video message access is enabled. " : "")
+                    + (live->snapshot.video_note_access_pending
+                        ? "Change and save this configuration to enable video message access. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35186,6 +35189,9 @@ protected:
                             || (reply.execution_permissions & 1))
                         && !(reply.video_access_available && reply.video_access_pending)
                         && (!(reply.video_access_available || reply.video_access_pending)
+                            || (reply.execution_permissions & 1))
+                        && !(reply.video_note_access_available && reply.video_note_access_pending)
+                        && (!(reply.video_note_access_available || reply.video_note_access_pending)
                             || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
@@ -51463,6 +51469,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.recorded_voice = [this] {
                 return voice_capture_ && !voice_capture_->active() ? voice_capture_->stop(false) : QByteArray();
             };
+            const auto recorded_video_note = std::make_shared<QByteArray>();
+            actions.start_video_note_recording = [this, recorded_video_note](const QString& draft) -> QWidget* {
+                recorded_video_note->clear();
+                composer_->setText(draft);
+                QTimer::singleShot(0, this, [this] {
+                    auto* menu = voice_->findChild<QMenu*>("composerRecordingMenu");
+                    auto* action = menu ? menu->findChild<QAction*>("recordVideoNoteAction") : nullptr;
+                    if (menu && action) {
+                        menu->close();
+                        action->trigger();
+                    }
+                });
+                QMetaObject::invokeMethod(voice_, "customContextMenuRequested", Qt::DirectConnection,
+                    Q_ARG(QPoint, QPoint(8, 8)));
+                auto* page = first_top_level("videoNoteRecorderModal");
+                auto* capture = page ? page->findChild<desktop_ui::VideoNoteCapture*>() : nullptr;
+                if (!capture) {
+                    return nullptr;
+                }
+                connect(capture, &desktop_ui::VideoNoteCapture::finished, this,
+                    [recorded_video_note](const QByteArray& content) { *recorded_video_note = content; });
+                return page;
+            };
+            actions.recorded_video_note = [recorded_video_note] { return *recorded_video_note; };
             actions.compose_text = [this] { return composer_->text(); };
             actions.messages = messages_;
             actions.open_message_photo = [this](const QString& message_id) -> QWidget* {

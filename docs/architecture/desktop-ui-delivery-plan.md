@@ -3962,3 +3962,15 @@ Run the unchanged overall regressions after those queues finish, retaining any
 failure without guessing its cause. This is a bounded milestone; other media,
 full pages/platforms/system integration and stage 1/2 acceptance remain open.
 Android/iOS and Wallet retain the agreed later discussion.
+
+## Business Bot round-video integration
+
+TASK-326 connects optional Qt-free VideoNote events/chunks to current Python
+authority and the existing native composer recording action/recorder/upload/viewer.
+The smoke adapter observes encoded source bytes, preserves Cancel/Send drafts, and
+checks canonical identity, circular message bubble and real viewer pixels. Synthetic silent
+frames do not establish camera/microphone/hardware playback. Canonical unknown0
+metadata remains distinct from decoded attributes; see [Business Bots](../development/business-bots.md).
+Actual/candidate builds, API/SDK, process durability, current original images and
+overall regressions require separate ledger evidence before scoped acceptance.
+Full pages/platforms/system integration and stages 1/2 remain open; mobile3/Wallet4 later.

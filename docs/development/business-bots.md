@@ -700,3 +700,34 @@ input without changing decoded content. Source, owner and SDK bytes must match;
 decoded frame checks remain separate from physical playback or camera acceptance.
 Actual/candidate, process durability, original-image and overall evidence belongs
 in the ledger. Other media/events, full pages/platforms and stages 1/2 remain open.
+
+## Delegated round-video reads
+
+The optional `business_bot_video_note_events_request` and
+`business_bot_video_note_chunk_request` expose canonical VIDEO_NOTE messages under
+ViewMessages. They reuse current connection and observed-message authority,
+attachment identity, pause revision, guarded publication and durable transactions.
+Every range rechecks source registration, Premium, recipients and both block
+directions. Existing 64 KiB range and 64 MiB shared source ceilings apply; recorder
+and template upload limits keep their existing meanings. Reads neither save state
+nor mark messages read, and they grant no general Bot attachment access.
+
+Explicit VideoNote metadata requires valid square MP4 attributes, including valid
+unknown zero values. Absent metadata uses the legacy video-message filename and
+video MIME convention. Explicit Regular remains ordinary Video. Existing
+text/photo/file/voice/music/video interfaces and permission masks are unchanged.
+Missing private `video_note_access` stays false through GET, no-op configuration,
+cleanup and failed saves. A genuine successful configuration change enables future
+observations while preserving all five earlier media consent markers.
+
+The desktop uses its existing composer recording action, recorder, upload and
+viewer. Controlled native validation supplies synthetic silent 320 by 320 frames;
+API cases use the existing silent 64 by 64 fixture and an explicit valid ISO-BMFF
+free box for multiple ranges. Ordinary recorded chat messages retain VideoNote
+metadata with unknown dimensions and duration. Byte-derived MP4 attributes and
+actual decoder pixels are checked separately; template uploads already derive
+attributes through their existing private path. Source, owner and SDK bytes must
+match. These fixtures do not establish camera, microphone or physical playback
+support. Working-tree/candidate builds, API process durability, current original
+images and overall regressions remain separate acceptance evidence in the ledger.
+Other media/events, full pages/platforms/system integration and stages 1/2 stay open.

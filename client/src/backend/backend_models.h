@@ -1316,6 +1316,8 @@ struct BusinessBots : AckResult {
     bool music_access_pending = false;
     bool video_access_available = false;
     bool video_access_pending = false;
+    bool video_note_access_available = false;
+    bool video_note_access_pending = false;
 };
 
 enum class BusinessBotChatAction { Pause, Resume, Remove };

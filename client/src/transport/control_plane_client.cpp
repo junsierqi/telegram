@@ -6086,6 +6086,8 @@ backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optio
                                     parsed.music_access_available, parsed.music_access_pending)
         || !read_bot_content_access(*body, parsed.execution_permissions, "video_access_available", "video_access_pending",
                                     parsed.video_access_available, parsed.video_access_pending)
+        || !read_bot_content_access(*body, parsed.execution_permissions, "video_note_access_available", "video_note_access_pending",
+                                    parsed.video_note_access_available, parsed.video_note_access_pending)
         || !read_bot_configuration(*configuration, actor, parsed.configuration)
         || parsed.can_disconnect != !parsed.configuration.bot_id.empty()) {
         return failed;
@@ -6278,6 +6280,10 @@ backend::BusinessBotEvents ControlPlaneClient::business_bot_video_events(const b
     return request_business_bot_events(query, BusinessBotContent::Video);
 }
 
+backend::BusinessBotEvents ControlPlaneClient::business_bot_video_note_events(const backend::BusinessBotEventsQuery& query) {
+    return request_business_bot_events(query, BusinessBotContent::VideoNote);
+}
+
 backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
         const backend::BusinessBotEventsQuery& query, BusinessBotContent kind) {
     backend::BusinessBotEvents failed;
@@ -6286,7 +6292,8 @@ backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
     const bool voices = kind == BusinessBotContent::Voice;
     const bool music = kind == BusinessBotContent::Music;
     const bool video = kind == BusinessBotContent::Video;
-    const bool attachments = photos || files || voices || music || video;
+    const bool video_note = kind == BusinessBotContent::VideoNote;
+    const bool attachments = photos || files || voices || music || video || video_note;
     const auto actor = user_id();
     const auto session = session_id();
     if (!valid_business_bot_identifier(query.owner_user_id) || query.owner_user_id == actor
@@ -6296,14 +6303,15 @@ backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
         failed.error_code = "invalid_input_payload";
         return failed;
     }
-    const auto body = request_business_bots(video ? "business_bot_video_events_request"
+    const auto body = request_business_bots(video_note ? "business_bot_video_note_events_request"
+        : video ? "business_bot_video_events_request"
         : music ? "business_bot_music_events_request"
         : voices ? "business_bot_voice_events_request"
         : files ? "business_bot_file_events_request"
         : photos ? "business_bot_photo_events_request" : "business_bot_events_request",
         "{\"owner_user_id\":" + quote(query.owner_user_id) + ",\"connection_id\":" + quote(query.connection_id)
             + ",\"after_event_id\":" + std::to_string(query.after_event_id) + ",\"limit\":" + std::to_string(query.limit) + '}',
-        video ? "business_bot_video_events_response" : music ? "business_bot_music_events_response"
+        video_note ? "business_bot_video_note_events_response" : video ? "business_bot_video_events_response" : music ? "business_bot_music_events_response"
             : voices ? "business_bot_voice_events_response" : files ? "business_bot_file_events_response"
             : photos ? "business_bot_photo_events_response" : "business_bot_events_response", failed);
     if (!body) {
@@ -6334,7 +6342,8 @@ backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
             || event.peer_user_id == actor || event.peer_user_id == query.owner_user_id
             || !valid_business_bot_identifier(event.conversation_id, 512)
             || !valid_business_bot_identifier(event.peer_user_id)
-            || !message || !(video ? read_business_video_message(*message, event.message)
+            || !message || !(video_note ? read_business_video_note_message(*message, event.message)
+                                   : video ? read_business_video_message(*message, event.message)
                                    : music ? read_business_music_message(*message, event.message)
                                    : voices ? read_business_voice_message(*message, event.message)
                                    : files ? read_business_file_message(*message, event.message)
@@ -6401,6 +6410,11 @@ backend::BusinessBotAttachmentChunk ControlPlaneClient::business_bot_video_chunk
     return request_business_bot_attachment_chunk(request, BusinessBotContent::Video);
 }
 
+backend::BusinessBotAttachmentChunk ControlPlaneClient::business_bot_video_note_chunk(
+        const backend::BusinessBotAttachmentChunkRequest& request) {
+    return request_business_bot_attachment_chunk(request, BusinessBotContent::VideoNote);
+}
+
 backend::BusinessBotAttachmentChunk ControlPlaneClient::request_business_bot_attachment_chunk(
         const backend::BusinessBotAttachmentChunkRequest& request, BusinessBotContent kind) {
     backend::BusinessBotAttachmentChunk failed;
@@ -6408,6 +6422,7 @@ backend::BusinessBotAttachmentChunk ControlPlaneClient::request_business_bot_att
     const bool voices = kind == BusinessBotContent::Voice;
     const bool music = kind == BusinessBotContent::Music;
     const bool video = kind == BusinessBotContent::Video;
+    const bool video_note = kind == BusinessBotContent::VideoNote;
     const auto actor = user_id();
     const auto session = session_id();
     if (!valid_business_bot_identifier(request.owner_user_id) || request.owner_user_id == actor
@@ -6420,7 +6435,8 @@ backend::BusinessBotAttachmentChunk ControlPlaneClient::request_business_bot_att
         failed.error_code = "invalid_input_payload";
         return failed;
     }
-    const auto body = request_business_bots(video ? "business_bot_video_chunk_request"
+    const auto body = request_business_bots(video_note ? "business_bot_video_note_chunk_request"
+        : video ? "business_bot_video_chunk_request"
         : music ? "business_bot_music_chunk_request"
         : voices ? "business_bot_voice_chunk_request"
         : files ? "business_bot_file_chunk_request" : "business_bot_photo_chunk_request",
@@ -6428,7 +6444,7 @@ backend::BusinessBotAttachmentChunk ControlPlaneClient::request_business_bot_att
             + ",\"conversation_id\":" + quote(request.conversation_id) + ",\"message_id\":" + quote(request.message_id)
             + ",\"attachment_id\":" + quote(request.attachment_id) + ",\"pause_revision\":" + std::to_string(request.pause_revision)
             + ",\"offset_bytes\":" + std::to_string(request.offset_bytes) + ",\"limit_bytes\":" + std::to_string(request.limit_bytes) + '}',
-        video ? "business_bot_video_chunk_response"
+        video_note ? "business_bot_video_note_chunk_response" : video ? "business_bot_video_chunk_response"
             : music ? "business_bot_music_chunk_response" : voices ? "business_bot_voice_chunk_response"
             : files ? "business_bot_file_chunk_response" : "business_bot_photo_chunk_response", failed);
     if (!body) {
@@ -6436,12 +6452,12 @@ backend::BusinessBotAttachmentChunk ControlPlaneClient::request_business_bot_att
     }
     backend::BusinessBotAttachmentChunk parsed;
     backend::MessageResult metadata;
-    const auto* entry = find_member(*body, video ? "video" : music ? "music" : voices ? "voice" : files ? "file" : "photo");
+    const auto* entry = find_member(*body, video_note ? "video_note" : video ? "video" : music ? "music" : voices ? "voice" : files ? "file" : "photo");
     const auto* attachment = entry ? entry->as_object() : nullptr;
     const auto offset = attachment ? read_nonnegative_integer(*attachment, "offset_bytes") : std::nullopt;
     const auto* content_entry = attachment ? find_member(*attachment, "content_b64") : nullptr;
     const auto* encoded = content_entry ? content_entry->as_string() : nullptr;
-    if (body->size() != 11 || !attachment || attachment->size() != (files || voices || music || video ? 8 : 7)
+    if (body->size() != 11 || !attachment || attachment->size() != (files || voices || music || video || video_note ? 8 : 7)
         || !read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
         || !read_bot_connection(*body, actor, parsed.connection)
         || parsed.connection.owner_user_id != request.owner_user_id || parsed.connection.connection_id != request.connection_id
@@ -6452,7 +6468,8 @@ backend::BusinessBotAttachmentChunk ControlPlaneClient::request_business_bot_att
         || !valid_business_bot_identifier(parsed.peer_user_id)
         || parsed.peer_user_id == actor || parsed.peer_user_id == request.owner_user_id
         || !read_bot_text(*body, "message_id", parsed.message_id, 1024) || parsed.message_id != request.message_id
-        || !(video ? read_business_video_metadata(*attachment, metadata)
+        || !(video_note ? read_business_video_note_metadata(*attachment, metadata)
+                    : video ? read_business_video_metadata(*attachment, metadata)
                     : music ? read_business_music_metadata(*attachment, metadata)
                     : voices ? read_business_voice_metadata(*attachment, metadata)
                     : files ? read_business_file_metadata(*attachment, metadata)

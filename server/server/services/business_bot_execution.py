@@ -262,6 +262,9 @@ class BusinessBotExecutionService:
     def video_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
         return self._events(actor, request, kind="video")
 
+    def video_note_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+        return self._events(actor, request, kind="video_note")
+
     def _events(self, actor: str, request: BusinessBotEventsRequestPayload, *, kind: str) -> dict:
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
@@ -288,6 +291,7 @@ class BusinessBotExecutionService:
                         "voice": self._chat.business_voice_message,
                         "music": self._chat.business_music_message,
                         "video": self._chat.business_video_message,
+                        "video_note": self._chat.business_video_note_message,
                     }[kind]
                     message = read_message(
                         event["conversation_id"], request.owner_user_id, event["message_id"])
@@ -320,6 +324,9 @@ class BusinessBotExecutionService:
     def video_chunk(self, actor: str, request: BusinessBotAttachmentChunkRequestPayload) -> dict:
         return self._attachment_chunk(actor, request, kind="video")
 
+    def video_note_chunk(self, actor: str, request: BusinessBotAttachmentChunkRequestPayload) -> dict:
+        return self._attachment_chunk(actor, request, kind="video_note")
+
     def _attachment_chunk(self, actor: str,
                           request: BusinessBotPhotoChunkRequestPayload | BusinessBotAttachmentChunkRequestPayload,
                           *, kind: str) -> dict:
@@ -351,6 +358,7 @@ class BusinessBotExecutionService:
                 "voice": self._chat.business_voice_message,
                 "music": self._chat.business_music_message,
                 "video": self._chat.business_video_message,
+                "video_note": self._chat.business_video_note_message,
             }[kind]
             message = read_message(
                 request.conversation_id, request.owner_user_id, request.message_id)
@@ -390,7 +398,8 @@ class BusinessBotExecutionService:
                             or (current["file_access"] and self._chat.is_business_file(message))
                             or (current["voice_access"] and self._chat.is_business_voice(message))
                             or (current["music_access"] and self._chat.is_business_music(message))
-                            or (current["video_access"] and self._chat.is_business_video(message))]
+                            or (current["video_access"] and self._chat.is_business_video(message))
+                            or (current["video_note_access"] and self._chat.is_business_video_note(message))]
                 if not selected:
                     continue
                 previous[owner] = features

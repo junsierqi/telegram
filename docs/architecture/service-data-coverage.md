@@ -2547,3 +2547,14 @@ are explicit evidence boundaries. Object reconstruction and actual service PID
 restart require separate proofs. Actual/candidate and memory/JSON/SQLite checks,
 faults, legacy compatibility, current images and overall regressions belong in
 the ledger; live PostgreSQL and whole stages 1/2 remain open.
+
+## Delegated round-video reads
+
+Optional VideoNote events/chunks reuse existing current observed-message authority,
+guarded transactions and canonical attachment persistence. Missing private consent
+is false; genuine saved configuration enables future observations. No new store,
+schema, permission bit or general Bot ACL. Explicit and legacy metadata boundaries
+are documented in [Business Bots](../development/business-bots.md). Ordinary chat
+keeps unknown metadata; byte-derived attributes are separate evidence. Actual and
+candidate API/SDK/process durability results belong to TASK-326; whole stage 2
+acceptance and other media/events remain open.

@@ -28,6 +28,8 @@ struct BusinessBotsSmokeActions {
     std::function<QDialog*(const QString&, const QString&)> open_file_sender;
     std::function<QWidget*(const QString&)> start_voice_recording;
     std::function<QByteArray()> recorded_voice;
+    std::function<QWidget*(const QString&)> start_video_note_recording;
+    std::function<QByteArray()> recorded_video_note;
     std::function<QString()> compose_text;
     BubbleListView* messages = nullptr;
     std::function<QWidget*(const QString&)> open_message_photo;

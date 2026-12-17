@@ -443,7 +443,9 @@ public:
     [[nodiscard]] backend::BusinessBotEvents business_bot_music_events(const backend::BusinessBotEventsQuery& query) override;
     [[nodiscard]] backend::BusinessBotAttachmentChunk business_bot_music_chunk(const backend::BusinessBotAttachmentChunkRequest& request) override;
     [[nodiscard]] backend::BusinessBotEvents business_bot_video_events(const backend::BusinessBotEventsQuery& query) override;
+    [[nodiscard]] backend::BusinessBotEvents business_bot_video_note_events(const backend::BusinessBotEventsQuery& query) override;
     [[nodiscard]] backend::BusinessBotAttachmentChunk business_bot_video_chunk(const backend::BusinessBotAttachmentChunkRequest& request) override;
+    [[nodiscard]] backend::BusinessBotAttachmentChunk business_bot_video_note_chunk(const backend::BusinessBotAttachmentChunkRequest& request) override;
     [[nodiscard]] backend::BusinessBotDeletion business_bot_delete_messages(const backend::BusinessBotDeleteRequest& request) override;
     [[nodiscard]] backend::BusinessBotDeletion business_bot_delete_received_messages(const backend::BusinessBotDeleteRequest& request) override;
     [[nodiscard]] backend::BusinessBotUsername business_bot_set_username(const backend::BusinessBotUsernameRequest& request) override;
@@ -664,7 +666,7 @@ private:
         const std::string& operation, const std::string& response_type);
     [[nodiscard]] std::optional<JsonObject> request_business_bots(const std::string& operation,
         const std::string& payload, const std::string& response_type, backend::AckResult& result);
-    enum class BusinessBotContent { Text, Photo, File, Voice, Music, Video };
+    enum class BusinessBotContent { Text, Photo, File, Voice, Music, Video, VideoNote };
     [[nodiscard]] backend::BusinessBotEvents request_business_bot_events(
         const backend::BusinessBotEventsQuery& query, BusinessBotContent kind);
     [[nodiscard]] backend::BusinessBotAttachmentChunk request_business_bot_attachment_chunk(

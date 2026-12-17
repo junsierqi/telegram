@@ -175,7 +175,7 @@ QDialog* visible_dialog(const char* name) {
     return nullptr;
 }
 
-enum class BusinessBotMediaKind { Photo, File, Voice, Music, Video };
+enum class BusinessBotMediaKind { Photo, File, Voice, Music, Video, VideoNote };
 
 void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters,
         BusinessBotMediaKind kind = BusinessBotMediaKind::Photo) {
@@ -186,21 +186,27 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     const bool voices = kind == BusinessBotMediaKind::Voice;
     const bool music = kind == BusinessBotMediaKind::Music;
     const bool video = kind == BusinessBotMediaKind::Video;
-    require((voices ? actions.start_voice_recording && actions.recorded_voice && actions.compose_text && actions.messages
+    const bool round = kind == BusinessBotMediaKind::VideoNote;
+    require((round ? actions.start_video_note_recording && actions.recorded_video_note && actions.compose_text
+                        && actions.messages && actions.open_message_photo && actions.message_photo_image
+                    : voices ? actions.start_voice_recording && actions.recorded_voice && actions.compose_text && actions.messages
                     : files || music ? bool(actions.open_file_sender) && actions.messages
                     : actions.open_photo_sender && actions.open_message_photo && actions.message_photo_image)
         && (!video || actions.messages)
         && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
         && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
         "Actual media workflow adapter/theme/scale differs");
-    const auto qualify = [files, voices, music, video](QString name) {
+    const auto qualify = [files, voices, music, video, round](QString name) {
+        if (round) {
+            return name.replace("media-photo", "round-video").replace("media-", "round-");
+        }
         if (video) {
             return name.replace("media-photo", "videos-video").replace("media-", "videos-");
         }
         return music ? name.replace("media-", "music-")
             : voices ? name.replace("media-", "voices-") : files ? name.replace("media-", "files-") : name;
     };
-    const auto capability = video ? QString("Video access is enabled.") : music ? QString("Music access is enabled.")
+    const auto capability = round ? QString("Video message access is enabled.") : video ? QString("Video access is enabled.") : music ? QString("Music access is enabled.")
                                   : voices ? QString("Voice message access is enabled.") : files ? QString("File access is enabled.")
                                   : QString("PNG/JPEG photo access is enabled.");
     const auto signal = [&](const QString& name) {
@@ -266,7 +272,36 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     leave_page(page);
     require(wait_for([&] { return !page || !page->isVisible(); }), "Unchanged media settings did not close");
     actions.select_chat(true);
-    if (voices) {
+    if (round) {
+        const auto draft = QString("Preserved ordinary round-video draft");
+        QPointer<QWidget> recording(actions.start_video_note_recording(draft));
+        const auto recorder_ready = [&] {
+            auto* send = recording ? recording->findChild<QPushButton*>("videoNoteSend") : nullptr;
+            auto* preview = recording ? recording->findChild<QLabel*>("videoNotePreview") : nullptr;
+            return recording && recording->isVisible() && recording->property("videoNoteCaptureFixture").toBool()
+                && send && send->isEnabled() && preview && !preview->pixmap().isNull();
+        };
+        require(wait_for(recorder_ready), "Actual synthetic round recorder did not produce preview frames");
+        click(recording->findChild<QPushButton*>("videoNoteCancel"));
+        require(wait_for([&] { return (!recording || !recording->isVisible()) && actions.compose_text() == draft; })
+            && actions.recorded_video_note().isEmpty(), "Actual round Cancel changed draft or retained bytes");
+        capture("media-recording-cancelled");
+        recording = actions.start_video_note_recording(draft);
+        require(wait_for([&] {
+            auto* time = recording ? recording->findChild<QLabel*>("videoNoteRecorderStatus") : nullptr;
+            return recorder_ready() && time && time->text() == "0:02";
+        }), "Actual round recording clock did not advance to two seconds");
+        capture("media-recording");
+        click(recording->findChild<QPushButton*>("videoNoteSend"));
+        require(wait_for([&] {
+            return (!recording || !recording->isVisible()) && actions.compose_text() == draft
+                && !actions.recorded_video_note().isEmpty();
+        }), "Actual round Send did not return encoded bytes and preserve draft");
+        const auto source = actions.recorded_video_note();
+        QFile file(directory.filePath("round-native-source.mp4"));
+        require(file.open(QIODevice::WriteOnly) && file.write(source) == source.size(),
+            "Actual round encoded source witness could not be saved");
+    } else if (voices) {
         const auto draft = QString("Preserved ordinary voice draft");
         QPointer<QWidget> recording(actions.start_voice_recording(draft));
         require(wait_for([&] {
@@ -374,12 +409,13 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
         require(output.open(QIODevice::WriteOnly)
             && output.write(QJsonDocument(witness).toJson()) > 0, "Actual media card witness failed");
     } else {
-        if (video) {
+        if (video || round) {
             auto* view = actions.messages;
             QJsonObject witness;
             const auto video_ready = [&] {
                 if (!view || !view->isVisible() || !view->model()
-                    || !identity.value("document_media").isNull()) {
+                    || (round ? identity.value("document_media").toObject().value("kind").toString() != "video_note"
+                              : !identity.value("document_media").isNull())) {
                     return false;
                 }
                 for (int row = 0; row < view->model()->rowCount(); ++row) {
@@ -395,7 +431,7 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
                         || index.data(BubbleMessageModel::AttachmentMimeRole).toString() != "video/mp4"
                         || index.data(BubbleMessageModel::TextRole).toString() != parameters.value("caption").toString()
                         || index.data(BubbleMessageModel::AnimatedDocumentRole).toBool()
-                        || index.data(BubbleMessageModel::VideoNoteDocumentRole).toBool()
+                        || index.data(BubbleMessageModel::VideoNoteDocumentRole).toBool() != round
                         || index.data(BubbleMessageModel::VoiceDocumentRole).toBool()
                         || index.data(BubbleMessageModel::MusicDocumentRole).toBool()) {
                         return false;
@@ -411,7 +447,7 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
                     witness = {{"message_id", identity.value("message_id")},
                         {"attachment_id", identity.value("attachment_id")}, {"filename", identity.value("filename")},
                         {"mime_type", index.data(BubbleMessageModel::AttachmentMimeRole).toString()},
-                        {"animated_document", false}, {"video_note_document", false},
+                        {"animated_document", false}, {"video_note_document", round},
                         {"voice_document", false}, {"music_document", false},
                         {"frame", rectangle_json(frame)}, {"visible", visible},
                         {"video_duration_ms", index.data(BubbleMessageModel::VideoDurationRole).toLongLong()}};
@@ -420,7 +456,7 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
                 return false;
             };
             capture_business_host(actions.host, directory, qualify("media-photo-timeline"), video_ready);
-            QFile output(directory.filePath("videos-video-frame.json"));
+            QFile output(directory.filePath(round ? "round-video-frame.json" : "videos-video-frame.json"));
             require(output.open(QIODevice::WriteOnly)
                 && output.write(QJsonDocument(witness).toJson()) > 0, "Actual video frame witness failed");
         }
@@ -434,6 +470,11 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
                 return false;
             }
             const auto pixel = image.pixelColor(image.width() / 2, image.height() / 2);
+            if (round) {
+                return image.size() == QSize(320, 320) && qAbs(pixel.red() - 45) <= 8
+                    && pixel.green() >= 102 && pixel.green() <= 197 && qAbs(pixel.blue() - 195) <= 8
+                    && animations_finished(viewer);
+            }
             const auto expected = parameters.value(video ? "frame_color" : "photo_color").toArray();
             return expected.size() == 3 && qAbs(pixel.red() - expected[0].toInt()) <= 8
                 && qAbs(pixel.green() - expected[1].toInt()) <= 8 && qAbs(pixel.blue() - expected[2].toInt()) <= 8
@@ -2087,6 +2128,13 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile round_input(directory.filePath("business-bot-video-note-input.json"));
+    if (round_input.exists()) {
+        require(round_input.open(QIODevice::ReadOnly), "Owned round-video parameters missing");
+        verify_business_bot_media(actions, QJsonDocument::fromJson(round_input.readAll()).object(), BusinessBotMediaKind::VideoNote);
+        std::cout << "[bots-video-note] actual native recorder/settings/Bot reads verified\n";
+        return;
+    }
     QFile video_input(directory.filePath("business-bot-video-input.json"));
     if (video_input.exists()) {
         require(video_input.open(QIODevice::ReadOnly), "Owned video input missing");

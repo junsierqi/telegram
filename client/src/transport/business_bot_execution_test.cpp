@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
         if (mode == "settings" || mode == "file-settings" || mode == "voice-settings"
-            || mode == "music-settings" || mode == "video-settings") {
+            || mode == "music-settings" || mode == "video-settings" || mode == "video-note-settings") {
             const auto result = client.business_bot_settings();
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.user_id.empty()
@@ -62,7 +62,8 @@ int main(int argc, char** argv) {
                     && !result.file_access_available && !result.file_access_pending
                     && !result.voice_access_available && !result.voice_access_pending
                     && !result.music_access_available && !result.music_access_pending
-                    && !result.video_access_available && !result.video_access_pending,
+                    && !result.video_access_available && !result.video_access_pending
+                    && !result.video_note_access_available && !result.video_note_access_pending,
                     "Failed settings retained partial content capability");
             } else {
                 require(result.ok && result.user_id == client.user_id(), "Actual settings identity differs");
@@ -95,6 +96,12 @@ int main(int argc, char** argv) {
                     require(result.video_access_available == bool(number("expected_video_available"))
                         && result.video_access_pending == bool(number("expected_video_pending")),
                         "Actual video capability differs");
+                }
+                if (mode == "video-note-settings" || transport::find_member(input, "expected_video_note_available")
+                    || transport::find_member(input, "expected_video_note_pending")) {
+                    require(result.video_note_access_available == bool(number("expected_video_note_available"))
+                        && result.video_note_access_pending == bool(number("expected_video_note_pending")),
+                        "Actual video_note capability differs");
                 }
             }
         } else if (mode == "photo-chunk" || mode == "photo-download" || mode == "invalid-photo-chunk") {
@@ -153,18 +160,21 @@ int main(int argc, char** argv) {
         } else if (mode == "file-chunk" || mode == "file-download" || mode == "invalid-file-chunk"
             || mode == "voice-chunk" || mode == "voice-download" || mode == "invalid-voice-chunk"
             || mode == "music-chunk" || mode == "music-download" || mode == "invalid-music-chunk"
-            || mode == "video-chunk" || mode == "video-download" || mode == "invalid-video-chunk") {
+            || mode == "video-chunk" || mode == "video-download" || mode == "invalid-video-chunk"
+            || mode == "video-note-chunk" || mode == "video-note-download" || mode == "invalid-video-note-chunk") {
             const bool voices = mode == "voice-chunk" || mode == "voice-download" || mode == "invalid-voice-chunk";
             const bool music = mode == "music-chunk" || mode == "music-download" || mode == "invalid-music-chunk";
             const bool video = mode == "video-chunk" || mode == "video-download" || mode == "invalid-video-chunk";
+            const bool video_note = mode == "video-note-chunk" || mode == "video-note-download"
+                || mode == "invalid-video-note-chunk";
             const bool download = mode == "file-download" || mode == "voice-download"
-                || mode == "music-download" || mode == "video-download";
+                || mode == "music-download" || mode == "video-download" || mode == "video-note-download";
             backend::BusinessBotAttachmentChunkRequest request{
                 text("owner_user_id"), text("connection_id"), text("conversation_id"), text("message_id"),
                 text("attachment_id"), number("pause_revision"), number("offset_bytes"),
                 static_cast<std::size_t>(number("limit_bytes", backend::attachment_chunk_max_bytes))};
             if (mode == "invalid-file-chunk" || mode == "invalid-voice-chunk"
-                || mode == "invalid-music-chunk" || mode == "invalid-video-chunk") {
+                || mode == "invalid-music-chunk" || mode == "invalid-video-chunk" || mode == "invalid-video-note-chunk") {
                 request.offset_bytes = -1;
             }
             std::string reference;
@@ -176,7 +186,8 @@ int main(int argc, char** argv) {
             std::string downloaded;
             long long chunks = 0;
             for (;;) {
-                const auto result = video ? client.business_bot_video_chunk(request)
+                const auto result = video_note ? client.business_bot_video_note_chunk(request)
+                    : video ? client.business_bot_video_chunk(request)
                     : music ? client.business_bot_music_chunk(request)
                     : voices ? client.business_bot_voice_chunk(request) : client.business_bot_file_chunk(request);
                 if (!expected_error.empty() && chunks == number("expected_error_after_chunks")) {
@@ -313,10 +324,11 @@ int main(int argc, char** argv) {
                 }
             }
         } else if (mode == "events" || mode == "photo-events" || mode == "file-events" || mode == "voice-events"
-            || mode == "music-events" || mode == "video-events") {
+            || mode == "music-events" || mode == "video-events" || mode == "video-note-events") {
             const backend::BusinessBotEventsQuery query{text("owner_user_id"), text("connection_id"),
                 number("after_event_id"), int(number("limit", 30))};
-            const auto result = mode == "video-events" ? client.business_bot_video_events(query)
+            const auto result = mode == "video-note-events" ? client.business_bot_video_note_events(query)
+                : mode == "video-events" ? client.business_bot_video_events(query)
                 : mode == "music-events" ? client.business_bot_music_events(query)
                 : mode == "voice-events" ? client.business_bot_voice_events(query)
                 : mode == "file-events" ? client.business_bot_file_events(query)
@@ -331,12 +343,13 @@ int main(int argc, char** argv) {
                     require(result.events.front().message.message_id == text("message_id")
                         && result.events.front().message.text == text("expected_text"), "Actual text event differs");
                     if (mode == "photo-events" || mode == "file-events" || mode == "voice-events"
-                        || mode == "music-events" || mode == "video-events") {
+                        || mode == "music-events" || mode == "video-events" || mode == "video-note-events") {
                         const auto& message = result.events.front().message;
                         require(message.attachment_id == text("attachment_id") && message.filename == text("filename")
                             && message.mime_type == text("mime_type") && message.size_bytes == number("size_bytes"),
                             "Actual attachment event metadata differs");
-                        if (mode == "file-events" || mode == "voice-events" || mode == "music-events" || mode == "video-events") {
+                        if (mode == "file-events" || mode == "voice-events" || mode == "music-events"
+                            || mode == "video-events" || mode == "video-note-events") {
                             verify_document(message.document_media);
                         }
                     }
