@@ -268,6 +268,9 @@ class BusinessBotExecutionService:
     def animation_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
         return self._events(actor, request, kind="animation")
 
+    def sticker_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+        return self._events(actor, request, kind="sticker")
+
     def _events(self, actor: str, request: BusinessBotEventsRequestPayload, *, kind: str) -> dict:
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
@@ -296,6 +299,7 @@ class BusinessBotExecutionService:
                         "video": self._chat.business_video_message,
                         "video_note": self._chat.business_video_note_message,
                         "animation": self._chat.business_animation_message,
+                        "sticker": self._chat.business_sticker_message,
                     }[kind]
                     message = read_message(
                         event["conversation_id"], request.owner_user_id, event["message_id"])
@@ -334,6 +338,9 @@ class BusinessBotExecutionService:
     def animation_chunk(self, actor: str, request: BusinessBotAttachmentChunkRequestPayload) -> dict:
         return self._attachment_chunk(actor, request, kind="animation")
 
+    def sticker_chunk(self, actor: str, request: BusinessBotAttachmentChunkRequestPayload) -> dict:
+        return self._attachment_chunk(actor, request, kind="sticker")
+
     def _attachment_chunk(self, actor: str,
                           request: BusinessBotPhotoChunkRequestPayload | BusinessBotAttachmentChunkRequestPayload,
                           *, kind: str) -> dict:
@@ -367,6 +374,7 @@ class BusinessBotExecutionService:
                 "video": self._chat.business_video_message,
                 "video_note": self._chat.business_video_note_message,
                 "animation": self._chat.business_animation_message,
+                "sticker": self._chat.business_sticker_message,
             }[kind]
             message = read_message(
                 request.conversation_id, request.owner_user_id, request.message_id)
@@ -408,7 +416,8 @@ class BusinessBotExecutionService:
                             or (current["music_access"] and self._chat.is_business_music(message))
                             or (current["video_access"] and self._chat.is_business_video(message))
                             or (current["video_note_access"] and self._chat.is_business_video_note(message))
-                            or (current["animation_access"] and self._chat.is_business_animation(message))]
+                            or (current["animation_access"] and self._chat.is_business_animation(message))
+                            or (current["sticker_access"] and self._chat.is_business_sticker(message))]
                 if not selected:
                     continue
                 previous[owner] = features

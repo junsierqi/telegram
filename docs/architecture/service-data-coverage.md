@@ -2586,3 +2586,22 @@ exercise source/owner/SDK byte equality and actual decoded pixels. This scope do
 not establish hardware, playback, universal formats, full-page or platform parity.
 Validation and acceptance evidence are recorded in the idea-to-code ledger; the
 first two stages and remaining MB-7 work stay open.
+
+### Business Bot canonical sticker reads (TASK-328)
+
+The optional `business_bot_sticker_events_request` and `business_bot_sticker_chunk_request`
+use the existing current ViewMessages authority and observed, visible private message reference.
+Python owns the durable `sticker_access` marker; absent legacy markers remain false through
+GET, unchanged saves and pruning. A genuine successful configuration change enables future
+observations. Every chunk rechecks connection, pause, source, Premium, recipient and both blocks.
+
+Only explicit canonical Sticker with a matching WebP/TGS/WebM descriptor is eligible.
+The Qt-free optional Core API preserves all six descriptor fields and rejects malformed
+responses atomically. Existing Animation and other media routes retain their meanings.
+The desktop uses its existing catalogue picker, private uploader and inline decoder;
+catalogue asset IDs do not grant private attachment access. No general Bot fetch grant,
+new permission bit, renderer, schema or catalogue entitlement is introduced.
+
+Acceptance requires native workflow, persistence, an independently validated commit
+candidate, current images and overall regression; evidence is recorded in the task ledger.
+Desktop/Python stages, full pages, other platforms and system integration remain open.

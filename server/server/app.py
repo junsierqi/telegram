@@ -2023,9 +2023,11 @@ class ServerApplication:
                             MessageType.BUSINESS_BOT_VIDEO_EVENTS_REQUEST,
                             MessageType.BUSINESS_BOT_VIDEO_NOTE_EVENTS_REQUEST,
                             MessageType.BUSINESS_BOT_ANIMATION_EVENTS_REQUEST,
+                            MessageType.BUSINESS_BOT_STICKER_EVENTS_REQUEST,
                             MessageType.BUSINESS_BOT_VIDEO_CHUNK_REQUEST,
                             MessageType.BUSINESS_BOT_VIDEO_NOTE_CHUNK_REQUEST,
                             MessageType.BUSINESS_BOT_ANIMATION_CHUNK_REQUEST,
+                            MessageType.BUSINESS_BOT_STICKER_CHUNK_REQUEST,
                             MessageType.BUSINESS_BOT_EVENTS_REQUEST, MessageType.BUSINESS_BOT_REPLY_REQUEST,
                             MessageType.BUSINESS_BOT_MARK_READ_REQUEST,
                             MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST,
@@ -2126,9 +2128,15 @@ class ServerApplication:
                 elif message_type == MessageType.BUSINESS_BOT_ANIMATION_EVENTS_REQUEST:
                     result = self.business_bot_execution.animation_events(session.user_id, payload)
                     response_type = MessageType.BUSINESS_BOT_ANIMATION_EVENTS_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_STICKER_EVENTS_REQUEST:
+                    result = self.business_bot_execution.sticker_events(session.user_id, payload)
+                    response_type = MessageType.BUSINESS_BOT_STICKER_EVENTS_RESPONSE
                 elif message_type == MessageType.BUSINESS_BOT_ANIMATION_CHUNK_REQUEST:
                     result = self.business_bot_execution.animation_chunk(session.user_id, payload)
                     response_type = MessageType.BUSINESS_BOT_ANIMATION_CHUNK_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_STICKER_CHUNK_REQUEST:
+                    result = self.business_bot_execution.sticker_chunk(session.user_id, payload)
+                    response_type = MessageType.BUSINESS_BOT_STICKER_CHUNK_RESPONSE
                 elif message_type in (MessageType.BUSINESS_BOT_DELETE_MESSAGES_REQUEST,
                                       MessageType.BUSINESS_BOT_DELETE_RECEIVED_MESSAGES_REQUEST):
                     received = message_type == MessageType.BUSINESS_BOT_DELETE_RECEIVED_MESSAGES_REQUEST

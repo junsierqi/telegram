@@ -20,7 +20,7 @@ bool whitespace(std::uint32_t value) {
         || value == 0x2028 || value == 0x2029 || value == 0x202F || value == 0x205F || value == 0x3000;
 }
 
-std::optional<DecodedText> decode(std::string_view text, bool multiline) {
+std::optional<DecodedText> decode(std::string_view text, bool multiline, bool allow_controls = false) {
     DecodedText result;
     for (std::size_t index = 0; index < text.size();) {
         const auto lead = static_cast<unsigned char>(text[index++]);
@@ -53,7 +53,7 @@ std::optional<DecodedText> decode(std::string_view text, bool multiline) {
             point = (point << 6) | (next & 0x3F);
         }
         if (point < minimum || point > 0x10FFFF || (point >= 0xD800 && point <= 0xDFFF)
-            || (point < 32 && (!multiline || (point != 9 && point != 10 && point != 13)))) {
+            || (!allow_controls && point < 32 && (!multiline || (point != 9 && point != 10 && point != 13)))) {
             return std::nullopt;
         }
         if (result.units == 0) {
@@ -114,19 +114,39 @@ bool read_attachment_fields(const JsonObject& object, backend::MessageResult& me
     return true;
 }
 
-enum class BusinessBotDocumentKind { File, Voice, Music, Video, VideoNote, Animation };
+bool valid_sticker_field(const JsonObject& object, const char* key, std::size_t maximum) {
+    const auto* entry = find_member(object, key);
+    const auto* value = entry ? entry->as_string() : nullptr;
+    // Canonical sticker labels permit controls other than NUL, unlike message IDs.
+    return value && value->size() <= maximum && value->find('\0') == std::string::npos
+        && decode(*value, true, true).has_value();
+}
+
+bool read_sticker_fields(const JsonObject& document) {
+    const auto* entry = find_member(document, "sticker");
+    const auto* fields = entry ? entry->as_object() : nullptr;
+    return fields && fields->size() == 6 && find_member(*fields, "format")
+        && find_member(*fields, "set_kind") && find_member(*fields, "premium")
+        && find_member(*fields, "text_color") && valid_sticker_field(*fields, "alt", 4096)
+        && valid_sticker_field(*fields, "set_id", 512);
+}
+
+enum class BusinessBotDocumentKind { File, Voice, Music, Video, VideoNote, Animation, Sticker };
 
 bool read_business_document_metadata(const JsonObject& object, backend::MessageResult& message,
         BusinessBotDocumentKind kind) {
     backend::MessageResult parsed;
     const auto* document = find_member(object, "document_media");
-    if (!document || !read_attachment_fields(object, parsed, false)) {
+    if (!document || !read_attachment_fields(object, parsed, false)
+        || (kind == BusinessBotDocumentKind::Sticker && !document->as_object())) {
         return false;
     }
     if (!std::holds_alternative<std::nullptr_t>(document->storage)) {
         const auto* fields = document->as_object();
-        if (!fields || fields->size() != 4 || !find_member(*fields, "width")
-            || !find_member(*fields, "height") || !find_member(*fields, "duration_ms")) {
+        if (!fields || fields->size() != (kind == BusinessBotDocumentKind::Sticker ? 5 : 4)
+            || !find_member(*fields, "kind") || !find_member(*fields, "width")
+            || !find_member(*fields, "height") || !find_member(*fields, "duration_ms")
+            || (kind == BusinessBotDocumentKind::Sticker && !read_sticker_fields(*fields))) {
             return false;
         }
         parsed.document_media = read_document_media(object);
@@ -134,7 +154,8 @@ bool read_business_document_metadata(const JsonObject& object, backend::MessageR
             return false;
         }
         const auto parsed_kind = parsed.document_media->kind;
-        if ((kind == BusinessBotDocumentKind::File && parsed_kind != media::DocumentMediaKind::File
+        if ((kind == BusinessBotDocumentKind::Sticker && parsed_kind != media::DocumentMediaKind::Sticker)
+            || (kind == BusinessBotDocumentKind::File && parsed_kind != media::DocumentMediaKind::File
                 && parsed_kind != media::DocumentMediaKind::Regular)
             || (kind == BusinessBotDocumentKind::Voice && parsed_kind != media::DocumentMediaKind::Voice)
             || (kind == BusinessBotDocumentKind::Music && parsed_kind != media::DocumentMediaKind::Music
@@ -152,7 +173,11 @@ bool read_business_document_metadata(const JsonObject& object, backend::MessageR
             character = static_cast<char>(character + ('a' - 'A'));
         }
     }
-    if (kind == BusinessBotDocumentKind::Voice) {
+    if (kind == BusinessBotDocumentKind::Sticker) {
+        if (!media::is_sticker(parsed.document_media, mime)) {
+            return false;
+        }
+    } else if (kind == BusinessBotDocumentKind::Voice) {
         if (!media::is_voice_message(parsed.document_media, mime, parsed.filename)) {
             return false;
         }
@@ -317,6 +342,10 @@ bool read_business_animation_metadata(const JsonObject& object, backend::Message
     return read_business_document_metadata(object, message, BusinessBotDocumentKind::Animation);
 }
 
+bool read_business_sticker_metadata(const JsonObject& object, backend::MessageResult& message) {
+    return read_business_document_metadata(object, message, BusinessBotDocumentKind::Sticker);
+}
+
 bool read_business_video_message(const JsonObject& object, backend::MessageResult& message) {
     backend::MessageResult parsed;
     const auto* entry = find_member(object, "video");
@@ -347,6 +376,18 @@ bool read_business_animation_message(const JsonObject& object, backend::MessageR
     const auto* animation = entry ? entry->as_object() : nullptr;
     if (object.size() != 7 || !animation || animation->size() != 5 || !read_message_fields(object, parsed, true)
         || !read_business_animation_metadata(*animation, parsed)) {
+        return false;
+    }
+    message = std::move(parsed);
+    return true;
+}
+
+bool read_business_sticker_message(const JsonObject& object, backend::MessageResult& message) {
+    backend::MessageResult parsed;
+    const auto* entry = find_member(object, "sticker");
+    const auto* sticker = entry ? entry->as_object() : nullptr;
+    if (object.size() != 7 || !sticker || sticker->size() != 5 || !read_message_fields(object, parsed, true)
+        || !read_business_sticker_metadata(*sticker, parsed)) {
         return false;
     }
     message = std::move(parsed);

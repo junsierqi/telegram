@@ -217,7 +217,9 @@ class BusinessBotsService:
                 "video_note_access_available": bool(execution & 1 and runtime["video_note_access"]),
                 "video_note_access_pending": bool(execution & 1 and not runtime["video_note_access"]),
                 "animation_access_available": bool(execution & 1 and runtime["animation_access"]),
+                "sticker_access_available": bool(execution & 1 and runtime["sticker_access"]),
                 "animation_access_pending": bool(execution & 1 and not runtime["animation_access"]),
+                "sticker_access_pending": bool(execution & 1 and not runtime["sticker_access"]),
                 "configuration": configuration,
                 "current_bot": self._identity(configuration["bot_id"], actor),
             }

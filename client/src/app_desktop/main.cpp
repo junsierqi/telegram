@@ -35084,8 +35084,11 @@ protected:
                     + (live->snapshot.video_note_access_pending
                         ? "Change and save this configuration to enable video message access. " : "")
                     + (live->snapshot.animation_access_available ? "GIF and animation access is enabled. " : "")
+                    + (live->snapshot.sticker_access_available ? "Sticker access is enabled. " : "")
                     + (live->snapshot.animation_access_pending
                         ? "Change and save this configuration to enable GIF and animation access. " : "")
+                    + (live->snapshot.sticker_access_pending
+                        ? "Change and save this configuration to enable sticker access. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35198,6 +35201,9 @@ protected:
                             || (reply.execution_permissions & 1))
                         && !(reply.animation_access_available && reply.animation_access_pending)
                         && (!(reply.animation_access_available || reply.animation_access_pending)
+                            || (reply.execution_permissions & 1))
+                        && !(reply.sticker_access_available && reply.sticker_access_pending)
+                        && (!(reply.sticker_access_available || reply.sticker_access_pending)
                             || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
@@ -51467,6 +51473,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 composer_->setText(caption);
                 send_attachment(path, false);
                 return qobject_cast<QDialog*>(first_top_level("sendFilesModal"));
+            };
+            actions.open_sticker_selector = [this](const QString& draft) -> QWidget* {
+                composer_->setText(draft);
+                show_emoji_sticker_panel(false);
+                return native_emoji_popup_;
             };
             actions.start_voice_recording = [this](const QString& draft) -> QWidget* {
                 composer_->setText(draft);

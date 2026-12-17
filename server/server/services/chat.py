@@ -850,7 +850,12 @@ class ChatService:
     def is_business_animation(self, message: dict) -> bool:
         return self._is_business_attachment(message, permission=GroupPermission.GIF)
 
-    def _is_business_attachment(self, message: dict, *, permission: GroupPermission) -> bool:
+    def is_business_sticker(self, message: dict) -> bool:
+        return self._is_business_attachment(
+            message, permission=GroupPermission.GIF, sticker_only=True)
+
+    def _is_business_attachment(self, message: dict, *, permission: GroupPermission,
+                                sticker_only: bool = False) -> bool:
         text = message.get("text")
         attachment = self._state.attachments.get(message.get("attachment_id", ""))
         if (not isinstance(text, str) or attachment is None or message.get("scheduled")
@@ -866,9 +871,12 @@ class ChatService:
         mime = attachment.mime_type.split(";", 1)[0].strip().lower()
         if permission == GroupPermission.PHOTO and mime not in ("image/png", "image/jpeg"):
             return False
-        # GIF group rights also include legacy stickers; this route reads only animations.
-        if permission == GroupPermission.GIF and mime not in ("image/gif", "video/mp4"):
-            return False
+        # Group GIF rights cover both domains; Bot reads keep their canonical types separate.
+        if permission == GroupPermission.GIF:
+            allowed_mimes = (("image/webp", "application/x-tgsticker", "video/webm")
+                             if sticker_only else ("image/gif", "video/mp4"))
+            if mime not in allowed_mimes or (sticker_only and message.get("document_media") is None):
+                return False
         try:
             if permission in (GroupPermission.FILE, GroupPermission.VOICE,
                               GroupPermission.MUSIC, GroupPermission.VIDEO,
@@ -883,7 +891,7 @@ class ChatService:
                     GroupPermission.MUSIC: ("regular", "music"),
                     GroupPermission.VIDEO: ("regular",),
                     GroupPermission.VIDEO_NOTE: ("video_note",),
-                    GroupPermission.GIF: ("regular", "animation"),
+                    GroupPermission.GIF: ("sticker",) if sticker_only else ("regular", "animation"),
                 }[permission]
                 if document is not None and validate_document_media(document, mime)["kind"] not in kinds:
                     return False
@@ -922,8 +930,13 @@ class ChatService:
         return self._business_attachment_message(
             conversation_id, actor, message_id, permission=GroupPermission.GIF)
 
+    def business_sticker_message(self, conversation_id: str, actor: str, message_id: str) -> dict | None:
+        return self._business_attachment_message(
+            conversation_id, actor, message_id, permission=GroupPermission.GIF, sticker_only=True)
+
     def _business_attachment_message(self, conversation_id: str, actor: str,
-                                     message_id: str, *, permission: GroupPermission) -> dict | None:
+                                     message_id: str, *, permission: GroupPermission,
+                                     sticker_only: bool = False) -> dict | None:
         conversation = self._require_participant(conversation_id, actor)
         if (conversation.effective_peer_kind != "user"
                 or len(conversation.participant_user_ids) != 2
@@ -934,7 +947,8 @@ class ChatService:
             message = self._find_visible_message(conversation, message_id, actor)
         except ServiceError:
             return None
-        return message if self._is_business_attachment(message, permission=permission) else None
+        return message if self._is_business_attachment(
+            message, permission=permission, sticker_only=sticker_only) else None
 
     def business_sent_message(self, conversation_id: str, owner: str,
                               message_id: str, bot_id: str) -> dict | None:
@@ -2138,7 +2152,7 @@ class ChatService:
                                            or self.is_business_voice(item) or self.is_business_music(item)
                                            or self.is_business_video(item)
                                            or self.is_business_video_note(item)
-                                           or self.is_business_animation(item)]
+                                           or self.is_business_animation(item) or self.is_business_sticker(item)]
                             with (self._stage_business_bot_messages(conversation, attachments)
                                   if attachments and self._stage_business_bot_messages is not None else nullcontext()):
                                 self._record_change(

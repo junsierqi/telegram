@@ -5,6 +5,8 @@
 #include "app_desktop/desktop_business.h"
 #include "app_desktop/desktop_peer_qr.h"
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/emoji/native_sticker_panel.h"
+#include <QTabBar>
 #include <QApplication>
 #include <QAbstractAnimation>
 #include <QCheckBox>
@@ -175,7 +177,7 @@ QDialog* visible_dialog(const char* name) {
     return nullptr;
 }
 
-enum class BusinessBotMediaKind { Photo, File, Voice, Music, Video, VideoNote, Animation };
+enum class BusinessBotMediaKind { Photo, File, Voice, Music, Video, VideoNote, Animation, Sticker };
 
 void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters,
         BusinessBotMediaKind kind = BusinessBotMediaKind::Photo) {
@@ -188,7 +190,9 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     const bool video = kind == BusinessBotMediaKind::Video;
     const bool round = kind == BusinessBotMediaKind::VideoNote;
     const bool animation = kind == BusinessBotMediaKind::Animation;
-    require((round ? actions.start_video_note_recording && actions.recorded_video_note && actions.compose_text
+    const bool sticker = kind == BusinessBotMediaKind::Sticker;
+    require((sticker ? actions.open_sticker_selector && actions.compose_text && actions.messages
+                    : round ? actions.start_video_note_recording && actions.recorded_video_note && actions.compose_text
                         && actions.messages && actions.open_message_photo && actions.message_photo_image
                     : voices ? actions.start_voice_recording && actions.recorded_voice && actions.compose_text && actions.messages
                     : files || music ? bool(actions.open_file_sender) && actions.messages
@@ -197,7 +201,10 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
         && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
         && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
         "Actual media workflow adapter/theme/scale differs");
-    const auto qualify = [files, voices, music, video, round, animation](QString name) {
+    const auto qualify = [files, voices, music, video, round, animation, sticker](QString name) {
+        if (sticker) {
+            return name.replace("media-photo", "sticker").replace("media-", "sticker-");
+        }
         if (animation) {
             return name.replace("media-photo", "animation-frame").replace("media-", "animation-");
         }
@@ -210,7 +217,7 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
         return music ? name.replace("media-", "music-")
             : voices ? name.replace("media-", "voices-") : files ? name.replace("media-", "files-") : name;
     };
-    const auto capability = animation ? QString("GIF and animation access is enabled.") : round ? QString("Video message access is enabled.") : video ? QString("Video access is enabled.") : music ? QString("Music access is enabled.")
+    const auto capability = sticker ? QString("Sticker access is enabled.") : animation ? QString("GIF and animation access is enabled.") : round ? QString("Video message access is enabled.") : video ? QString("Video access is enabled.") : music ? QString("Music access is enabled.")
                                   : voices ? QString("Voice message access is enabled.") : files ? QString("File access is enabled.")
                                   : QString("PNG/JPEG photo access is enabled.");
     const auto signal = [&](const QString& name) {
@@ -276,7 +283,31 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     leave_page(page);
     require(wait_for([&] { return !page || !page->isVisible(); }), "Unchanged media settings did not close");
     actions.select_chat(true);
-    if (round) {
+    if (sticker) {
+        const auto draft = parameters.value("draft").toString();
+        QPointer<QWidget> selector(actions.open_sticker_selector(draft));
+        auto* tabs = selector ? selector->findChild<QTabBar*>("emojiPanelTabs") : nullptr;
+        auto* search = selector ? selector->findChild<NativeTaggedTextEdit*>("stickerPanelSearch") : nullptr;
+        require(selector && selector->isVisible() && tabs && search, "Actual sticker selector did not open");
+        tabs->setCurrentIndex(1);
+        search->setPlainText(parameters.value("pack_title").toString());
+        QPointer<QPushButton> cell;
+        require(wait_for([&] {
+            for (auto* button : selector->findChildren<QPushButton*>("stickerCatalogItem")) {
+                if (button->property("stickerId").toString() == parameters.value("sticker_id").toString()
+                    && button->property("stickerLoaded").toBool() && button->isVisible() && button->isEnabled()) {
+                    cell = button;
+                    return true;
+                }
+            }
+            return false;
+        }), "Actual catalogue sticker did not load");
+        capture("media-picker");
+        click(cell);
+        require(wait_for([&] {
+            return (!selector || !selector->isVisible()) && actions.compose_text() == draft;
+        }), "Actual sticker selection did not preserve the ordinary compose draft");
+    } else if (round) {
         const auto draft = QString("Preserved ordinary round-video draft");
         QPointer<QWidget> recording(actions.start_video_note_recording(draft));
         const auto recorder_ready = [&] {
@@ -350,7 +381,89 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     QFile canonical(directory.filePath(qualify("media-canonical-message.json")));
     require(canonical.open(QIODevice::ReadOnly), "Actual persisted desktop media identity missing");
     const auto identity = QJsonDocument::fromJson(canonical.readAll()).object();
-    if (files || voices || music) {
+    if (sticker) {
+        auto* view = actions.messages;
+        QJsonObject witness;
+        const auto ready = [&] {
+            if (!view || !view->isVisible() || !view->model()) {
+                return false;
+            }
+            for (int row = 0; row < view->model()->rowCount(); ++row) {
+                const auto index = view->model()->index(row, 0);
+                if (index.data(BubbleMessageModel::MessageIdRole).toString() != identity.value("message_id").toString()) {
+                    continue;
+                }
+                const auto image = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage()
+                    .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                if (index.data(BubbleMessageModel::AttachmentIdRole).toString() != identity.value("attachment_id").toString()
+                    || !index.data(BubbleMessageModel::StickerDocumentRole).toBool()
+                    || !index.data(BubbleMessageModel::StickerLoadedRole).toBool()
+                    || index.data(BubbleMessageModel::StickerErrorRole).toBool()
+                    || index.data(BubbleMessageModel::AnimatedDocumentRole).toBool()
+                    || index.data(BubbleMessageModel::VideoNoteDocumentRole).toBool()
+                    || image.size() != QSize(64, 64) || qAlpha(image.pixel(0, 0)) != 0
+                    || actions.compose_text() != parameters.value("draft").toString()) {
+                    return false;
+                }
+                const auto document = identity.value("document_media").toObject().value("sticker").toObject();
+                if (index.data(BubbleMessageModel::StickerAltRole).toString() != document.value("alt").toString()
+                    || index.data(BubbleMessageModel::StickerSetIdRole).toString() != document.value("set_id").toString()) {
+                    return false;
+                }
+                bool pixels = false;
+                if (document.value("format").toString() == "webp") {
+                    const auto pixel = image.pixel(10, 10);
+                    pixels = qAlpha(pixel) == 255 && qRed(pixel) == 230 && qGreen(pixel) == 40 && qBlue(pixel) == 80;
+                } else if (document.value("format").toString() == "tgs") {
+                    int opaque_red = 0;
+                    bool valid = true;
+                    for (int y = 0; y < image.height(); ++y) {
+                        for (int x = 0; x < image.width(); ++x) {
+                            const auto pixel = image.pixel(x, y);
+                            if (qAlpha(pixel)) {
+                                valid = valid && qGreen(pixel) == 0 && qBlue(pixel) == 0 && qRed(pixel) == qAlpha(pixel);
+                                opaque_red += qAlpha(pixel) == 255;
+                            }
+                        }
+                    }
+                    pixels = valid && opaque_red >= 100 && opaque_red <= 144;
+                } else {
+                    QFile reference(parameters.value("webm_reference").toString());
+                    require(reference.open(QIODevice::ReadOnly), "Frozen WebM reference missing");
+                    const auto bytes = reference.readAll();
+                    for (int frame = 0; frame < 4; ++frame) {
+                        bool matches = bytes.size() == 4 * 64 * 64 * 4;
+                        for (int y = 0; matches && y < 64; ++y) {
+                            for (int x = 0; matches && x < 64; ++x) {
+                                const auto offset = (frame * 64 * 64 + y * 64 + x) * 4;
+                                const auto pixel = image.pixel(x, y);
+                                const auto channel = [&](int part) { return static_cast<unsigned char>(bytes[offset + part]); };
+                                matches = qAlpha(pixel) == channel(3) && qAbs(qRed(pixel) - channel(2)) <= 2
+                                    && qAbs(qGreen(pixel) - channel(1)) <= 2 && qAbs(qBlue(pixel) - channel(0)) <= 2;
+                            }
+                        }
+                        pixels = pixels || matches;
+                    }
+                }
+                const auto rectangle = view->visualRect(index);
+                const bool visible = !rectangle.isEmpty() && view->viewport()->rect().intersects(rectangle);
+                if (!pixels || !visible) {
+                    return false;
+                }
+                require(image.save(directory.filePath("sticker-decoded-frame.png")), "Decoded sticker frame witness failed");
+                witness = QJsonObject{{"message_id", identity.value("message_id")},
+                    {"attachment_id", identity.value("attachment_id")}, {"filename", identity.value("filename")},
+                    {"visible", visible}, {"sticker_document", true}, {"decoded_width", image.width()},
+                    {"decoded_height", image.height()}, {"draft_preserved", true}, {"canonical_pixels", true}};
+                return true;
+            }
+            return false;
+        };
+        capture_business_host(actions.host, directory, "sticker-timeline", ready);
+        QFile output(directory.filePath("sticker-frame.json"));
+        require(output.open(QIODevice::WriteOnly) && output.write(QJsonDocument(witness).toJson()) > 0,
+            "Actual sticker frame witness failed");
+    } else if (files || voices || music) {
         auto* view = actions.messages;
         QJsonObject witness;
         const auto ready = [&] {
@@ -2179,6 +2292,13 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile sticker_input(directory.filePath("business-bot-sticker-input.json"));
+    if (sticker_input.exists()) {
+        require(sticker_input.open(QIODevice::ReadOnly), "Owned sticker parameters missing");
+        verify_business_bot_media(actions, QJsonDocument::fromJson(sticker_input.readAll()).object(), BusinessBotMediaKind::Sticker);
+        std::cout << "[bots-sticker] actual native picker/settings/Bot reads verified\n";
+        return;
+    }
     QFile animation_input(directory.filePath("business-bot-animation-input.json"));
     if (animation_input.exists()) {
         require(animation_input.open(QIODevice::ReadOnly), "Owned animation parameters missing");
