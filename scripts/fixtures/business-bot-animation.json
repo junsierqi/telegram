@@ -1,0 +1,24 @@
+{
+  "source": "client/src/app_desktop/main.cpp native prepared GIF fixture, existing baseline before edits",
+  "source_sha256": "6c45f00a791ffe65b17a816615bf9c7d6245fba322be7474a84ef286a25f8d86",
+  "sha256": "b09e723c075bf3bad4447d74ceac58214a6f5913a5d718bd2c4aaa0fa472c47e",
+  "bytes": 141,
+  "width": 16,
+  "height": 8,
+  "frames": 2,
+  "rgba_frames": [
+    [
+      220,
+      40,
+      60,
+      255
+    ],
+    [
+      30,
+      140,
+      220,
+      255
+    ]
+  ],
+  "boundary": "Existing synthetic opaque red/blue two-frame native GIF fixture; no external/user media or hardware/playback claim."
+}

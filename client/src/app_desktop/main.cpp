@@ -35083,6 +35083,9 @@ protected:
                     + (live->snapshot.video_note_access_available ? "Video message access is enabled. " : "")
                     + (live->snapshot.video_note_access_pending
                         ? "Change and save this configuration to enable video message access. " : "")
+                    + (live->snapshot.animation_access_available ? "GIF and animation access is enabled. " : "")
+                    + (live->snapshot.animation_access_pending
+                        ? "Change and save this configuration to enable GIF and animation access. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35192,6 +35195,9 @@ protected:
                             || (reply.execution_permissions & 1))
                         && !(reply.video_note_access_available && reply.video_note_access_pending)
                         && (!(reply.video_note_access_available || reply.video_note_access_pending)
+                            || (reply.execution_permissions & 1))
+                        && !(reply.animation_access_available && reply.animation_access_pending)
+                        && (!(reply.animation_access_available || reply.animation_access_pending)
                             || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {

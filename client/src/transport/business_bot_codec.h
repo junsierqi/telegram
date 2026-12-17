@@ -26,7 +26,9 @@ namespace telegram_like::client::transport {
 [[nodiscard]] bool read_business_music_message(const JsonObject& object, backend::MessageResult& message);
 [[nodiscard]] bool read_business_video_metadata(const JsonObject& object, backend::MessageResult& message);
 [[nodiscard]] bool read_business_video_note_metadata(const JsonObject& object, backend::MessageResult& message);
+[[nodiscard]] bool read_business_animation_metadata(const JsonObject& object, backend::MessageResult& message);
 [[nodiscard]] bool read_business_video_message(const JsonObject& object, backend::MessageResult& message);
 [[nodiscard]] bool read_business_video_note_message(const JsonObject& object, backend::MessageResult& message);
+[[nodiscard]] bool read_business_animation_message(const JsonObject& object, backend::MessageResult& message);
 
 } // namespace telegram_like::client::transport

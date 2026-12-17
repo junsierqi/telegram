@@ -36,14 +36,15 @@ def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str],
                     *, activation_permissions: int = IMPLEMENTED_EXECUTION_PERMISSIONS,
                     photo_access: bool = True, file_access: bool = True,
                     voice_access: bool = True, music_access: bool = True,
-                    video_access: bool = True, video_note_access: bool = True) -> dict:
+                    video_access: bool = True, video_note_access: bool = True,
+                    animation_access: bool = True) -> dict:
     return {
         "bot_id": bot_id, "configuration_revision": revision,
         "existing_users": sorted(set(existing_users)), "next_event_id": 0,
         "events": [], "receipts": {}, "activation_permissions": activation_permissions,
         "deletions": {}, "photo_access": photo_access, "file_access": file_access,
         "voice_access": voice_access, "music_access": music_access, "video_access": video_access,
-        "video_note_access": video_note_access,
+        "video_note_access": video_note_access, "animation_access": animation_access,
     }
 
 
@@ -53,7 +54,7 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
         return None
     invalid = ServiceError(ErrorCode.UNKNOWN, "Stored bot message connection is invalid.")
     if (not isinstance(value, dict) or set(value) - {
-            "photo_access", "file_access", "voice_access", "music_access", "video_access", "video_note_access"} not in (
+            "photo_access", "file_access", "voice_access", "music_access", "video_access", "video_note_access", "animation_access"} not in (
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts"},
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts",
              "activation_permissions"},
@@ -65,6 +66,7 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
             or type(value.get("music_access", False)) is not bool
             or type(value.get("video_access", False)) is not bool
             or type(value.get("video_note_access", False)) is not bool
+            or type(value.get("animation_access", False)) is not bool
             or type(value.get("activation_permissions", 3)) is not int
             or value.get("activation_permissions", 3) not in (
                 3, 7, 15, TEXT_EXECUTION_PERMISSIONS, 63, 127, 255, IMPLEMENTED_EXECUTION_PERMISSIONS)
@@ -119,7 +121,8 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
             "file_access": value.get("file_access", False), "voice_access": value.get("voice_access", False),
             "music_access": value.get("music_access", False),
             "video_access": value.get("video_access", False),
-            "video_note_access": value.get("video_note_access", False)}
+            "video_note_access": value.get("video_note_access", False),
+            "animation_access": value.get("animation_access", False)}
 
 
 def runtime_after_configuration(
@@ -137,7 +140,8 @@ def runtime_after_configuration(
                                photo_access=previous["photo_access"], file_access=previous["file_access"],
                                voice_access=previous["voice_access"], music_access=previous["music_access"],
                                video_access=previous["video_access"],
-                               video_note_access=previous["video_note_access"])
+                               video_note_access=previous["video_note_access"],
+                               animation_access=previous["animation_access"])
     return None
 
 
@@ -187,7 +191,8 @@ def prune_bot_runtime(
                                 voice_access=value.get("voice_access", False),
                                 music_access=value.get("music_access", False),
                                 video_access=value.get("video_access", False),
-                                video_note_access=value.get("video_note_access", False))
+                                video_note_access=value.get("video_note_access", False),
+                                animation_access=value.get("animation_access", False))
     value["existing_users"] = [peer for peer in value["existing_users"] if peer != user_id]
     if conversation_ids is not None:
         value["events"] = [event for event in value["events"]

@@ -3974,3 +3974,31 @@ metadata remains distinct from decoded attributes; see [Business Bots](../develo
 Actual/candidate builds, API/SDK, process durability, current original images and
 overall regressions require separate ledger evidence before scoped acceptance.
 Full pages/platforms/system integration and stages 1/2 remain open; mobile3/Wallet4 later.
+
+
+### Business Bot animation reads (TASK-327)
+
+The optional `business_bot_animation_events_request` and
+`business_bot_animation_chunk_request` expose observed GIF/Animation messages under
+current ViewMessages authority. Each chunk rechecks the current connection,
+visible message and attachment, pause revision, recipient policy, source,
+Premium and both block directions. Reads grant no general attachment access and
+neither save service state nor mark messages read. The shared source limit is
+64 MiB and the maximum range is 64 KiB.
+
+Python owns durable observations and the private `animation_access` consent.
+Missing legacy consent stays false through GET, no-op, pruning and failed saves;
+a genuine successful configuration change enables future observations. Existing
+media markers, permission ceilings, methods and protocol fields remain intact.
+The Qt-free optional Core reuses the attachment DTO and rejects malformed replies
+atomically. Image GIF with null/Regular/Animation metadata and explicit MP4
+Animation follow existing canonical classification. Explicit File and Sticker,
+including Sticker sharing the GIF group permission, are excluded; ordinary MP4
+remains on the video route.
+
+Desktop integration reuses the existing media sender, animated bubble, viewer and
+Business Bot settings. Controlled synthetic silent GIFV and two-frame GIF fixtures
+exercise source/owner/SDK byte equality and actual decoded pixels. This scope does
+not establish hardware, playback, universal formats, full-page or platform parity.
+Validation and acceptance evidence are recorded in the idea-to-code ledger; the
+first two stages and remaining MB-7 work stay open.

@@ -1120,6 +1120,12 @@ public:
         result.error_message = "Bot video_note events are unavailable.";
         return result;
     }
+    virtual BusinessBotEvents business_bot_animation_events(const BusinessBotEventsQuery&) {
+        BusinessBotEvents result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot animation events are unavailable.";
+        return result;
+    }
     virtual BusinessBotAttachmentChunk business_bot_video_chunk(const BusinessBotAttachmentChunkRequest&) {
         BusinessBotAttachmentChunk result;
         result.error_code = "unsupported_provider";
@@ -1130,6 +1136,12 @@ public:
         BusinessBotAttachmentChunk result;
         result.error_code = "unsupported_provider";
         result.error_message = "Bot video_note reads are unavailable.";
+        return result;
+    }
+    virtual BusinessBotAttachmentChunk business_bot_animation_chunk(const BusinessBotAttachmentChunkRequest&) {
+        BusinessBotAttachmentChunk result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot animation reads are unavailable.";
         return result;
     }
 private:
