@@ -208,6 +208,8 @@ class BusinessBotsService:
                 "photo_access_pending": bool(execution & 1 and not runtime["photo_access"]),
                 "file_access_available": bool(execution & 1 and runtime["file_access"]),
                 "file_access_pending": bool(execution & 1 and not runtime["file_access"]),
+                "voice_access_available": bool(execution & 1 and runtime["voice_access"]),
+                "voice_access_pending": bool(execution & 1 and not runtime["voice_access"]),
                 "configuration": configuration,
                 "current_bot": self._identity(configuration["bot_id"], actor),
             }

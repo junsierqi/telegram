@@ -603,3 +603,37 @@ file access. `validate_business_bot_files.py` and
 `validate_desktop_business_bot_files.py` cover the bounded API and real native
 send/card/SDK path; run evidence and acceptance belong in the ledger. External file
 opening, all media/event semantics, full pages/platforms and stages1/2 remain open.
+
+## Delegated ordinary voice reads (TASK-323 / REQ-77)
+
+The optional `business_bot_voice_events_request` and
+`business_bot_voice_chunk_request` use the established scoped event query and
+eight chunk coordinates. Responses use a separate `voice` member with attachment
+ID, filename, normalized MIME type, size and mandatory nullable `document_media`.
+Canonical Voice attributes and unknown duration `0` are preserved; legacy audio
+with a `voice-message.` filename may have null attributes. Music, ordinary audio
+and explicit File attributes retain their separate canonical classification.
+Existing text, photo and file public contracts remain unchanged.
+
+Voice ranges use the existing 64 MiB source and 64 KiB range limits. Each read
+rechecks current connection, trusted Bot source, Premium, recipient, both block
+directions, pause revision and the observed, still-visible message/attachment.
+It grants no general attachment access and returns no original private source or
+uploader metadata. Reading neither saves state nor changes read markers. New
+voice observations share canonical send, forwarding, scheduled publication,
+send-once receipts and rollback; scheduled content is observed only on publication.
+
+Missing private `voice_access` remains false. A genuine owner configuration change
+enables future observations; GET, no-op saves, internal cleanup and failed writes
+cannot upgrade consent. Photo/file consent, global 511 and chat 31 stay unchanged.
+Settings expose a consistent boolean `voice_access_available`/`voice_access_pending`
+pair; older providers may omit both. Portable voice methods default to unsupported
+and never fall back to owner credentials or general attachment fetching.
+
+Native validation reuses recording, cancellation, sending and the existing voice
+message control. Its recording input is explicitly the existing controlled PCM
+fixture; sending, Core calls, Python persistence and Bot SDK downloads use real
+paths. This does not establish microphone hardware or permission acceptance.
+The maintained voice API/native drivers and actual/candidate/runtime/original-image
+evidence require separate execution in the ledger. Other media/events, all pages,
+platforms and stages 1/2 remain open; mobile 3 and Wallet 4 keep the agreed later order.

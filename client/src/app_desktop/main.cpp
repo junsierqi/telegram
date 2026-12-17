@@ -9668,7 +9668,9 @@ public:
         voice_recording_bar_=new QWidget(); voice_recording_bar_->setObjectName("voiceRecordingBar"); voice_recording_bar_->setFixedHeight(46);
         auto* recording_layout=new QHBoxLayout(voice_recording_bar_); recording_layout->setContentsMargins(12,0,0,0); recording_layout->setSpacing(10);
         auto* recording_dot=new QLabel(); recording_dot->setFixedSize(10,10); recording_dot->setStyleSheet("background:#d75a5a;border-radius:5px;"); recording_layout->addWidget(recording_dot);
-        voice_time_=new QLabel("0:00"); recording_layout->addWidget(voice_time_);
+        voice_time_ = new QLabel("0:00");
+        voice_time_->setObjectName("voiceRecordingTime");
+        recording_layout->addWidget(voice_time_);
         voice_waveform_=new VoiceWaveform(); voice_waveform_->setMinimumWidth(40); recording_layout->addWidget(voice_waveform_,1);
         auto* voice_cancel=new QPushButton("Cancel"); voice_cancel->setObjectName("ghost"); voice_cancel->setStyleSheet("background:transparent;border:none;color:#d75a5a;padding:0 8px;"); recording_layout->addWidget(voice_cancel);
         auto* voice_send=new QPushButton(); voice_send->setObjectName("voiceSendAction"); voice_send->setFixedSize(44,36); voice_send->setIcon(line_icon("send",24,QColor("#168acd"))); voice_send->setIconSize(QSize(24,24)); voice_send->setStyleSheet("QPushButton {padding:0;}"); voice_send->setToolTip("Send voice message"); voice_send->setAccessibleName("Send voice message"); recording_layout->addWidget(voice_send);
@@ -12978,10 +12980,12 @@ private:
         voice_capture_generation_ = session_generation_;
         voice_capture_scope_ = store_.account_scope();
         voice_capture_actor_ = store_.current_user_id();
-        if (!voice_capture_->start(args_.ui_preview)) {
+        const bool capture_fixture = args_.ui_preview || args_.ui_business_bots_smoke;
+        if (!voice_capture_->start(capture_fixture)) {
             statusBar()->showMessage(voice_capture_->error(), 5000);
             return;
         }
+        voice_recording_bar_->setProperty("voiceCaptureFixture", capture_fixture);
         voice_capture_resource_ = resource;
         if (resource) {
             resource->panel = voice_recording_bar_;
@@ -35067,6 +35071,9 @@ protected:
                     + (live->snapshot.file_access_available ? "File access is enabled. " : "")
                     + (live->snapshot.file_access_pending
                         ? "Change and save this configuration to enable file access. " : "")
+                    + (live->snapshot.voice_access_available ? "Voice message access is enabled. " : "")
+                    + (live->snapshot.voice_access_pending
+                        ? "Change and save this configuration to enable voice message access. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35164,6 +35171,9 @@ protected:
                             || (reply.execution_permissions & 1))
                         && !(reply.file_access_available && reply.file_access_pending)
                         && (!(reply.file_access_available || reply.file_access_pending)
+                            || (reply.execution_permissions & 1))
+                        && !(reply.voice_access_available && reply.voice_access_pending)
+                        && (!(reply.voice_access_available || reply.voice_access_pending)
                             || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
@@ -51434,6 +51444,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 send_attachment(path, false);
                 return qobject_cast<QDialog*>(first_top_level("sendFilesModal"));
             };
+            actions.start_voice_recording = [this](const QString& draft) -> QWidget* {
+                composer_->setText(draft);
+                return dispatch_native_shortcut("RecordVoice") ? voice_recording_bar_ : nullptr;
+            };
+            actions.recorded_voice = [this] {
+                return voice_capture_ && !voice_capture_->active() ? voice_capture_->stop(false) : QByteArray();
+            };
+            actions.compose_text = [this] { return composer_->text(); };
             actions.messages = messages_;
             actions.open_message_photo = [this](const QString& message_id) -> QWidget* {
                 if (!open_photo_viewer(message_id)) {

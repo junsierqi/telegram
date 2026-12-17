@@ -114,6 +114,48 @@ bool read_attachment_fields(const JsonObject& object, backend::MessageResult& me
     return true;
 }
 
+bool read_business_document_metadata(const JsonObject& object, backend::MessageResult& message, bool voices) {
+    backend::MessageResult parsed;
+    const auto* document = find_member(object, "document_media");
+    if (!document || !read_attachment_fields(object, parsed, false)) {
+        return false;
+    }
+    if (!std::holds_alternative<std::nullptr_t>(document->storage)) {
+        const auto* fields = document->as_object();
+        if (!fields || fields->size() != 4 || !find_member(*fields, "width")
+            || !find_member(*fields, "height") || !find_member(*fields, "duration_ms")) {
+            return false;
+        }
+        parsed.document_media = read_document_media(object);
+        if (!parsed.document_media || (voices ? parsed.document_media->kind != media::DocumentMediaKind::Voice
+            : parsed.document_media->kind != media::DocumentMediaKind::File
+                && parsed.document_media->kind != media::DocumentMediaKind::Regular)) {
+            return false;
+        }
+    }
+    auto mime = parsed.mime_type;
+    for (auto& character : mime) {
+        if (character >= 'A' && character <= 'Z') {
+            character = static_cast<char>(character + ('a' - 'A'));
+        }
+    }
+    if (voices) {
+        if (!media::is_voice_message(parsed.document_media, mime, parsed.filename)) {
+            return false;
+        }
+    } else if (!media::is_sent_as_file(parsed.document_media)
+        && (mime.starts_with("image/") || mime.starts_with("video/") || mime.starts_with("audio/")
+            || mime == "application/x-tgsticker" || mime == "application/x-telegram-sticker")) {
+        return false;
+    }
+    message.attachment_id = std::move(parsed.attachment_id);
+    message.filename = std::move(parsed.filename);
+    message.mime_type = std::move(parsed.mime_type);
+    message.size_bytes = parsed.size_bytes;
+    message.document_media = std::move(parsed.document_media);
+    return true;
+}
+
 } // namespace
 
 bool valid_business_bot_text(std::string_view text) {
@@ -187,41 +229,7 @@ bool read_business_photo_message(const JsonObject& object, backend::MessageResul
 }
 
 bool read_business_file_metadata(const JsonObject& object, backend::MessageResult& message) {
-    backend::MessageResult parsed;
-    const auto* document = find_member(object, "document_media");
-    if (!document || !read_attachment_fields(object, parsed, false)) {
-        return false;
-    }
-    if (!std::holds_alternative<std::nullptr_t>(document->storage)) {
-        const auto* fields = document->as_object();
-        if (!fields || fields->size() != 4 || !find_member(*fields, "width")
-            || !find_member(*fields, "height") || !find_member(*fields, "duration_ms")) {
-            return false;
-        }
-        parsed.document_media = read_document_media(object);
-        if (!parsed.document_media || (parsed.document_media->kind != media::DocumentMediaKind::File
-            && parsed.document_media->kind != media::DocumentMediaKind::Regular)) {
-            return false;
-        }
-    }
-    auto mime = parsed.mime_type;
-    for (auto& character : mime) {
-        if (character >= 'A' && character <= 'Z') {
-            character = static_cast<char>(character + ('a' - 'A'));
-        }
-    }
-    // Match canonical FILE classification, including explicit file overrides.
-    if (!media::is_sent_as_file(parsed.document_media)
-        && (mime.starts_with("image/") || mime.starts_with("video/") || mime.starts_with("audio/")
-            || mime == "application/x-tgsticker" || mime == "application/x-telegram-sticker")) {
-        return false;
-    }
-    message.attachment_id = std::move(parsed.attachment_id);
-    message.filename = std::move(parsed.filename);
-    message.mime_type = std::move(parsed.mime_type);
-    message.size_bytes = parsed.size_bytes;
-    message.document_media = std::move(parsed.document_media);
-    return true;
+    return read_business_document_metadata(object, message, false);
 }
 
 bool read_business_file_message(const JsonObject& object, backend::MessageResult& message) {
@@ -230,6 +238,22 @@ bool read_business_file_message(const JsonObject& object, backend::MessageResult
     const auto* file = entry ? entry->as_object() : nullptr;
     if (object.size() != 7 || !file || file->size() != 5 || !read_message_fields(object, parsed, true)
         || !read_business_file_metadata(*file, parsed)) {
+        return false;
+    }
+    message = std::move(parsed);
+    return true;
+}
+
+bool read_business_voice_metadata(const JsonObject& object, backend::MessageResult& message) {
+    return read_business_document_metadata(object, message, true);
+}
+
+bool read_business_voice_message(const JsonObject& object, backend::MessageResult& message) {
+    backend::MessageResult parsed;
+    const auto* entry = find_member(object, "voice");
+    const auto* voice = entry ? entry->as_object() : nullptr;
+    if (object.size() != 7 || !voice || voice->size() != 5 || !read_message_fields(object, parsed, true)
+        || !read_business_voice_metadata(*voice, parsed)) {
         return false;
     }
     message = std::move(parsed);

@@ -1310,6 +1310,8 @@ struct BusinessBots : AckResult {
     bool photo_access_pending = false;
     bool file_access_available = false;
     bool file_access_pending = false;
+    bool voice_access_available = false;
+    bool voice_access_pending = false;
 };
 
 enum class BusinessBotChatAction { Pause, Resume, Remove };

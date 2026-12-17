@@ -2484,3 +2484,21 @@ Reads/no-op saves/internal cleanup cannot upgrade file consent. The optional
 Core file API preserves existing photo public interfaces. Actual store/process,
 SDK, candidate and native acceptance require ledger evidence; complete service,
 live PostgreSQL and both stage checkpoints remain open.
+
+### TASK-323 / REQ-77: ordinary delegated voice reads
+
+Voice projections and per-range reads share canonical message visibility,
+GroupPermission.VOICE classification, attachment blobs and Bot event transactions.
+Legacy null voice attributes and unknown duration zero remain valid; music and
+explicit files stay separate. Scheduled voice stages events in the existing
+publication save, with ordinary send-once and rollback ownership preserved.
+Reads use current authority and the observed visible reference for every range,
+without general Bot attachment grants, read-marker writes or private source leaks.
+
+Private missing `voice_access` stays false through GET, no-op configuration,
+internal cleanup and failed saves. Genuine owner changes enable future events;
+existing photo/file markers and permission ceilings remain compatible. No new
+durable store or schema is introduced. Core uses the existing generic attachment
+result and optional voice methods; native capture input fixtures remain explicitly
+distinct from hardware acceptance. Store/process/SDK/native/candidate evidence
+belongs in the ledger; live PostgreSQL and whole stages 1/2 remain open.

@@ -3893,3 +3893,22 @@ actual/candidate compilation, native transitions/original frames and final
 overall regression still require runtime evidence. Persistent pagination failure
 must be preserved and investigated; no statistical stability, whole-page or
 stage1/2 acceptance follows from this bounded work.
+
+### TASK-323 / REQ-77: ordinary delegated voice reads
+
+This slice connects the existing native recording/send/voice-message control to
+optional scoped Bot voice events and chunks through the Qt-free Core and Python
+authority/persistence. Voice classification preserves legacy null attributes and
+unknown duration zero. Music and explicit File messages keep their current paths;
+text/photo/file public APIs and existing permission ceilings remain unchanged.
+Legacy content activation follows genuine owner configuration changes only.
+
+Native verification uses the established controlled PCM recording source in its
+owned test mode. It exercises actual cancel/draft restoration, send, settings,
+failure/retry/reopen/revoke and the existing 44 px voice control. Captured source
+WAV bytes must equal canonical owner bytes and Bot SDK downloads. This fixture
+does not accept microphone hardware, device permissions or universal audio formats.
+Actual/candidate builds, authority/transaction/store/process cases, current original
+images and the final overall regression require separate ledger evidence. Full
+pages/platforms/system integration and whole stages 1/2 remain open; mobile 3 and
+Wallet 4 await the agreed later discussion.

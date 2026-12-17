@@ -234,14 +234,14 @@ class BusinessBotExecutionService:
                 "reply_to_message_id": message.get("reply_to_message_id", ""),
                 "business_bot": stored_bot_author(message.get("business_bot"))}
 
-    def _attachment_value(self, message: dict, *, files: bool) -> dict:
+    def _attachment_value(self, message: dict, *, documents: bool) -> dict:
         attachment = self._state.attachments[message["attachment_id"]]
         value = {
             "attachment_id": attachment.attachment_id, "filename": attachment.filename,
             "mime_type": attachment.mime_type.split(";", 1)[0].strip().lower(),
             "size_bytes": attachment.size_bytes,
         }
-        if files:
+        if documents:
             document = message.get("document_media")
             value["document_media"] = (
                 validate_document_media(document, value["mime_type"]) if document is not None else None)
@@ -252,6 +252,9 @@ class BusinessBotExecutionService:
 
     def file_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
         return self._events(actor, request, kind="file")
+
+    def voice_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+        return self._events(actor, request, kind="voice")
 
     def _events(self, actor: str, request: BusinessBotEventsRequestPayload, *, kind: str) -> dict:
         with self._chat.message_mutation():
@@ -276,6 +279,7 @@ class BusinessBotExecutionService:
                         "text": self._chat.business_text_message,
                         "photo": self._chat.business_photo_message,
                         "file": self._chat.business_file_message,
+                        "voice": self._chat.business_voice_message,
                     }[kind]
                     message = read_message(
                         event["conversation_id"], request.owner_user_id, event["message_id"])
@@ -285,7 +289,7 @@ class BusinessBotExecutionService:
                     continue
                 value = self._message_value(message)
                 if kind != "text":
-                    value[kind] = self._attachment_value(message, files=kind == "file")
+                    value[kind] = self._attachment_value(message, documents=kind != "photo")
                 events.append({"event_id": event["event_id"], "conversation_id": event["conversation_id"],
                     "peer_user_id": policy["peer_user_id"], "message": value})
                 if len(events) == request.limit:
@@ -294,17 +298,19 @@ class BusinessBotExecutionService:
                     "events": events, "next_event_id": cursor, "has_more": cursor < runtime["next_event_id"]}
 
     def photo_chunk(self, actor: str, request: BusinessBotPhotoChunkRequestPayload) -> dict:
-        return self._attachment_chunk(actor, request, files=False)
+        return self._attachment_chunk(actor, request, kind="photo")
 
     def file_chunk(self, actor: str, request: BusinessBotAttachmentChunkRequestPayload) -> dict:
-        return self._attachment_chunk(actor, request, files=True)
+        return self._attachment_chunk(actor, request, kind="file")
+
+    def voice_chunk(self, actor: str, request: BusinessBotAttachmentChunkRequestPayload) -> dict:
+        return self._attachment_chunk(actor, request, kind="voice")
 
     def _attachment_chunk(self, actor: str,
                           request: BusinessBotPhotoChunkRequestPayload | BusinessBotAttachmentChunkRequestPayload,
-                          *, files: bool) -> dict:
+                          *, kind: str) -> dict:
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
-            kind = "file" if files else "photo"
             if not runtime[kind + "_access"]:
                 raise self._denied()
             if (not valid_runtime_text(request.conversation_id, 128)
@@ -325,7 +331,11 @@ class BusinessBotExecutionService:
                 and event["message_id"] == request.message_id for event in runtime["events"]
             ):
                 raise self._denied()
-            read_message = self._chat.business_file_message if files else self._chat.business_photo_message
+            read_message = {
+                "photo": self._chat.business_photo_message,
+                "file": self._chat.business_file_message,
+                "voice": self._chat.business_voice_message,
+            }[kind]
             message = read_message(
                 request.conversation_id, request.owner_user_id, request.message_id)
             if message is None or message["attachment_id"] != request.attachment_id:
@@ -336,7 +346,7 @@ class BusinessBotExecutionService:
             )
             # The current visible reference grants bytes, not the original
             # upload's conversation or uploader metadata (which may be private).
-            attachment = {**self._attachment_value(message, files=files), "offset_bytes": chunk.offset_bytes,
+            attachment = {**self._attachment_value(message, documents=kind != "photo"), "offset_bytes": chunk.offset_bytes,
                           "complete": chunk.complete, "content_b64": chunk.content_b64}
             return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
                     "conversation_id": request.conversation_id, "peer_user_id": policy["peer_user_id"],
@@ -361,7 +371,8 @@ class BusinessBotExecutionService:
                     continue
                 selected = [message for message in messages if self._chat.is_business_text(message)
                             or (current["photo_access"] and self._chat.is_business_photo(message))
-                            or (current["file_access"] and self._chat.is_business_file(message))]
+                            or (current["file_access"] and self._chat.is_business_file(message))
+                            or (current["voice_access"] and self._chat.is_business_voice(message))]
                 if not selected:
                     continue
                 previous[owner] = features

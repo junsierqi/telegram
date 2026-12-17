@@ -175,20 +175,25 @@ QDialog* visible_dialog(const char* name) {
     return nullptr;
 }
 
+enum class BusinessBotMediaKind { Photo, File, Voice };
+
 void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters,
-        bool files = false) {
+        BusinessBotMediaKind kind = BusinessBotMediaKind::Photo) {
     const QDir directory(actions.evidence);
     const auto scenario = parameters.value("case").toString();
     const bool read_only = scenario == "read-only";
-    require((files ? bool(actions.open_file_sender) && actions.messages
+    const bool files = kind == BusinessBotMediaKind::File;
+    const bool voices = kind == BusinessBotMediaKind::Voice;
+    require((voices ? actions.start_voice_recording && actions.recorded_voice && actions.compose_text && actions.messages
+                    : files ? bool(actions.open_file_sender) && actions.messages
                     : actions.open_photo_sender && actions.open_message_photo && actions.message_photo_image)
         && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
         && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
         "Actual media workflow adapter/theme/scale differs");
-    const auto qualify = [files](QString name) {
-        return files ? name.replace("media-", "files-") : name;
+    const auto qualify = [files, voices](QString name) {
+        return voices ? name.replace("media-", "voices-") : files ? name.replace("media-", "files-") : name;
     };
-    const auto capability = files ? QString("File access is enabled.")
+    const auto capability = voices ? QString("Voice message access is enabled.") : files ? QString("File access is enabled.")
                                   : QString("PNG/JPEG photo access is enabled.");
     const auto signal = [&](const QString& name) {
         QFile file(directory.filePath(qualify(name)));
@@ -253,21 +258,52 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     leave_page(page);
     require(wait_for([&] { return !page || !page->isVisible(); }), "Unchanged media settings did not close");
     actions.select_chat(true);
-    const auto& sender = files ? actions.open_file_sender : actions.open_photo_sender;
-    QPointer<QDialog> preview(sender(parameters.value(files ? "file" : "photo_file").toString(),
-                                    parameters.value("caption").toString()));
-    auto* send = preview ? preview->findChild<QPushButton*>("sendFilesSend") : nullptr;
-    require(wait_for([&] { return preview && preview->isVisible() && send && send->isEnabled(); }),
-            "Actual photo sending preview did not become ready");
-    capture("media-photo-preview");
-    click(send);
-    require(wait_for([&] { return !preview || !preview->isVisible(); }), "Actual photo Send did not close preview");
+    if (voices) {
+        const auto draft = QString("Preserved ordinary voice draft");
+        QPointer<QWidget> recording(actions.start_voice_recording(draft));
+        require(wait_for([&] {
+            return recording && recording->isVisible() && recording->property("voiceCaptureFixture").toBool();
+        }), "Actual voice fixture recording did not start");
+        auto* cancel = recording->findChild<QPushButton*>("ghost");
+        require(cancel && cancel->isVisible() && cancel->isEnabled(), "Actual voice Cancel control missing");
+        click(cancel);
+        require(wait_for([&] { return recording && !recording->isVisible() && actions.compose_text() == draft; }),
+            "Actual voice cancel lost the compose draft");
+        require(actions.recorded_voice().isEmpty(), "Cancelled voice retained recording bytes");
+        capture("media-voice-cancelled");
+        recording = actions.start_voice_recording(draft);
+        require(wait_for([&] {
+            auto* time = recording ? recording->findChild<QLabel*>("voiceRecordingTime") : nullptr;
+            return recording && recording->isVisible() && recording->property("voiceCaptureFixture").toBool()
+                && time && time->text() != "0:00";
+        }), "Actual voice recording clock did not advance");
+        capture("media-voice-recording");
+        auto* send = recording->findChild<QPushButton*>("voiceSendAction");
+        require(send && send->isVisible() && send->isEnabled(), "Actual voice Send control missing");
+        click(send);
+        require(wait_for([&] { return recording && !recording->isVisible() && actions.compose_text() == draft; }),
+            "Actual voice Send did not restore the composer");
+        const auto wave = actions.recorded_voice();
+        QFile source(directory.filePath("voices-native-source.wav"));
+        require(!wave.isEmpty() && source.open(QIODevice::WriteOnly) && source.write(wave) == wave.size(),
+            "Actual voice capture source bytes missing");
+    } else {
+        const auto& sender = files ? actions.open_file_sender : actions.open_photo_sender;
+        QPointer<QDialog> preview(sender(parameters.value(files ? "file" : "photo_file").toString(),
+                                        parameters.value("caption").toString()));
+        auto* send = preview ? preview->findChild<QPushButton*>("sendFilesSend") : nullptr;
+        require(wait_for([&] { return preview && preview->isVisible() && send && send->isEnabled(); }),
+                "Actual photo sending preview did not become ready");
+        capture("media-photo-preview");
+        click(send);
+        require(wait_for([&] { return !preview || !preview->isVisible(); }), "Actual photo Send did not close preview");
+    }
     signal("media-desktop-sent");
     await("media-read-checked");
     QFile canonical(directory.filePath(qualify("media-canonical-message.json")));
     require(canonical.open(QIODevice::ReadOnly), "Actual persisted desktop photo identity missing");
     const auto identity = QJsonDocument::fromJson(canonical.readAll()).object();
-    if (files) {
+    if (files || voices) {
         auto* view = actions.messages;
         QJsonObject witness;
         const auto ready = [&] {
@@ -288,6 +324,11 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
                         != identity.value("attachment_id").toString()) {
                     return false;
                 }
+                if (voices && (!index.data(BubbleMessageModel::VoiceDocumentRole).toBool()
+                    || index.data(BubbleMessageModel::VoiceDurationRole).toLongLong()
+                        != identity.value("document_media").toObject().value("duration_ms").toInteger())) {
+                    return false;
+                }
                 view->scrollTo(index, QAbstractItemView::PositionAtCenter);
                 QStyleOptionViewItem option;
                 option.initFrom(view);
@@ -301,12 +342,16 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
                     {"filename", index.data(BubbleMessageModel::FilenameRole).toString()},
                     {"caption", index.data(BubbleMessageModel::TextRole).toString()},
                     {"card", rectangle_json(card)}, {"visible", visible}};
+                if (voices) {
+                    witness.insert("voice_document", index.data(BubbleMessageModel::VoiceDocumentRole).toBool());
+                    witness.insert("duration_ms", index.data(BubbleMessageModel::VoiceDurationRole).toLongLong());
+                }
                 return visible;
             }
             return false;
         };
-        capture_business_host(actions.host, directory, "files-file-timeline", ready);
-        QFile output(directory.filePath("files-file-card.json"));
+        capture_business_host(actions.host, directory, voices ? "voices-voice-timeline" : "files-file-timeline", ready);
+        QFile output(directory.filePath(voices ? "voices-voice-card.json" : "files-file-card.json"));
         require(output.open(QIODevice::WriteOnly)
             && output.write(QJsonDocument(witness).toJson()) > 0, "Actual file card witness failed");
     } else {
@@ -347,7 +392,7 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
     }), "Actual disconnected media configuration did not restore");
     capture("media-revoked-settings");
     leave_page(page);
-    std::cout << (files ? "[bots-files] " : "[bots-media] ") << scenario.toStdString()
+    std::cout << (voices ? "[bots-voice] " : files ? "[bots-files] " : "[bots-media] ") << scenario.toStdString()
         << " actual UI/Core/service/SDK ok\n";
 }
 
@@ -1973,10 +2018,16 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile voice_input(directory.filePath("business-bot-voice-input.json"));
+    if (voice_input.exists()) {
+        require(voice_input.open(QIODevice::ReadOnly), "Owned voice input missing");
+        verify_business_bot_media(actions, QJsonDocument::fromJson(voice_input.readAll()).object(), BusinessBotMediaKind::Voice);
+        return;
+    }
     QFile files_input(directory.filePath("business-bot-files-input.json"));
     if (files_input.exists()) {
         require(files_input.open(QIODevice::ReadOnly), "Owned file input missing");
-        verify_business_bot_media(actions, QJsonDocument::fromJson(files_input.readAll()).object(), true);
+        verify_business_bot_media(actions, QJsonDocument::fromJson(files_input.readAll()).object(), BusinessBotMediaKind::File);
         return;
     }
     QFile media_input(directory.filePath("business-bot-media-input.json"));
