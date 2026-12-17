@@ -114,7 +114,10 @@ bool read_attachment_fields(const JsonObject& object, backend::MessageResult& me
     return true;
 }
 
-bool read_business_document_metadata(const JsonObject& object, backend::MessageResult& message, bool voices) {
+enum class BusinessBotDocumentKind { File, Voice, Music };
+
+bool read_business_document_metadata(const JsonObject& object, backend::MessageResult& message,
+        BusinessBotDocumentKind kind) {
     backend::MessageResult parsed;
     const auto* document = find_member(object, "document_media");
     if (!document || !read_attachment_fields(object, parsed, false)) {
@@ -127,9 +130,15 @@ bool read_business_document_metadata(const JsonObject& object, backend::MessageR
             return false;
         }
         parsed.document_media = read_document_media(object);
-        if (!parsed.document_media || (voices ? parsed.document_media->kind != media::DocumentMediaKind::Voice
-            : parsed.document_media->kind != media::DocumentMediaKind::File
-                && parsed.document_media->kind != media::DocumentMediaKind::Regular)) {
+        if (!parsed.document_media) {
+            return false;
+        }
+        const auto parsed_kind = parsed.document_media->kind;
+        if ((kind == BusinessBotDocumentKind::File && parsed_kind != media::DocumentMediaKind::File
+                && parsed_kind != media::DocumentMediaKind::Regular)
+            || (kind == BusinessBotDocumentKind::Voice && parsed_kind != media::DocumentMediaKind::Voice)
+            || (kind == BusinessBotDocumentKind::Music && parsed_kind != media::DocumentMediaKind::Music
+                && parsed_kind != media::DocumentMediaKind::Regular)) {
             return false;
         }
     }
@@ -139,8 +148,12 @@ bool read_business_document_metadata(const JsonObject& object, backend::MessageR
             character = static_cast<char>(character + ('a' - 'A'));
         }
     }
-    if (voices) {
+    if (kind == BusinessBotDocumentKind::Voice) {
         if (!media::is_voice_message(parsed.document_media, mime, parsed.filename)) {
+            return false;
+        }
+    } else if (kind == BusinessBotDocumentKind::Music) {
+        if (!media::is_music(parsed.document_media, mime, parsed.filename)) {
             return false;
         }
     } else if (!media::is_sent_as_file(parsed.document_media)
@@ -229,7 +242,7 @@ bool read_business_photo_message(const JsonObject& object, backend::MessageResul
 }
 
 bool read_business_file_metadata(const JsonObject& object, backend::MessageResult& message) {
-    return read_business_document_metadata(object, message, false);
+    return read_business_document_metadata(object, message, BusinessBotDocumentKind::File);
 }
 
 bool read_business_file_message(const JsonObject& object, backend::MessageResult& message) {
@@ -245,7 +258,7 @@ bool read_business_file_message(const JsonObject& object, backend::MessageResult
 }
 
 bool read_business_voice_metadata(const JsonObject& object, backend::MessageResult& message) {
-    return read_business_document_metadata(object, message, true);
+    return read_business_document_metadata(object, message, BusinessBotDocumentKind::Voice);
 }
 
 bool read_business_voice_message(const JsonObject& object, backend::MessageResult& message) {
@@ -254,6 +267,22 @@ bool read_business_voice_message(const JsonObject& object, backend::MessageResul
     const auto* voice = entry ? entry->as_object() : nullptr;
     if (object.size() != 7 || !voice || voice->size() != 5 || !read_message_fields(object, parsed, true)
         || !read_business_voice_metadata(*voice, parsed)) {
+        return false;
+    }
+    message = std::move(parsed);
+    return true;
+}
+
+bool read_business_music_metadata(const JsonObject& object, backend::MessageResult& message) {
+    return read_business_document_metadata(object, message, BusinessBotDocumentKind::Music);
+}
+
+bool read_business_music_message(const JsonObject& object, backend::MessageResult& message) {
+    backend::MessageResult parsed;
+    const auto* entry = find_member(object, "music");
+    const auto* music = entry ? entry->as_object() : nullptr;
+    if (object.size() != 7 || !music || music->size() != 5 || !read_message_fields(object, parsed, true)
+        || !read_business_music_metadata(*music, parsed)) {
         return false;
     }
     message = std::move(parsed);

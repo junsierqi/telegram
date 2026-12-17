@@ -53,13 +53,14 @@ int main(int argc, char** argv) {
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
-        if (mode == "settings" || mode == "file-settings" || mode == "voice-settings") {
+        if (mode == "settings" || mode == "file-settings" || mode == "voice-settings" || mode == "music-settings") {
             const auto result = client.business_bot_settings();
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.user_id.empty()
                     && !result.current_bot && !result.photo_access_available && !result.photo_access_pending
                     && !result.file_access_available && !result.file_access_pending
-                    && !result.voice_access_available && !result.voice_access_pending,
+                    && !result.voice_access_available && !result.voice_access_pending
+                    && !result.music_access_available && !result.music_access_pending,
                     "Failed settings retained partial content capability");
             } else {
                 require(result.ok && result.user_id == client.user_id(), "Actual settings identity differs");
@@ -80,6 +81,12 @@ int main(int argc, char** argv) {
                     require(result.voice_access_available == bool(number("expected_voice_available"))
                         && result.voice_access_pending == bool(number("expected_voice_pending")),
                         "Actual voice capability differs");
+                }
+                if (mode == "music-settings" || transport::find_member(input, "expected_music_available")
+                    || transport::find_member(input, "expected_music_pending")) {
+                    require(result.music_access_available == bool(number("expected_music_available"))
+                        && result.music_access_pending == bool(number("expected_music_pending")),
+                        "Actual music capability differs");
                 }
             }
         } else if (mode == "photo-chunk" || mode == "photo-download" || mode == "invalid-photo-chunk") {
@@ -136,14 +143,16 @@ int main(int argc, char** argv) {
                 request.offset_bytes += result.content.size();
             }
         } else if (mode == "file-chunk" || mode == "file-download" || mode == "invalid-file-chunk"
-            || mode == "voice-chunk" || mode == "voice-download" || mode == "invalid-voice-chunk") {
+            || mode == "voice-chunk" || mode == "voice-download" || mode == "invalid-voice-chunk"
+            || mode == "music-chunk" || mode == "music-download" || mode == "invalid-music-chunk") {
             const bool voices = mode == "voice-chunk" || mode == "voice-download" || mode == "invalid-voice-chunk";
-            const bool download = mode == "file-download" || mode == "voice-download";
+            const bool music = mode == "music-chunk" || mode == "music-download" || mode == "invalid-music-chunk";
+            const bool download = mode == "file-download" || mode == "voice-download" || mode == "music-download";
             backend::BusinessBotAttachmentChunkRequest request{
                 text("owner_user_id"), text("connection_id"), text("conversation_id"), text("message_id"),
                 text("attachment_id"), number("pause_revision"), number("offset_bytes"),
                 static_cast<std::size_t>(number("limit_bytes", backend::attachment_chunk_max_bytes))};
-            if (mode == "invalid-file-chunk" || mode == "invalid-voice-chunk") {
+            if (mode == "invalid-file-chunk" || mode == "invalid-voice-chunk" || mode == "invalid-music-chunk") {
                 request.offset_bytes = -1;
             }
             std::string reference;
@@ -155,7 +164,8 @@ int main(int argc, char** argv) {
             std::string downloaded;
             long long chunks = 0;
             for (;;) {
-                const auto result = voices ? client.business_bot_voice_chunk(request) : client.business_bot_file_chunk(request);
+                const auto result = music ? client.business_bot_music_chunk(request)
+                    : voices ? client.business_bot_voice_chunk(request) : client.business_bot_file_chunk(request);
                 if (!expected_error.empty() && chunks == number("expected_error_after_chunks")) {
                     require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
                         && result.connection.owner_user_id.empty() && result.connection.connection_id.empty()
@@ -289,10 +299,12 @@ int main(int argc, char** argv) {
                         && result.connections.front().connection_id == text("connection_id"), "Connection identity differs");
                 }
             }
-        } else if (mode == "events" || mode == "photo-events" || mode == "file-events" || mode == "voice-events") {
+        } else if (mode == "events" || mode == "photo-events" || mode == "file-events" || mode == "voice-events"
+            || mode == "music-events") {
             const backend::BusinessBotEventsQuery query{text("owner_user_id"), text("connection_id"),
                 number("after_event_id"), int(number("limit", 30))};
-            const auto result = mode == "voice-events" ? client.business_bot_voice_events(query)
+            const auto result = mode == "music-events" ? client.business_bot_music_events(query)
+                : mode == "voice-events" ? client.business_bot_voice_events(query)
                 : mode == "file-events" ? client.business_bot_file_events(query)
                 : mode == "photo-events" ? client.business_bot_photo_events(query) : client.business_bot_events(query);
             if (!expected_error.empty()) {
@@ -304,12 +316,12 @@ int main(int argc, char** argv) {
                 if (!result.events.empty() && !text("message_id").empty()) {
                     require(result.events.front().message.message_id == text("message_id")
                         && result.events.front().message.text == text("expected_text"), "Actual text event differs");
-                    if (mode == "photo-events" || mode == "file-events" || mode == "voice-events") {
+                    if (mode == "photo-events" || mode == "file-events" || mode == "voice-events" || mode == "music-events") {
                         const auto& message = result.events.front().message;
                         require(message.attachment_id == text("attachment_id") && message.filename == text("filename")
                             && message.mime_type == text("mime_type") && message.size_bytes == number("size_bytes"),
                             "Actual attachment event metadata differs");
-                        if (mode == "file-events" || mode == "voice-events") {
+                        if (mode == "file-events" || mode == "voice-events" || mode == "music-events") {
                             verify_document(message.document_media);
                         }
                     }

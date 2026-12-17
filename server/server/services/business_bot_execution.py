@@ -256,6 +256,9 @@ class BusinessBotExecutionService:
     def voice_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
         return self._events(actor, request, kind="voice")
 
+    def music_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+        return self._events(actor, request, kind="music")
+
     def _events(self, actor: str, request: BusinessBotEventsRequestPayload, *, kind: str) -> dict:
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
@@ -280,6 +283,7 @@ class BusinessBotExecutionService:
                         "photo": self._chat.business_photo_message,
                         "file": self._chat.business_file_message,
                         "voice": self._chat.business_voice_message,
+                        "music": self._chat.business_music_message,
                     }[kind]
                     message = read_message(
                         event["conversation_id"], request.owner_user_id, event["message_id"])
@@ -305,6 +309,9 @@ class BusinessBotExecutionService:
 
     def voice_chunk(self, actor: str, request: BusinessBotAttachmentChunkRequestPayload) -> dict:
         return self._attachment_chunk(actor, request, kind="voice")
+
+    def music_chunk(self, actor: str, request: BusinessBotAttachmentChunkRequestPayload) -> dict:
+        return self._attachment_chunk(actor, request, kind="music")
 
     def _attachment_chunk(self, actor: str,
                           request: BusinessBotPhotoChunkRequestPayload | BusinessBotAttachmentChunkRequestPayload,
@@ -335,6 +342,7 @@ class BusinessBotExecutionService:
                 "photo": self._chat.business_photo_message,
                 "file": self._chat.business_file_message,
                 "voice": self._chat.business_voice_message,
+                "music": self._chat.business_music_message,
             }[kind]
             message = read_message(
                 request.conversation_id, request.owner_user_id, request.message_id)
@@ -372,7 +380,8 @@ class BusinessBotExecutionService:
                 selected = [message for message in messages if self._chat.is_business_text(message)
                             or (current["photo_access"] and self._chat.is_business_photo(message))
                             or (current["file_access"] and self._chat.is_business_file(message))
-                            or (current["voice_access"] and self._chat.is_business_voice(message))]
+                            or (current["voice_access"] and self._chat.is_business_voice(message))
+                            or (current["music_access"] and self._chat.is_business_music(message))]
                 if not selected:
                     continue
                 previous[owner] = features

@@ -2502,3 +2502,26 @@ durable store or schema is introduced. Core uses the existing generic attachment
 result and optional voice methods; native capture input fixtures remain explicitly
 distinct from hardware acceptance. Store/process/SDK/native/candidate evidence
 belongs in the ledger; live PostgreSQL and whole stages 1/2 remain open.
+
+### Ordinary Business Bot MUSIC read contract
+
+Music observations and chunks use the existing canonical message/blob state,
+runtime cursor, current authorization and publication/save transaction. MUSIC is
+the existing group-policy classification, including generic audio with null
+metadata and valid Music/Regular attributes. Regular dimensions and unknown
+duration zero remain canonical values; Voice/File and null legacy voice recordings
+retain separate routes. Range responses expose the current visible message's
+attachment identity and bytes, not the original private upload's owner or source.
+
+Missing private `music_access` remains false through reads, no-op saves, cleanup
+and failed activation. Successful owner configuration changes grant future
+observations only, preserving photo/file/voice markers and permission ceilings.
+No separate durable table or permission store is introduced. Music reads do not
+save data or mark read, and queued attachments become observable at publication
+inside the existing guarded transaction. Current authority is checked per range.
+
+The optional Qt-free Core methods reuse generic attachment results. Native audio
+file fixtures and object reconstruction remain distinct from hardware and service
+PID restart evidence. Actual/candidate, memory/JSON/SQLite, new-PID durability,
+legacy/fault/SDK/native checks and current original images belong in the ledger;
+live PostgreSQL, full metadata/providers and whole stages 1/2 remain open.

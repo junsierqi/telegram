@@ -1096,6 +1096,18 @@ public:
         result.error_message = "Bot voice reads are unavailable.";
         return result;
     }
+    virtual BusinessBotEvents business_bot_music_events(const BusinessBotEventsQuery&) {
+        BusinessBotEvents result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot music events are unavailable.";
+        return result;
+    }
+    virtual BusinessBotAttachmentChunk business_bot_music_chunk(const BusinessBotAttachmentChunkRequest&) {
+        BusinessBotAttachmentChunk result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot music reads are unavailable.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

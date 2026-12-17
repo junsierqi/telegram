@@ -35074,6 +35074,9 @@ protected:
                     + (live->snapshot.voice_access_available ? "Voice message access is enabled. " : "")
                     + (live->snapshot.voice_access_pending
                         ? "Change and save this configuration to enable voice message access. " : "")
+                    + (live->snapshot.music_access_available ? "Music access is enabled. " : "")
+                    + (live->snapshot.music_access_pending
+                        ? "Change and save this configuration to enable music access. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35174,6 +35177,9 @@ protected:
                             || (reply.execution_permissions & 1))
                         && !(reply.voice_access_available && reply.voice_access_pending)
                         && (!(reply.voice_access_available || reply.voice_access_pending)
+                            || (reply.execution_permissions & 1))
+                        && !(reply.music_access_available && reply.music_access_pending)
+                        && (!(reply.music_access_available || reply.music_access_pending)
                             || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {

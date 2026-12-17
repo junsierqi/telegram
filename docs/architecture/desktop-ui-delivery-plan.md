@@ -3912,3 +3912,28 @@ Actual/candidate builds, authority/transaction/store/process cases, current orig
 images and the final overall regression require separate ledger evidence. Full
 pages/platforms/system integration and whole stages 1/2 remain open; mobile 3 and
 Wallet 4 await the agreed later discussion.
+
+### TASK-324: scoped ordinary Business Bot MUSIC reads
+
+REQ-78 continues MB-7 with a real native audio attachment Send -> Qt-free Core ->
+Python canonical MUSIC observation and authorized chunk-read vertical. Existing
+upload, message-card rendering, runtime cursor and durable transaction paths are
+reused. Separate optional music routes preserve strict text/photo/file/voice
+interfaces. Missing private music consent remains false until a genuine successful
+configuration change; current authority is checked per range. Canonical null,
+unknown duration zero and valid Regular audio dimensions/filename precedence must
+survive without becoming Voice or File.
+
+The native fixture supplies a real generated PCM tone through the existing modal,
+caption and Send controls. The music card must have canonical IDs, filename and
+Music role, and its source bytes must equal owner and Bot SDK bytes. Unknown
+canonical duration need not equal a later resolved player duration. No new recorder,
+renderer, metadata fields or hardware/playback acceptance is implied.
+
+Actual/candidate Core and API checks precede Qt integration. Retained voice/file/
+photo, consent/failure/retry/reopen/revoke, authority/transaction/process and old
+provider workflows require their own evidence. Current affected original images
+must be inspected before the unchanged overall regressions. Protected programs
+retain separate executable outputs. Full pages/platforms/providers/system
+integration, other media/events and whole stages 1/2 remain open; Android/iOS and
+Wallet remain for the agreed later discussion.

@@ -637,3 +637,37 @@ paths. This does not establish microphone hardware or permission acceptance.
 The maintained voice API/native drivers and actual/candidate/runtime/original-image
 evidence require separate execution in the ledger. Other media/events, all pages,
 platforms and stages 1/2 remain open; mobile 3 and Wallet 4 keep the agreed later order.
+
+## Ordinary delegated music reads
+
+`business_bot_music_events_request` and `business_bot_music_chunk_request` add
+canonical MUSIC observations and scoped bytes under the existing ViewMessages
+permission. They reuse the event cursor, connection and pause revisions, generic
+attachment chunks and canonical publication transaction. Text, photo, file and
+voice interfaces retain their existing meanings; ordinary Bot attachment fetch
+does not acquire an account-wide grant.
+
+Each `music` value includes mandatory nullable `document_media`. Canonical music
+may have null metadata, explicit `music` with unknown duration zero, or `regular`
+audio attributes, including dimensions allowed by the existing validator. Explicit
+Music/Regular kind overrides a legacy voice filename. Explicit Voice/File and
+null-metadata legacy voice filenames remain excluded. The service classifier and
+portable `media::is_music` define this boundary; no new title, performer or cover
+fields are implied.
+
+The private `music_access` marker is false when absent. GET, no-op configuration,
+cleanup and failed saves preserve that value and the existing photo/file/voice
+markers. A genuine successful configuration change enables future observations;
+it does not import old history. No new permission bit, store or schema is added.
+Every range checks the current trusted source, Premium eligibility, recipient and
+block policy, visible observed message/AID, connection and pause revision. Source
+and range limits remain 64 MiB and 64 KiB. Reads neither save state nor mark read.
+Scheduled observations publish only in the existing guarded commit.
+
+Native checks use the existing audio attachment modal, Send and music card. A
+generated PCM tone is an explicit file input; source, owner and SDK bytes must
+match. The existing uploader may retain unknown duration zero even when the WAV
+contains one second and the player later resolves a duration. Separate ledger
+evidence is required for Core/SDK, actual/candidate, process durability, current
+original images and overall regressions. Hardware, universal playback/formats,
+full song metadata, other media/events, full pages and stages 1/2 remain open.
