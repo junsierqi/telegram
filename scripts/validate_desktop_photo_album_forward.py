@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -43,19 +44,26 @@ SOURCES = (
 )
 
 
-def serve(pipe, database: str, port: int, fault: str) -> None:
+def serve(pipe, database: str, port: int, fault: str, independent_source: bool) -> None:
     try:
         app = ServerApplication(db_file=database)
         dispatch_original = app.dispatch
         observations = {"requests": [], "groups": [], "text": [], "text_options": [], "scalar": 0,
-                        "new_uploads": 0}
+                        "new_uploads": 0, "source_history": []}
 
         def dispatch(message: dict, **options) -> dict:
             kind = message.get("type")
             payload = message.get("payload", {})
-            if kind in {"photo_album_forward_request", "message_send", "message_send_formatted"}:
+            if independent_source and kind == "conversation_sync" and message.get("actor_user_id") == "u_alice":
+                limits = {identifier: 50 for identifier in app.state.conversations}
+                payload = {**payload, "history_limits": {**limits, **payload.get("history_limits", {})}}
+                message = {**message, "payload": payload}
+            if kind in {"saved_messages_group_history_request", "conversation_history_request"}:
+                observations["source_history"].append({"type": kind, "payload": payload})
+            if kind == "photo_album_forward_request" or (
+                    kind in {"message_send", "message_send_formatted"} and payload.get("request_id")):
                 observations["requests"].append([kind, payload.get("request_id")])
-            if kind in {"message_send", "message_send_formatted"}:
+            if kind in {"message_send", "message_send_formatted"} and payload.get("request_id"):
                 observations["text_options"].append({name: payload.get(name)
                     for name in ("request_id", "clear_draft", "formatting")})
             if kind in {"message_forward", "message_forward_with_options"}:
@@ -92,10 +100,10 @@ def serve(pipe, database: str, port: int, fault: str) -> None:
 
 
 @contextmanager
-def service(database: Path, port: int = 0, fault: str = ""):
+def service(database: Path, port: int = 0, fault: str = "", independent_source: bool = False):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
-    process = context.Process(target=serve, args=(child, str(database), port, fault))
+    process = context.Process(target=serve, args=(child, str(database), port, fault, independent_source))
     process.start()
     child.close()
     try:
@@ -139,7 +147,8 @@ def verify(args: argparse.Namespace) -> dict:
              ("offline", 2, 0), ("cache", 2, 0), ("remove", 2, 0),
              ("source-gone", 10, 0), ("target-partial", 2, 0), ("target-empty", 2, 2),
              ("comment-gone", 2, 0), ("comment-edited", 2, 0), ("cancel", 2, 0), ("closed", 2, 0), ("batch", 2, 1), ("batch-retry", 2, 2),
-             ("comment-retry", 2, 0)]
+              ("comment-retry", 2, 0), ("saved-source", 2, 0), ("saved-source", 10, 2),
+              ("saved-source-stash", 2, 1)]
     records = []
     for case, count, options in cases:
         if (args.case and case not in args.case) or (args.count and count not in args.count):
@@ -157,7 +166,8 @@ def verify(args: argparse.Namespace) -> dict:
             database = directory / "service.sqlite"
             fault = "" if case in {"offline", "cache", "remove", "cancel", "closed"} else "text" if case in {"text-loss", "comment-retry"} else "group"
             config = {"case": case, "count": count, "options": options,
-                      "entry": "batch" if case.startswith("batch") else "stash" if case == "stash" else "saved" if case in {"saved", "private"} else "ordinary",
+                      "entry": "batch" if case.startswith("batch") else "stash" if case in {"stash", "saved-source-stash"} else "saved" if case in {"saved", "private"} else "ordinary",
+                      "independent_source": case.startswith("saved-source"),
                       "comment": "" if case in {"saved", "private"} else "Original forward comment"}
             versions = []
 
@@ -179,7 +189,7 @@ def verify(args: argparse.Namespace) -> dict:
                 versions.append({"compile": version[1], "runtime": version[2]})
                 return json.loads((ui / f"album-forward-{phase}.json").read_text(encoding="utf-8"))
 
-            with service(database, fault=fault) as first:
+            with service(database, fault=fault, independent_source=config["independent_source"]) as first:
                 first["evidence"] = destination / "first-service.json"
                 with Peer(("127.0.0.1", first["port"])) as alice, Peer(("127.0.0.1", first["port"])) as bob:
                     alice.login("alice")
@@ -196,13 +206,25 @@ def verify(args: argparse.Namespace) -> dict:
                     config.update(source=source, destination=saved if case in {"saved", "private"} else PEER,
                                   ids=list(reversed(original["message_ids"])) if count == 10 else original["message_ids"],
                                   ordered_ids=original["message_ids"])
+                    if config["independent_source"]:
+                        for index in range(70):
+                            time.sleep(0.21)  # Respect the existing real 5/s message-send token bucket.
+                            response = alice.request(MessageType.MESSAGE_SEND,
+                                {"conversation_id": source, "text": f"Newer Saved source history {index}"})
+                            assert response["type"] == "message_deliver", response
                 sent = launch("first", first["port"])
             observations = first["result"]
             assert observations["scalar"] == 0 and observations["new_uploads"] == 0
+            if config["independent_source"]:
+                assert sent["source_not_imported"]
+                assert len([item for item in observations["source_history"]
+                            if item["type"] == "saved_messages_group_history_request"]) >= 2
+                assert not any(item["type"] == "conversation_history_request"
+                               for item in observations["source_history"])
             for text_options in observations["text_options"]:
                 assert text_options["formatting"] == {
                     "spans": [{"offset": 0, "length": 8, "tags": "**"}], "blocks": []}
-                assert text_options["clear_draft"] == (False if case == "stash" or case.startswith("batch") else None)
+                assert text_options["clear_draft"] == (False if config["entry"] == "stash" or case.startswith("batch") else None)
             if case == "cache":
                 assert sent["cache_refused"] and not observations["requests"]
                 records.append({"case": case, "count": count, "passed": True, "no_rpc": True})
@@ -231,7 +253,7 @@ def verify(args: argparse.Namespace) -> dict:
             assert sent["comment_confirmed"] == (not comment_key or fault == "group")
             assert observations["dropped"] == ([comment_key] if fault == "text" else [key] if fault == "group" else [])
             assert len(observations["groups"]) == (1 if fault == "group" else 0)
-            with service(database, first["port"]) as restored:
+            with service(database, first["port"], independent_source=config["independent_source"]) as restored:
                 restored["evidence"] = destination / "restore-service.json"
                 visible_ids = list(receipt.message_ids) if receipt else []
                 if case in {"source-gone", "target-partial", "target-empty", "comment-gone", "comment-edited"}:
@@ -295,6 +317,8 @@ def verify(args: argparse.Namespace) -> dict:
                             assert fetched["type"] == "attachment_fetch_response", fetched
                             assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == photo[1]
             assert recovered["request_id"] == key and restored["result"]["scalar"] == 0
+            if config["independent_source"]:
+                assert recovered["source_not_imported"]
             assert restored["result"]["new_uploads"] == 0
             after = ServerApplication(db_file=str(database))
             current = after.state.message_send_receipts.get(("u_alice", key))
@@ -337,7 +361,8 @@ def main() -> None:
     parser.add_argument("--platform", choices=("offscreen", "windows"), default="offscreen")
     parser.add_argument("--case", action="append", choices=(
         "ordinary", "stash", "text-loss", "saved", "private", "offline", "cache", "remove",
-        "source-gone", "target-partial", "target-empty", "comment-gone", "comment-edited", "cancel", "closed", "batch", "batch-retry", "comment-retry"))
+        "source-gone", "target-partial", "target-empty", "comment-gone", "comment-edited", "cancel", "closed", "batch", "batch-retry", "comment-retry",
+        "saved-source", "saved-source-stash"))
     parser.add_argument("--count", action="append", type=int, choices=(2, 10))
     args = parser.parse_args()
     report = verify(args)

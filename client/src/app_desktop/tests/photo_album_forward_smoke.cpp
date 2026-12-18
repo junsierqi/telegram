@@ -93,8 +93,8 @@ bool failed(const chat::ChatStore& store) {
     return count == intent->parts.size();
 }
 bool frames_match(const PhotoAlbumForwardSmokeActions& actions, const std::vector<std::string>& identifiers,
-        int photo_offset = 0) {
-    auto* view = actions.host->findChild<BubbleListView*>("chatMessages");
+        int photo_offset = 0, BubbleListView* source_view = nullptr) {
+    auto* view = source_view ? source_view : actions.host->findChild<BubbleListView*>("chatMessages");
     if (!view || !view->model() || identifiers.empty()) {
         return false;
     }
@@ -149,6 +149,20 @@ void capture(const PhotoAlbumForwardSmokeActions& actions, const QDir& folder, c
     qApp->processEvents(QEventLoop::AllEvents, 20);
     require(actions.host->grab().save(folder.filePath(name)), "Forward page capture failed");
 }
+
+void require_independent_source_absent(const chat::ChatStore& store, const QJsonObject& config) {
+    if (!config.value("independent_source").toBool()) {
+        return;
+    }
+    for (const auto& room : store.conversation_view()) {
+        if (room.conversation_id == config.value("source").toString().toStdString()) {
+            for (const auto& row : room.messages) {
+                require(!config.value("ordered_ids").toArray().contains(QString::fromStdString(row.message_id)),
+                    "Captured source imported into ordinary live or protected history");
+            }
+        }
+    }
+}
 } // namespace
 
 void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
@@ -166,30 +180,59 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
         "Native forward account/capability/cache unavailable");
     if (phase == "first") {
         actions.select_peer(config.value("source").toString().toStdString());
+        const bool independent_source = config.value("independent_source").toBool();
+        if (independent_source) {
+            actions.open_source(config);
+        }
         std::vector<std::string> source_ids;
         for (const auto& item : config.value("ordered_ids").toArray()) {
             source_ids.push_back(item.toString().toStdString());
         }
-        require(wait_for([&] { return frames_match(actions, source_ids); }),
+        require(wait_for([&] {
+            return frames_match(actions, source_ids, 0, independent_source
+                ? dynamic_cast<BubbleListView*>(actions.source_view()) : nullptr);
+        }),
             "Actual original source photo pixels unavailable before forwarding");
-        auto independent = disk(actions);
-        const auto destination = config.value("destination").toString().toStdString();
-        const auto local = independent.add_pending_text_send(destination, "Existing original comment");
-        const auto comment = independent.pending_text_send(destination, local);
-        require(comment.has_value(), "Rollback control comment unavailable");
-        std::vector<std::string> sources;
-        for (const auto& item : config.value("ordered_ids").toArray()) {
-            sources.push_back(item.toString().toStdString());
+        if (independent_source) {
+            auto* view = dynamic_cast<BubbleListView*>(actions.source_view());
+            require(view && view->model(), "Independent source view disappeared");
+            bool located = false;
+            for (int row = 0; row < view->model()->rowCount(); ++row) {
+                const auto index = view->model()->index(row, 0);
+                const auto members = index.data(BubbleMessageModel::PhotoGroupRole).toList();
+                if (std::any_of(members.begin(), members.end(), [&](const auto& member) {
+                        return member.toMap().value("id").toString().toStdString() == source_ids.front();
+                    })) {
+                    view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+                    located = true;
+                    break;
+                }
+            }
+            require(located, "Independent source album row not found for capture");
+            qApp->processEvents(QEventLoop::AllEvents, 20);
+            require(view->grab().save(folder.filePath("album-forward-independent-source.png")),
+                "Actual independent source pixels capture failed");
         }
-        const auto rollback = independent.add_pending_photo_album_forward(
-            config.value("source").toString().toStdString(), sources, destination, {}, *comment);
-        require(rollback && independent.rollback_pending_photo_album_forward(*rollback),
-            "Group admission rollback failed");
-        const auto kept = independent.pending_text_send(destination, local);
-        require(kept && kept->request_id == comment->request_id && kept->text == comment->text
-            && kept->options == comment->options
-            && !independent.pending_photo_album_forward(destination, rollback->parts.front().local_message_id),
-            "Group admission rollback changed a pre-existing text operation");
+        if (!independent_source) {
+            auto independent = disk(actions);
+            const auto destination = config.value("destination").toString().toStdString();
+            const auto local = independent.add_pending_text_send(destination, "Existing original comment");
+            const auto comment = independent.pending_text_send(destination, local);
+            require(comment.has_value(), "Rollback control comment unavailable");
+            std::vector<std::string> sources;
+            for (const auto& item : config.value("ordered_ids").toArray()) {
+                sources.push_back(item.toString().toStdString());
+            }
+            const auto rollback = independent.add_pending_photo_album_forward(
+                config.value("source").toString().toStdString(), sources, destination, {}, *comment);
+            require(rollback && independent.rollback_pending_photo_album_forward(*rollback),
+                "Group admission rollback failed");
+            const auto kept = independent.pending_text_send(destination, local);
+            require(kept && kept->request_id == comment->request_id && kept->text == comment->text
+                && kept->options == comment->options
+                && !independent.pending_photo_album_forward(destination, rollback->parts.front().local_message_id),
+                "Group admission rollback changed a pre-existing text operation");
+        }
         if (scenario == "offline" || scenario == "remove") {
             actions.disconnect();
         }
@@ -268,6 +311,8 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
         require(wait_for([&] { return failed(actions.store()); }), "Native complete group was not retained failed");
         const auto intent = pending(actions.store());
         require(intent && pending(disk(actions)) == intent, "Original native group was not durably retained");
+        require_independent_source_absent(actions.store(), config);
+        require_independent_source_absent(disk(actions), config);
         require(intent->parts.size() == static_cast<std::size_t>(config.value("count").toInt()),
             "Native original member count changed");
         require(actions.composer_text() == "Newer forward draft", "Late failure replaced newer draft");
@@ -283,6 +328,7 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
             {"comment_confirmed", actions.store().photo_album_forward_ready(*intent)},
             {"protected_original_verified", true},
             {"pending_pixels_verified", true},
+            {"source_not_imported", config.value("independent_source").toBool()},
             {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
         return;
     }
@@ -303,6 +349,8 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
     menu->close();
     require(wait_for([&] { return !pending(actions.store()); }), "Native whole group retry/remove did not finish");
     require(!pending(disk(actions)), "Settled group remained pending on disk");
+    require_independent_source_absent(actions.store(), config);
+    require_independent_source_absent(disk(actions), config);
     require(actions.composer_text() == "Newer forward draft", "Late forward replaced newer draft");
     QJsonArray identifiers;
     std::vector<std::string> canonical_ids;
@@ -327,6 +375,7 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
     write(folder, phase, {{"request_id", QString::fromStdString(original->request_id)},
         {"message_ids", identifiers}, {"actual_retry", !remove}, {"whole_remove", remove},
         {"canonical_pixels_verified", !remove},
+        {"source_not_imported", config.value("independent_source").toBool()},
         {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
 }
 } // namespace telegram_like::client::app_desktop

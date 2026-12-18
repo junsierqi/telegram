@@ -64,6 +64,11 @@ chat::ChatStore source_store(std::size_t count = 2,
     return result;
 }
 
+chat::PhotoAlbumForwardSourceSnapshot independent_source(std::size_t count = 2) {
+    const auto original = source_store(count);
+    return {scope, "u_alice", source, original.conversation_view().front().messages};
+}
+
 std::string snapshot(const chat::ChatStore& store) {
     std::ostringstream stream;
     require(store.save_to_stream(stream), "Portable forward snapshot failed");
@@ -115,7 +120,99 @@ backend::PhotoAlbumForwardResult acknowledgement(const chat::PendingPhotoAlbumFo
     return result;
 }
 
+void verify_independent_source() {
+    for (const auto count : {2U, 10U}) {
+        auto store = owned_store();
+        const auto captured = independent_source(count);
+        const auto intent = store.add_pending_photo_album_forward(captured, target);
+        require(intent && intent->parts.size() == count, "Independent source group refused");
+        for (const auto& message : captured.messages) {
+            require(!row(store, source, message.message_id), "Captured source imported into canonical history");
+        }
+        auto reopened = owned_store();
+        std::istringstream input(snapshot(store));
+        require(reopened.load_from_stream(input)
+            && reopened.pending_photo_album_forward(target, intent->parts.front().local_message_id) == intent,
+            "Independent source original group did not survive cache restore");
+        for (const auto& message : captured.messages) {
+            require(!row(reopened, source, message.message_id), "Restore imported captured source history");
+        }
+        reopened.fail_pending_message(target, intent->parts.back().local_message_id, "owned-source-fault");
+        require(reopened.retry_pending_photo_album_forward(target, intent->parts.front().local_message_id) == intent,
+            "Independent source retry rebuilt original identity");
+        require(reopened.rollback_pending_photo_album_forward(*intent)
+            && !reopened.pending_photo_album_forward(target, intent->parts.front().local_message_id),
+            "Independent source whole rollback failed");
+    }
+    const std::vector<std::function<void(chat::PhotoAlbumForwardSourceSnapshot&)>> malformed{
+        [](auto& value) { value.account_scope = "foreign"; },
+        [](auto& value) { value.actor_user_id = "u_bob"; },
+        [](auto& value) { value.conversation_id.clear(); },
+        [](auto& value) { value.conversation_id = "another-source"; },
+        [](auto& value) { value.messages.clear(); },
+        [](auto& value) { value.messages.resize(1); },
+        [](auto& value) { value.messages.resize(11, value.messages.front()); },
+        [](auto& value) { value.messages.back() = value.messages.front(); },
+        [](auto& value) { value.messages.front().conversation_id = "foreign"; },
+        [](auto& value) { value.messages.front().deleted = true; },
+        [](auto& value) { value.messages.front().scheduled = true; },
+        [](auto& value) { value.messages.front().mime_type = "video/mp4"; },
+        [](auto& value) { value.messages.front().attachment_id.clear(); },
+        [](auto& value) { value.messages.front().grouped_id += "different"; },
+        [](auto& value) { value.messages.front().send_request_id = std::string(32, 'd'); },
+        [](auto& value) { value.messages.front().delivery_state = "failed"; },
+    };
+    for (const auto& mutate : malformed) {
+        auto captured = independent_source();
+        mutate(captured);
+        auto store = owned_store();
+        const auto retained = snapshot(store);
+        require(!store.add_pending_photo_album_forward(captured, target) && snapshot(store) == retained,
+            "Malformed independent preview partially changed account");
+    }
+    auto reversed = independent_source();
+    std::reverse(reversed.messages.begin(), reversed.messages.end());
+    auto canonical = source_store();
+    const auto before = snapshot(canonical);
+    require(!canonical.add_pending_photo_album_forward(reversed, target) && snapshot(canonical) == before,
+        "Captured order overrode known canonical source order");
+    auto captured = independent_source();
+    auto partial = owned_store();
+    const auto& original = captured.messages.front();
+    backend::MessageResult current;
+    current.ok = true;
+    current.message_id = original.message_id;
+    current.conversation_id = source;
+    current.sender_user_id = original.sender_user_id;
+    current.text = "Current canonical caption";
+    current.created_at_ms = original.created_at_ms;
+    current.attachment_id = original.attachment_id;
+    current.filename = original.filename;
+    current.mime_type = original.mime_type;
+    current.size_bytes = original.size_bytes;
+    current.grouped_id = original.grouped_id;
+    partial.apply_sent_message(source, current);
+    const auto intent = partial.add_pending_photo_album_forward(captured, target);
+    require(intent && row(partial, target, intent->parts.front().local_message_id)->text == current.text
+        && row(partial, source, original.message_id)->text == current.text
+        && !row(partial, source, captured.messages.back().message_id),
+        "Independent admission overwrote current canonical caption or imported missing source");
+    auto deleted = owned_store();
+    deleted.apply_sent_message(source, current);
+    deleted.apply_message_deleted(source, captured.messages.back().message_id);
+    const auto deleted_before = snapshot(deleted);
+    require(!deleted.add_pending_photo_album_forward(captured, target) && snapshot(deleted) == deleted_before,
+        "Absent known-deleted source resurrected through preview");
+    auto deleted_known = source_store();
+    deleted_known.apply_message_deleted(source, original.message_id);
+    const auto known_before = snapshot(deleted_known);
+    require(!deleted_known.add_pending_photo_album_forward(captured, target) && snapshot(deleted_known) == known_before,
+        "Captured source replaced canonical deletion");
+    std::cout << "[ok] independent2/10 source metadata,16 malformed owner/source controls, canonical order/edit/deletion precedence, no source import, original cache/retry/rollback\n";
+}
+
 void verify_state() {
+    verify_independent_source();
     auto store = source_store();
     const auto before = snapshot(store);
     for (const auto& identifiers : {std::vector<std::string>{}, std::vector<std::string>{source_ids()[0]},

@@ -24,6 +24,8 @@ struct PhotoAlbumForwardSmokeActions {
     std::function<QByteArray()> cache_key;
     std::function<void(const QJsonObject&)> send;
     std::function<void(const std::string&)> select_peer;
+    std::function<void(const QJsonObject&)> open_source;
+    std::function<QWidget*()> source_view;
     std::function<bool()> idle;
     std::function<bool()> draft_kept;
     std::function<void()> disconnect;

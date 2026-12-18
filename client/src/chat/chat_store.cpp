@@ -1872,10 +1872,55 @@ std::optional<PendingPhotoAlbumForward> ChatStore::add_pending_photo_album_forwa
         conversation_id, options, &comment);
 }
 
+std::optional<PendingPhotoAlbumForward> ChatStore::add_pending_photo_album_forward(
+        const PhotoAlbumForwardSourceSnapshot& source, const std::string& conversation_id,
+        const backend::MessageForwardOptions& options, const std::optional<PendingTextSend>& comment) {
+    if (source.account_scope != account_scope() || source.actor_user_id != current_user_id()
+            || source.conversation_id.empty() || source.messages.size() < 2
+            || source.messages.size() > media::media_group_max_items) {
+        return {};
+    }
+    const auto canonical = std::find_if(account_data().conversations.begin(), account_data().conversations.end(),
+        [&](const auto& peer) { return peer.conversation_id == source.conversation_id; });
+    const auto deleted = account_data().deleted_message_ids.find(source.conversation_id);
+    auto previews = source.messages;
+    std::vector<std::string> identifiers;
+    std::unordered_set<std::string> seen;
+    std::size_t next_known = 0;
+    const auto& group = source.messages.front().grouped_id;
+    for (auto& preview : previews) {
+        if (preview.conversation_id != source.conversation_id || !canonical_forward_photo(preview)
+                || preview.grouped_id != group || !seen.insert(preview.message_id).second
+                || (deleted != account_data().deleted_message_ids.end() && deleted->second.contains(preview.message_id))) {
+            return {};
+        }
+        identifiers.push_back(preview.message_id);
+        if (canonical != account_data().conversations.end()) {
+            const auto known = std::find_if(canonical->messages.begin(), canonical->messages.end(),
+                [&](const auto& row) { return row.message_id == preview.message_id; });
+            if (known != canonical->messages.end()) {
+                const auto position = static_cast<std::size_t>(known - canonical->messages.begin());
+                if (position < next_known) {
+                    return {};
+                }
+                next_known = position + 1;
+                preview = *known;
+                if (preview.conversation_id != source.conversation_id) {
+                    return {};
+                }
+            }
+        }
+    }
+    // Current canonical facts dominate preview metadata. Only destination rows
+    // enter the account graph; source history and its cursors remain untouched.
+    return add_pending_photo_album_forward_impl(source.conversation_id, identifiers, conversation_id,
+        options, comment ? &*comment : nullptr, &previews);
+}
+
 std::optional<PendingPhotoAlbumForward> ChatStore::add_pending_photo_album_forward_impl(
         const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
         const std::string& conversation_id, const backend::MessageForwardOptions& options,
-        const PendingTextSend* comment) {
+        const PendingTextSend* comment, const std::vector<Message>* source_preview) {
     PendingPhotoAlbumForward intent{account_scope(), conversation_id, current_user_id(), new_send_request_id(),
         {}, source_conversation_id, options, {}};
     if (comment) {
@@ -1896,17 +1941,18 @@ std::optional<PendingPhotoAlbumForward> ChatStore::add_pending_photo_album_forwa
     }
     const auto source = std::find_if(account_data().conversations.begin(), account_data().conversations.end(),
         [&](const auto& peer) { return peer.conversation_id == source_conversation_id; });
-    if (source == account_data().conversations.end()) {
+    if (!source_preview && source == account_data().conversations.end()) {
         return {};
     }
-    auto next = source->messages.begin();
+    const auto& source_messages = source_preview ? *source_preview : source->messages;
+    auto next = source_messages.begin();
     auto counter = account_data().local_message_counter;
     std::vector<Message> previews;
     std::string group;
     for (const auto& identifier : source_message_ids) {
-        const auto found = std::find_if(next, source->messages.end(),
+        const auto found = std::find_if(next, source_messages.end(),
             [&](const auto& row) { return row.message_id == identifier; });
-        if (found == source->messages.end() || !canonical_forward_photo(*found)
+        if (found == source_messages.end() || !canonical_forward_photo(*found)
                 || (!group.empty() && group != found->grouped_id)) {
             return {};
         }

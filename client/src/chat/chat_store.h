@@ -136,6 +136,14 @@ struct PendingPhotoAlbumSend {
 
 [[nodiscard]] bool valid_pending_photo_album_send(const PendingPhotoAlbumSend& intent);
 
+// Selected metadata from an independently loaded view; never canonical history.
+struct PhotoAlbumForwardSourceSnapshot {
+    std::string account_scope;
+    std::string actor_user_id;
+    std::string conversation_id;
+    std::vector<Message> messages;
+};
+
 struct PendingPhotoAlbumForwardPart {
     std::string local_message_id;
     std::string source_message_id;
@@ -310,6 +318,9 @@ public:
         const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
         const std::string& conversation_id, const backend::MessageForwardOptions& options,
         const PendingTextSend& comment);
+    [[nodiscard]] std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward(
+        const PhotoAlbumForwardSourceSnapshot& source, const std::string& conversation_id,
+        const backend::MessageForwardOptions& options = {}, const std::optional<PendingTextSend>& comment = {});
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> pending_photo_album_forward(
         const std::string& conversation_id, const std::string& local_message_id) const;
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> retry_pending_photo_album_forward(
@@ -384,7 +395,7 @@ private:
     std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward_impl(
         const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
         const std::string& conversation_id, const backend::MessageForwardOptions& options,
-        const PendingTextSend* comment);
+        const PendingTextSend* comment, const std::vector<Message>* source_preview = nullptr);
     std::vector<PendingPhotoAlbumForward> unconfirmed_photo_album_forwards(
         const PendingTextSend& comment) const;
     void confirm_photo_album_forward_comment(const PendingTextSend& comment, const std::string& message_id);

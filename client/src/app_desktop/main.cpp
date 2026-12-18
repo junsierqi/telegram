@@ -17993,13 +17993,18 @@ private:
         }
         auto result = *found;
         if (captured) {
-            for (const auto& message : captured->conversation.messages) {
-                if (std::none_of(result.messages.begin(), result.messages.end(), [&](const auto& current) {
-                        return current.message_id == message.message_id;
-                    })) {
-                    result.messages.push_back(message);
+            auto messages = captured->conversation.messages;
+            for (const auto& current : result.messages) {
+                const auto known = std::find_if(messages.begin(), messages.end(), [&](const auto& message) {
+                    return message.message_id == current.message_id;
+                });
+                if (known == messages.end()) {
+                    messages.push_back(current);
+                } else {
+                    *known = current;
                 }
             }
+            result.messages = std::move(messages);
         }
         return result;
     }
@@ -51929,6 +51934,57 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             };
             actions.newer_draft = [this] { composer_->setText("Newer forward draft"); };
             actions.composer_text = [this] { return composer_->text(); };
+            actions.open_source = [this, require](const QJsonObject& config) {
+                const auto wait = [require](const std::function<bool()>& predicate) {
+                    QElapsedTimer timer;
+                    timer.start();
+                    while (!predicate() && timer.elapsed() < 30000) {
+                        qApp->processEvents(QEventLoop::AllEvents, 20);
+                        QThread::msleep(5);
+                    }
+                    require(predicate(), "Independent Saved source did not finish loading");
+                };
+                show_chat_info_dialog();
+                wait([&] { return saved_groups_->groups().ok && !saved_groups_->groups_loading(); });
+                const auto group = std::find_if(saved_groups_->groups().groups.begin(), saved_groups_->groups().groups.end(),
+                    [](const auto& row) { return row.kind == backend::SavedMessageGroupKind::Notes; });
+                require(group != saved_groups_->groups().groups.end(), "Actual Saved notes group unavailable");
+                const auto identifier = qstr(group->group_id);
+                QListWidgetItem* selected = nullptr;
+                for (int row = 0; row < saved_groups_panel_->rows->count(); ++row) {
+                    auto* item = saved_groups_panel_->rows->item(row);
+                    if (item->data(Qt::UserRole).toString() == identifier) {
+                        selected = item;
+                        break;
+                    }
+                }
+                require(selected, "Actual Saved group row unavailable");
+                saved_groups_panel_->rows->itemClicked(selected);
+                wait([&] { return saved_groups_->history().ok && !saved_groups_->history_loading(); });
+                for (int page = 0; !saved_groups_->history().conversation.next_before_message_id.empty(); ++page) {
+                    require(page < 10, "Owned Saved source exceeded its page budget");
+                    saved_groups_->load_older();
+                    wait([&] { return !saved_groups_->history_loading(); });
+                }
+                require(saved_group_history_->isVisible(), "Actual independent Saved source page unavailable");
+                for (const auto& room : store_.conversation_view()) {
+                    if (room.conversation_id == str(config.value("source").toString())) {
+                        for (const auto& row : room.messages) {
+                            require(!config.value("ordered_ids").toArray().contains(qstr(row.message_id)),
+                                "Independent source fixture accidentally loaded ordinary history");
+                        }
+                    }
+                }
+                auto* view = saved_group_history_->messages();
+                const auto first = config.value("ordered_ids").toArray().first().toString();
+                for (int row = 0; row < view->model()->rowCount(); ++row) {
+                    if (view->messageIdAtRow(row) == first) {
+                        view->scrollTo(view->model()->index(row, 0), QAbstractItemView::PositionAtCenter);
+                        break;
+                    }
+                }
+            };
+            actions.source_view = [this]() -> QWidget* { return saved_group_history_->messages(); };
             actions.send = [this, require](const QJsonObject& config) {
                 const auto source = config.value("source").toString();
                 const auto destination = config.value("destination").toString();
@@ -51950,10 +52006,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(ids == config.value("ordered_ids").toArray(),
                         "Actual grouped preview differs from canonical source/send order");
                 };
-                store_.set_selected_conversation(str(source));
-                conversation_->setText(source);
-                render_store();
-                forward_messages(identifiers);
+                if (config.value("independent_source").toBool()) {
+                    auto* view = saved_group_history_->messages();
+                    view->clearMessageSelection();
+                    for (const auto& id : identifiers) {
+                        require(view->selectMessage(id, true), "Independent Saved album source row unavailable");
+                    }
+                    auto* header = saved_group_history_->findChild<QWidget*>("savedGroupSelectionHeader");
+                    auto* forward = header ? header->findChild<QAbstractButton*>("selectionSendNow") : nullptr;
+                    require(forward && forward->isVisible() && forward->isEnabled(),
+                        "Actual independent Saved Forward selection unavailable");
+                    forward->click();
+                } else {
+                    store_.set_selected_conversation(str(source));
+                    conversation_->setText(source);
+                    render_store();
+                    forward_messages(identifiers);
+                }
                 auto* chooser = qobject_cast<QDialog*>(first_top_level("forwardRecipientModal"));
                 require(chooser && chooser->isVisible(), "Actual album recipient chooser unavailable");
                 auto* search = chooser->findChild<QLineEdit*>("forwardRecipientSearch");
@@ -69951,9 +70020,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
             }
             const backend::MessageForwardOptions options{submitted.forward_options > 0, submitted.forward_options == 2};
-            intent = comment ? store_.add_pending_photo_album_forward(str(submitted.forward_source), sources,
-                destination, options, *comment) : store_.add_pending_photo_album_forward(
-                str(submitted.forward_source), sources, destination, options);
+            if (submitted.forward_rows) {
+                telegram_like::client::chat::PhotoAlbumForwardSourceSnapshot source{
+                    submitted.forward_rows->scope, submitted.forward_rows->actor, str(submitted.forward_source), {}};
+                if (const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows)) {
+                    for (const auto& id : sources) {
+                        const auto found = std::find_if(rows->messages.begin(), rows->messages.end(),
+                            [&](const auto& row) { return row.message_id == id; });
+                        if (found != rows->messages.end()) {
+                            source.messages.push_back(*found);
+                        }
+                    }
+                }
+                intent = store_.add_pending_photo_album_forward(source, destination, options, comment);
+            } else {
+                intent = comment ? store_.add_pending_photo_album_forward(str(submitted.forward_source), sources,
+                    destination, options, *comment) : store_.add_pending_photo_album_forward(
+                    str(submitted.forward_source), sources, destination, options);
+            }
             if (!intent) {
                 if (created_comment) {
                     store_.apply_message_deleted(destination, comment->local_message_id);

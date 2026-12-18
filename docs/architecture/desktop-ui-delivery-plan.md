@@ -4499,3 +4499,20 @@ Mixed selections, multiple groups, other formats/counts/schedules, full platform
 and installation acceptance, and complete stages 1/2 remain open. The earlier
 intermittent initial-login observation remains unrootcaused. Mobile and Wallet
 implementation remain outside the current stage scope.
+
+## Independent Saved group album sources (TASK-346 / REQ-100)
+
+Selected static PNG albums may come from separately paged Saved group history.
+Their bounded source preview carries the accepted actor, account scope and
+original source order. Core admission checks those identities and metadata,
+prefers existing canonical rows, and rejects known source deletions or an order
+that conflicts with known history. Only destination pending rows enter the
+account graph; captured source rows never become ordinary canonical history.
+
+This path reuses the existing comment/group request identities, protected
+snapshot, whole Retry/Remove and Python authorization and durable receipts.
+Its acceptance requires actual separate-history UI operation with the source
+absent from ordinary live and protected history, original bytes and order after
+restart, inspected pages, and separate working-tree and candidate verification.
+Other source contexts and the remaining feature and stage requirements continue
+under the existing ledger.
