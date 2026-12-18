@@ -30,6 +30,7 @@ from scripts.validate_connection_resume import Peer, local_server
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import ErrorCode, MessageType, ServiceError
+from server.server.repositories import POSTGRES_SCHEMA_VERSION
 from server.server.state import ConversationRecord
 
 
@@ -565,17 +566,17 @@ def migration_and_corruption(storage: dict) -> dict:
         damaged = path.read_bytes()
     else:
         if "db_file" in storage:
-            connection = sqlite3.connect(storage["db_file"])
-            columns = {row[1] for row in connection.execute("PRAGMA table_info(message_send_receipts)")}
-            assert columns == {"user_id", "request_id", "conversation_id", "message_id", "fingerprint"}
-            connection.execute("UPDATE message_send_receipts SET fingerprint = 'invalid'")
+            with closing(sqlite3.connect(storage["db_file"])) as connection, connection:
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(message_send_receipts)")}
+                assert columns == {"user_id", "request_id", "conversation_id", "message_id",
+                                   "fingerprint", "message_ids_json"}
+                connection.execute("UPDATE message_send_receipts SET fingerprint = 'invalid'")
         else:
             import psycopg
-            connection = psycopg.connect(storage["pg_dsn"])
-            assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 34
-            connection.execute("UPDATE message_send_receipts SET fingerprint = 'invalid'")
-        connection.commit()
-        connection.close()
+            with psycopg.connect(storage["pg_dsn"]) as connection:
+                version = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+                assert version == POSTGRES_SCHEMA_VERSION
+                connection.execute("UPDATE message_send_receipts SET fingerprint = 'invalid'")
     try:
         ServerApplication(**storage)
     except ValueError:

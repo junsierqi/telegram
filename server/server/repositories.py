@@ -5,7 +5,7 @@ from typing import Any
 
 from .profile_names import profile_full_name
 
-POSTGRES_SCHEMA_VERSION = 40
+POSTGRES_SCHEMA_VERSION = 41
 
 
 class PostgresStateRepository:
@@ -342,6 +342,8 @@ class PostgresStateRepository:
                     )"""
                 )
                 cur.execute("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS calls_disabled BOOLEAN NOT NULL DEFAULT FALSE")
+                cur.execute("ALTER TABLE message_send_receipts "
+                            "ADD COLUMN IF NOT EXISTS message_ids JSONB NOT NULL DEFAULT '[]'::jsonb")
                 cur.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
                 if cur.fetchone()[0] < 27:
                     cur.execute("ALTER TABLE attachments ALTER COLUMN uploader_user_id DROP NOT NULL")
@@ -353,7 +355,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist canonical self profile name parts",
+                        "retain complete ordinary photo-album send identities",
                     ),
                 )
 
@@ -779,9 +781,11 @@ class PostgresStateRepository:
                 )
                 cur.executemany(
                     """INSERT INTO message_send_receipts
-                       (user_id, request_id, conversation_id, message_id, fingerprint)
-                       VALUES (%(user_id)s, %(request_id)s, %(conversation_id)s, %(message_id)s, %(fingerprint)s)""",
-                    payload.get("message_send_receipts", []),
+                       (user_id, request_id, conversation_id, message_id, fingerprint, message_ids)
+                       VALUES (%(user_id)s, %(request_id)s, %(conversation_id)s, %(message_id)s,
+                               %(fingerprint)s, %(message_ids_json)s::jsonb)""",
+                    [{**row, "message_ids_json": json.dumps(row.get("message_ids", []))}
+                     for row in payload.get("message_send_receipts", [])],
                 )
                 cur.execute(
                     """
@@ -1063,10 +1067,10 @@ class PostgresStateRepository:
                 ]
                 cur.execute("SELECT photo_id, user_id, conversation_id, content_b64 FROM avatar_blobs")
                 avatar_blobs = [dict(zip(("photo_id", "user_id", "conversation_id", "content_b64"), row)) for row in cur.fetchall()]
-                cur.execute("SELECT user_id, request_id, conversation_id, message_id, fingerprint "
+                cur.execute("SELECT user_id, request_id, conversation_id, message_id, fingerprint, message_ids "
                             "FROM message_send_receipts")
                 message_send_receipts = [
-                    dict(zip(("user_id", "request_id", "conversation_id", "message_id", "fingerprint"), row))
+                    dict(zip(("user_id", "request_id", "conversation_id", "message_id", "fingerprint", "message_ids"), row))
                     for row in cur.fetchall()
                 ]
                 cur.execute("SELECT poll_id, creator_user_id, data FROM poll_records")

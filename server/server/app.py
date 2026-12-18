@@ -152,6 +152,9 @@ from .protocol import (
     AttachmentUploadInitOnceRequestPayload,
     AttachmentUploadChunkOnceRequestPayload,
     AttachmentUploadCompleteOnceRequestPayload,
+    PhotoAlbumUploadInitRequestPayload,
+    PhotoAlbumUploadCompleteRequestPayload,
+    PhotoAlbumSendResponsePayload,
     AttachmentUploadInitResponsePayload,
     AttachmentUploadChunkRequestPayload,
     AttachmentUploadChunkAckPayload,
@@ -5281,6 +5284,52 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     message=exc,
+                )
+
+        if message_type in (MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST,
+                            MessageType.PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST):
+            try:
+                if message_type == MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST:
+                    assert isinstance(payload, PhotoAlbumUploadInitRequestPayload)
+                    upload_id, chunk_size = self.chat_service.init_photo_album_upload(
+                        conversation_id=payload.conversation_id, user_id=session.user_id,
+                        request_id=payload.request_id, files=payload.files, options=payload.options,
+                    )
+                    return make_response(
+                        MessageType.ATTACHMENT_UPLOAD_INIT_RESPONSE,
+                        correlation_id=correlation_id, session_id=session_id,
+                        actor_user_id=session.user_id,
+                        payload={"upload_id": upload_id, "chunk_size": chunk_size,
+                                 "request_id": payload.request_id},
+                    ).to_dict()
+                assert isinstance(payload, PhotoAlbumUploadCompleteRequestPayload)
+                conversation_id, identifiers, messages, replayed = self.chat_service.complete_photo_album_upload(
+                    upload_id=payload.upload_id, user_id=session.user_id, request_id=payload.request_id,
+                )
+                if not replayed:
+                    for message in messages:
+                        self._fanout_to_conversation(
+                            conversation_id=conversation_id, origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.MESSAGE_DELIVER,
+                            payload=message, correlation_id=f"push_{message.message_id}",
+                        )
+                    if messages and not messages[0].silent:
+                        self._enqueue_mock_pushes_for_offline_recipients(
+                            conversation_id=conversation_id, sender_user_id=session.user_id,
+                            body_summary=notification_text(messages[0].text or messages[0].filename,
+                                                           messages[0].formatting),
+                        )
+                return make_response(
+                    MessageType.PHOTO_ALBUM_SEND_RESPONSE,
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                    payload=PhotoAlbumSendResponsePayload(
+                        conversation_id, payload.request_id, identifiers, messages, replayed,
+                    ),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type in (

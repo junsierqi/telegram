@@ -62,6 +62,7 @@ class MessageSendReceipt:
     conversation_id: str
     message_id: str
     fingerprint: str
+    message_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if (not all(isinstance(value, str) and value for value in (
@@ -71,6 +72,14 @@ class MessageSendReceipt:
                 or len(self.message_id) > 256
                 or re.fullmatch(r"[0-9a-f]{64}", self.fingerprint, re.ASCII) is None):
             raise ValueError("Invalid stored message send receipt.")
+        if (not isinstance(self.message_ids, (list, tuple)) or len(self.message_ids) > MEDIA_GROUP_MAX_ITEMS
+                or any(not isinstance(value, str) or not value or len(value) > 256
+                       for value in self.message_ids)
+                or len(set(self.message_ids)) != len(self.message_ids)
+                or (self.message_ids and (len(self.message_ids) < 2
+                                         or self.message_ids[0] != self.message_id))):
+            raise ValueError("Invalid stored message batch receipt.")
+        object.__setattr__(self, "message_ids", tuple(self.message_ids))
 
 
 def validate_send_request_id(value: object) -> str:

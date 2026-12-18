@@ -15,14 +15,14 @@ from ..protocol import (
 from ..state import InMemoryState
 from .attachment_store import AttachmentBlobStore
 from .attachment_uploads import MAX_CHUNKED_UPLOAD_BYTES
-from .image_metadata import png_dimensions
+from .image_metadata import (
+    MAX_PHOTO_BYTES, MAX_PHOTO_SIDE, validate_photo_contents, validate_photo_metadata,
+)
 from .document_media import MAX_VIDEO_NOTE_BYTES, video_note_document_from_mp4, voice_document_from_wav
 
 
 MEDIA_PREFIX = "quick_reply_media_"
 MEDIA_FEATURE = "quick_reply_media"
-MAX_PHOTO_BYTES = 8 * 1024 * 1024
-MAX_PHOTO_SIDE = 4096
 
 
 def quick_reply_media_ids(features: dict) -> set[str]:
@@ -87,7 +87,7 @@ class QuickReplyMediaService:
 
     @staticmethod
     def validate_photo_metadata(filename: str, mime_type: str, size_bytes: int) -> None:
-        QuickReplyMediaService._validate_upload_metadata("photo", filename, mime_type, size_bytes)
+        validate_photo_metadata(filename, mime_type, size_bytes)
 
     @staticmethod
     def validate_file_metadata(filename: str, mime_type: str, size_bytes: int) -> None:
@@ -103,6 +103,9 @@ class QuickReplyMediaService:
 
     @staticmethod
     def _validate_upload_metadata(kind: str, filename: str, mime_type: str, size_bytes: int) -> None:
+        if kind == "photo":
+            validate_photo_metadata(filename, mime_type, size_bytes)
+            return
         if (not isinstance(filename, str) or not filename.strip() or len(filename) > 255
                 or any(character in filename for character in ("\0", "/", "\\"))
                 or not isinstance(mime_type, str) or len(mime_type) > 255
@@ -166,10 +169,7 @@ class QuickReplyMediaService:
             "content_b64": base64.b64encode(contents).decode("ascii"), "storage_key": "",
         }
         if kind == "photo":
-            dimensions = png_dimensions(contents)
-            if (dimensions is None or not all(0 < value <= MAX_PHOTO_SIDE for value in dimensions)
-                    or max(dimensions) > 20 * min(dimensions)):
-                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a valid photo.")
+            dimensions = validate_photo_contents(contents)
             asset.update(width=dimensions[0], height=dimensions[1])
         elif kind == "voice":
             asset["document_media"] = voice_document_from_wav(contents)

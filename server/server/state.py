@@ -953,6 +953,7 @@ class InMemoryState:
               user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
               request_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
               message_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+              message_ids_json TEXT NOT NULL DEFAULT '[]',
               PRIMARY KEY (user_id, request_id)
             );
             CREATE TABLE IF NOT EXISTS contact_aliases (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, display_name TEXT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id));
@@ -1029,6 +1030,8 @@ class InMemoryState:
             conn.execute("ALTER TABLE conversations ADD COLUMN auto_delete_seconds INTEGER NOT NULL DEFAULT 0")
         if "group_policy_json" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN group_policy_json TEXT NOT NULL DEFAULT '{}'")
+        if not any(row[1] == "message_ids_json" for row in conn.execute("PRAGMA table_info(message_send_receipts)")):
+            conn.execute("ALTER TABLE message_send_receipts ADD COLUMN message_ids_json TEXT NOT NULL DEFAULT '[]'")
         if not any(row[1] == "formatting_json" for row in conn.execute("PRAGMA table_info(drafts)")):
             conn.execute("ALTER TABLE drafts ADD COLUMN formatting_json TEXT NOT NULL DEFAULT 'null'")
         if not any(row[1] == "message_ids_json" for row in conn.execute("PRAGMA table_info(conversation_reports)")):
@@ -1340,9 +1343,10 @@ class InMemoryState:
             replace_snapshot_rows(
                 conn,
                 """INSERT INTO message_send_receipts
-                   (user_id, request_id, conversation_id, message_id, fingerprint)
-                   VALUES (:user_id, :request_id, :conversation_id, :message_id, :fingerprint)""",
-                [asdict(row) for row in self.message_send_receipts.values()],
+                   (user_id, request_id, conversation_id, message_id, fingerprint, message_ids_json)
+                   VALUES (:user_id, :request_id, :conversation_id, :message_id, :fingerprint, :message_ids_json)""",
+                [{**asdict(row), "message_ids_json": json.dumps(row.message_ids)}
+                 for row in self.message_send_receipts.values()],
             )
             replace_snapshot_rows(conn, "INSERT INTO avatar_blobs (photo_id, user_id, conversation_id, content_b64) VALUES (?, ?, ?, ?)",
                              [(p.photo_id, p.user_id, p.conversation_id, p.content_b64) for p in self.avatar_blobs.values()])
@@ -1578,8 +1582,10 @@ class InMemoryState:
                     "SELECT poll_id, creator_user_id, data_json FROM poll_records")
             ]
             payload["message_send_receipts"] = [
-                dict(zip(("user_id", "request_id", "conversation_id", "message_id", "fingerprint"), row))
+                {**dict(zip(("user_id", "request_id", "conversation_id", "message_id", "fingerprint"), row[:5])),
+                 "message_ids": json.loads(row[5])}
                 for row in conn.execute(
-                    "SELECT user_id, request_id, conversation_id, message_id, fingerprint FROM message_send_receipts")
+                    "SELECT user_id, request_id, conversation_id, message_id, fingerprint, message_ids_json "
+                    "FROM message_send_receipts")
             ]
             self._apply_payload(payload)

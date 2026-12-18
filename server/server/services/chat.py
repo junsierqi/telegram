@@ -82,7 +82,7 @@ from ..protocol import (
     conversation_scope_ids,
 )
 from ..message_sends import (
-    new_media_group_id, optional_media_group_id, photo_group_sizes,
+    MEDIA_GROUP_MAX_ITEMS, new_media_group_id, optional_media_group_id, photo_group_sizes,
     MessageSendReceipt,
     forward_intent_fingerprint,
     intent_fingerprint,
@@ -105,6 +105,7 @@ from .conversation_preferences import (
     advance_preference_version, preference_snapshot, preference_version, restore_preference_version,
 )
 from .document_media import validate_document_media
+from .image_metadata import validate_photo_contents, validate_photo_metadata
 from .attachment_uploads import (
     AttachmentUploads, BufferedUpload, DEFAULT_CHUNK_SIZE_BYTES, MAX_ACTIVE_UPLOADS_PER_USER,
     MAX_ACTIVE_UPLOADS_TOTAL, MAX_CHUNKED_UPLOAD_BYTES, UPLOAD_IDLE_TIMEOUT_SECONDS,
@@ -154,6 +155,17 @@ class _UploadSession(BufferedUpload):
         self.mime_type = mime_type
         self.options = deepcopy(options or {})
         self.draft_to_clear = draft_before_send if self.options.get("clear_draft", False) else None
+
+
+class _PhotoAlbumUpload(BufferedUpload):
+    __slots__ = ("conversation_id", "parts", "options")
+
+    def __init__(self, actor: str, conversation_id: str, request_id: str,
+                 parts: list[dict], options: dict) -> None:
+        super().__init__(actor, request_id, "chat_photo_album", sum(part["size_bytes"] for part in parts))
+        self.conversation_id = conversation_id
+        self.parts = deepcopy(parts)
+        self.options = deepcopy(options)
 
 
 class ChatService:
@@ -1440,6 +1452,9 @@ class ChatService:
         send_receipt: MessageSendReceipt | None = None,
     ) -> None:
         first = messages[0]
+        if (send_receipt is not None and send_receipt.message_ids
+                and send_receipt.message_ids != tuple(message["message_id"] for message in messages)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         scheduled = first.get("scheduled")
         try:
             with self.message_mutation():
@@ -2239,6 +2254,143 @@ class ChatService:
                                      now_seconds=self._upload_now_seconds())
         assert isinstance(session, _UploadSession)
         return session
+
+    def init_photo_album_upload(self, *, conversation_id: str, user_id: str, request_id: str,
+                                files: list[dict], options: dict | None = None) -> tuple[str, int]:
+        if (not isinstance(conversation_id, str) or not validate_send_request_id(request_id)
+                or not isinstance(files, list) or not 2 <= len(files) <= MEDIA_GROUP_MAX_ITEMS):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        options = {} if options is None else options
+        if (not isinstance(options, dict)
+                or set(options) - {"silent", "reply_to_message_id", "clear_draft"}
+                or type(options.get("silent", False)) is not bool
+                or options.get("clear_draft", False) is not False
+                or not isinstance(options.get("reply_to_message_id", ""), str)):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        normalized_options = {"silent": options.get("silent", False),
+                              "reply_to_message_id": options.get("reply_to_message_id", ""),
+                              "clear_draft": False}
+        parts = []
+        for item in files:
+            if (not isinstance(item, dict)
+                    or set(item) - {"filename", "mime_type", "size_bytes", "text", "formatting"}
+                    or {"filename", "mime_type", "size_bytes"} - set(item)):
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+            validate_photo_metadata(item["filename"], item["mime_type"], item["size_bytes"])
+            text = item.get("text", "")
+            if (not isinstance(text, str) or len(text) > 4096
+                    or any(0xD800 <= ord(character) <= 0xDFFF for character in text)):
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+            formatting = item.get("formatting")
+            if formatting is None:
+                formatting = {"spans": [], "blocks": []}
+            parts.append({**item, "text": text, "formatting": message_formatting(text, formatting)})
+        with self.message_mutation():
+            conversation = self.require_message_delivery(conversation_id, user_id)
+            if (normalized_options["reply_to_message_id"]
+                    and (user_id, request_id) not in self._state.message_send_receipts
+                    and self._find_visible_message(
+                        conversation, normalized_options["reply_to_message_id"], user_id,
+                    ).get("deleted")):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            return self.uploads.create(_PhotoAlbumUpload(
+                user_id, conversation_id, request_id, parts, normalized_options,
+            ), now_seconds=self._upload_now_seconds())
+
+    def complete_photo_album_upload(self, *, upload_id: str, user_id: str,
+                                    request_id: str) -> tuple[str, list[str], list[MessageDeliverPayload], bool]:
+        if not validate_send_request_id(request_id):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        with (self.message_mutation(), self.uploads.completing(
+                upload_id, user_id, request_id, purpose="chat_photo_album",
+                now_seconds=self._upload_now_seconds()) as session):
+            assert isinstance(session, _PhotoAlbumUpload)
+            conversation = self.require_message_delivery(session.conversation_id, user_id)
+            if len(session.buffer) != session.total_size_bytes:
+                raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
+            contents = []
+            offset = 0
+            for part in session.parts:
+                body = bytes(session.buffer[offset:offset + part["size_bytes"]])
+                validate_photo_contents(body)
+                contents.append(body)
+                offset += part["size_bytes"]
+            fingerprint = intent_fingerprint({
+                "kind": "chat_photo_album", "conversation_id": session.conversation_id,
+                "options": session.options,
+                "files": [{**part, "sha256": hashlib.sha256(body).hexdigest()}
+                          for part, body in zip(session.parts, contents)],
+            })
+            previous = self._state.message_send_receipts.get((user_id, request_id))
+            if previous is not None:
+                if (previous.conversation_id != session.conversation_id
+                        or previous.fingerprint != fingerprint or not previous.message_ids):
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD,
+                                       "This message operation was already used for different content.")
+                messages = []
+                for identifier in previous.message_ids:
+                    try:
+                        message = self._find_visible_message(conversation, identifier, user_id)
+                    except ServiceError as error:
+                        if error.code != ErrorCode.UNKNOWN_MESSAGE:
+                            raise
+                        continue
+                    if (message.get("sender_user_id") != user_id
+                            or message.get("send_request_id") != request_id):
+                        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD,
+                                           "The stored album identity does not match this operation.")
+                    if not message.get("deleted"):
+                        messages.append(self._message_delivery(session.conversation_id, message))
+                return session.conversation_id, list(previous.message_ids), messages, True
+            reply = session.options["reply_to_message_id"]
+            if reply and self._find_visible_message(conversation, reply, user_id).get("deleted"):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            now = self._now_ms()
+            group_id = optional_media_group_id(new_media_group_id())
+            if not group_id or any(message.get("grouped_id") == group_id for message in conversation.messages):
+                raise ServiceError(ErrorCode.UNKNOWN, "The photo group could not be created.")
+            messages = []
+            attachments = []
+            pending_blob = ""
+            sequence = self._message_commit_sequence
+            try:
+                for part, body in zip(session.parts, contents):
+                    attachment_id = "att_" + secrets.token_hex(16)
+                    pending_blob = attachment_id + ".bin"
+                    storage_key = self._attachment_store.put(attachment_id, body)
+                    attachments.append(AttachmentRecord(
+                        attachment_id=attachment_id, conversation_id=session.conversation_id,
+                        uploader_user_id=user_id, filename=part["filename"], mime_type=part["mime_type"],
+                        size_bytes=len(body), storage_key=storage_key,
+                        content_b64="" if storage_key else base64.b64encode(body).decode("ascii"),
+                    ))
+                    pending_blob = ""
+                    messages.append({
+                        "message_id": self._allocate_message_id(conversation), "sender_user_id": user_id,
+                        "text": part["text"], "formatting": part["formatting"], "created_at_ms": now,
+                        "attachment_id": attachment_id, "grouped_id": group_id,
+                        "silent": session.options["silent"], "reply_to_message_id": reply,
+                        "send_request_id": request_id,
+                    })
+                identifiers = tuple(message["message_id"] for message in messages)
+                receipt = MessageSendReceipt(
+                    user_id, request_id, session.conversation_id, identifiers[0], fingerprint, identifiers,
+                )
+                self._commit_attachment_message(
+                    conversation, messages[0], attachments[0], now_ms=now,
+                    additional=tuple(attachments[1:]), additional_messages=tuple(messages[1:]),
+                    send_receipt=receipt,
+                )
+            except Exception as error:
+                if self._message_commit_sequence == sequence:
+                    self._discard_attachment_blob(pending_blob)
+                    for attachment in attachments:
+                        self._discard_attachment_blob(attachment.storage_key)
+                if isinstance(error, OSError):
+                    raise ServiceError(ErrorCode.UNKNOWN, "Could not save the album.") from None
+                raise
+            return (session.conversation_id, list(identifiers),
+                    [self._message_delivery(session.conversation_id, message) for message in messages], False)
 
     def init_upload(
         self,
@@ -5542,6 +5694,8 @@ class ChatService:
         known_ids = {message["message_id"] for record in self._state.conversations.values()
                      for message in record.messages if message.get("message_id")}
         known_ids.update(receipt.message_id for receipt in self._state.message_send_receipts.values())
+        for receipt in self._state.message_send_receipts.values():
+            known_ids.update(receipt.message_ids)
         for features in self._state.account_features.values():
             known_ids.update(retained_bot_message_ids(features))
         for view in self._state.history_views.values():

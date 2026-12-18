@@ -4122,3 +4122,35 @@ The maintained native read workflow checks the unread count before and after the
 real Bot action, then preserves attributed replies, drafts, Pause/Resume and Remove.
 Separate service contexts, current original views and final overall regression are
 required; offscreen factors do not establish hardware, full-page or platform acceptance.
+
+## Ordinary photo-album service foundation (TASK-335 / REQ-89)
+
+Ordinary chat albums use separate `photo_album_upload_init_request` and
+`photo_album_upload_complete_request` routes with the existing actor/request-bound
+reliable attachment chunk route. This initial service slice accepts 2–10 ordered
+PNG photos, individual captions/formatting and immediate silent/reply options.
+It preserves the cloud draft. Photos use the existing bounded PNG envelope and
+dimension validation; this does not establish full image decoding.
+
+The Python service allocates the group identity and commits all canonical messages,
+conversation-owned attachments and the send receipt in one existing transaction.
+It rechecks current delivery, privacy, media and reply authority before publishing.
+An identical retry acknowledges the complete original message-ID list and returns
+currently visible surviving messages, including current edits. Deleted messages
+stay deleted; a replay produces no new delivery notifications. Conflicting operation
+keys fail closed. Private shortcut assets are not used as ordinary chat storage.
+
+Receipts append optional ordered `message_ids`; the existing first `message_id`
+and scalar fingerprint rules remain. JSON and additive SQLite/PostgreSQL migrations
+retain the full list, and counter recovery reserves every retained member ID after
+history removal. Previous scalar receipts load with an empty list. Running an older
+service against state written by this version is not a supported downgrade path.
+
+The maintained `validate_chat_photo_albums.py` checks owned real TCP, JSON/SQLite,
+new service processes, byte retrieval, authority, transaction failures and replay.
+Storage/ACK faults and previous-schema fixtures are explicit; live PostgreSQL
+acceptance remains separate. This service prerequisite does not enable or accept
+the desktop composer, shared Core intent or durable desktop album retry. Those
+must be integrated next. Split groups of 11–20 photos, mixed/video albums, other
+image encodings, scheduled albums and whole-album forwarding remain open work,
+as do the complete desktop and Python stage acceptance checkpoints.

@@ -754,6 +754,9 @@ class MessageType(StrEnum):
     ATTACHMENT_UPLOAD_INIT_ONCE_REQUEST = "attachment_upload_init_once_request"
     ATTACHMENT_UPLOAD_CHUNK_ONCE_REQUEST = "attachment_upload_chunk_once_request"
     ATTACHMENT_UPLOAD_COMPLETE_ONCE_REQUEST = "attachment_upload_complete_once_request"
+    PHOTO_ALBUM_UPLOAD_INIT_REQUEST = "photo_album_upload_init_request"
+    PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST = "photo_album_upload_complete_request"
+    PHOTO_ALBUM_SEND_RESPONSE = "photo_album_send_response"
     # Phone-number + OTP authentication (M90)
     PHONE_OTP_REQUEST = "phone_otp_request"
     PHONE_OTP_REQUEST_RESPONSE = "phone_otp_request_response"
@@ -2925,6 +2928,29 @@ class AttachmentUploadCompleteOnceRequestPayload(AttachmentUploadCompleteRequest
 
 
 @dataclass(slots=True)
+class PhotoAlbumUploadInitRequestPayload:
+    conversation_id: str
+    request_id: str
+    files: list[dict]
+    options: dict[str, Any] | None = None
+
+
+@dataclass(slots=True)
+class PhotoAlbumUploadCompleteRequestPayload:
+    upload_id: str
+    request_id: str
+
+
+@dataclass(slots=True)
+class PhotoAlbumSendResponsePayload:
+    conversation_id: str
+    request_id: str
+    message_ids: list[str]
+    messages: list[MessageDeliverPayload]
+    replayed: bool
+
+
+@dataclass(slots=True)
 class PhoneOtpRequestPayload:
     """Request delivery of a sign-in code through the configured SMS provider."""
     phone_number: str  # E.164 format, e.g. "+15551234567"
@@ -4386,6 +4412,25 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.PUSH_TOKEN_LIST_REQUEST:
         return {}
+    if message_type in (MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST,
+                        MessageType.PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST):
+        if not isinstance(payload, dict):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        if message_type == MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST:
+            required = {"conversation_id", "request_id", "files"}
+            allowed = required | {"options"}
+            valid = (isinstance(payload.get("conversation_id"), str)
+                     and isinstance(payload.get("files"), list)
+                     and isinstance(payload.get("options", {}), dict))
+            model = PhotoAlbumUploadInitRequestPayload
+        else:
+            required = allowed = {"upload_id", "request_id"}
+            valid = isinstance(payload.get("upload_id"), str)
+            model = PhotoAlbumUploadCompleteRequestPayload
+        if (not valid or required - set(payload) or set(payload) - allowed
+                or not isinstance(payload.get("request_id"), str) or not payload["request_id"]):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        return model(**payload)
     if message_type in (
         MessageType.ATTACHMENT_UPLOAD_INIT_ONCE_REQUEST,
         MessageType.ATTACHMENT_UPLOAD_CHUNK_ONCE_REQUEST,
