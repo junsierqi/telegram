@@ -1897,6 +1897,7 @@ class AccountFeaturesResponsePayload:
     text_send_clear_draft_supported: bool = False
     media_send_clear_draft_supported: bool = False
     media_send_once_supported: bool = False
+    photo_album_send_supported: bool = False
 
 
 @dataclass(slots=True)

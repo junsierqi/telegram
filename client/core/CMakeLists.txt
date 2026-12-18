@@ -277,3 +277,6 @@ target_link_libraries(business_bot_chats_sdk_test PRIVATE client_core)
 
 add_executable(business_bot_execution_sdk_test "${core_sources}/transport/business_bot_execution_test.cpp")
 target_link_libraries(business_bot_execution_sdk_test PRIVATE client_core)
+
+add_executable(photo_album_send_sdk_test "${core_sources}/transport/photo_album_send_test.cpp")
+target_link_libraries(photo_album_send_sdk_test PRIVATE client_core)

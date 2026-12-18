@@ -1174,6 +1174,15 @@ public:
         result.error_message = "Bot media deletion events are unavailable.";
         return result;
     }
+    virtual PhotoAlbumSendResult send_photo_album_once(
+            const std::string&, const std::vector<PhotoAlbumUploadPart>&, const std::string&,
+            const MessageSendOptions& = {}, ChunkedUploadProgressCallback = {},
+            std::size_t = 256 * 1024) {
+        PhotoAlbumSendResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Sending photo albums is unavailable for this provider.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

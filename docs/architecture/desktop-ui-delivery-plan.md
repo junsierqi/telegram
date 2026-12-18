@@ -4154,3 +4154,31 @@ the desktop composer, shared Core intent or durable desktop album retry. Those
 must be integrated next. Split groups of 11–20 photos, mixed/video albums, other
 image encodings, scheduled albums and whole-album forwarding remain open work,
 as do the complete desktop and Python stage acceptance checkpoints.
+
+## Ordinary photo-album SDK (TASK-336 / REQ-90)
+
+The Qt-free backend exposes an optional `send_photo_album_once` method with
+ordinary `PhotoAlbumUploadPart` inputs and a complete `PhotoAlbumSendResult`.
+The method is appended to the established virtual interface; older providers
+return an explicit unsupported result. Existing aggregate fields retain their
+order. The service advertises `photo_album_send_supported`; a missing, false or
+malformed flag remains unsupported. The capability describes API support and
+does not grant permission to send.
+
+The project SDK freezes the original manifest, bytes, destination, operation key
+and options before progress callbacks. It reuses the existing actor/session-bound
+chunk uploader and preserves the cloud draft. It validates the complete ordered
+ID receipt and each returned own PNG member, group, size and ordinary payload
+shape. Fresh responses must include every original member. A committed retry can
+return current edits, a surviving ordered subset or no visible members while
+retaining the complete original IDs. Invalid acknowledgements expose no partial
+successful IDs or messages. There is no scalar or private-template fallback.
+
+The maintained service validator optionally runs the independently compiled
+`photo_album_send_sdk_test` against actual TCP and JSON/SQLite service processes.
+Generated PNGs, capability/acknowledgement mutations, callback changes and dropped
+replies are explicit fixtures, with interception witnesses. SDK source or build
+success alone does not establish runtime acceptance. Persistent grouped Core
+intent, protected local bodies, native ordinary/stash composer activation and the
+final feature regression still follow; this SDK slice does not accept those flows
+or complete either stage checkpoint.

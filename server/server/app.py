@@ -6168,6 +6168,7 @@ class ServerApplication:
                 text_send_clear_draft_supported=True,
                 media_send_clear_draft_supported=True,
                 media_send_once_supported=True,
+                photo_album_send_supported=True,
             )
 
     def _error_response(

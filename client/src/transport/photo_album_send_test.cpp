@@ -1,0 +1,153 @@
+#include "transport/control_plane_client.h"
+
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+std::string read_file(const char* path) {
+    std::ifstream input(path, std::ios::binary);
+    std::string result((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    require(!result.empty(), "Missing owned PNG fixture");
+    return result;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 5, "Expected port, mode and two owned PNG files");
+        const int port = std::stoi(argv[1]);
+        require(port > 0 && port <= 65535, "Invalid owned port");
+        const std::string mode = argv[2];
+        namespace backend = telegram_like::client::backend;
+        telegram_like::client::transport::ControlPlaneClient client;
+        require(client.connect("127.0.0.1", static_cast<unsigned short>(port))
+            && client.login("alice", "alice_pw", "ordinary-photo-sdk").ok, "Owner login failed");
+        const auto first = read_file(argv[3]);
+        const auto second = read_file(argv[4]);
+        backend::TextFormatting bold;
+        bold.spans.push_back({0, 5, "**"});
+        std::vector<backend::PhotoAlbumUploadPart> photos{
+            {"first.png", first, "First", bold}, {"second.png", second, "Second", {}},
+        };
+        if (mode == "ten") {
+            while (photos.size() < 10) {
+                photos.push_back(photos[photos.size() % 2]);
+            }
+        }
+        std::string peer = "conv_alice_bob";
+        std::string key = "sdk.ordinary.album";
+        backend::MessageSendOptions options;
+        options.silent = true;
+        options.reply_to_message_id = "msg_1";
+        options.media_clear_draft = false;
+        if (mode == "invalid-input") {
+            auto one = photos;
+            one.pop_back();
+            require(!client.send_photo_album_once(peer, one, key, options).ok, "Single member accepted");
+            auto empty = photos;
+            empty[1].content.clear();
+            require(!client.send_photo_album_once(peer, empty, key, options).ok, "Empty photo accepted");
+            auto path = photos;
+            path[0].filename = "../outside.png";
+            require(!client.send_photo_album_once(peer, path, key, options).ok, "Parent filename accepted");
+            auto clear = options;
+            clear.media_clear_draft = true;
+            require(!client.send_photo_album_once(peer, photos, key, clear).ok, "Cloud draft clearing accepted");
+            auto schedule = options;
+            schedule.scheduled_at_ms = 4102444800000LL;
+            require(!client.send_photo_album_once(peer, photos, key, schedule).ok, "Scheduled album accepted");
+            require(!client.send_photo_album_once(peer, photos, "bad key", options).ok, "Invalid operation key accepted");
+            std::cout << "[ok] ordinary album invalid input\n";
+            return 0;
+        }
+        bool callback_seen = false;
+        const auto progress = [&](std::size_t, std::size_t) {
+            if (callback_seen) {
+                return;
+            }
+            callback_seen = true;
+            if (mode == "freeze") {
+                photos.clear();
+                key = "mutated-key";
+                peer = "conv_saved_alice";
+                options.silent = false;
+                options.reply_to_message_id.clear();
+            } else if (mode == "rebind-user" || mode == "rebind-session") {
+                const auto user = mode == "rebind-user" ? "bob" : "alice";
+                require(client.login(user, std::string(user) + "_pw", "ordinary-album-rebind").ok,
+                        "Owned callback rebind failed");
+            }
+        };
+        if (mode == "drop") {
+            client.set_timeout_ms(300);
+        }
+        auto result = client.send_photo_album_once(peer, photos, key, options, progress, 31);
+        if (mode.starts_with("cap-")) {
+            require(!result.ok && result.messages.empty() && result.message_ids.empty(), "Unsupported album succeeded");
+            require(result.error_code == (mode == "cap-foreign" ? "invalid_session" : "unsupported_provider"),
+                    "Unexpected capability refusal");
+        } else if (mode.starts_with("bad-")) {
+            require(!result.ok && result.error_code == "bad_response" && result.messages.empty()
+                && result.message_ids.empty(), "Malformed album acknowledgement accepted or partially exposed");
+        } else if (mode.starts_with("rebind-")) {
+            require(callback_seen && !result.ok && result.error_code == "invalid_session"
+                && result.messages.empty() && result.message_ids.empty(), "Retargeted album accepted");
+        } else {
+            if (mode == "drop") {
+                require(!result.ok && result.error_code == "transport_error", "Owned lost reply was not observed");
+                client.disconnect();
+                client.set_timeout_ms(3000);
+                require(client.connect("127.0.0.1", static_cast<unsigned short>(port))
+                    && client.login("alice", "alice_pw", "ordinary-photo-resume").ok, "Owner reconnect failed");
+                result = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+            }
+            const std::size_t count = mode == "ten" ? 10 : 2;
+            require(result.ok && result.request_id == "sdk.ordinary.album"
+                && result.conversation_id == "conv_alice_bob" && result.message_ids.size() == count
+                && result.messages.size() == count, "Ordinary album result missing or changed");
+            require(result.replayed == (mode == "drop" || mode == "process-replay"), "Unexpected replay state");
+            for (std::size_t index = 0; index < count; ++index) {
+                const auto& message = result.messages[index];
+                require(message.message_id == result.message_ids[index] && message.sender_user_id == "u_alice"
+                    && message.mime_type == "image/png" && message.silent && message.reply_to_message_id == "msg_1"
+                    && !message.grouped_id.empty() && message.grouped_id == result.messages.front().grouped_id,
+                    "Wrong album member identity or options");
+                require(message.text == (index % 2 ? "Second" : "First"), "Album caption changed");
+                const auto fetched = client.fetch_attachment(message.attachment_id);
+                require(fetched.ok && fetched.content == (index % 2 ? second : first), "Album original bytes changed");
+            }
+            if (mode == "normal") {
+                const auto ids = result.message_ids;
+                auto replay = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+                require(replay.ok && replay.replayed && replay.message_ids == ids, "Committed retry changed IDs");
+                require(client.edit_message(peer, ids[0], "Edited caption").ok, "Owned caption edit failed");
+                replay = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+                require(replay.ok && replay.replayed && replay.messages[0].text == "Edited caption", "Replay lost current edit");
+                require(client.delete_message(peer, ids[0]).ok, "Owned first delete failed");
+                replay = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+                require(replay.ok && replay.replayed && replay.message_ids == ids && replay.messages.size() == 1
+                    && replay.messages[0].message_id == ids[1], "Partial deletion lost full receipt");
+                require(client.delete_message(peer, ids[1]).ok, "Owned second delete failed");
+                replay = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+                require(replay.ok && replay.replayed && replay.message_ids == ids && replay.messages.empty(),
+                        "Deleted album resurrected or lost receipt");
+            }
+        }
+        std::cout << "[ok] ordinary album SDK " << mode << '\n';
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "ordinary album SDK: " << error.what() << '\n';
+        return 1;
+    }
+}

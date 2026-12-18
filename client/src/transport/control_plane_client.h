@@ -671,6 +671,11 @@ public:
     [[nodiscard]] backend::BusinessBotDeletionEvents business_bot_media_deletion_events(
         const backend::BusinessBotEventsQuery& query) override;
 
+    [[nodiscard]] backend::PhotoAlbumSendResult send_photo_album_once(
+        const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& photos,
+        const std::string& request_id, const backend::MessageSendOptions& options = {},
+        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) override;
+
 private:
     [[nodiscard]] backend::BusinessBotDeletion request_business_bot_deletion(
         const backend::BusinessBotDeleteRequest& request, std::uint32_t permission,
@@ -730,7 +735,7 @@ private:
                                           const std::string& text, bool silent, long long scheduled_at_ms,
                                           const backend::TextFormatting* formatting, const std::string& request_id = {},
                                           int schedule_repeat_period = 0, bool clear_draft = true);
-    enum class SendCapabilityMode { RepeatOnly, Text, Media, ReliableMedia };
+    enum class SendCapabilityMode { RepeatOnly, Text, Media, ReliableMedia, PhotoAlbum };
     [[nodiscard]] AckResult check_send_support(
         const backend::MessageSendOptions& options, SendCapabilityMode mode);
     [[nodiscard]] MessageResult edit_text(const std::string& conversation_id, const std::string& message_id,

@@ -11,10 +11,12 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from copy import deepcopy
 from dataclasses import asdict
+import hashlib
 import json
 import multiprocessing
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
@@ -421,13 +423,188 @@ def postgres_adapter_fixture() -> dict:
     return {"adapter_sql_parameter_row_mapping_only": True, "live_postgres_accepted": False}
 
 
+def verify_sdk(binary: Path, directory: Path) -> dict:
+    directory.mkdir(parents=True, exist_ok=False)
+    fixtures = []
+    for name, contents, _, _ in PHOTOS:
+        path = directory / name
+        path.write_bytes(contents)
+        fixtures.append(str(path))
+    binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
+
+    def run(address: tuple[str, int], mode: str, label: str | None = None) -> None:
+        result = subprocess.run([str(binary), str(address[1]), mode, *fixtures],
+                                capture_output=True, text=True, timeout=45)
+        (directory / ((label or mode) + ".log")).write_text(result.stdout + result.stderr, encoding="utf-8")
+        assert result.returncode == 0, (mode, result.stdout, result.stderr)
+
+    bad_complete = ["key", "peer", "replay", "ids-count", "ids-duplicate", "ids-type", "local-id",
+                    "missing-members", "member-order", "member-id", "member-actor", "size", "fractional-size",
+                    "group", "split-group", "format", "missing-format", "kind", "schedule",
+                    "envelope-actor", "envelope-session", "type", "forward-name",
+                    "forward-conversation", "forward-sender"]
+    bad_upload = ["init-key", "init-size", "chunk-key", "chunk-sequence", "chunk-size", "chunk-upload"]
+    modes = ["normal", "ten", "freeze", "invalid-input", "rebind-user", "rebind-session", "drop",
+             "cap-missing", "cap-false", "cap-malformed", "cap-foreign", "cap-no-media", "cap-no-draft"]
+    modes += ["bad-" + name for name in bad_complete + bad_upload]
+    rows = []
+    for mode in modes:
+        app = ServerApplication()
+        before = {item["message_id"] for item in app.state.conversations[PEER].messages}
+        calls = []
+        witnessed = []
+        dropped = []
+        dispatch = app.dispatch
+
+        def mutate(message: dict, **options) -> dict:
+            result = dispatch(message, **options)
+            kind = message.get("type")
+            if kind == INIT.value:
+                calls.append(deepcopy(message["payload"]))
+            target = ("account_features_response" if mode.startswith("cap-") else
+                      "attachment_upload_init_response" if mode.startswith("bad-init-") else
+                      "attachment_upload_chunk_ack" if mode.startswith("bad-chunk-") else
+                      "photo_album_send_response" if mode.startswith("bad-") else "")
+            if not target or result.get("type") != target or witnessed:
+                return result
+            result = deepcopy(result)
+            body = result["payload"]
+            if mode == "cap-missing":
+                body.pop("photo_album_send_supported")
+            elif mode == "cap-false":
+                body["photo_album_send_supported"] = False
+            elif mode == "cap-malformed":
+                body["photo_album_send_supported"] = "true"
+            elif mode == "cap-foreign":
+                body["user_id"] = "u_bob"
+            elif mode == "cap-no-media":
+                body["media_send_once_supported"] = False
+            elif mode == "cap-no-draft":
+                body["media_send_clear_draft_supported"] = False
+            elif mode in ("bad-key", "bad-init-key", "bad-chunk-key"):
+                body["request_id"] = "foreign-operation"
+            elif mode == "bad-init-size":
+                body["chunk_size"] = 0
+            elif mode == "bad-chunk-sequence":
+                body["sequence"] += 1
+            elif mode == "bad-chunk-size":
+                body["received_bytes"] += 1
+            elif mode == "bad-chunk-upload":
+                body["upload_id"] = "foreign-upload"
+            elif mode == "bad-peer":
+                body["conversation_id"] = "conv_saved_alice"
+            elif mode == "bad-replay":
+                body["replayed"] = "false"
+            elif mode == "bad-ids-count":
+                body["message_ids"].pop()
+            elif mode == "bad-ids-duplicate":
+                body["message_ids"][1] = body["message_ids"][0]
+            elif mode == "bad-ids-type":
+                body["message_ids"][0] = 42
+            elif mode == "bad-local-id":
+                body["message_ids"][0] = body["messages"][0]["message_id"] = "local_foreign"
+            elif mode == "bad-missing-members":
+                body["messages"].pop()
+            elif mode == "bad-member-order":
+                body["messages"].reverse()
+            elif mode == "bad-member-id":
+                body["messages"][0]["message_id"] = "msg_foreign"
+            elif mode == "bad-member-actor":
+                body["messages"][0]["sender_user_id"] = "u_bob"
+            elif mode == "bad-size":
+                body["messages"][0]["size_bytes"] += 1
+            elif mode == "bad-fractional-size":
+                body["messages"][0]["size_bytes"] = 1.5
+            elif mode == "bad-group":
+                body["messages"][0]["grouped_id"] = ""
+            elif mode == "bad-split-group":
+                body["messages"][1]["grouped_id"] = "media_group_" + "0" * 32
+            elif mode == "bad-format":
+                body["messages"][0]["formatting"] = {"spans": [{"offset": 0, "length": 0, "tags": "**"}], "blocks": []}
+            elif mode == "bad-missing-format":
+                body["messages"][0].pop("formatting")
+            elif mode == "bad-kind":
+                body["messages"][0]["contact_card"] = {}
+            elif mode == "bad-schedule":
+                body["messages"][0]["scheduled_at_ms"] = 1e100
+            elif mode == "bad-envelope-actor":
+                result["actor_user_id"] = "u_bob"
+            elif mode == "bad-envelope-session":
+                result["session_id"] = "foreign-session"
+            elif mode == "bad-type":
+                result["type"] = "message_deliver"
+            elif mode == "bad-forward-name":
+                body["messages"][0]["forwarded_from_name"] = "Owned malformed forward marker"
+            elif mode == "bad-forward-conversation":
+                body["messages"][0]["forwarded_from_conversation_id"] = "conv_saved_alice"
+            elif mode == "bad-forward-sender":
+                body["messages"][0]["forwarded_from_sender_user_id"] = "u_bob"
+            else:
+                raise AssertionError("Unimplemented owned wire fault: " + mode)
+            witnessed.append(mode)
+            return result
+
+        def configure(server) -> None:
+            nonlocal dropped
+            if mode == "drop":
+                dropped = drop_first_reply(server, lambda frame: frame.get("type") == "photo_album_send_response", "request_id")
+
+        with patch.object(app, "dispatch", side_effect=mutate), local_server(app, configure) as address:
+            run(address, mode)
+        if mode.startswith(("cap-", "bad-")):
+            assert witnessed == [mode], (mode, witnessed)
+        if mode.startswith("cap-") or mode == "invalid-input":
+            assert not calls and not app.state.message_send_receipts
+        else:
+            assert calls and all(call["conversation_id"] == PEER and call["request_id"] == "sdk.ordinary.album"
+                                 and call["options"]["silent"] is True for call in calls)
+        members = {item["message_id"] for item in app.state.conversations[PEER].messages} - before
+        if mode in ("rebind-user", "rebind-session") or mode.startswith(("bad-init-", "bad-chunk-")):
+            assert not members and not app.state.message_send_receipts
+        elif not mode.startswith("cap-") and mode != "invalid-input":
+            receipt = app.state.message_send_receipts[("u_alice", "sdk.ordinary.album")]
+            assert len(receipt.message_ids) == (10 if mode == "ten" else 2)
+            assert members <= set(receipt.message_ids) and len(app.state.message_send_receipts) == 1
+        if mode == "drop":
+            assert dropped == ["sdk.ordinary.album"] and len(calls) == 2
+        rows.append({"mode": mode, "passed": True, "wire_fault_witnessed": witnessed,
+                     "init_count": len(calls), "dropped_replies": len(dropped)})
+        (directory / "completed.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+        print("[ok] ordinary album SDK", mode, flush=True)
+    processes = []
+    for backend in ("json", "sqlite"):
+        with tempfile.TemporaryDirectory(prefix="album-sdk-restart-") as temporary:
+            root = Path(temporary)
+            storage = ({"state_file": str(root / "state.json")} if backend == "json"
+                       else {"db_file": str(root / "state.sqlite")})
+            storage["attachment_dir"] = str(root / "blobs")
+            with process_service(storage) as (address, first_pid, _):
+                run(address, "process-create", backend + "-process-create")
+            before = ServerApplication(**storage).state.message_send_receipts[("u_alice", "sdk.ordinary.album")]
+            with process_service(storage) as (address, second_pid, _):
+                run(address, "process-replay", backend + "-process-replay")
+            after = ServerApplication(**storage).state.message_send_receipts[("u_alice", "sdk.ordinary.album")]
+            assert first_pid != second_pid and after == before
+            processes.append({"backend": backend, "first_pid": first_pid, "second_pid": second_pid,
+                              "same_durable_receipt": True})
+    assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash
+    result = {"passed": True, "binary_sha256": binary_hash, "modes": rows, "process_restarts": processes,
+              "boundary": "Compiled Qt-free SDK and actual TCP/JSON/SQLite; generated PNG/witnessed wire/ACK/callback fixtures. No desktop/Core persistent intent or livePG acceptance."}
+    (directory / "proof.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, required=True)
+    parser.add_argument("--sdk-binary", type=Path)
+    parser.add_argument("--sdk-only", action="store_true")
     args = parser.parse_args()
+    if args.sdk_only and not args.sdk_binary:
+        parser.error("--sdk-only requires --sdk-binary")
     args.evidence_dir.mkdir(parents=True, exist_ok=False)
     rows = []
-    for backend in ("json", "sqlite"):
+    for backend in (() if args.sdk_only else ("json", "sqlite")):
         for case in (round_trip, invalid_and_binding, atomic_and_authority,
                      lost_ack, restart_and_deletion, receipt_migration):
             with tempfile.TemporaryDirectory(prefix="chat-photo-album-") as temporary:
@@ -440,8 +617,10 @@ def main() -> None:
             (args.evidence_dir / "completed.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
             print("[ok]", backend, case.__name__, flush=True)
     adapter = postgres_adapter_fixture()
+    sdk = verify_sdk(args.sdk_binary.resolve(), args.evidence_dir / "sdk") if args.sdk_binary else None
     (args.evidence_dir / "proof.json").write_text(json.dumps({"passed": True, "cases": rows,
         "postgres_adapter_fixture": adapter,
+        "sdk": sdk,
         "boundary": "Owned TCP/JSON/SQLite/process paths; generated PNG/schema/save/blob/ACK fixtures. No desktop/Core outbox or live PostgreSQL acceptance."}, indent=2), encoding="utf-8")
 
 

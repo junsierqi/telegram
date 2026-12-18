@@ -1212,9 +1212,10 @@ MessageResult ControlPlaneClient::send_text_once(const std::string& conversation
 AckResult ControlPlaneClient::check_send_support(
         const backend::MessageSendOptions& options, const SendCapabilityMode mode) {
     const bool text_policy = mode == SendCapabilityMode::Text && !options.clear_draft;
-    const bool media_policy = (mode == SendCapabilityMode::Media || mode == SendCapabilityMode::ReliableMedia)
+    const bool album = mode == SendCapabilityMode::PhotoAlbum;
+    const bool media_policy = (mode == SendCapabilityMode::Media || mode == SendCapabilityMode::ReliableMedia || album)
         && options.media_clear_draft.has_value();
-    const bool reliable_media = mode == SendCapabilityMode::ReliableMedia;
+    const bool reliable_media = mode == SendCapabilityMode::ReliableMedia || album;
     if (!options.schedule_repeat_period && !text_policy && !media_policy && !reliable_media) {
         return {true, {}, {}};
     }
@@ -1241,6 +1242,9 @@ AckResult ControlPlaneClient::check_send_support(
     }
     if (reliable_media && !features.media_send_once_supported) {
         return {false, "unsupported_provider", "This server does not support reliable media sends."};
+    }
+    if (album && !features.photo_album_send_supported) {
+        return {false, "unsupported_provider", "This server does not support photo album sends."};
     }
     // A capability is not an account permission; Python authorizes each send.
     return {true, {}, {}};
@@ -2846,6 +2850,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.text_send_clear_draft_supported = extract_bool(*payload_obj, "text_send_clear_draft_supported");
     result.media_send_clear_draft_supported = extract_bool(*payload_obj, "media_send_clear_draft_supported");
     result.media_send_once_supported = extract_bool(*payload_obj, "media_send_once_supported");
+    result.photo_album_send_supported = extract_bool(*payload_obj, "photo_album_send_supported");
     result.stars_balance = static_cast<int>(extract_number(*payload_obj, "stars_balance"));
     result.wallet_balance = static_cast<int>(extract_number(*payload_obj, "wallet_balance"));
     result.gifts_available = static_cast<int>(extract_number(*payload_obj, "gifts_available"));
@@ -10409,6 +10414,207 @@ media::StickerActionResult ControlPlaneClient::sticker_catalog_action(const medi
         ++sticker_catalog_change_sequence_;
     }
     return {Status::Applied, {}};
+}
+
+backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
+        const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& photos,
+        const std::string& request_id, const backend::MessageSendOptions& options,
+        ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    backend::PhotoAlbumSendResult result;
+    if (conversation_id.empty() || !backend::valid_send_request_id(request_id)
+            || photos.size() < 2 || photos.size() > media::media_group_max_items
+            || !backend::valid_message_send_options(options) || !options.clear_draft
+            || options.media_clear_draft.value_or(false) || options.scheduled_at_ms
+            || options.schedule_repeat_period) {
+        result.error_code = "invalid_attachment_payload";
+        result.error_message = "Choose an immediate photo album that preserves the chat draft.";
+        return result;
+    }
+    std::size_t total = 0;
+    for (const auto& photo : photos) {
+        if (photo.content.empty() || photo.content.size() > static_cast<std::size_t>(media::photo_max_bytes)
+                || photo.content.size() > backend::attachment_upload_max_bytes - total
+                || photo.filename.empty() || photo.filename.find('\0') != std::string::npos
+                || photo.filename.find_first_of("/\\") != std::string::npos) {
+            result.error_code = "invalid_attachment_payload";
+            return result;
+        }
+        total += photo.content.size();
+    }
+    const auto peer = conversation_id;
+    const auto key = request_id;
+    const auto actor = user_id_;
+    const auto session = session_id_;
+    auto original_options = options;
+    original_options.media_clear_draft = false;
+    const auto formatting_json = [](const backend::TextFormatting& formatting) {
+        std::ostringstream stream;
+        write_text_formatting(stream, formatting,
+            [](auto& output, const auto& value) { output << quote(value); });
+        return stream.str();
+    };
+    struct ExpectedPhoto {
+        std::string filename;
+        std::size_t size_bytes;
+        std::string text;
+        std::string formatting;
+    };
+    std::vector<ExpectedPhoto> expected;
+    std::string content;
+    content.reserve(total);
+    std::string manifest = "[";
+    for (const auto& photo : photos) {
+        if (!expected.empty()) {
+            manifest += ',';
+        }
+        auto formatting = formatting_json(photo.formatting);
+        manifest += "{\"filename\":" + quote(photo.filename) + ",\"mime_type\":\"image/png\""
+            + ",\"size_bytes\":" + std::to_string(photo.content.size())
+            + ",\"text\":" + quote(photo.text) + ",\"formatting\":" + formatting + '}';
+        expected.push_back({photo.filename, photo.content.size(), photo.text, std::move(formatting)});
+        content += photo.content;
+    }
+    manifest += ']';
+    const auto support = check_send_support(original_options, SendCapabilityMode::PhotoAlbum);
+    if (!support.ok) {
+        result.error_code = support.error_code;
+        result.error_message = support.error_message;
+        return result;
+    }
+    ChunkedUploadRequest request;
+    request.init_type = "photo_album_upload_init_request";
+    request.init_payload = "{\"conversation_id\":" + quote(peer) + ",\"request_id\":" + quote(key)
+        + ",\"files\":" + manifest + ",\"options\":{\"clear_draft\":false,\"silent\":"
+        + (original_options.silent ? "true" : "false") + ",\"reply_to_message_id\":"
+        + quote(original_options.reply_to_message_id) + "}}";
+    request.complete_type = "photo_album_upload_complete_request";
+    request.request_id = key;
+    request.expected_actor = actor;
+    request.expected_session = session;
+    request.require_binding = true;
+    const auto response = upload_content(request, content, std::move(progress), chunk_size, result);
+    if (!response) {
+        return result;
+    }
+    const auto body = parse_domain_response(response, "photo_album_send_response", result);
+    if (!body) {
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    const auto invalid = [] {
+        backend::PhotoAlbumSendResult failed;
+        failed.error_code = "bad_response";
+        failed.error_message = "The album acknowledgement does not match the original upload.";
+        return failed;
+    };
+    JsonValue envelope;
+    if (!JsonParser(*response).parse(envelope) || !envelope.is_object()
+            || extract_string(*envelope.as_object(), "actor_user_id") != actor
+            || extract_string(*envelope.as_object(), "session_id") != session) {
+        return invalid();
+    }
+    const auto* replayed_value = find_member(*body, "replayed");
+    const auto* replayed = replayed_value ? std::get_if<bool>(&replayed_value->storage) : nullptr;
+    const auto* ids_value = find_member(*body, "message_ids");
+    const auto* ids = ids_value ? ids_value->as_array() : nullptr;
+    const auto* messages_value = find_member(*body, "messages");
+    const auto* messages = messages_value ? messages_value->as_array() : nullptr;
+    if (extract_string(*body, "conversation_id") != peer || extract_string(*body, "request_id") != key
+            || !replayed || !ids || ids->size() != expected.size() || !messages
+            || messages->size() > ids->size() || (!*replayed && messages->size() != ids->size())) {
+        return invalid();
+    }
+    for (const auto& value : *ids) {
+        const auto* identifier = value.as_string();
+        if (!identifier || identifier->empty() || identifier->size() > 256
+                || identifier->find('\0') != std::string::npos || identifier->starts_with("local_")
+                || std::find(result.message_ids.begin(), result.message_ids.end(), *identifier) != result.message_ids.end()) {
+            return invalid();
+        }
+        result.message_ids.push_back(*identifier);
+    }
+    std::size_t next_position = 0;
+    std::string group;
+    for (const auto& value : *messages) {
+        const auto* fields = value.as_object();
+        if (!fields) {
+            return invalid();
+        }
+        for (const auto* name : {"conversation_id", "message_id", "sender_user_id", "text",
+                                 "attachment_id", "filename", "mime_type", "reply_to_message_id"}) {
+            const auto* field = find_member(*fields, name);
+            if (!field || !field->as_string()) {
+                return invalid();
+            }
+        }
+        const auto identifier = extract_string(*fields, "message_id");
+        const auto found = std::find(result.message_ids.begin() + next_position, result.message_ids.end(), identifier);
+        const auto size = read_nonnegative_integer(*fields, "size_bytes", media::photo_max_bytes);
+        const auto created = read_nonnegative_integer(*fields, "created_at_ms");
+        const auto scheduled_at = read_nonnegative_integer(*fields, "scheduled_at_ms");
+        const auto period = read_nonnegative_integer(*fields, "schedule_repeat_period");
+        const auto* silent_value = find_member(*fields, "silent");
+        const auto* silent = silent_value ? std::get_if<bool>(&silent_value->storage) : nullptr;
+        const auto* scheduled_value = find_member(*fields, "scheduled");
+        const auto* scheduled = scheduled_value ? std::get_if<bool>(&scheduled_value->storage) : nullptr;
+        if (found == result.message_ids.end() || !size || !*size || !created || !*created
+                || !scheduled_at || *scheduled_at || !period || *period || !silent || !scheduled || *scheduled) {
+            return invalid();
+        }
+        for (const auto* name : {"contact_card", "poll", "checklist", "document_media",
+                                 "call_action", "pin_action", "business_bot"}) {
+            const auto* field = find_member(*fields, name);
+            if (field && !std::holds_alternative<std::nullptr_t>(field->storage)) {
+                return invalid();
+            }
+        }
+        const auto position = static_cast<std::size_t>(found - result.message_ids.begin());
+        next_position = position + 1;
+        MessageResult message;
+        fill_message_result(message, *fields);
+        if (!message.ok || message.conversation_id != peer || message.sender_user_id != actor
+                || message.mime_type != "image/png" || message.attachment_id.empty() || message.attachment_id == "pending"
+                || message.filename.empty() || message.grouped_id.empty()
+                || (!group.empty() && message.grouped_id != group)
+                || message.contact_card || message.poll || message.checklist || message.document_media
+                || message.call_action || message.pin_action || message.business_bot
+                || message.scheduled_at_ms || message.schedule_repeat_period
+                || !message.forwarded_from_message_id.empty() || !message.forwarded_from_conversation_id.empty()
+                || !message.forwarded_from_sender_user_id.empty() || !message.forwarded_from_name.empty()
+                || !message.story_reply_to_id.empty()) {
+            return invalid();
+        }
+        group = message.grouped_id;
+        const auto* formatting = find_member(*fields, "formatting");
+        if (!formatting) {
+            return invalid();
+        }
+        if (!std::holds_alternative<std::nullptr_t>(formatting->storage)) {
+            const auto* layout = formatting->as_object();
+            const auto* spans = layout ? find_member(*layout, "spans") : nullptr;
+            const auto* blocks = layout ? find_member(*layout, "blocks") : nullptr;
+            if (!spans || !spans->is_array() || !blocks || !blocks->is_array()
+                    || spans->as_array()->size() != message.formatting.spans.size()
+                    || blocks->as_array()->size() != message.formatting.blocks.size()) {
+                return invalid();
+            }
+        }
+        const auto& original = expected[position];
+        if (!*replayed && (message.filename != original.filename || *size != static_cast<long long>(original.size_bytes)
+                || message.text != original.text || formatting_json(message.formatting) != original.formatting
+                || message.reply_to_message_id != original_options.reply_to_message_id
+                || *silent != original_options.silent)) {
+            return invalid();
+        }
+        result.messages.push_back(std::move(message));
+    }
+    result.conversation_id = peer;
+    result.request_id = key;
+    result.replayed = *replayed;
+    result.ok = true;
+    return result;
 }
 
 }  // namespace telegram_like::client::transport
