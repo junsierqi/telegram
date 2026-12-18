@@ -138,6 +138,53 @@ backend::PhotoAlbumForwardResult album_ack(const chat::PendingPhotoAlbumForward&
     return result;
 }
 
+void verify_distinct_groups() {
+    auto store = source_store();
+    const auto comment = add_comment(store);
+    const auto first = store.add_pending_photo_album_forward(source, identifiers(), target, {}, comment);
+    chat::PhotoAlbumForwardSourceSnapshot other{scope, "u_alice", source,
+        source_store().conversation_view().front().messages};
+    for (auto& message : other.messages) {
+        message.message_id += "_second";
+        message.grouped_id = "media_group_" + std::string(32, 'c');
+    }
+    const auto second = store.add_pending_photo_album_forward(other, target, {}, comment);
+    require(first && second && first->request_id != second->request_id, "Distinct groups not admitted");
+    store.resolve_pending_message(target, comment.local_message_id, comment_ack(comment));
+    require(store.photo_album_forward_ready(*first) && store.photo_album_forward_ready(*second),
+        "One original comment did not ready both groups");
+    auto first_ack = album_ack(*first);
+    auto second_ack = album_ack(*second);
+    for (std::size_t index = 0; index != second_ack.messages.size(); ++index) {
+        auto& message = second_ack.messages[index];
+        message.message_id += "_second";
+        message.grouped_id = "media_group_" + std::string(32, 'd');
+        second_ack.message_ids[index] = message.message_id;
+    }
+    require(store.fail_pending_photo_album_forward(*first, "owned-lost-reply")
+        && store.resolve_pending_photo_album_forward(*second, second_ack), "Partial result control failed");
+    auto restored = owned_store();
+    std::istringstream input(snapshot(store));
+    require(restored.load_from_stream(input), "Two-group snapshot restore failed");
+    require(restored.retry_pending_photo_album_forward(target, first->parts.front().local_message_id) == first,
+        "Retry changed first original group");
+    require(restored.resolve_pending_photo_album_forward(*first, first_ack), "Original first group did not settle");
+    std::vector<std::string> actual;
+    for (const auto& peer : restored.conversation_view()) {
+        if (peer.conversation_id == target) {
+            for (const auto& message : peer.messages) {
+                actual.push_back(message.message_id);
+            }
+        }
+    }
+    std::vector<std::string> expected{comment_ack(comment).message_id};
+    expected.insert(expected.end(), first_ack.message_ids.begin(), first_ack.message_ids.end());
+    expected.insert(expected.end(), second_ack.message_ids.begin(), second_ack.message_ids.end());
+    require(actual == expected && restored.last_message_id(target) == second_ack.message_ids.back(),
+        "Equal-time sibling order or last-message fact changed");
+    std::cout << "[ok] Shared original comment readies two distinct groups; partial ACK/cache/original retry preserves comment-A-B order and last fact.\n";
+}
+
 void verify_state() {
     auto store = source_store();
     const auto original_comment = add_comment(store);
@@ -443,6 +490,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 1) {
             verify_state();
+            verify_distinct_groups();
         } else if (argc == 3 && std::string(argv[1]) == "emit") {
             emit_fixtures(argv[2]);
         } else if (argc == 4 && std::string(argv[1]) == "decode") {

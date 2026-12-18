@@ -4516,3 +4516,29 @@ absent from ordinary live and protected history, original bytes and order after
 restart, inspected pages, and separate working-tree and candidate verification.
 Other source contexts and the remaining feature and stage requirements continue
 under the existing ledger.
+
+## Multiple static photo groups (TASK-347 / REQ-101)
+
+Native selection partitions static PNG messages in source order into distinct
+groups of 2 through 10, within the existing 100-message forwarding selection.
+One original comment and all original group intents enter the protected account
+snapshot before transport starts. Every group keeps its own original request
+identity, options and Retry/Remove actions; confirmed groups are not recreated.
+
+The accepted account owner checks each still-present original operation before
+dispatching it. Its continuation settles and advances independently of a closed
+presentation. A comment response confirms surviving groups sharing that exact
+reference, including when another selected group was removed during the request.
+Partial failures preserve original group identities and newer recipient input.
+
+Multi-group options load and refresh only the currently visible preview groups.
+Their bounded protected thumbnail slots retain the existing 64-entry cache
+limit; a 100-message selection does not require 100 resident image previews.
+
+Acceptance requires actual and isolated candidate builds, independent recipient
+bytes, protected restart/replay, partial loss, cancellation, closed-window and
+selection-boundary checks, inspected pages and retained single-group regression.
+Mixed selections, singleton group fragments, other media, silent/scheduled
+forwarding, remaining source contexts and full stage/platform acceptance remain
+under the existing ledger. This section records behavior under validation; its
+presence alone is not runtime acceptance.

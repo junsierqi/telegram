@@ -44,7 +44,9 @@ SOURCES = (
 )
 
 
-def serve(pipe, database: str, port: int, fault: str, independent_source: bool) -> None:
+def serve(pipe, database: str, port: int, fault: str, independent_source: bool,
+          source_keys: tuple[str, ...] = ("native-forward-source",), drop_group_index: int = 0,
+          hold_comment_until: str = "") -> None:
     try:
         app = ServerApplication(db_file=database)
         dispatch_original = app.dispatch
@@ -69,7 +71,7 @@ def serve(pipe, database: str, port: int, fault: str, independent_source: bool) 
             if kind in {"message_forward", "message_forward_with_options"}:
                 observations["scalar"] += 1
             if kind in {"photo_album_upload_init_request", "attachment_upload_init_once_request"}:
-                if payload.get("request_id") != "native-forward-source":
+                if payload.get("request_id") not in source_keys:
                     observations["new_uploads"] += 1
             response = dispatch_original(message, **options)
             if response.get("type") == "photo_album_forward_response":
@@ -81,10 +83,27 @@ def serve(pipe, database: str, port: int, fault: str, independent_source: bool) 
         app.dispatch = dispatch
         with ThreadedControlPlaneServer(("127.0.0.1", port), app) as server:
             expected = "message_deliver" if fault == "text" else "photo_album_forward_response"
-            dropped = drop_first_reply(server, lambda frame: (
-                frame.get("type") == expected and frame.get("payload", {}).get("request_id")
-                and not frame.get("correlation_id", "").startswith("push_")
-            ), "request_id") if fault else []
+            group_responses = 0
+
+            def reply_fault(frame: dict) -> bool:
+                nonlocal group_responses
+                keyed = frame.get("payload", {}).get("request_id") and not frame.get("correlation_id", "").startswith("push_")
+                if not keyed:
+                    return False
+                if hold_comment_until and frame.get("type") == "message_deliver":
+                    deadline = time.monotonic() + 15
+                    while not Path(hold_comment_until).exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    assert Path(hold_comment_until).exists(), "Owned comment gate was not released"
+                if not fault or frame.get("type") != expected:
+                    return False
+                if fault == "text":
+                    return True
+                index = group_responses
+                group_responses += 1
+                return index == drop_group_index
+
+            dropped = drop_first_reply(server, reply_fault, "request_id") if fault or hold_comment_until else []
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             pipe.send(("ready", server.server_address[1], os.getpid()))
@@ -100,10 +119,13 @@ def serve(pipe, database: str, port: int, fault: str, independent_source: bool) 
 
 
 @contextmanager
-def service(database: Path, port: int = 0, fault: str = "", independent_source: bool = False):
+def service(database: Path, port: int = 0, fault: str = "", independent_source: bool = False,
+            source_keys: tuple[str, ...] = ("native-forward-source",), drop_group_index: int = 0,
+            hold_comment_until: str = ""):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
-    process = context.Process(target=serve, args=(child, str(database), port, fault, independent_source))
+    process = context.Process(target=serve, args=(child, str(database), port, fault, independent_source,
+                                               source_keys, drop_group_index, hold_comment_until))
     process.start()
     child.close()
     try:
@@ -115,13 +137,17 @@ def service(database: Path, port: int = 0, fault: str = "", independent_source: 
     finally:
         if process.is_alive():
             parent.send("stop")
+        # Drain the observations before joining: a large group receipt can fill
+        # the pipe while the stopped child is still writing its final evidence.
+        received = parent.poll(10)
+        reply = parent.recv() if received else None
         process.join(10)
         if process.is_alive():
             process.terminate()  # Only the child created by this fixture.
             process.join(5)
             raise AssertionError("Owned native forwarding service did not stop")
-        assert process.exitcode == 0 and parent.poll(3)
-        kind, result = parent.recv()
+        assert process.exitcode == 0 and reply is not None
+        kind, result = reply
         assert kind == "stopped"
         state["result"] = result
         if "evidence" in state:

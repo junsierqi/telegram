@@ -47,6 +47,7 @@
 #include "app_desktop/tests/text_outbox_smoke.h"
 #include "app_desktop/tests/photo_album_outbox_smoke.h"
 #include "app_desktop/tests/photo_album_forward_smoke.h"
+#include "app_desktop/tests/photo_album_forward_batch_smoke.h"
 #include "media/media_group.h"
 #include "app_desktop/tests/owned_conversations_smoke.h"
 #include "app_desktop/contacts/contact_selection.h"
@@ -17390,7 +17391,7 @@ private:
     }
 
     void request_thumbnails_for_visible_messages(const desktop_ui::DesktopConversation* source = nullptr,
-            std::function<bool()> source_current = {}) {
+            std::function<bool()> source_current = {}, QSet<QString> protected_keys = {}) {
         if(!client_)return;const auto* conv=source ? source : store_.selected_conversation();if(!conv)return;
         const auto preferences=native_auto_download_preferences();
         const auto request = [&](const desktop_ui::DesktopMessage& m, const std::string& aid, bool option_photo) {
@@ -17407,7 +17408,7 @@ private:
             const auto ticket=++thumbnail_request_ticket_;thumbnail_inflight_.insert(key,ticket);
             const auto messageId=m.message_id,sourcePeer=conv->conversation_id,filename=m.filename;
             const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto generation=session_generation_;const auto client=client_;
-            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,typedAnimation,option_photo,source_current]{
+            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,typedAnimation,option_photo,source_current,protected_keys]{
                 const auto fetched=client->fetch_attachment(aid);QImage image;desktop_ui::NativeGifPreviewInfo info;
                 std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset;const auto bytes=qint64(fetched.content.size());
                 if(fetched.ok&&!fetched.content.empty()&&bytes<=32*1024*1024){
@@ -17431,7 +17432,7 @@ private:
                     }
 #endif
                 }
-                QMetaObject::invokeMethod(qApp,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,option_photo,aid,source_current,image=std::move(image),info,asset=std::move(asset)]()mutable{
+                QMetaObject::invokeMethod(qApp,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,option_photo,aid,source_current,protected_keys,image=std::move(image),info,asset=std::move(asset)]()mutable{
                     if(!guard||thumbnail_inflight_.value(key)!=ticket)return;thumbnail_inflight_.remove(key);
                     if(shutting_down_||client_!=client||session_generation_!=generation||store_.current_user_id()!=actor||store_.account_scope()!=scope)return;
                     const auto preferences = native_auto_download_preferences();
@@ -17462,7 +17463,7 @@ private:
                         : std::any_of(peers.begin(), peers.end(), allowed_in_peer) || current_matches;
                     const auto* grouped = current_matches && subset.view != messages_ ? subset.conversation : nullptr;
                     if(!allowed||image.isNull())return;
-                    reserve_thumbnail_cache_slot(key);
+                    reserve_thumbnail_cache_slot(key, protected_keys);
                     if(gif&&asset){
                         while(!gif_assets_.isEmpty()&&gif_asset_bytes_+bytes>32*1024*1024){const auto old=gif_assets_.begin().key();gif_asset_bytes_-=gif_assets_.take(old)->content.size();gif_preview_infos_[old].loaded=false;thumbnail_cache_.remove(old);}
                         if(const auto old=gif_assets_.take(key))gif_asset_bytes_-=old->content.size();
@@ -51997,14 +51998,42 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         page->findChild<QWidget*>("forwardOptionsPreview"));
                     require(view && view->model() && view->model()->rowCount() > 0,
                         "Actual grouped options preview model unavailable");
-                    const auto members = view->model()->index(0, 0)
-                        .data(desktop_ui::BubbleMessageModel::PhotoGroupRole).toList();
                     QJsonArray ids;
-                    for (const auto& member : members) {
-                        ids.push_back(member.toMap().value("id").toString());
+                    for (int row = 0; row < view->model()->rowCount(); ++row) {
+                        const auto members = view->model()->index(row, 0)
+                            .data(desktop_ui::BubbleMessageModel::PhotoGroupRole).toList();
+                        for (const auto& member : members) {
+                            ids.push_back(member.toMap().value("id").toString());
+                        }
                     }
                     require(ids == config.value("ordered_ids").toArray(),
                         "Actual grouped preview differs from canonical source/send order");
+                    if (config.contains("source_groups")) {
+                        const auto ready = [view] {
+                            bool visible = false;
+                            for (int row = 0; row < view->model()->rowCount(); ++row) {
+                                const auto index = view->model()->index(row, 0);
+                                if (!view->visualRect(index).intersects(view->viewport()->rect())) {
+                                    continue;
+                                }
+                                for (const auto& member : index.data(
+                                        desktop_ui::BubbleMessageModel::PhotoGroupRole).toList()) {
+                                    visible = true;
+                                    if (member.toMap().value("frame").value<QPixmap>().isNull()) {
+                                        return false;
+                                    }
+                                }
+                            }
+                            return visible;
+                        };
+                        QElapsedTimer timer;
+                        timer.start();
+                        while (!ready() && timer.elapsed() < 30000) {
+                            qApp->processEvents(QEventLoop::AllEvents, 20);
+                            QThread::msleep(5);
+                        }
+                        require(ready(), "Actual visible multi-group options thumbnails unavailable");
+                    }
                 };
                 if (config.value("independent_source").toBool()) {
                     auto* view = saved_group_history_->messages();
@@ -52158,7 +52187,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 menu->popup(mapToGlobal(QPoint(440, 220)));
                 return menu;
             };
-            desktop_ui::verify_photo_album_forward(actions);
+            QFile batch_input(QDir(qstr(args_.smoke_save_dir)).filePath("album-forward-input.json"));
+            require(batch_input.open(QIODevice::ReadOnly), "Forward input file unavailable");
+            if (QJsonDocument::fromJson(batch_input.readAll()).object().contains("source_groups")) {
+                desktop_ui::verify_photo_album_forward_batch(actions);
+            } else {
+                desktop_ui::verify_photo_album_forward(actions);
+            }
             std::cout << "[ok] actual native durable photo-album forwarding\n";
             qApp->exit(0);
         } catch (const std::exception& error) {
@@ -66396,14 +66431,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     struct ForwardCommentState {
+        enum class AlbumProgress { Pending, Confirmed, Removed };
+        struct Album {
+            telegram_like::client::chat::PendingPhotoAlbumForward intent;
+            AlbumProgress progress = AlbumProgress::Pending;
+        };
         QString source;
         QStringList targets;
         std::string scope;
         std::optional<telegram_like::client::chat::PendingTextSend> intent;
         NativeRichTextState submitted_state;
         bool acknowledged = false;
-        std::optional<telegram_like::client::chat::PendingPhotoAlbumForward> album;
-        bool album_acknowledged = false;
+        std::vector<Album> albums;
     };
 
     static std::shared_ptr<ForwardCommentState> forward_comment_for_recipient(
@@ -66411,7 +66450,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const QString& source, const QStringList& targets) {
         if (retained && retained->source == source && retained->targets == targets
                 && (!retained->intent || retained->intent->conversation_id == destination)
-                && (!retained->album || retained->album->conversation_id == destination)) {
+                && std::all_of(retained->albums.begin(), retained->albums.end(), [&](const auto& album) {
+                    return album.intent.conversation_id == destination;
+                })) {
             return retained;
         }
         auto result = std::make_shared<ForwardCommentState>();
@@ -69806,6 +69847,50 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QObject::connect(remove,&QPushButton::clicked,dialog,[this,valid,page=QPointer<QDialog>(dialog)] { if(!page) return; if(valid()) hide_composer_reply_bar(); page->accept(); });
         QObject::connect(recipient,&QPushButton::clicked,dialog,[this,valid,draft,submitted,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } const auto options=*draft; page->accept(); forward_messages(submitted.forward_targets,submitted.forward_source,options,submitted.forward_token,submitted.forward_rows); });
         refresh(); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
+        QSet<QString> preview_groups;
+        for (const auto& item : items) {
+            if (!item.grouped_id.empty()) {
+                preview_groups.insert(qstr(item.grouped_id));
+            }
+        }
+        if (preview_groups.size() > 1) {
+            auto* thumbnails = new QTimer(dialog);
+            thumbnails->setInterval(60);
+            auto preview_source = *source;
+            preview_source.messages.clear();
+            QObject::connect(thumbnails, &QTimer::timeout, dialog,
+                [this, preview, thumbnails, valid, source = std::move(preview_source), items] {
+                    if (!valid()) {
+                        thumbnails->stop();
+                        return;
+                    }
+                    preview->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
+                    QSet<QString> visible_ids;
+                    for (int row = 0; row < preview->model()->rowCount(); ++row) {
+                        const auto index = preview->model()->index(row, 0);
+                        if (!preview->visualRect(index).intersects(preview->viewport()->rect())) {
+                            continue;
+                        }
+                        for (const auto& member : index.data(
+                                desktop_ui::BubbleMessageModel::PhotoGroupRole).toList()) {
+                            visible_ids.insert(member.toMap().value("id").toString());
+                        }
+                    }
+                    auto requests = source;
+                    requests.messages.clear();
+                    QSet<QString> protected_keys;
+                    for (const auto& item : items) {
+                        if (requests.messages.size() < 20 && visible_ids.contains(qstr(item.message_id))) {
+                            requests.messages.push_back(item);
+                            protected_keys.insert(qstr(item.attachment_id));
+                        }
+                    }
+                    // Keep the existing cache bound; only the visible preview groups
+                    // need protected slots, not every message in a large selection.
+                    request_thumbnails_for_visible_messages(&requests, {}, protected_keys);
+                });
+            thumbnails->start();
+        }
     }
 
     void send_forward_draft(bool silent,long long scheduledAt) {
@@ -69823,7 +69908,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     std::vector<std::string> photo_album_forward_selection(const QString& source, const QStringList& targets,
             const std::shared_ptr<const MessageSourceSnapshot>& captured = {}) const {
-        if (targets.size() < 2 || targets.size() > 10) {
+        if (targets.size() < 2 || targets.size() > 100) {
             return {};
         }
         const auto rows = forward_source_rows(source, captured);
@@ -69832,20 +69917,31 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         std::vector<std::string> result;
         std::string group;
+        std::set<std::string> groups;
+        std::size_t group_size = 0;
         for (const auto& row : rows->messages) {
             if (!targets.contains(qstr(row.message_id))) {
                 continue;
             }
             if (row.deleted || row.scheduled || row.grouped_id.empty() || row.attachment_id.empty()
                     || row.attachment_id == "pending" || row.mime_type != "image/png" || row.document_media
-                    || row.delivery_state == "pending" || row.delivery_state == "failed"
-                    || (!group.empty() && group != row.grouped_id)) {
+                    || row.delivery_state == "pending" || row.delivery_state == "failed") {
                 return {};
             }
+            if (group != row.grouped_id) {
+                if ((!group.empty() && group_size < 2) || !groups.insert(row.grouped_id).second) {
+                    return {};
+                }
+                group_size = 0;
+            }
             group = row.grouped_id;
+            if (++group_size > 10) {
+                return {};
+            }
             result.push_back(row.message_id);
         }
-        return result.size() == static_cast<std::size_t>(targets.size()) ? result : std::vector<std::string>{};
+        return group_size >= 2 && result.size() == static_cast<std::size_t>(targets.size())
+            ? result : std::vector<std::string>{};
     }
 
     bool settle_retained_photo_album_forward_comment(const std::shared_ptr<backend::ChatBackend>& provider,
@@ -69878,8 +69974,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const auto found = forward_album_states_.find(intent.request_id);
         const auto state = found == forward_album_states_.end() ? nullptr : found->second.lock();
-        if (state && state->album == intent && state->scope == scope && result.ok) {
-            state->album_acknowledged = true;
+        if (state && state->scope == scope && result.ok) {
+            for (auto& album : state->albums) {
+                if (album.intent == intent) {
+                    album.progress = ForwardCommentState::AlbumProgress::Confirmed;
+                }
+            }
         }
         if (auto* presenter = runtime_presenter(runtime)) {
             presenter->capture_active_account_runtime();
@@ -69888,73 +69988,159 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return true;
     }
 
-    void dispatch_photo_album_forward(const telegram_like::client::chat::PendingPhotoAlbumForward& intent,
+    struct PhotoAlbumForwardDispatch {
+        std::shared_ptr<backend::ChatBackend> provider;
+        std::string scope;
+        std::string actor;
+        std::vector<telegram_like::client::chat::PendingPhotoAlbumForward> groups;
+        std::size_t next = 0;
+        bool accepted = true;
+        std::function<void(bool)> finish;
+    };
+
+    void advance_photo_album_forward(const std::shared_ptr<PhotoAlbumForwardDispatch>& dispatch) {
+        const auto runtime = account_runtimes_ ? account_runtimes_->find(dispatch->provider) : nullptr;
+        if (shutting_down_ || !runtime || !runtime->session()->owns_local_identity()
+                || runtime->session()->store().account_scope() != dispatch->scope
+                || runtime->session()->store().current_user_id() != dispatch->actor) {
+            dispatch->finish(false);
+            return;
+        }
+        auto& store = runtime->session()->store();
+        while (dispatch->next < dispatch->groups.size()) {
+            const auto intent = dispatch->groups[dispatch->next++];
+            if (store.pending_photo_album_forward(intent.conversation_id, intent.parts.front().local_message_id)
+                    != intent) {
+                dispatch->accepted = false;
+                const auto found = forward_album_states_.find(intent.request_id);
+                if (const auto state = found == forward_album_states_.end() ? nullptr : found->second.lock()) {
+                    for (auto& album : state->albums) {
+                        if (album.intent == intent && album.progress == ForwardCommentState::AlbumProgress::Pending) {
+                            album.progress = ForwardCommentState::AlbumProgress::Removed;
+                        }
+                    }
+                }
+                continue;
+            }
+            if (!store.photo_album_forward_ready(intent)) {
+                dispatch->accepted = false;
+                continue;
+            }
+            const auto owner = QPointer<DesktopWindow>(this);
+            std::thread([owner, dispatch, intent] {
+                std::vector<std::string> sources;
+                for (const auto& part : intent.parts) {
+                    sources.push_back(part.source_message_id);
+                }
+                const auto result = dispatch->provider->forward_photo_album_once(intent.source_conversation_id,
+                    sources, intent.conversation_id, intent.request_id, intent.options);
+                QMetaObject::invokeMethod(qApp, [owner, dispatch, intent, result] {
+                    if (!owner) {
+                        dispatch->finish(false);
+                        return;
+                    }
+                    const bool settled = owner->settle_retained_photo_album_forward(
+                        dispatch->provider, dispatch->scope, intent, result);
+                    dispatch->accepted = dispatch->accepted && settled && result.ok;
+                    owner->advance_photo_album_forward(dispatch);
+                }, Qt::QueuedConnection);
+            }).detach();
+            return;
+        }
+        dispatch->finish(dispatch->accepted);
+    }
+
+    void dispatch_photo_album_forwards(
+            const std::vector<telegram_like::client::chat::PendingPhotoAlbumForward>& groups,
             const std::function<void(bool)>& completed = {}) {
+        if (groups.empty()) {
+            if (completed) {
+                completed(true);
+            }
+            return;
+        }
         const auto provider = client_;
         const auto scope = store_.account_scope();
         const auto generation = session_generation_;
         const auto window = QPointer<DesktopWindow>(this);
-        const auto retained_owner = QPointer<DesktopWindow>(account_domain());
-        const auto comment = store_.pending_photo_album_forward_comment(intent);
+        const auto owner = QPointer<DesktopWindow>(account_domain());
+        auto dispatch = std::make_shared<PhotoAlbumForwardDispatch>();
+        dispatch->provider = provider;
+        dispatch->scope = scope;
+        dispatch->actor = groups.front().sender_user_id;
+        dispatch->groups = groups;
         forward_generation_ = generation;
         forward_inflight_ = true;
         send_->setEnabled(false);
         render_store();
-        const auto finish = [window, provider, scope, generation, intent, completed](bool accepted) {
+        dispatch->finish = [window, provider, scope, generation, groups, completed](bool accepted) {
             if (window && !window->presentation_closed_ && !window->shutting_down_ && window->client_ == provider
                     && window->session_generation_ == generation && window->store_.account_scope() == scope
-                    && window->store_.current_user_id() == intent.sender_user_id) {
+                    && window->store_.current_user_id() == groups.front().sender_user_id) {
                 window->forward_inflight_ = false;
                 window->send_->setEnabled(true);
                 window->render_store();
                 window->update_message_selection_bar();
-                if (!accepted && window->store_.pending_photo_album_forward(
-                        intent.conversation_id, intent.parts.front().local_message_id) == intent) {
-                    window->show_native_toast("Could not confirm this forwarded album. Retry it from your outbox.");
+                const bool pending = std::any_of(groups.begin(), groups.end(), [&](const auto& intent) {
+                    return window->store_.pending_photo_album_forward(
+                        intent.conversation_id, intent.parts.front().local_message_id) == intent;
+                });
+                if (!accepted && pending) {
+                    window->show_native_toast("Could not confirm these forwarded albums. Retry them from your outbox.");
                 }
                 if (completed) {
                     completed(accepted);
                 }
             }
         };
-        const auto send_group = [retained_owner, provider, scope, intent, finish] {
-            std::thread([retained_owner, provider, scope, intent, finish] {
-                std::vector<std::string> sources;
-                for (const auto& part : intent.parts) {
-                    sources.push_back(part.source_message_id);
-                }
-                const auto result = provider->forward_photo_album_once(intent.source_conversation_id, sources,
-                    intent.conversation_id, intent.request_id, intent.options);
-                QMetaObject::invokeMethod(qApp, [retained_owner, provider, scope, intent, result, finish] {
-                    const bool settled = retained_owner
-                        && retained_owner->settle_retained_photo_album_forward(provider, scope, intent, result);
-                    finish(settled && result.ok);
-                }, Qt::QueuedConnection);
-            }).detach();
-        };
+        const auto comment = store_.pending_photo_album_forward_comment(groups.front());
         if (!comment) {
-            if (store_.photo_album_forward_ready(intent)) {
-                send_group();
-            } else {
-                finish(false);
-            }
+            owner->advance_photo_album_forward(dispatch);
             return;
         }
-        std::thread([retained_owner, provider, scope, intent, comment = *comment, send_group, finish] {
-            const auto result = provider->send_text_once(intent.conversation_id, comment.text,
+        std::thread([owner, dispatch, comment = *comment] {
+            const auto result = dispatch->provider->send_text_once(comment.conversation_id, comment.text,
                 comment.request_id, comment.options, comment.formatting);
-            QMetaObject::invokeMethod(qApp, [retained_owner, provider, scope, intent, result, send_group, finish] {
-                const bool settled = retained_owner
-                    && retained_owner->settle_retained_photo_album_forward_comment(provider, scope, intent, result);
-                // Confirm against the retained current Core graph before starting the group.
-                // A removed/replaced operation cannot trigger its second network operation.
-                if (settled && result.ok) {
-                    send_group();
-                } else {
-                    finish(false);
+            QMetaObject::invokeMethod(qApp, [owner, dispatch, comment, result] {
+                if (!owner) {
+                    dispatch->finish(false);
+                    return;
                 }
+                const auto runtime = owner->account_runtimes_ ? owner->account_runtimes_->find(dispatch->provider) : nullptr;
+                bool settled = false;
+                if (runtime) {
+                    for (const auto& intent : dispatch->groups) {
+                        const auto current = runtime->session()->store().pending_photo_album_forward_comment(intent);
+                        if (current && current->request_id == comment.request_id
+                                && current->local_message_id == comment.local_message_id
+                                && current->sender_user_id == comment.sender_user_id
+                                && current->text == comment.text && current->options == comment.options
+                                && same_forward_comment_formatting(current->formatting, comment.formatting)) {
+                            settled = owner->settle_retained_photo_album_forward_comment(
+                                dispatch->provider, dispatch->scope, intent, result);
+                            break;
+                        }
+                    }
+                }
+                if (settled && result.ok) {
+                    owner->advance_photo_album_forward(dispatch);
+                    return;
+                }
+                if (settled) {
+                    for (const auto& intent : dispatch->groups) {
+                        backend::PhotoAlbumForwardResult failure;
+                        failure.error_code = "comment_unconfirmed";
+                        owner->settle_retained_photo_album_forward(dispatch->provider, dispatch->scope, intent, failure);
+                    }
+                }
+                dispatch->finish(false);
             }, Qt::QueuedConnection);
         }).detach();
+    }
+
+    void dispatch_photo_album_forward(const telegram_like::client::chat::PendingPhotoAlbumForward& intent,
+            const std::function<void(bool)>& completed = {}) {
+        dispatch_photo_album_forwards({intent}, completed);
     }
 
     bool submit_photo_album_forward(const std::string& destination, const ComposerSnapshot& submitted,
@@ -69962,8 +70148,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             bool preserve_destination_draft, bool consume_stash, const std::shared_ptr<ForwardCommentState>& state,
             const NativeRichTextState& raw, const std::string& text, const backend::TextFormatting& formatting,
             const std::vector<std::string>& sources) {
-        if (!can_forward_photo_album() || (state->album && (state->scope != store_.account_scope()
-                || state->album->sender_user_id != store_.current_user_id()))) {
+        if (!can_forward_photo_album() || (!state->albums.empty() && (state->scope != store_.account_scope()
+                || state->albums.front().intent.sender_user_id != store_.current_user_id()))) {
             show_native_toast("Forwarding this photo album isn't available for this account. Your draft has been kept.");
             return false;
         }
@@ -69982,7 +70168,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             draft.text.clear();
             draft.rich = {};
         };
-        if (state->album && state->album_acknowledged) {
+        if (!state->albums.empty() && std::all_of(state->albums.begin(), state->albums.end(), [](const auto& album) {
+                return album.progress != ForwardCommentState::AlbumProgress::Pending;
+            })) {
             consumed(retained);
             if (completed) {
                 completed(retained);
@@ -69990,22 +70178,51 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return true;
         }
         bool created_comment = false;
-        bool created_album = false;
-        std::optional<telegram_like::client::chat::PendingPhotoAlbumForward> intent;
-        if (state->album) {
-            intent = store_.retry_pending_photo_album_forward(destination, state->album->parts.front().local_message_id);
-            if (!intent || *intent != *state->album) {
-                show_native_toast("That forwarded album is sending or was removed. Use its outbox action.");
-                return false;
+        const bool created_albums = state->albums.empty();
+        std::vector<telegram_like::client::chat::PendingPhotoAlbumForward> intents;
+        std::optional<PendingTextSend> comment;
+        const auto rollback = [&] {
+            for (const auto& intent : intents) {
+                (void)store_.rollback_pending_photo_album_forward(intent);
             }
-            if (const auto comment = store_.pending_photo_album_forward_comment(*intent)) {
-                (void)store_.retry_pending_text_send(destination, comment->local_message_id);
+            if (created_comment && comment) {
+                store_.apply_message_deleted(destination, comment->local_message_id);
+            }
+        };
+        if (!created_albums) {
+            for (auto& album : state->albums) {
+                if (album.progress != ForwardCommentState::AlbumProgress::Pending) {
+                    continue;
+                }
+                const auto current = store_.pending_photo_album_forward(
+                    destination, album.intent.parts.front().local_message_id);
+                if (!current) {
+                    album.progress = ForwardCommentState::AlbumProgress::Removed;
+                    continue;
+                }
+                if (*current != album.intent) {
+                    show_native_toast("That forwarded album changed. Use its outbox action.");
+                    return false;
+                }
+                const auto retry = store_.retry_pending_photo_album_forward(
+                    destination, album.intent.parts.front().local_message_id);
+                if (!retry || *retry != album.intent) {
+                    show_native_toast("That forwarded album is sending or was removed. Use its outbox action.");
+                    return false;
+                }
+                intents.push_back(*retry);
+                if (const auto linked = store_.pending_photo_album_forward_comment(*retry)) {
+                    (void)store_.retry_pending_text_send(destination, linked->local_message_id);
+                }
             }
         } else {
-            std::optional<PendingTextSend> comment;
             if (state->intent) {
                 comment = store_.pending_text_send(destination, state->intent->local_message_id);
-                if (!comment || comment->request_id != state->intent->request_id || state->acknowledged) {
+                if (!comment || comment->request_id != state->intent->request_id
+                        || comment->sender_user_id != state->intent->sender_user_id
+                        || comment->text != state->intent->text || comment->options != state->intent->options
+                        || !same_forward_comment_formatting(comment->formatting, state->intent->formatting)
+                        || state->acknowledged) {
                     show_native_toast("That comment is no longer in your outbox. Start forwarding again.");
                     return false;
                 }
@@ -70019,58 +70236,79 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     return false;
                 }
             }
+            const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows);
             const backend::MessageForwardOptions options{submitted.forward_options > 0, submitted.forward_options == 2};
-            if (submitted.forward_rows) {
-                telegram_like::client::chat::PhotoAlbumForwardSourceSnapshot source{
-                    submitted.forward_rows->scope, submitted.forward_rows->actor, str(submitted.forward_source), {}};
-                if (const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows)) {
-                    for (const auto& id : sources) {
-                        const auto found = std::find_if(rows->messages.begin(), rows->messages.end(),
-                            [&](const auto& row) { return row.message_id == id; });
-                        if (found != rows->messages.end()) {
-                            source.messages.push_back(*found);
-                        }
+            std::vector<telegram_like::client::chat::PhotoAlbumForwardSourceSnapshot> partitions;
+            if (rows) {
+                for (const auto& id : sources) {
+                    const auto found = std::find_if(rows->messages.begin(), rows->messages.end(),
+                        [&](const auto& row) { return row.message_id == id; });
+                    if (found == rows->messages.end()) {
+                        rollback();
+                        return false;
                     }
+                    if (partitions.empty() || partitions.back().messages.back().grouped_id != found->grouped_id) {
+                        partitions.push_back({store_.account_scope(), store_.current_user_id(),
+                            str(submitted.forward_source), {}});
+                    }
+                    partitions.back().messages.push_back(*found);
                 }
-                intent = store_.add_pending_photo_album_forward(source, destination, options, comment);
-            } else {
-                intent = comment ? store_.add_pending_photo_album_forward(str(submitted.forward_source), sources,
-                    destination, options, *comment) : store_.add_pending_photo_album_forward(
-                    str(submitted.forward_source), sources, destination, options);
             }
-            if (!intent) {
-                if (created_comment) {
-                    store_.apply_message_deleted(destination, comment->local_message_id);
+            for (auto& source : partitions) {
+                std::optional<telegram_like::client::chat::PendingPhotoAlbumForward> intent;
+                if (submitted.forward_rows) {
+                    source.account_scope = submitted.forward_rows->scope;
+                    source.actor_user_id = submitted.forward_rows->actor;
+                    intent = store_.add_pending_photo_album_forward(source, destination, options, comment);
+                } else {
+                    std::vector<std::string> ids;
+                    for (const auto& row : source.messages) {
+                        ids.push_back(row.message_id);
+                    }
+                    intent = comment ? store_.add_pending_photo_album_forward(str(submitted.forward_source), ids,
+                        destination, options, *comment) : store_.add_pending_photo_album_forward(
+                        str(submitted.forward_source), ids, destination, options);
                 }
-                show_native_toast("These photos cannot be forwarded together. Your draft has been kept.");
+                if (!intent) {
+                    rollback();
+                    show_native_toast("These photos cannot be forwarded together. Your draft has been kept.");
+                    return false;
+                }
+                intents.push_back(*intent);
+            }
+            if (intents.empty()) {
+                rollback();
                 return false;
             }
-            created_album = true;
-            state->intent = comment;
         }
         if (!save_cache()) {
-            if (created_album) {
-                (void)store_.rollback_pending_photo_album_forward(*intent);
-                if (created_comment && state->intent) {
-                    store_.apply_message_deleted(destination, state->intent->local_message_id);
-                    state->intent.reset();
-                }
+            if (created_albums) {
+                rollback();
             } else {
-                store_.fail_pending_photo_album_forward(*intent, "cache_save_failed");
-                if (const auto comment = store_.pending_photo_album_forward_comment(*intent)) {
-                    store_.fail_pending_message(destination, comment->local_message_id, "cache_save_failed");
+                for (const auto& intent : intents) {
+                    store_.fail_pending_photo_album_forward(intent, "cache_save_failed");
+                    if (const auto linked = store_.pending_photo_album_forward_comment(intent)) {
+                        store_.fail_pending_message(destination, linked->local_message_id, "cache_save_failed");
+                    }
                 }
             }
             render_store();
-            show_native_toast("Could not save this forwarded album. Your draft has been kept.");
+            show_native_toast("Could not save these forwarded albums. Your draft has been kept.");
             return false;
         }
         state->scope = store_.account_scope();
         state->submitted_state = raw;
-        state->album = intent;
+        if (created_albums) {
+            state->intent = comment;
+            for (const auto& intent : intents) {
+                state->albums.push_back({intent});
+            }
+        }
         auto* domain = account_domain();
         std::erase_if(domain->forward_album_states_, [](const auto& entry) { return entry.second.expired(); });
-        domain->forward_album_states_[intent->request_id] = state;
+        for (const auto& intent : intents) {
+            domain->forward_album_states_[intent.request_id] = state;
+        }
         // Ordinary input and prepared stash transfer ownership on durable admission.
         // Recipient batches retain only the same original operation for their Retry.
         if (completed && consume_stash) {
@@ -70096,9 +70334,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (messages_->selectedMessageIds() == submitted.forward_targets) {
             messages_->clearMessageSelection();
         }
-        dispatch_photo_album_forward(*intent, [completed, consume_stash, retained, consumed](bool ok) mutable {
+        dispatch_photo_album_forwards(intents, [completed, consume_stash, retained, consumed, state](bool ok) mutable {
             if (completed && !consume_stash) {
-                if (ok) {
+                if (ok || std::all_of(state->albums.begin(), state->albums.end(), [](const auto& album) {
+                        return album.progress != ForwardCommentState::AlbumProgress::Pending;
+                    })) {
                     consumed(retained);
                 }
                 completed(retained);
@@ -70152,7 +70392,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const auto album_sources = photo_album_forward_selection(
             submitted.forward_source, targets, submitted.forward_rows);
-        if (comment_state->album || !album_sources.empty()) {
+        if (!comment_state->albums.empty() || !album_sources.empty()) {
             return submit_photo_album_forward(destination, submitted, previousDraftPeer,
                 stashedCompletion, preserve_destination_draft, consume_stash, comment_state, raw, text, formatting, album_sources);
         }
