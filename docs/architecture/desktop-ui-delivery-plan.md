@@ -4079,3 +4079,17 @@ verification, current original views and final regression are recorded in the le
 Offscreen factors and the private dialog adapter do not prove physical context-menu
 gestures, hardware DPR or whole-page/platform acceptance. Remaining notification/media
 formats, playback, system integration and the first two stage checkpoints stay open.
+
+## Sticker raw-body visibility (TASK-332 / REQ-86)
+
+Telegram Desktop 7.4.4 hides raw message text for its unwrapped sticker content.
+The native timeline follows this rule in both measurement and painting, preserving
+the existing sticker image and time/status footer. Other media retain their captions.
+Raw sticker text accepted by the API remains in shared Core and durable service data;
+this presentation rule adds no caption editor or data transformation.
+
+The existing real sticker deletion workflow checks the actual delegate against a
+test-only empty-text view, including dimensions, pixels and unchanged original text
+and attachment identity. Cancel, draft, deletion scope, durable removal and the Bot's
+own SDK remain part of that workflow. Standalone raster probes and offscreen factors
+do not establish full sticker-format, physical DPR, full-page or platform acceptance.

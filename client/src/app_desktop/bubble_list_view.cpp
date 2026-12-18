@@ -1934,7 +1934,9 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         m.forwardedHeight=native_text_lines(QStringLiteral("Forwarded from %1").arg(forwarded),base_font(13,true),contentMax,2).size()*service.height();
     }
     QString shownText = deleted ? QStringLiteral("<deleted>") : strip_message_markers(text,index.data(BubbleMessageModel::SampleMetadataRole).toBool());
-    if (systemMessage || dateChipMessage || pollMessage) shownText.clear();
+    if (sticker || systemMessage || dateChipMessage || pollMessage) {
+        shownText.clear();
+    }
     QFontMetrics fm(base_font(13));
     QRect textRect = fm.boundingRect(QRect(0, 0, contentMax, 1),
                                      Qt::TextWordWrap, shownText);
@@ -2526,7 +2528,10 @@ void BubbleDelegate::paint(QPainter* painter,
         y += layout.textHeight;
     } else {
         QString shownText = deleted ? QStringLiteral("<deleted>") : strip_message_markers(text,index.data(BubbleMessageModel::SampleMetadataRole).toBool());
-        if (systemMessage || dateChipMessage || pollMessage) shownText.clear();
+        if (index.data(BubbleMessageModel::StickerDocumentRole).toBool()
+            || systemMessage || dateChipMessage || pollMessage) {
+            shownText.clear();
+        }
         painter->setPen(is_conference_invitation(index) ? accentText : primaryText);
         painter->setFont(base_font(13));
         QRect r(content.left(), y, content.width(), layout.textHeight);

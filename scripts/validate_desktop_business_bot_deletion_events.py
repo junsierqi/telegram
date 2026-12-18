@@ -270,12 +270,24 @@ def run_case(args, *, media_kind: str | None = None) -> dict:
         "draft_preserved", "row_removed", "actual_ui_submit", "scope_controls_fully_visible"))
     if media_kind is not None:
         assert frame["original_attachment_id"] == target_attachment_id
+    sticker_probe = None
+    if media_kind == "sticker":
+        probe_dir = evidence / "sticker-body-probe"
+        sticker_probe = json.loads((probe_dir / "proof.json").read_text())
+        assert sticker_probe["raw_text"] == original_text
+        assert sticker_probe["attachment_id"] == target_attachment_id
+        assert all(sticker_probe[key] for key in ("raw_text_preserved", "same_size", "same_pixels"))
+        sticker_probe["images"] = {
+            name: hashlib.sha256((probe_dir / name).read_bytes()).hexdigest()
+            for name in ("actual.png", "empty-control.png")
+        }
     images = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in evidence.glob("*.png")}
     assert len(images) == (5 if args.case in ("config-save-failure", "delete-save-failure") else 4), images
     proof = {"case": args.case, "theme": args.theme, "scale": args.scale, "media_kind": media_kind,
         "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
         "sdk_sha256": hashlib.sha256(args.sdk_binary.read_bytes()).hexdigest(), "images": images,
         "canonical_message": canonical, "original_attachment_id": target_attachment_id,
+        "sticker_body_probe": sticker_probe,
         "owner_hidden": owner_hidden, "actual_ui_deletion": True,
         "sdk_exact_ID_only_notice": True, "bot_user_id": sdk_actor, "old_cursors_unchanged": True,
         "sdk_no_fallback": True, "configuration_fault": config_fault, "deletion_fault": deletion_fault,

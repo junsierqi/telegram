@@ -24,6 +24,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QImage>
+#include <QIdentityProxyModel>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -33,6 +34,7 @@
 #include <QAction>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QPainter>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRadioButton>
@@ -292,6 +294,55 @@ void verify_business_bot_edits(const BusinessBotsSmokeActions& actions, const QJ
     await("edit-sdk-checked");
 }
 
+void verify_hidden_sticker_text(QListView* view, const QModelIndex& target, const QDir& directory) {
+    class EmptyStickerText final : public QIdentityProxyModel {
+    public:
+        explicit EmptyStickerText(const QModelIndex& target) : target_(target) {
+        }
+        QVariant data(const QModelIndex& index, int role) const override {
+            if (role == BubbleMessageModel::TextRole && mapToSource(index) == target_) {
+                return QString();
+            }
+            return QIdentityProxyModel::data(index, role);
+        }
+    private:
+        QModelIndex target_;
+    } empty_text(target);
+    empty_text.setSourceModel(view->model());
+    const auto control = empty_text.mapFromSource(target);
+    const auto raw_text = target.data(BubbleMessageModel::TextRole).toString();
+    const auto render = [&](const QModelIndex& index) {
+        QStyleOptionViewItem option;
+        option.initFrom(view);
+        option.widget = view;
+        option.rect = QRect(0, 0, view->viewport()->width(), 500);
+        option.rect.setHeight(view->itemDelegate()->sizeHint(option, index).height());
+        QImage image(option.rect.size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        view->itemDelegate()->paint(&painter, option, index);
+        return image;
+    };
+    const auto actual = render(target);
+    const auto empty = render(control);
+    require(directory.mkdir("sticker-body-probe"), "Sticker body probe directory unavailable");
+    const QDir probe(directory.filePath("sticker-body-probe"));
+    require(actual.save(probe.filePath("actual.png")) && empty.save(probe.filePath("empty-control.png")),
+        "Original sticker delegate images unavailable");
+    const bool same_size = actual.size() == empty.size();
+    const bool same_pixels = actual == empty;
+    const bool text_preserved = target.data(BubbleMessageModel::TextRole).toString() == raw_text;
+    QFile witness(probe.filePath("proof.json"));
+    require(witness.open(QIODevice::WriteOnly) && witness.write(QJsonDocument(QJsonObject{
+        {"raw_text", raw_text}, {"raw_text_preserved", text_preserved},
+        {"actual_height", actual.height()}, {"empty_height", empty.height()},
+        {"same_size", same_size}, {"same_pixels", same_pixels},
+        {"attachment_id", target.data(BubbleMessageModel::AttachmentIdRole).toString()}}).toJson()) > 0,
+        "Sticker body probe witness unavailable");
+    require(same_size && same_pixels && text_preserved,
+        "Sticker raw text changes native geometry or pixels");
+}
+
 void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
     const QDir directory(actions.evidence);
     const auto scenario = parameters.value("case").toString();
@@ -386,6 +437,9 @@ void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions
             == target.value("original_text").toString() && (!media_feed || (!attachment_id.isEmpty()
                 && index.data(BubbleMessageModel::AttachmentIdRole).toString() == attachment_id));
     }), "Actual owner deletion target did not reach timeline");
+    if (find_message().data(BubbleMessageModel::StickerDocumentRole).toBool()) {
+        verify_hidden_sticker_text(actions.messages, find_message(), directory);
+    }
     const auto draft = parameters.value("draft").toString();
     const auto button = [](QDialog* dialog, QMessageBox::StandardButton standard) -> QPushButton* {
         for (auto* value : dialog->findChildren<QPushButton*>()) {
