@@ -46,6 +46,7 @@
 #include "app_desktop/tests/account_recovery_smoke.h"
 #include "app_desktop/tests/text_outbox_smoke.h"
 #include "app_desktop/tests/photo_album_outbox_smoke.h"
+#include "app_desktop/tests/photo_album_forward_smoke.h"
 #include "media/media_group.h"
 #include "app_desktop/tests/owned_conversations_smoke.h"
 #include "app_desktop/contacts/contact_selection.h"
@@ -529,6 +530,7 @@ struct Args {
     bool ui_account_runtime_smoke = false;
     bool ui_text_outbox_smoke = false;
     bool ui_photo_album_outbox_smoke = false;
+    bool ui_photo_album_forward_smoke = false;
     bool ui_contact_selection_smoke = false;
     bool ui_saved_groups_smoke = false;
     bool ui_profile_stories_smoke = false;
@@ -3955,6 +3957,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-contact-selection-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_contact_selection_smoke = true;
+        } else if (arg == "--ui-photo-album-forward-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_photo_album_forward_smoke = true;
         } else if (arg == "--ui-photo-album-outbox-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_photo_album_outbox_smoke = true;
@@ -10760,7 +10765,7 @@ public:
             ++contact_cache_generation_;
         };
         QObject::connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString& message) {
-            if(args_.gui_smoke || args_.preview_smoke || (args_.ui_workflow_smoke && !args_.ui_account_recovery_smoke && !(args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke)) || message.isEmpty() || message.startsWith("Connected") || message.startsWith("Disconnected") || message.startsWith("Connecting") || message == "Registering..." || message.startsWith("Waiting for network")) return;
+            if(args_.gui_smoke || args_.preview_smoke || (args_.ui_workflow_smoke && !args_.ui_account_recovery_smoke && !(args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke)) || message.isEmpty() || message.startsWith("Connected") || message.startsWith("Disconnected") || message.startsWith("Connecting") || message == "Registering..." || message.startsWith("Waiting for network")) return;
             show_native_toast(message);
         });
         statusBar()->showMessage("Disconnected");
@@ -10821,6 +10826,8 @@ public:
                         run_saved_groups_workflow_smoke();
                     } else if (args_.ui_contact_selection_smoke) {
                         run_contact_selection_workflow_smoke();
+                    } else if (args_.ui_photo_album_forward_smoke) {
+                        run_photo_album_forward_workflow_smoke();
                     } else if (args_.ui_photo_album_outbox_smoke) {
                         run_photo_album_outbox_workflow_smoke();
                     } else if (args_.ui_text_outbox_smoke) {
@@ -15287,15 +15294,17 @@ private:
         };
         const bool attachment_send = store_.pending_attachment_send(peer_id, local).has_value();
         const bool photo_album_send = store_.pending_photo_album_send(peer_id, local).has_value();
+        const bool photo_album_forward = store_.pending_photo_album_forward(peer_id, local).has_value();
         if (message->delivery_state == "failed"
-            && (store_.pending_text_send(peer_id, local) || attachment_send || photo_album_send) &&
+            && (store_.pending_text_send(peer_id, local) || attachment_send || photo_album_send || photo_album_forward) &&
             has_project_direct_chat_service()) {
             auto* retry = add_peer_menu_action(menu, "Retry", "scheduled_send_now", [this, valid, peer_id, local] {
                 if (valid()) {
                     retry_pending_send(peer_id, local);
                 }
             });
-            retry->setObjectName(photo_album_send ? "retryPhotoAlbumSendAction"
+            retry->setObjectName(photo_album_forward ? "retryPhotoAlbumForwardAction"
+                : photo_album_send ? "retryPhotoAlbumSendAction"
                 : attachment_send ? "retryAttachmentSendAction" : "retryTextSendAction");
         }
         if (!message->text.empty()) {
@@ -18794,7 +18803,7 @@ private:
 
     bool saved_accounts_enabled() const {
         return !args_.ui_preview && !args_.gui_smoke &&
-               (!args_.ui_workflow_smoke || args_.ui_account_recovery_smoke || (args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke) || args_.ui_account_runtime_smoke) &&
+               (!args_.ui_workflow_smoke || args_.ui_account_recovery_smoke || (args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke) || args_.ui_account_runtime_smoke) &&
                desktop_ui::local_passcode_supported();
     }
 
@@ -19239,7 +19248,7 @@ private:
         if (!is_account_domain()) {
             return account_domain()->account_registry();
         }
-        const auto directory = (args_.ui_account_recovery_smoke || (args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke) || args_.ui_account_runtime_smoke)
+        const auto directory = (args_.ui_account_recovery_smoke || (args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke) || args_.ui_account_runtime_smoke)
             ? qstr(args_.smoke_save_dir)
             : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         return desktop_ui::AccountRegistry(QDir(directory).filePath("accounts.dat"));
@@ -51887,6 +51896,209 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return show_prepared_files({std::move(file)});
     }
 
+    void run_photo_album_forward_workflow_smoke() {
+        try {
+            const auto require = [](bool condition, const char* message) {
+                if (!condition) {
+                    throw std::runtime_error(message);
+                }
+            };
+            desktop_ui::PhotoAlbumForwardSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.sign_in = [this] { connect_for_direct_workflow_smoke(); };
+            actions.restore = [this] { start_saved_account_or_login(); };
+            actions.ready = [this] {
+                const auto* features = accepted_send_features();
+                return logged_in_ && store_.current_user_id() == "u_alice" && features
+                    && features->photo_album_forward_supported && account_cache_key().size() == 32;
+            };
+            actions.store = [this]() -> const telegram_like::client::chat::ChatStore& { return store_; };
+            actions.cache_path = [this] { return qstr(active_cache_file_); };
+            actions.cache_key = [this] { return account_cache_key(); };
+            actions.disconnect = [this] { client_->disconnect(); };
+            actions.select_peer = [this](const std::string& peer) {
+                store_.set_selected_conversation(peer);
+                conversation_->setText(qstr(peer));
+                render_store();
+            };
+            actions.idle = [this] { return !forward_inflight_; };
+            actions.draft_kept = [this] {
+                return composer_reply_mode_ == "Forward" && composer_forward_targets_.size() >= 2
+                    && composer_->text() == "Original forward comment";
+            };
+            actions.newer_draft = [this] { composer_->setText("Newer forward draft"); };
+            actions.composer_text = [this] { return composer_->text(); };
+            actions.send = [this, require](const QJsonObject& config) {
+                const auto source = config.value("source").toString();
+                const auto destination = config.value("destination").toString();
+                QStringList identifiers;
+                for (const auto& item : config.value("ids").toArray()) {
+                    identifiers.push_back(item.toString());
+                }
+                const auto check_preview_order = [require, config](QDialog* page) {
+                    auto* view = dynamic_cast<desktop_ui::BubbleListView*>(
+                        page->findChild<QWidget*>("forwardOptionsPreview"));
+                    require(view && view->model() && view->model()->rowCount() > 0,
+                        "Actual grouped options preview model unavailable");
+                    const auto members = view->model()->index(0, 0)
+                        .data(desktop_ui::BubbleMessageModel::PhotoGroupRole).toList();
+                    QJsonArray ids;
+                    for (const auto& member : members) {
+                        ids.push_back(member.toMap().value("id").toString());
+                    }
+                    require(ids == config.value("ordered_ids").toArray(),
+                        "Actual grouped preview differs from canonical source/send order");
+                };
+                store_.set_selected_conversation(str(source));
+                conversation_->setText(source);
+                render_store();
+                forward_messages(identifiers);
+                auto* chooser = qobject_cast<QDialog*>(first_top_level("forwardRecipientModal"));
+                require(chooser && chooser->isVisible(), "Actual album recipient chooser unavailable");
+                auto* search = chooser->findChild<QLineEdit*>("forwardRecipientSearch");
+                auto* list = chooser->findChild<QListWidget*>("forwardRecipients");
+                require(search && list, "Actual album recipient search unavailable");
+                QListWidgetItem* target = nullptr;
+                for (int index = 0; index < list->count(); ++index) {
+                    if (list->item(index)->data(Qt::UserRole).toString() == destination) {
+                        target = list->item(index);
+                    }
+                }
+                require(target, "Actual album destination missing");
+                search->setText(target->text());
+                require(!target->isHidden(), "Actual album recipient search hid matching target");
+                require(save_gui_smoke_capture(chooser, "album-forward-chooser"), "Album chooser capture failed");
+                if (config.value("entry").toString() == "batch") {
+                    const auto batch_page = QPointer<QDialog>(chooser);
+                    list->customContextMenuRequested(list->visualItemRect(target).center());
+                    auto* menu = list->findChild<QMenu*>("forwardRecipientsMenu");
+                    require(menu && !menu->actions().empty(), "Actual recipient Select menu unavailable");
+                    menu->actions().front()->trigger();
+                    menu->close();
+                    require(target->isSelected(), "Actual batch recipient was not selected");
+                    auto* note = dynamic_cast<NativeContactNoteEditor*>(
+                        chooser->findChild<QWidget*>("forwardRecipientsComment"));
+                    require(note && note->isVisible(), "Actual batch comment unavailable");
+                    NativeRichTextState comment;
+                    comment.text = config.value("comment").toString();
+                    comment.spans.push_back({0, 8, "**"});
+                    note->setRichState(comment);
+                    auto* options_button = chooser->findChild<QPushButton*>("forwardRecipientsOptions");
+                    require(options_button && options_button->isVisible(), "Actual batch options unavailable");
+                    options_button->click();
+                    auto* options = qobject_cast<QDialog*>(first_top_level("forwardOptionsModal"));
+                    require(options, "Actual batch options page unavailable");
+                    check_preview_order(options);
+                    if (config.value("options").toInt() > 0) {
+                        options->findChild<QPushButton*>("forwardOptionsNames")->click();
+                    }
+                    if (config.value("options").toInt() == 2) {
+                        options->findChild<QPushButton*>("forwardOptionsCaptions")->click();
+                    }
+                    require(save_gui_smoke_capture(options, "album-forward-options"), "Batch options capture failed");
+                    options->findChild<QPushButton*>("forwardOptionsSave")->click();
+                    auto* send = chooser->findChild<QPushButton*>("forwardRecipientsSend");
+                    auto* error = chooser->findChild<QLabel*>("forwardRecipientsError");
+                    require(send && send->isEnabled() && error, "Actual batch Send unavailable");
+                    send->click();
+                    QElapsedTimer timer;
+                    timer.start();
+                    while (batch_page && batch_page->isVisible() && !error->isVisible() && timer.elapsed() < 30000) {
+                        qApp->processEvents(QEventLoop::AllEvents, 20);
+                        QThread::msleep(5);
+                    }
+                    require(batch_page && error->isVisible() && send->isEnabled(), "Actual recipient retry was not retained");
+                    require(save_gui_smoke_capture(chooser, "album-forward-batch-retry"), "Batch retry capture failed");
+                    if (config.value("case").toString() == "batch-retry") {
+                        send->click();
+                        timer.restart();
+                        while (batch_page && batch_page->isVisible() && timer.elapsed() < 30000) {
+                            qApp->processEvents(QEventLoop::AllEvents, 20);
+                            QThread::msleep(5);
+                        }
+                        require(!batch_page || !batch_page->isVisible(), "Actual recipient retry failed to finish");
+                    } else {
+                        chooser->findChild<QPushButton*>("forwardRecipientsCancel")->click();
+                    }
+                    return;
+                }
+                list->itemClicked(target);
+                if (config.value("entry").toString() == "saved") {
+                    return;
+                }
+                require(composer_reply_mode_ == "Forward" && store_.selected_conversation_id() == str(destination),
+                    "Actual album chooser failed to stage original selection");
+                const auto option = config.value("options").toInt();
+                show_forward_options();
+                auto* options = qobject_cast<QDialog*>(first_top_level("forwardOptionsModal"));
+                require(options, "Actual album forward options unavailable");
+                check_preview_order(options);
+                if (option > 0) {
+                    auto* names = options->findChild<QPushButton*>("forwardOptionsNames");
+                    require(names, "Actual album attribution option unavailable");
+                    names->click();
+                }
+                if (option == 2) {
+                    auto* captions = options->findChild<QPushButton*>("forwardOptionsCaptions");
+                    require(captions && captions->isVisible(), "Actual album caption option unavailable");
+                    captions->click();
+                }
+                require(save_gui_smoke_capture(options, "album-forward-options"), "Album options capture failed");
+                auto* save = options->findChild<QPushButton*>("forwardOptionsSave");
+                require(save, "Actual album options Save unavailable");
+                save->click();
+                NativeRichTextState comment;
+                comment.text = config.value("comment").toString();
+                if (!comment.text.isEmpty()) {
+                    comment.spans.push_back({0, 8, "**"});
+                }
+                composer_->setRichState(comment);
+                if (config.value("entry").toString() == "stash") {
+                    require(exchange_compose_stash(), "Actual forward Stash unavailable");
+                    composer_->setText("Newer forward draft");
+                    show_compose_stash_menu(mapToGlobal(QPoint(440, 220)));
+                    auto* menu = findChild<QMenu*>("composeStashMenu");
+                    require(menu, "Actual forward stash menu unavailable");
+                    QAction* send = nullptr;
+                    for (auto* item : menu->actions()) {
+                        if (item->text() == "Send message") {
+                            send = item;
+                        }
+                    }
+                    require(send && send->isEnabled(), "Actual forward stash Send unavailable");
+                    send->trigger();
+                    menu->close();
+                } else {
+                    send_->click();
+                }
+            };
+            actions.open_menu = [this](const std::string& local) {
+                for (const auto& room : store_.conversation_view()) {
+                    if (std::any_of(room.messages.begin(), room.messages.end(), [&](const auto& row) {
+                            return row.message_id == local;
+                        })) {
+                        store_.set_selected_conversation(room.conversation_id);
+                        conversation_->setText(qstr(room.conversation_id));
+                        break;
+                    }
+                }
+                render_store();
+                auto* menu = new QMenu(this);
+                populate_message_context_menu(menu, qstr(local));
+                menu->popup(mapToGlobal(QPoint(440, 220)));
+                return menu;
+            };
+            desktop_ui::verify_photo_album_forward(actions);
+            std::cout << "[ok] actual native durable photo-album forwarding\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop photo album forward failed: " << error.what() << '\n';
+            grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("album-forward-failed.png"));
+            qApp->exit(1);
+        }
+    }
+
     void run_photo_album_outbox_workflow_smoke() {
         try {
             const auto require = [](bool condition, const char* message) {
@@ -66121,13 +66333,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::optional<telegram_like::client::chat::PendingTextSend> intent;
         NativeRichTextState submitted_state;
         bool acknowledged = false;
+        std::optional<telegram_like::client::chat::PendingPhotoAlbumForward> album;
+        bool album_acknowledged = false;
     };
 
     static std::shared_ptr<ForwardCommentState> forward_comment_for_recipient(
             const std::shared_ptr<ForwardCommentState>& retained, const std::string& destination,
             const QString& source, const QStringList& targets) {
         if (retained && retained->source == source && retained->targets == targets
-                && (!retained->intent || retained->intent->conversation_id == destination)) {
+                && (!retained->intent || retained->intent->conversation_id == destination)
+                && (!retained->album || retained->album->conversation_id == destination)) {
             return retained;
         }
         auto result = std::make_shared<ForwardCommentState>();
@@ -66303,10 +66518,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto targets=draft.forward_targets.isEmpty() ? QStringList{draft.target} : draft.forward_targets;
             if(draft.forward_source.isEmpty() || targets.isEmpty() || targets.size()>100 || targets.contains(QString())) return false;
             if(silent || scheduledAt>0 || scheduledView) { show_native_toast("Forward scheduling and silent forwarding aren't available for this account yet."); return false; }
-            if(forward_inflight_ || preview_content_sharing_disabled(str(draft.forward_source)) || draft.forward_options) { show_native_toast("This forward can't be sent with the current account options. Your draft has been kept."); return false; }
+            if(forward_inflight_ || preview_content_sharing_disabled(str(draft.forward_source))) { show_native_toast("This forward can't be sent with the current account options. Your draft has been kept."); return false; }
             it->sending=true; refresh_compose_stash();
-            submit_forward_draft(peer,draft,{},[this,key,scheduledView,scope,request](const ComposerSnapshot& remaining) { if(scope!=store_.account_scope()) return; auto& map=compose_stashes(scheduledView); auto item=map.find(key); if(item==map.end() || item->request!=request) return; if(compose_snapshot_has_content(remaining)) *item=ComposeStash{remaining}; else map.erase(item); refresh_compose_stash(); });
-            return true;
+            const bool admitted = submit_forward_draft(peer,draft,{},[this,key,scheduledView,scope,request](const ComposerSnapshot& remaining) { if(scope!=store_.account_scope()) return; auto& map=compose_stashes(scheduledView); auto item=map.find(key); if(item==map.end() || item->request!=request) return; if(compose_snapshot_has_content(remaining)) *item=ComposeStash{remaining}; else map.erase(item); refresh_compose_stash(); }, true, true);
+            if (!admitted) {
+                auto item = compose_stashes(scheduledView).find(key);
+                if (item != compose_stashes(scheduledView).end() && item->request == request) {
+                    item->sending = false;
+                }
+                refresh_compose_stash();
+            }
+            return admitted;
         }
         if(draft.text.trimmed().isEmpty()) return false;
         // Submit the captured stash directly. Never install it in the visible
@@ -68542,6 +68764,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (account_sign_out_pending() || !has_project_direct_chat_service()) {
             return;
         }
+        if (store_.pending_photo_album_forward(peer, local)) {
+            if (forward_inflight_) {
+                return;
+            }
+            const auto intent = store_.retry_pending_photo_album_forward(peer, local);
+            if (!intent) {
+                return;
+            }
+            const auto comment = store_.pending_photo_album_forward_comment(*intent);
+            if (comment) {
+                (void)store_.retry_pending_text_send(peer, comment->local_message_id);
+            }
+            if (active_cache_file_.empty() || account_cache_key().size() != 32 || !save_cache()) {
+                store_.fail_pending_photo_album_forward(*intent, "cache_save_failed");
+                if (comment) {
+                    store_.fail_pending_message(peer, comment->local_message_id, "cache_save_failed");
+                }
+                render_store();
+                show_native_toast("Could not save this forwarded album. Check local storage and retry.");
+                return;
+            }
+            dispatch_photo_album_forward(*intent);
+            return;
+        }
         if (store_.pending_photo_album_send(peer, local)) {
             const auto intent = store_.retry_pending_photo_album_send(peer, local);
             if (!intent) {
@@ -68590,6 +68836,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                 }, Qt::QueuedConnection);
             }).detach();
+            return;
+        }
+        // A linked comment's Retry owns the same complete original group.
+        std::string linked_group;
+        for (const auto& room : store_.conversation_view()) {
+            if (room.conversation_id != peer) {
+                continue;
+            }
+            for (const auto& row : room.messages) {
+                if (row.send_forward_source && row.send_forward_source->comment
+                        && row.send_forward_source->comment->local_message_id == local
+                        && row.send_album_index == 0 && store_.pending_photo_album_forward(peer, row.message_id)) {
+                    linked_group = row.message_id;
+                    break;
+                }
+            }
+        }
+        if (!linked_group.empty()) {
+            retry_pending_send(peer, linked_group);
             return;
         }
         const auto intent = store_.retry_pending_text_send(peer, local);
@@ -69023,14 +69288,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         if (const auto rows = forward_source_rows(qstr(source), captured)) {
             QSet<QString> groups;
+            bool grouped_selection = false;
             for (const auto& message : rows->messages) {
                 if (!message.grouped_id.empty() && ids.contains(qstr(message.message_id))) {
                     const auto group = qstr(message.grouped_id);
-                    if (groups.contains(group)) {
-                        show_native_toast("Forwarding photo albums is not available yet. Your selection has been kept.");
-                        return;
-                    }
+                    grouped_selection = grouped_selection || groups.contains(group);
                     groups.insert(group);
+                }
+            }
+            if (grouped_selection) {
+                const auto album = photo_album_forward_selection(qstr(source), ids, captured);
+                if (!can_forward_photo_album() || album.empty()) {
+                    show_native_toast("This grouped selection cannot be forwarded yet. Your selection has been kept.");
+                    return;
                 }
             }
         }
@@ -69397,7 +69667,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (!source) {
             return;
         }
-        for(const auto& id:submitted.forward_targets) for(const auto& message:source->messages)
+        auto preview_targets = submitted.forward_targets;
+        const auto ordered = photo_album_forward_selection(
+            submitted.forward_source, preview_targets, submitted.forward_rows);
+        if (!ordered.empty()) {
+            preview_targets.clear();
+            for (const auto& id : ordered) {
+                preview_targets.push_back(qstr(id));
+            }
+        }
+        for(const auto& id:preview_targets) for(const auto& message:source->messages)
                 if(qstr(message.message_id)==id && !message.deleted) items.push_back(message);
         if(items.empty() || items.size()!=size_t(submitted.forward_targets.size())) return;
         QSet<QString> senders; int captions=0;
@@ -69443,6 +69722,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 message.forwarded_from_name=dropNames ? std::string() : original.forwarded_from_name;
                 message.formatting=dropCaptions && !message.attachment_id.empty() ? backend::TextFormatting{} : original.formatting;
                 message.document_media=original.document_media;
+                message.grouped_id=original.grouped_id;
                 message.contact_card=original.contact_card;
                 message.sender_user_id="color_preview_reader"; message.reply_to_message_id.clear(); message.reaction_summary.clear(); message.pinned=false;
                 peer.messages.push_back(std::move(message));
@@ -69465,10 +69745,288 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         submit_forward_draft(store_.selected_conversation_id(),composer_snapshot());
     }
 
+    bool can_forward_photo_album() const {
+        const auto* features = accepted_send_features();
+        return client_ && args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_)
+            && features && features->photo_album_forward_supported && !active_cache_file_.empty()
+            && account_cache_key().size() == 32 && !cache_writes_blocked_;
+    }
+
+    std::vector<std::string> photo_album_forward_selection(const QString& source, const QStringList& targets,
+            const std::shared_ptr<const MessageSourceSnapshot>& captured = {}) const {
+        if (targets.size() < 2 || targets.size() > 10) {
+            return {};
+        }
+        const auto rows = forward_source_rows(source, captured);
+        if (!rows) {
+            return {};
+        }
+        std::vector<std::string> result;
+        std::string group;
+        for (const auto& row : rows->messages) {
+            if (!targets.contains(qstr(row.message_id))) {
+                continue;
+            }
+            if (row.deleted || row.scheduled || row.grouped_id.empty() || row.attachment_id.empty()
+                    || row.attachment_id == "pending" || row.mime_type != "image/png" || row.document_media
+                    || row.delivery_state == "pending" || row.delivery_state == "failed"
+                    || (!group.empty() && group != row.grouped_id)) {
+                return {};
+            }
+            group = row.grouped_id;
+            result.push_back(row.message_id);
+        }
+        return result.size() == static_cast<std::size_t>(targets.size()) ? result : std::vector<std::string>{};
+    }
+
+    bool settle_retained_photo_album_forward_comment(const std::shared_ptr<backend::ChatBackend>& provider,
+            const std::string& scope, const telegram_like::client::chat::PendingPhotoAlbumForward& intent,
+            const backend::MessageResult& result) {
+        if (!is_account_domain()) {
+            return account_domain()->settle_retained_photo_album_forward_comment(provider, scope, intent, result);
+        }
+        const auto runtime = account_runtimes_ ? account_runtimes_->find(provider) : nullptr;
+        if (shutting_down_ || !runtime
+                || !runtime->session()->settle_photo_album_forward_comment(scope, intent, result)) {
+            return false;
+        }
+        if (auto* presenter = runtime_presenter(runtime)) {
+            presenter->capture_active_account_runtime();
+        }
+        persist_settled_send_runtime(runtime, scope);
+        return true;
+    }
+
+    bool settle_retained_photo_album_forward(const std::shared_ptr<backend::ChatBackend>& provider,
+            const std::string& scope, const telegram_like::client::chat::PendingPhotoAlbumForward& intent,
+            const backend::PhotoAlbumForwardResult& result) {
+        if (!is_account_domain()) {
+            return account_domain()->settle_retained_photo_album_forward(provider, scope, intent, result);
+        }
+        const auto runtime = account_runtimes_ ? account_runtimes_->find(provider) : nullptr;
+        if (shutting_down_ || !runtime || !runtime->session()->settle_photo_album_forward(scope, intent, result)) {
+            return false;
+        }
+        const auto found = forward_album_states_.find(intent.request_id);
+        const auto state = found == forward_album_states_.end() ? nullptr : found->second.lock();
+        if (state && state->album == intent && state->scope == scope && result.ok) {
+            state->album_acknowledged = true;
+        }
+        if (auto* presenter = runtime_presenter(runtime)) {
+            presenter->capture_active_account_runtime();
+        }
+        persist_settled_send_runtime(runtime, scope);
+        return true;
+    }
+
+    void dispatch_photo_album_forward(const telegram_like::client::chat::PendingPhotoAlbumForward& intent,
+            const std::function<void(bool)>& completed = {}) {
+        const auto provider = client_;
+        const auto scope = store_.account_scope();
+        const auto generation = session_generation_;
+        const auto window = QPointer<DesktopWindow>(this);
+        const auto retained_owner = QPointer<DesktopWindow>(account_domain());
+        const auto comment = store_.pending_photo_album_forward_comment(intent);
+        forward_generation_ = generation;
+        forward_inflight_ = true;
+        send_->setEnabled(false);
+        render_store();
+        const auto finish = [window, provider, scope, generation, intent, completed](bool accepted) {
+            if (window && !window->presentation_closed_ && !window->shutting_down_ && window->client_ == provider
+                    && window->session_generation_ == generation && window->store_.account_scope() == scope
+                    && window->store_.current_user_id() == intent.sender_user_id) {
+                window->forward_inflight_ = false;
+                window->send_->setEnabled(true);
+                window->render_store();
+                window->update_message_selection_bar();
+                if (!accepted && window->store_.pending_photo_album_forward(
+                        intent.conversation_id, intent.parts.front().local_message_id) == intent) {
+                    window->show_native_toast("Could not confirm this forwarded album. Retry it from your outbox.");
+                }
+                if (completed) {
+                    completed(accepted);
+                }
+            }
+        };
+        const auto send_group = [retained_owner, provider, scope, intent, finish] {
+            std::thread([retained_owner, provider, scope, intent, finish] {
+                std::vector<std::string> sources;
+                for (const auto& part : intent.parts) {
+                    sources.push_back(part.source_message_id);
+                }
+                const auto result = provider->forward_photo_album_once(intent.source_conversation_id, sources,
+                    intent.conversation_id, intent.request_id, intent.options);
+                QMetaObject::invokeMethod(qApp, [retained_owner, provider, scope, intent, result, finish] {
+                    const bool settled = retained_owner
+                        && retained_owner->settle_retained_photo_album_forward(provider, scope, intent, result);
+                    finish(settled && result.ok);
+                }, Qt::QueuedConnection);
+            }).detach();
+        };
+        if (!comment) {
+            if (store_.photo_album_forward_ready(intent)) {
+                send_group();
+            } else {
+                finish(false);
+            }
+            return;
+        }
+        std::thread([retained_owner, provider, scope, intent, comment = *comment, send_group, finish] {
+            const auto result = provider->send_text_once(intent.conversation_id, comment.text,
+                comment.request_id, comment.options, comment.formatting);
+            QMetaObject::invokeMethod(qApp, [retained_owner, provider, scope, intent, result, send_group, finish] {
+                const bool settled = retained_owner
+                    && retained_owner->settle_retained_photo_album_forward_comment(provider, scope, intent, result);
+                // Confirm against the retained current Core graph before starting the group.
+                // A removed/replaced operation cannot trigger its second network operation.
+                if (settled && result.ok) {
+                    send_group();
+                } else {
+                    finish(false);
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    bool submit_photo_album_forward(const std::string& destination, const ComposerSnapshot& submitted,
+            const std::string& previous_peer, const std::function<void(const ComposerSnapshot&)>& completed,
+            bool preserve_destination_draft, bool consume_stash, const std::shared_ptr<ForwardCommentState>& state,
+            const NativeRichTextState& raw, const std::string& text, const backend::TextFormatting& formatting,
+            const std::vector<std::string>& sources) {
+        if (!can_forward_photo_album() || (state->album && (state->scope != store_.account_scope()
+                || state->album->sender_user_id != store_.current_user_id()))) {
+            show_native_toast("Forwarding this photo album isn't available for this account. Your draft has been kept.");
+            return false;
+        }
+        const auto peer = previous_peer.empty() ? destination : previous_peer;
+        auto retained = submitted;
+        retained.forward_comment = state;
+        const auto consumed = [](ComposerSnapshot& draft) {
+            draft.mode.clear();
+            draft.target.clear();
+            draft.forward_source.clear();
+            draft.forward_targets.clear();
+            draft.forward_token = 0;
+            draft.forward_options = 0;
+            draft.forward_rows.reset();
+            draft.forward_comment.reset();
+            draft.text.clear();
+            draft.rich = {};
+        };
+        if (state->album && state->album_acknowledged) {
+            consumed(retained);
+            if (completed) {
+                completed(retained);
+            }
+            return true;
+        }
+        bool created_comment = false;
+        bool created_album = false;
+        std::optional<telegram_like::client::chat::PendingPhotoAlbumForward> intent;
+        if (state->album) {
+            intent = store_.retry_pending_photo_album_forward(destination, state->album->parts.front().local_message_id);
+            if (!intent || *intent != *state->album) {
+                show_native_toast("That forwarded album is sending or was removed. Use its outbox action.");
+                return false;
+            }
+            if (const auto comment = store_.pending_photo_album_forward_comment(*intent)) {
+                (void)store_.retry_pending_text_send(destination, comment->local_message_id);
+            }
+        } else {
+            std::optional<PendingTextSend> comment;
+            if (state->intent) {
+                comment = store_.pending_text_send(destination, state->intent->local_message_id);
+                if (!comment || comment->request_id != state->intent->request_id || state->acknowledged) {
+                    show_native_toast("That comment is no longer in your outbox. Start forwarding again.");
+                    return false;
+                }
+            } else if (!qstr(text).trimmed().isEmpty()) {
+                backend::MessageSendOptions options;
+                options.clear_draft = !preserve_destination_draft;
+                const auto local = store_.add_pending_text_send(destination, text, options, formatting);
+                comment = store_.pending_text_send(destination, local);
+                created_comment = comment.has_value();
+                if (!comment) {
+                    return false;
+                }
+            }
+            const backend::MessageForwardOptions options{submitted.forward_options > 0, submitted.forward_options == 2};
+            intent = comment ? store_.add_pending_photo_album_forward(str(submitted.forward_source), sources,
+                destination, options, *comment) : store_.add_pending_photo_album_forward(
+                str(submitted.forward_source), sources, destination, options);
+            if (!intent) {
+                if (created_comment) {
+                    store_.apply_message_deleted(destination, comment->local_message_id);
+                }
+                show_native_toast("These photos cannot be forwarded together. Your draft has been kept.");
+                return false;
+            }
+            created_album = true;
+            state->intent = comment;
+        }
+        if (!save_cache()) {
+            if (created_album) {
+                (void)store_.rollback_pending_photo_album_forward(*intent);
+                if (created_comment && state->intent) {
+                    store_.apply_message_deleted(destination, state->intent->local_message_id);
+                    state->intent.reset();
+                }
+            } else {
+                store_.fail_pending_photo_album_forward(*intent, "cache_save_failed");
+                if (const auto comment = store_.pending_photo_album_forward_comment(*intent)) {
+                    store_.fail_pending_message(destination, comment->local_message_id, "cache_save_failed");
+                }
+            }
+            render_store();
+            show_native_toast("Could not save this forwarded album. Your draft has been kept.");
+            return false;
+        }
+        state->scope = store_.account_scope();
+        state->submitted_state = raw;
+        state->album = intent;
+        auto* domain = account_domain();
+        std::erase_if(domain->forward_album_states_, [](const auto& entry) { return entry.second.expired(); });
+        domain->forward_album_states_[intent->request_id] = state;
+        // Ordinary input and prepared stash transfer ownership on durable admission.
+        // Recipient batches retain only the same original operation for their Retry.
+        if (completed && consume_stash) {
+            auto empty = retained;
+            consumed(empty);
+            completed(empty);
+        } else if (!completed && composer_draft_peer_ == peer && composer_reply_mode_ == "Forward"
+                && composer_forward_token_ == submitted.forward_token
+                && composer_forward_source_ == submitted.forward_source) {
+            auto current = composer_snapshot();
+            const bool original_text = composer_snapshot_state(current) == raw;
+            const auto newer_text = current.text;
+            const auto newer_rich = current.rich;
+            consumed(current);
+            if (!original_text) {
+                current.text = newer_text;
+                current.rich = newer_rich;
+            }
+            apply_composer_snapshot(current);
+            queue_server_draft();
+            save_cache();
+        }
+        if (messages_->selectedMessageIds() == submitted.forward_targets) {
+            messages_->clearMessageSelection();
+        }
+        dispatch_photo_album_forward(*intent, [completed, consume_stash, retained, consumed](bool ok) mutable {
+            if (completed && !consume_stash) {
+                if (ok) {
+                    consumed(retained);
+                }
+                completed(retained);
+            }
+        });
+        return true;
+    }
+
     bool submit_forward_draft(const std::string& destination, const ComposerSnapshot& submitted,
             const std::string& previousDraftPeer = {},
             const std::function<void(const ComposerSnapshot&)>& stashedCompletion = {},
-            bool preserve_destination_draft = false) {
+            bool preserve_destination_draft = false, bool consume_stash = false) {
         if (!client_ || destination.empty() || forward_inflight_) {
             return false;
         }
@@ -69507,6 +70065,26 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         if (targets.isEmpty() || targets.size() > 100 || submitted.forward_source.isEmpty() || targets.contains(QString())) {
             return false;
+        }
+        const auto album_sources = photo_album_forward_selection(
+            submitted.forward_source, targets, submitted.forward_rows);
+        if (comment_state->album || !album_sources.empty()) {
+            return submit_photo_album_forward(destination, submitted, previousDraftPeer,
+                stashedCompletion, preserve_destination_draft, consume_stash, comment_state, raw, text, formatting, album_sources);
+        }
+        // Unsupported repeated group members must never fall through to a scalar loop.
+        if (const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows)) {
+            QSet<QString> groups;
+            for (const auto& row : rows->messages) {
+                if (!row.grouped_id.empty() && targets.contains(qstr(row.message_id))) {
+                    const auto group = qstr(row.grouped_id);
+                    if (groups.contains(group)) {
+                        show_native_toast("This grouped selection cannot be forwarded yet. Your draft has been kept.");
+                        return false;
+                    }
+                    groups.insert(group);
+                }
+            }
         }
         const auto draft_peer = previousDraftPeer.empty() ? destination : previousDraftPeer;
         const auto owner = client_;
@@ -74048,7 +74626,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     bool owned_recovery_cache_enabled() const {
-        if ((!args_.ui_account_recovery_smoke && !(args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke) && !args_.ui_archive_windows_smoke && !args_.ui_account_runtime_smoke) ||
+        if ((!args_.ui_account_recovery_smoke && !(args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke) && !args_.ui_archive_windows_smoke && !args_.ui_account_runtime_smoke) ||
             args_.cache_file.empty() ||
             !QDir::isAbsolutePath(qstr(args_.cache_file)) || !QDir::isAbsolutePath(qstr(args_.smoke_save_dir))) {
             return false;
@@ -74622,6 +75200,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::shared_ptr<const MessageSourceSnapshot> composer_forward_rows_;
     std::shared_ptr<ForwardCommentState> composer_forward_comment_;
     std::unordered_map<std::string, std::weak_ptr<ForwardCommentState>> forward_comment_states_;
+    std::unordered_map<std::string, std::weak_ptr<ForwardCommentState>> forward_album_states_;
     QString composer_forward_source_;
     QString chat_wallpaper_signature_;
     QStringList composer_forward_targets_;

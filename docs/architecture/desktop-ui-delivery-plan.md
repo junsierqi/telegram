@@ -4475,3 +4475,27 @@ candidate builds and old group/text/upload/SDK/account regressions remain requir
 This accepts portable comment ordering only. Native recipient/options/comment/
 stash/retry activation, actual pages and final overall regression remain next;
 neither the complete forwarding feature nor stages one and two are complete.
+## Native photo-album forwarding continuation (TASK-345 / REQ-99)
+
+The native forwarding path uses the existing reference-based album operation
+for one selected static PNG group of 2–10 members. It uses the
+existing recipient search, forward options, Saved Messages shortcut and composer
+stash. Admission stages the optional original text comment and complete group in
+the protected account snapshot before either network operation starts. Retry
+uses the saved independent text/group request identities; confirmed comments are
+skipped. Whole-group removal also cancels an unconfirmed linked comment when no
+other pending group uses it. Admission rollback preserves pre-existing text.
+
+Account-owned completion confirms the linked text in the retained Core graph
+before starting the group request, and routes the group receipt back to the
+accepted account. Canonical source attachment references supply pending previews;
+this path does not create another protected photo-body container.
+
+Runtime and page acceptance require separate actual and isolated candidate
+builds, native fault/restart/thumbnail checks and retained regression. Candidate
+source, executable, service observations and inspected page frames belong to the
+same verification record in the project ledger.
+Mixed selections, multiple groups, other formats/counts/schedules, full platform
+and installation acceptance, and complete stages 1/2 remain open. The earlier
+intermittent initial-login observation remains unrootcaused. Mobile and Wallet
+implementation remain outside the current stage scope.

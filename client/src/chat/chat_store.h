@@ -314,6 +314,8 @@ public:
         const std::string& conversation_id, const std::string& local_message_id) const;
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> retry_pending_photo_album_forward(
         const std::string& conversation_id, const std::string& local_message_id);
+    // Admission rollback keeps any pre-existing original comment operation.
+    [[nodiscard]] bool rollback_pending_photo_album_forward(const PendingPhotoAlbumForward& intent);
     [[nodiscard]] bool fail_pending_photo_album_forward(
         const PendingPhotoAlbumForward& intent, const std::string& error);
     [[nodiscard]] bool resolve_pending_photo_album_forward(

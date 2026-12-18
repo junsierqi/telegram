@@ -4075,6 +4075,10 @@ bool ChatStore::cancel_photo_album_members(const std::string& conversation_id, c
     return true;
 }
 
+bool ChatStore::rollback_pending_photo_album_forward(const PendingPhotoAlbumForward& intent) {
+    return cancel_pending_photo_album_forward(intent, false);
+}
+
 bool ChatStore::cancel_pending_photo_album_forward(const PendingPhotoAlbumForward& intent, bool remove_comment) {
     if (intent.parts.empty()) {
         return false;

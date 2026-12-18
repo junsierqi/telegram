@@ -640,3 +640,7 @@ target_compile_features(contact_stories_test PRIVATE cxx_std_20)
 target_sources(app_desktop PRIVATE
     app_desktop/stories/story_playback_controller.cpp
     app_desktop/stories/story_playback_controller.h)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/tests/photo_album_forward_smoke.cpp
+    app_desktop/tests/photo_album_forward_smoke.h)
