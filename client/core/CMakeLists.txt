@@ -280,3 +280,6 @@ target_link_libraries(business_bot_execution_sdk_test PRIVATE client_core)
 
 add_executable(photo_album_send_sdk_test "${core_sources}/transport/photo_album_send_test.cpp")
 target_link_libraries(photo_album_send_sdk_test PRIVATE client_core)
+
+add_executable(photo_album_outbox_test "${core_sources}/chat/photo_album_outbox_test.cpp")
+target_link_libraries(photo_album_outbox_test PRIVATE client_core)

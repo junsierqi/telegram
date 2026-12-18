@@ -64,6 +64,8 @@ struct Message {
     std::string send_body_key;
     std::string grouped_id;
     std::optional<backend::BusinessBotAuthor> business_bot;
+    int send_album_index{0};
+    int send_album_size{0};
 };
 
 // A copy of one original text intent; retries never read the current composer.
@@ -94,6 +96,28 @@ struct PendingAttachmentSend {
 };
 
 [[nodiscard]] bool valid_pending_attachment_send(const PendingAttachmentSend& intent);
+
+struct PendingPhotoAlbumPart {
+    std::string local_message_id;
+    std::string body_key;
+    std::string filename;
+    long long size_bytes{0};
+    std::string text;
+    backend::TextFormatting formatting;
+};
+
+// Device-local original metadata only; frontends retain protected part bytes.
+struct PendingPhotoAlbumSend {
+    std::string account_scope;
+    std::string conversation_id;
+    std::string sender_user_id;
+    std::string request_id;
+    std::string grouped_id;
+    backend::MessageSendOptions options;
+    std::vector<PendingPhotoAlbumPart> parts;
+};
+
+[[nodiscard]] bool valid_pending_photo_album_send(const PendingPhotoAlbumSend& intent);
 
 // Device-local ordinary composer intent. An empty body is a pending clear.
 // The service still authorizes and owns every cloud draft operation.
@@ -229,6 +253,17 @@ public:
         const std::string& conversation_id, const std::string& local_message_id) const;
     [[nodiscard]] std::optional<PendingAttachmentSend> retry_pending_attachment_send(
         const std::string& conversation_id, const std::string& local_message_id);
+    [[nodiscard]] std::optional<PendingPhotoAlbumSend> add_pending_photo_album_send(
+        const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& photos,
+        const backend::MessageSendOptions& options = {});
+    [[nodiscard]] std::optional<PendingPhotoAlbumSend> pending_photo_album_send(
+        const std::string& conversation_id, const std::string& local_message_id) const;
+    [[nodiscard]] std::optional<PendingPhotoAlbumSend> retry_pending_photo_album_send(
+        const std::string& conversation_id, const std::string& local_message_id);
+    [[nodiscard]] bool fail_pending_photo_album_send(
+        const PendingPhotoAlbumSend& intent, const std::string& error);
+    [[nodiscard]] bool resolve_pending_photo_album_send(
+        const PendingPhotoAlbumSend& intent, const backend::PhotoAlbumSendResult& result);
     void resolve_pending_message(const std::string& conversation_id,
                                  const std::string& local_message_id,
                                  const backend::MessageResult& message);

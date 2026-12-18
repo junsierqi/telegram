@@ -4182,3 +4182,33 @@ success alone does not establish runtime acceptance. Persistent grouped Core
 intent, protected local bodies, native ordinary/stash composer activation and the
 final feature regression still follow; this SDK slice does not accept those flows
 or complete either stage checkpoint.
+
+### Portable ordinary photo-album pending metadata
+
+The shared Core represents an immediate 2–10 PNG album using existing pending
+message rows, one immutable operation key, and ordered per-member body references.
+Two additive membership fields identify the original index and count. Whole-group
+admission, failure, retry, cancellation and receipt settlement preserve the
+composer draft and account scope. Individual attachment/text retry paths do not
+expose album members as independently sendable operations.
+
+The portable cache stores metadata, never attachment bytes. Loading validates
+complete ordered membership, ownership, shared options and operation-key
+collisions before publishing decoded state. Interrupted groups become failed as
+a unit. Invalid input leaves the existing model intact. Existing scalar cache
+rules remain in effect; an older Core must reject pending albums rather than
+partially load them. The plain codec itself does not authenticate cache contents
+or provide atomic filesystem replacement; those remain frontend responsibilities.
+
+Receipt reconciliation preserves already-known canonical edits, deletions and
+newer last-message facts, replaces the complete local group, and ignores late
+completion after its intent disappears. A replay can contain only surviving
+visible messages while retaining the full original ordered IDs.
+
+`photo_album_outbox_test` and `scripts/validate_photo_album_outbox.py` cover typed
+state transitions, malformed cache fixtures, compiled Core/SDK sends and real
+JSON/SQLite service-process recovery using explicit PNG input files. This recovery
+checks original metadata and durable receipt reuse. Protected frontend body
+storage, native ordinary/stash composer activation, affected page inspection and
+final feature regression remain required next steps. This slice does not complete
+the album feature or either stage checkpoint.

@@ -1,0 +1,339 @@
+#include "chat/chat_store.h"
+#include "transport/control_plane_client.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+namespace backend = telegram_like::client::backend;
+namespace chat = telegram_like::client::chat;
+constexpr auto peer = "conv_alice_bob";
+constexpr auto scope = "owned-photo-album-outbox";
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+chat::ChatStore owned_store() {
+    chat::ChatStore result;
+    result.set_account_scope(scope);
+    result.set_current_user("u_alice");
+    return result;
+}
+
+std::vector<backend::PhotoAlbumUploadPart> parts(std::string first = "one", std::string second = "two") {
+    backend::TextFormatting bold;
+    bold.spans.push_back({0, 5, "**"});
+    return {{"first.png", std::move(first), "First", bold}, {"second.png", std::move(second), "Second", {}}};
+}
+
+backend::MessageSendOptions options() {
+    backend::MessageSendOptions result;
+    result.reply_to_message_id = "msg_1";
+    result.silent = true;
+    result.media_clear_draft = false;
+    return result;
+}
+
+std::string snapshot(const chat::ChatStore& store) {
+    std::ostringstream output;
+    require(store.save_to_stream(output), "Portable snapshot failed");
+    return output.str();
+}
+
+std::size_t count(const chat::ChatStore& store, const std::string& identifier) {
+    std::size_t result = 0;
+    for (const auto& conversation : store.conversation_view()) {
+        result += std::count_if(conversation.messages.begin(), conversation.messages.end(),
+            [&](const auto& message) { return message.message_id == identifier; });
+    }
+    return result;
+}
+
+backend::PhotoAlbumSendResult acknowledgement(const chat::PendingPhotoAlbumSend& intent) {
+    backend::PhotoAlbumSendResult result;
+    result.ok = true;
+    result.conversation_id = intent.conversation_id;
+    result.request_id = intent.request_id;
+    for (std::size_t index = 0; index < intent.parts.size(); ++index) {
+        const auto& part = intent.parts[index];
+        backend::MessageResult message;
+        message.ok = true;
+        message.conversation_id = intent.conversation_id;
+        message.sender_user_id = intent.sender_user_id;
+        message.message_id = "msg_album_" + std::to_string(index);
+        message.attachment_id = "att_album_" + std::to_string(index);
+        message.filename = part.filename;
+        message.mime_type = "image/png";
+        message.size_bytes = part.size_bytes;
+        message.text = part.text;
+        message.formatting = part.formatting;
+        message.created_at_ms = 10000;
+        message.silent = intent.options.silent;
+        message.reply_to_message_id = intent.options.reply_to_message_id;
+        message.grouped_id = "media_group_" + std::string(32, 'a');
+        result.message_ids.push_back(message.message_id);
+        result.messages.push_back(std::move(message));
+    }
+    return result;
+}
+
+void state_checks() {
+    auto store = owned_store();
+    const auto draft_revision = store.stage_local_draft({peer, "Keep composer", "", 0, {}});
+    auto input = parts();
+    const auto before = snapshot(store);
+    auto invalid = input;
+    invalid.pop_back();
+    require(!store.add_pending_photo_album_send(peer, invalid), "Single album member admitted");
+    invalid = input;
+    invalid[1].content.clear();
+    require(!store.add_pending_photo_album_send(peer, invalid), "Empty member admitted");
+    invalid = input;
+    invalid[1].filename = "../outside.png";
+    require(!store.add_pending_photo_album_send(peer, invalid), "Escaping filename admitted");
+    auto scheduled = options();
+    scheduled.scheduled_at_ms = 4102444800000LL;
+    require(!store.add_pending_photo_album_send(peer, input, scheduled) && snapshot(store) == before,
+            "Invalid admission partially changed model");
+    const auto intent = store.add_pending_photo_album_send(peer, input, options());
+    require(intent && chat::valid_pending_photo_album_send(*intent), "Original album absent");
+    const auto local = intent->parts[0].local_message_id;
+    require(intent->parts.size() == 2 && intent->parts[0].body_key != intent->request_id
+        && intent->parts[0].body_key != intent->parts[1].body_key, "Member body keys are not distinct");
+    require(!store.pending_attachment_send(peer, local) && !store.pending_text_send(peer, local)
+        && !store.retry_pending_attachment_send(peer, local), "Album exposed as scalar retry");
+    const auto original = snapshot(store);
+    store.apply_message_edited(peer, local, "Must not replace original caption");
+    auto scalar = acknowledgement(*intent).messages.front();
+    scalar.message_id = local;
+    store.apply_sent_message(peer, scalar);
+    require(snapshot(store) == original, "Canonical/scalar input overwrote original pending part");
+    require(store.fail_pending_photo_album_send(*intent, "Owned offline failure"), "Whole failure refused");
+    auto alias = store.fork_view();
+    require(alias.retry_pending_photo_album_send(peer, intent->parts[1].local_message_id).has_value()
+        && !store.retry_pending_photo_album_send(peer, local), "Double/shared-view retry admitted");
+    require(store.local_draft(peer)->revision == draft_revision && store.local_draft(peer)->draft.text == "Keep composer",
+            "Album consumed composer draft");
+    auto restored = owned_store();
+    std::istringstream cache(snapshot(store));
+    require(restored.load_from_stream(cache), "Pending group cache restore failed");
+    const auto recovered = restored.retry_pending_photo_album_send(peer, local);
+    require(recovered && recovered->request_id == intent->request_id
+        && recovered->parts[0].body_key == intent->parts[0].body_key
+        && recovered->parts[0].text == "First" && !recovered->parts[0].formatting.empty(), "Restore changed original intent");
+    auto ack = acknowledgement(*intent);
+    const std::vector<std::function<void(backend::PhotoAlbumSendResult&)>> corruptions{
+        [](auto& value) { value.request_id = "foreign-operation"; },
+        [](auto& value) { value.conversation_id = "foreign-peer"; },
+        [](auto& value) { value.message_ids.pop_back(); },
+        [](auto& value) { value.message_ids[1] = value.message_ids[0]; },
+        [](auto& value) { value.message_ids[0] = value.messages[0].message_id = "local_foreign"; },
+        [](auto& value) { value.messages.pop_back(); },
+        [](auto& value) { std::reverse(value.messages.begin(), value.messages.end()); },
+        [](auto& value) { value.messages[0].sender_user_id = "u_bob"; },
+        [](auto& value) { ++value.messages[0].size_bytes; },
+        [](auto& value) { value.messages[0].text = "Mutated caption"; },
+        [](auto& value) { value.messages[0].grouped_id.clear(); },
+        [](auto& value) { value.messages[0].forwarded_from_name = "Anonymous forward"; },
+    };
+    const auto retained = snapshot(restored);
+    for (const auto& corrupt : corruptions) {
+        auto invalid_ack = ack;
+        corrupt(invalid_ack);
+        require(!restored.resolve_pending_photo_album_send(*intent, invalid_ack) && snapshot(restored) == retained,
+                "Malformed receipt partially published model");
+    }
+    auto foreign = *intent;
+    foreign.account_scope = "foreign-scope";
+    require(!restored.resolve_pending_photo_album_send(foreign, ack) && snapshot(restored) == retained,
+            "Foreign-scope completion applied");
+    foreign = *intent;
+    foreign.parts[0].text = "Changed original";
+    require(!restored.resolve_pending_photo_album_send(foreign, ack), "Replaced intent completion applied");
+    restored.apply_sent_message(peer, ack.messages[0]);
+    restored.apply_message_edited(peer, ack.messages[0].message_id, "Newer canonical edit");
+    backend::MessageResult newer;
+    newer.ok = true;
+    newer.conversation_id = peer;
+    newer.sender_user_id = "u_alice";
+    newer.message_id = "msg_newer";
+    newer.text = "Newer message";
+    newer.created_at_ms = 20000;
+    restored.apply_sent_message(peer, newer);
+    require(restored.resolve_pending_photo_album_send(*intent, ack), "Whole receipt refused");
+    require(!restored.pending_photo_album_send(peer, local) && count(restored, local) == 0
+        && count(restored, ack.message_ids[0]) == 1 && restored.last_message_id(peer) == newer.message_id,
+        "Settlement duplicated a row or replaced newer last-message fact");
+    for (const auto& message : restored.conversation_view().front().messages) {
+        if (message.message_id == ack.message_ids[0]) {
+            require(message.text == "Newer canonical edit" && message.edited, "Receipt overwrote current canonical edit");
+        }
+    }
+    const auto& rows = restored.conversation_view().front().messages;
+    const auto first_row = std::find_if(rows.begin(), rows.end(),
+        [&](const auto& message) { return message.message_id == ack.message_ids[0]; });
+    require(first_row != rows.end() && std::next(first_row) != rows.end()
+        && std::next(first_row)->message_id == ack.message_ids[1], "Canonical album order changed after early sync");
+    const auto settled = snapshot(restored);
+    require(!restored.resolve_pending_photo_album_send(*intent, ack) && snapshot(restored) == settled,
+            "Late receipt recreated pending state");
+    auto cancelled = owned_store();
+    const auto cancelled_intent = cancelled.add_pending_photo_album_send(peer, input, options());
+    cancelled.apply_message_deleted(peer, cancelled_intent->parts[1].local_message_id);
+    require(!cancelled.pending_photo_album_send(peer, cancelled_intent->parts[0].local_message_id)
+        && !cancelled.resolve_pending_photo_album_send(*cancelled_intent, acknowledgement(*cancelled_intent)),
+        "Member cancellation retained or resurrected a partial album");
+    auto deleted = owned_store();
+    const auto deleted_intent = deleted.add_pending_photo_album_send(peer, input, options());
+    const auto deleted_ack = acknowledgement(*deleted_intent);
+    deleted.apply_message_deleted(peer, deleted_ack.message_ids[0]);
+    require(deleted.resolve_pending_photo_album_send(*deleted_intent, deleted_ack)
+        && count(deleted, deleted_ack.message_ids[0]) == 0, "Known deletion resurrected from receipt");
+    auto cleared = owned_store();
+    const auto cleared_intent = cleared.add_pending_photo_album_send(peer, input, options());
+    auto empty_ack = acknowledgement(*cleared_intent);
+    empty_ack.replayed = true;
+    empty_ack.messages.clear();
+    require(cleared.resolve_pending_photo_album_send(*cleared_intent, empty_ack)
+        && cleared.conversation_view().front().messages.empty(), "Deleted replay retained placeholders");
+    auto synced = owned_store();
+    const auto sync_intent = synced.add_pending_photo_album_send(peer, input, options());
+    backend::SyncResult sync;
+    sync.ok = true;
+    sync.full_snapshot = true;
+    backend::SyncedConversation conversation;
+    conversation.conversation_id = peer;
+    sync.conversations.push_back(std::move(conversation));
+    synced.apply_sync(sync);
+    require(synced.pending_photo_album_send(peer, sync_intent->parts[0].local_message_id).has_value(),
+            "Full snapshot lost complete pending group");
+    auto ten = owned_store();
+    while (input.size() < 10) {
+        input.push_back(input[input.size() % 2]);
+    }
+    require(ten.add_pending_photo_album_send(peer, input, options())->parts.size() == 10, "Ten-part group refused");
+    input.push_back(input.front());
+    const auto ten_before = snapshot(ten);
+    require(!ten.add_pending_photo_album_send(peer, input, options()) && snapshot(ten) == ten_before,
+            "Oversize group changed model");
+    std::cout << "[ok] portable group admission/immutable metadata/whole lifecycle/aliases/drafts/typed negatives/late/current facts/sync\n";
+}
+
+std::string read_file(const char* path) {
+    std::ifstream input(path, std::ios::binary);
+    return {(std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>()};
+}
+
+void emit_fixtures(const std::filesystem::path& directory) {
+    std::filesystem::create_directories(directory);
+    auto pending = owned_store();
+    (void)pending.stage_local_draft({peer, "Keep composer", "", 0, {}});
+    const auto intent = pending.add_pending_photo_album_send(peer, parts(), options());
+    require(intent && pending.save_to_file((directory / "pending.json").string()), "Pending fixture save failed");
+    require(pending.resolve_pending_photo_album_send(*intent, acknowledgement(*intent))
+        && pending.save_to_file((directory / "canonical.json").string()), "Canonical fixture save failed");
+    auto scalar = owned_store();
+    require(!scalar.add_pending_attachment_send(peer, "Scalar", "scalar.bin", "application/octet-stream", 7).empty()
+        && scalar.save_to_file((directory / "scalar.json").string()), "Scalar fixture save failed");
+}
+
+void sdk_checks(int port, const std::string& mode, const char* first_path, const char* second_path, const char* cache_path) {
+    telegram_like::client::transport::ControlPlaneClient client;
+    require(client.connect("127.0.0.1", static_cast<unsigned short>(port))
+        && client.login("alice", "alice_pw", "photo-album-core-outbox").ok, "Owner login failed");
+    auto input = parts(read_file(first_path), read_file(second_path));
+    auto store = owned_store();
+    std::optional<chat::PendingPhotoAlbumSend> intent;
+    if (mode == "resume") {
+        require(store.load_from_file(cache_path), "Original metadata reopen failed");
+        for (const auto& conversation : store.conversation_view()) {
+            for (const auto& message : conversation.messages) {
+                if (message.send_album_size) {
+                    intent = store.retry_pending_photo_album_send(peer, message.message_id);
+                    break;
+                }
+            }
+            if (intent) {
+                break;
+            }
+        }
+    } else {
+        store.apply_sync(client.conversation_sync());
+        (void)store.stage_local_draft({peer, "Keep composer", "", 0, {}});
+        if (mode == "ten") {
+            while (input.size() < 10) {
+                input.push_back(input[input.size() % 2]);
+            }
+        }
+        intent = store.add_pending_photo_album_send(peer, input, options());
+        require(intent && store.save_to_file(cache_path), "Original metadata admission save failed");
+    }
+    require(intent.has_value(), "Original pending intent absent");
+    std::vector<backend::PhotoAlbumUploadPart> original;
+    for (std::size_t index = 0; index < intent->parts.size(); ++index) {
+        const auto& part = intent->parts[index];
+        const auto& body = input[index % 2].content;
+        require(static_cast<long long>(body.size()) == part.size_bytes, "Explicit test PNG changed size");
+        original.push_back({part.filename, body, part.text, part.formatting});
+    }
+    const auto result = client.send_photo_album_once(peer, original, intent->request_id, intent->options, {}, 31);
+    require(result.ok && result.replayed == (mode == "resume"), "Actual Core/SDK send or replay failed");
+    if (mode == "stage") {
+        std::cout << "[ok] committed service batch, portable metadata intentionally left pending for process recovery\n";
+        return;
+    }
+    // A real sync may install canonical facts before the queued completion.
+    store.apply_sync(client.conversation_sync());
+    require(store.resolve_pending_photo_album_send(*intent, result), "Actual whole settlement failed");
+    for (const auto& id : result.message_ids) {
+        require(count(store, id) == 1, "Actual canonical ID duplicated or absent");
+    }
+    require(!store.pending_photo_album_send(peer, intent->parts[0].local_message_id)
+        && store.local_draft(peer)->draft.text == "Keep composer" && store.save_to_file(cache_path),
+        "Settlement retained pending rows or lost composer");
+    auto reopened = owned_store();
+    require(reopened.load_from_file(cache_path), "Settled metadata reopen failed");
+    for (const auto& id : result.message_ids) {
+        require(count(reopened, id) == 1, "Settled cache changed canonical identity");
+    }
+    std::cout << "[ok] actual portable Core/SDK " << mode << " metadata/cache/full receipt/current sync\n";
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc == 1) {
+            state_checks();
+        } else if (argc == 3 && std::string(argv[1]) == "emit") {
+            emit_fixtures(argv[2]);
+        } else if (argc == 4 && std::string(argv[1]) == "decode") {
+            auto store = owned_store();
+            (void)store.add_pending_text_send(peer, "Existing protected state");
+            const auto before = snapshot(store);
+            const bool accepted = store.load_from_file(argv[2]);
+            const bool expected = std::string(argv[3]) == "accept";
+            require(accepted == expected, "Unexpected portable cache acceptance");
+            require(accepted || snapshot(store) == before, "Rejected cache partially changed published model");
+        } else if (argc == 7 && std::string(argv[1]) == "sdk") {
+            const auto port = std::stoi(argv[2]);
+            require(port > 0 && port <= 65535, "Invalid owned port");
+            sdk_checks(port, argv[3], argv[4], argv[5], argv[6]);
+        } else {
+            throw std::runtime_error("Unknown owned outbox test arguments");
+        }
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "photo album outbox: " << error.what() << '\n';
+        return 1;
+    }
+}
