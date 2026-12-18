@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -107,6 +108,26 @@ void prepared_body_checks() {
     const auto sealed = read(body_path);
     require(!sealed.contains(body) && desktop::read_prepared_attachment_body(
         cache_path, store.account_scope(), *intent, key) == body, "Body protection or original bytes failed");
+    // Literal existing payload header, independent of the refactored writer.
+    const QJsonObject legacy_header{{"kind", "prepared_attachment_v1"},
+        {"scope", QString::fromStdString(store.account_scope())},
+        {"actor", QString::fromStdString(intent->sender_user_id)},
+        {"conversation_id", QString::fromStdString(intent->conversation_id)},
+        {"local_message_id", QString::fromStdString(intent->local_message_id)},
+        {"request_id", QString::fromStdString(intent->request_id)},
+        {"size_bytes", static_cast<double>(intent->size_bytes)}};
+    auto legacy_plaintext = QJsonDocument(legacy_header).toJson(QJsonDocument::Compact);
+    legacy_plaintext.append('\n');
+    legacy_plaintext.append(body);
+    const auto legacy_sealed = desktop::protect_local_cache(legacy_plaintext, key);
+    desktop::clear_local_passcode_key(legacy_plaintext);
+    require(!legacy_sealed.isEmpty(), "Legacy body fixture protection failed");
+    write(body_path, legacy_sealed);
+    require(desktop::read_prepared_attachment_body(cache_path, store.account_scope(), *intent, key) == body
+        && desktop::save_prepared_attachment_body(cache_path, store.account_scope(), *intent, body, key)
+            == desktop::CachePublishResult::Existing && read(body_path) == legacy_sealed,
+        "Existing scalar header compatibility changed");
+    write(body_path, sealed);
     require(desktop::save_prepared_attachment_body(cache_path, store.account_scope(), *intent, body, key)
         == desktop::CachePublishResult::Existing && read(body_path) == sealed,
         "Identical publication replaced immutable protected bytes");
@@ -168,10 +189,147 @@ void prepared_body_checks() {
         "corruption/read bounds, durable retirement and unrelated-file preservation\n";
 }
 
+void prepared_album_body_checks() {
+    for (const auto count : {2, 10}) {
+        QTemporaryDir directory;
+        require(directory.isValid(), "Owned album directory failed");
+        const auto cache_path = directory.filePath("album.cache");
+        auto store = fixture("owned-album-scope", "u_alice");
+        std::vector<QByteArray> bodies;
+        std::vector<backend::PhotoAlbumUploadPart> photos;
+        for (int index = 0; index < count; ++index) {
+            auto bytes = QByteArray("Original photo bytes before binary boundary");
+            bytes.append('\0');
+            bytes.append(QByteArray::number(index));
+            backend::TextFormatting formatting;
+            formatting.spans.push_back({0, 5, "**"});
+            photos.push_back({"photo-" + std::to_string(index) + ".png", bytes.toStdString(), "First caption", formatting});
+            bodies.push_back(std::move(bytes));
+        }
+        const auto intent = store.add_pending_photo_album_send("conv_alice_bob", photos);
+        require(intent.has_value(), "Owned original album intent absent");
+        const auto key = desktop::create_local_cache_key();
+        auto partial = bodies;
+        partial.pop_back();
+        require(desktop::save_prepared_photo_album_bodies(cache_path, store.account_scope(), *intent, partial, key)
+            == desktop::CachePublishResult::Failed, "Partial body vector published");
+        partial = bodies;
+        partial.back().clear();
+        require(desktop::save_prepared_photo_album_bodies(cache_path, store.account_scope(), *intent, partial, key)
+            == desktop::CachePublishResult::Failed && !QFileInfo::exists(cache_path + ".pending-media"),
+            "Wrong-size admission published partial files");
+        require(desktop::save_prepared_photo_album_bodies(cache_path, store.account_scope(), *intent, bodies, key)
+            == desktop::CachePublishResult::Published, "Original album body publication failed");
+        QString body_path;
+        QDirIterator files(directory.path(), {"send-*.bin"}, QDir::Files, QDirIterator::Subdirectories);
+        while (files.hasNext()) {
+            require(body_path.isEmpty(), "Album published multiple physical files");
+            body_path = files.next();
+        }
+        require(!body_path.isEmpty(), "Album container absent");
+        const auto sealed = read(body_path);
+        require(!sealed.contains(bodies.front()) && desktop::read_prepared_photo_album_bodies(
+            cache_path, store.account_scope(), *intent, key) == bodies, "Protected original parts changed");
+        require(desktop::save_prepared_photo_album_bodies(cache_path, store.account_scope(), *intent, bodies, key)
+            == desktop::CachePublishResult::Existing && read(body_path) == sealed, "Immutable album was replaced");
+        auto conflicting = bodies;
+        conflicting.back().back() = static_cast<char>(conflicting.back().back() ^ 1);
+        require(desktop::save_prepared_photo_album_bodies(cache_path, store.account_scope(), *intent, conflicting, key)
+            == desktop::CachePublishResult::Failed && read(body_path) == sealed, "Conflicting album bytes overwrote file");
+        const std::vector<std::function<void(chat::PendingPhotoAlbumSend&)>> mutations{
+            [](auto& value) { value.account_scope = "foreign-scope"; },
+            [](auto& value) { value.sender_user_id = "u_bob"; },
+            [](auto& value) { value.conversation_id = "foreign-peer"; },
+            [](auto& value) { value.grouped_id = "media_group_" + std::string(32, 'f'); },
+            [](auto& value) { value.parts[0].local_message_id = "local_999"; },
+            [](auto& value) { value.parts[0].filename = "changed.png"; },
+            [](auto& value) { value.parts[0].text = "Changed caption"; },
+            [](auto& value) { value.parts[0].formatting.spans[0].tags = "__"; },
+            [](auto& value) { value.parts[0].formatting.blocks.push_back({0, 0, "blockquote", 1}); },
+            [](auto& value) { ++value.parts[0].size_bytes; },
+            [](auto& value) { value.options.silent = true; },
+            [](auto& value) { value.options.reply_to_message_id = "msg_other"; },
+            [](auto& value) { std::swap(value.parts[0], value.parts[1]); },
+        };
+        for (const auto& mutate : mutations) {
+            auto changed = *intent;
+            mutate(changed);
+            require(!desktop::read_prepared_photo_album_bodies(cache_path, changed.account_scope, changed, key),
+                "Changed original album metadata read protected bytes");
+        }
+        require(!desktop::read_prepared_photo_album_bodies(cache_path, "foreign-scope", *intent, key)
+            && !desktop::read_prepared_photo_album_bodies(cache_path, store.account_scope(), *intent,
+                desktop::create_local_cache_key()), "Foreign scope/key read album");
+        chat::PendingAttachmentSend scalar;
+        scalar.local_message_id = intent->parts[0].local_message_id;
+        scalar.conversation_id = intent->conversation_id;
+        scalar.sender_user_id = intent->sender_user_id;
+        scalar.request_id = scalar.body_key = intent->request_id;
+        scalar.filename = "scalar.bin";
+        scalar.mime_type = "application/octet-stream";
+        scalar.size_bytes = bodies[0].size();
+        scalar.options.media_clear_draft = false;
+        require(chat::valid_pending_attachment_send(scalar)
+            && !desktop::read_prepared_attachment_body(cache_path, store.account_scope(), scalar, key)
+            && desktop::save_prepared_attachment_body(cache_path, store.account_scope(), scalar, bodies[0], key)
+                == desktop::CachePublishResult::Failed && read(body_path) == sealed,
+            "Scalar purpose read or replaced album container");
+        auto corrupt = sealed;
+        corrupt.back() = static_cast<char>(corrupt.back() ^ 1);
+        write(body_path, corrupt);
+        require(!desktop::read_prepared_photo_album_bodies(cache_path, store.account_scope(), *intent, key),
+            "Corrupt album authenticated");
+        QFile oversized(body_path);
+        require(oversized.open(QIODevice::WriteOnly) && oversized.resize(
+            static_cast<qint64>(backend::attachment_upload_max_bytes) + 65536), "Oversized album fixture failed");
+        oversized.close();
+        require(!desktop::read_prepared_photo_album_bodies(cache_path, store.account_scope(), *intent, key),
+            "Oversized album passed read bound");
+        write(body_path, sealed);
+        require(storage::save_cache_snapshot(desktop::protect_local_cache(encode(store), key), cache_path),
+            "Protected metadata snapshot failed");
+        auto plaintext = desktop::open_local_cache(read(cache_path), key);
+        require(plaintext.has_value(), "Protected metadata reopen failed");
+        std::istringstream input(plaintext->toStdString());
+        desktop::clear_local_passcode_key(*plaintext);
+        chat::ChatStore reopened;
+        require(reopened.load_from_stream(input), "Original album metadata decode failed");
+        const auto recovered = reopened.retry_pending_photo_album_send(intent->conversation_id,
+            intent->parts[0].local_message_id);
+        require(recovered && desktop::read_prepared_photo_album_bodies(cache_path, reopened.account_scope(),
+            *recovered, key) == bodies, "Restored original intent lost protected parts");
+        require(desktop::prune_prepared_attachment_bodies(cache_path, reopened) && read(body_path) == sealed,
+            "Referenced album container retired");
+        const auto unknown = QDir(QFileInfo(body_path).absolutePath()).filePath("unrelated.bin");
+        write(unknown, "Unrelated owned data");
+        auto bob = fixture(QString::fromStdString(store.account_scope()), "u_bob");
+        const auto bob_intent = bob.add_pending_photo_album_send(intent->conversation_id, photos);
+        require(bob_intent && desktop::save_prepared_photo_album_bodies(cache_path, bob.account_scope(),
+            *bob_intent, bodies, key) == desktop::CachePublishResult::Published,
+            "Independent actor album publication failed");
+        const auto rollback = store.add_pending_photo_album_send(intent->conversation_id, photos);
+        require(rollback && desktop::save_prepared_photo_album_bodies(cache_path, store.account_scope(),
+            *rollback, bodies, key) == desktop::CachePublishResult::Published
+            && desktop::discard_prepared_photo_album_bodies(cache_path, store.account_scope(), *rollback)
+            && desktop::discard_prepared_photo_album_bodies(cache_path, store.account_scope(), *rollback)
+            && !desktop::read_prepared_photo_album_bodies(cache_path, store.account_scope(), *rollback, key)
+            && read(body_path) == sealed, "Whole album admission rollback touched another operation");
+        reopened.apply_message_deleted(intent->conversation_id, intent->parts[1].local_message_id);
+        require(storage::save_cache_snapshot(desktop::protect_local_cache(encode(reopened), key), cache_path)
+            && desktop::prune_prepared_attachment_bodies(cache_path, reopened)
+            && !QFileInfo::exists(body_path) && read(unknown) == "Unrelated owned data"
+            && desktop::read_prepared_photo_album_bodies(cache_path, bob.account_scope(), *bob_intent, key) == bodies,
+            "Durable whole-album retirement failed or removed unrelated data");
+        std::cout << "[ok] protected " << count << "-part album original metadata/bytes, identity/conflicts/purpose, "
+            "tamper/bounds, snapshot restore, whole rollback and durable pruning\n";
+    }
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
         prepared_body_checks();
+        prepared_album_body_checks();
         require(argc == 2 && QDir::isAbsolutePath(app.arguments()[1]), "Expected owned artifact directory");
         QTemporaryDir temporary(QDir(app.arguments()[1]).filePath("account-cache-XXXXXX"));
         require(temporary.isValid(), "Owned account cache root failed");

@@ -13,6 +13,7 @@
 #include <QFileInfo>
 #include <QTemporaryFile>
 #include <sstream>
+#include <string_view>
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -174,6 +175,152 @@ QJsonObject body_identity(const std::string& scope, const chat::PendingAttachmen
         {"size_bytes", static_cast<double>(intent.size_bytes)}};
 }
 
+QJsonObject album_body_identity(const chat::PendingPhotoAlbumSend& intent) {
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    // Length framing preserves raw UTF-8 bytes and separates adjacent fields.
+    const auto append = [&](std::string_view value) {
+        auto length = QByteArray::number(static_cast<qulonglong>(value.size()));
+        length.append(':');
+        digest.addData(length);
+        digest.addData(QByteArrayView(value.data(), static_cast<qsizetype>(value.size())));
+    };
+    append("prepared_photo_album_v1");
+    append(intent.account_scope);
+    append(intent.sender_user_id);
+    append(intent.conversation_id);
+    append(intent.request_id);
+    append(intent.grouped_id);
+    append(intent.options.reply_to_message_id);
+    append(intent.options.silent ? "1" : "0");
+    append(std::to_string(intent.options.scheduled_at_ms));
+    append(std::to_string(intent.options.schedule_repeat_period));
+    append(intent.options.clear_draft ? "1" : "0");
+    append(intent.options.media_clear_draft.has_value()
+        ? *intent.options.media_clear_draft ? "1" : "0" : "unset");
+    append(std::to_string(intent.parts.size()));
+    for (const auto& part : intent.parts) {
+        append(part.local_message_id);
+        append(part.body_key);
+        append(part.filename);
+        append(std::to_string(part.size_bytes));
+        append(part.text);
+        append(std::to_string(part.formatting.spans.size()));
+        for (const auto& span : part.formatting.spans) {
+            append(std::to_string(span.offset));
+            append(std::to_string(span.length));
+            append(span.tags);
+        }
+        append(std::to_string(part.formatting.blocks.size()));
+        for (const auto& block : part.formatting.blocks) {
+            append(std::to_string(block.position));
+            append(std::to_string(block.length));
+            append(block.tag);
+            append(std::to_string(block.quote_id));
+        }
+    }
+    return {{"kind", "prepared_photo_album_v1"},
+        {"intent_sha256", QString::fromLatin1(digest.result().toHex())}};
+}
+
+std::optional<QByteArray> read_prepared_body(
+        const QString& cache_path, const std::string& scope, const std::string& actor,
+        const std::string& body_key, const QJsonObject& identity, long long size_bytes,
+        QByteArrayView key, QString* error);
+
+CachePublishResult save_prepared_body(
+        const QString& cache_path, const std::string& scope, const std::string& actor,
+        const std::string& body_key, const QJsonObject& identity, long long size_bytes,
+        QByteArrayView content, QByteArrayView key, QString* error) {
+    QString reason;
+    if (key.size() != 32 || content.size() != size_bytes) {
+        if (error) {
+            *error = "pending_body_invalid";
+        }
+        return CachePublishResult::Failed;
+    }
+    const auto directory = body_directory(cache_path, scope, actor, true, reason);
+    if (directory.isEmpty()) {
+        if (error) {
+            *error = reason;
+        }
+        return CachePublishResult::Failed;
+    }
+    auto plaintext = QJsonDocument(identity).toJson(QJsonDocument::Compact);
+    if (plaintext.size() > body_header_limit) {
+        if (error) {
+            *error = "pending_body_header_too_large";
+        }
+        return CachePublishResult::Failed;
+    }
+    plaintext.append('\n');
+    plaintext.append(content.data(), content.size());
+    const auto sealed = protect_local_cache(plaintext, key);
+    clear_local_passcode_key(plaintext);
+    if (sealed.isEmpty()) {
+        if (error) {
+            *error = "pending_body_protection_failed";
+        }
+        return CachePublishResult::Failed;
+    }
+    const auto result = publish(body_file(directory, body_key), sealed, reason);
+    if (result == CachePublishResult::Existing) {
+        auto previous = read_prepared_body(cache_path, scope, actor, body_key, identity, size_bytes, key, &reason);
+        const bool identical = previous && QByteArrayView(*previous) == content;
+        if (previous) {
+            clear_local_passcode_key(*previous);
+        }
+        if (!identical) {
+            if (error) {
+                *error = "pending_body_conflict";
+            }
+            return CachePublishResult::Failed;
+        }
+    }
+    if (error) {
+        *error = reason;
+    }
+    return result;
+}
+
+std::optional<QByteArray> read_prepared_body(
+        const QString& cache_path, const std::string& scope, const std::string& actor,
+        const std::string& body_key, const QJsonObject& identity, long long size_bytes,
+        QByteArrayView key, QString* error) {
+    QString reason;
+    if (key.size() != 32 || size_bytes <= 0
+            || size_bytes > static_cast<long long>(backend::attachment_upload_max_bytes)) {
+        if (error) {
+            *error = "pending_body_invalid";
+        }
+        return std::nullopt;
+    }
+    const auto directory = body_directory(cache_path, scope, actor, false, reason);
+    const auto encoded = directory.isEmpty() ? std::nullopt : read_bytes(body_file(directory, body_key),
+        reason, static_cast<qsizetype>(backend::attachment_upload_max_bytes) + body_header_limit + 4096);
+    auto plaintext = encoded ? open_local_cache(*encoded, key) : std::nullopt;
+    std::optional<QByteArray> result;
+    if (plaintext) {
+        const auto boundary = plaintext->indexOf('\n');
+        if (boundary >= 0 && boundary <= body_header_limit
+                && plaintext->size() - boundary - 1 == size_bytes) {
+            QJsonParseError parse_error;
+            const auto header = QJsonDocument::fromJson(plaintext->first(boundary), &parse_error);
+            if (parse_error.error == QJsonParseError::NoError && header.isObject()
+                    && header.object() == identity) {
+                result = QByteArray(plaintext->constData() + boundary + 1, size_bytes);
+            }
+        }
+        clear_local_passcode_key(*plaintext);
+    }
+    if (!result && reason.isEmpty()) {
+        reason = "pending_body_protection_or_identity_failed";
+    }
+    if (error) {
+        *error = reason;
+    }
+    return result;
+}
+
 void read_canonical(AccountCacheReadResult& result, const AccountCacheRequest& request, const SavedAccount& identity) {
     const auto bytes = read_bytes(result.path, result.error);
     if (bytes) {
@@ -271,88 +418,99 @@ AccountCacheReadResult read_account_cache(const AccountCacheRequest& request) {
 CachePublishResult save_prepared_attachment_body(
         const QString& cache_path, const std::string& scope, const chat::PendingAttachmentSend& intent,
         QByteArrayView content, QByteArrayView key, QString* error) {
-    QString reason;
-    if (!chat::valid_pending_attachment_send(intent) || key.size() != 32 || content.size() != intent.size_bytes) {
+    if (!chat::valid_pending_attachment_send(intent)) {
         if (error) {
             *error = "pending_body_invalid";
         }
         return CachePublishResult::Failed;
     }
-    const auto directory = body_directory(cache_path, scope, intent.sender_user_id, true, reason);
-    if (directory.isEmpty()) {
-        if (error) {
-            *error = reason;
-        }
-        return CachePublishResult::Failed;
-    }
-    auto plaintext = QJsonDocument(body_identity(scope, intent)).toJson(QJsonDocument::Compact);
-    if (plaintext.size() > body_header_limit) {
-        if (error) {
-            *error = "pending_body_header_too_large";
-        }
-        return CachePublishResult::Failed;
-    }
-    plaintext.append('\n');
-    plaintext.append(content.data(), content.size());
-    const auto sealed = protect_local_cache(plaintext, key);
-    clear_local_passcode_key(plaintext);
-    if (sealed.isEmpty()) {
-        if (error) {
-            *error = "pending_body_protection_failed";
-        }
-        return CachePublishResult::Failed;
-    }
-    const auto result = publish(body_file(directory, intent.body_key), sealed, reason);
-    if (result == CachePublishResult::Existing) {
-        const auto previous = read_prepared_attachment_body(cache_path, scope, intent, key, &reason);
-        if (!previous || QByteArrayView(*previous) != content) {
-            if (error) {
-                *error = "pending_body_conflict";
-            }
-            return CachePublishResult::Failed;
-        }
-    }
-    if (error) {
-        *error = reason;
-    }
-    return result;
+    return save_prepared_body(cache_path, scope, intent.sender_user_id, intent.body_key,
+        body_identity(scope, intent), intent.size_bytes, content, key, error);
 }
 
 std::optional<QByteArray> read_prepared_attachment_body(
         const QString& cache_path, const std::string& scope, const chat::PendingAttachmentSend& intent,
         QByteArrayView key, QString* error) {
-    QString reason;
-    if (!chat::valid_pending_attachment_send(intent) || key.size() != 32) {
+    if (!chat::valid_pending_attachment_send(intent)) {
         if (error) {
             *error = "pending_body_invalid";
         }
         return std::nullopt;
     }
-    const auto directory = body_directory(cache_path, scope, intent.sender_user_id, false, reason);
-    const auto encoded = directory.isEmpty() ? std::nullopt : read_bytes(body_file(directory, intent.body_key),
-        reason, static_cast<qsizetype>(backend::attachment_upload_max_bytes) + body_header_limit + 4096);
-    auto plaintext = encoded ? open_local_cache(*encoded, key) : std::nullopt;
-    std::optional<QByteArray> result;
-    if (plaintext) {
-        const auto boundary = plaintext->indexOf('\n');
-        if (boundary >= 0 && boundary <= body_header_limit
-                && plaintext->size() - boundary - 1 == intent.size_bytes) {
-            QJsonParseError parse_error;
-            const auto header = QJsonDocument::fromJson(plaintext->first(boundary), &parse_error);
-            if (parse_error.error == QJsonParseError::NoError && header.isObject()
-                    && header.object() == body_identity(scope, intent)) {
-                result = QByteArray(plaintext->constData() + boundary + 1, intent.size_bytes);
-            }
+    return read_prepared_body(cache_path, scope, intent.sender_user_id, intent.body_key,
+        body_identity(scope, intent), intent.size_bytes, key, error);
+}
+
+CachePublishResult save_prepared_photo_album_bodies(
+        const QString& cache_path, const std::string& scope, const chat::PendingPhotoAlbumSend& intent,
+        const std::vector<QByteArray>& contents, QByteArrayView key, QString* error) {
+    if (!chat::valid_pending_photo_album_send(intent) || scope != intent.account_scope
+            || contents.size() != intent.parts.size() || key.size() != 32) {
+        if (error) {
+            *error = "pending_album_body_invalid";
         }
-        clear_local_passcode_key(*plaintext);
+        return CachePublishResult::Failed;
     }
-    if (!result && reason.isEmpty()) {
-        reason = "pending_body_protection_or_identity_failed";
+    qsizetype size = 0;
+    for (std::size_t index = 0; index < contents.size(); ++index) {
+        if (contents[index].size() != intent.parts[index].size_bytes) {
+            if (error) {
+                *error = "pending_album_body_invalid";
+            }
+            return CachePublishResult::Failed;
+        }
+        size += contents[index].size();
     }
-    if (error) {
-        *error = reason;
+    QByteArray joined;
+    joined.reserve(size);
+    for (const auto& content : contents) {
+        joined.append(content);
     }
+    const auto result = save_prepared_body(cache_path, scope, intent.sender_user_id, intent.request_id,
+        album_body_identity(intent), size, joined, key, error);
+    clear_local_passcode_key(joined);
     return result;
+}
+
+std::optional<std::vector<QByteArray>> read_prepared_photo_album_bodies(
+        const QString& cache_path, const std::string& scope, const chat::PendingPhotoAlbumSend& intent,
+        QByteArrayView key, QString* error) {
+    if (!chat::valid_pending_photo_album_send(intent) || scope != intent.account_scope || key.size() != 32) {
+        if (error) {
+            *error = "pending_album_body_invalid";
+        }
+        return std::nullopt;
+    }
+    long long size = 0;
+    for (const auto& part : intent.parts) {
+        size += part.size_bytes;
+    }
+    auto joined = read_prepared_body(cache_path, scope, intent.sender_user_id, intent.request_id,
+        album_body_identity(intent), size, key, error);
+    if (!joined) {
+        return std::nullopt;
+    }
+    std::vector<QByteArray> result;
+    result.reserve(intent.parts.size());
+    qsizetype offset = 0;
+    for (const auto& part : intent.parts) {
+        result.push_back(joined->mid(offset, static_cast<qsizetype>(part.size_bytes)));
+        offset += static_cast<qsizetype>(part.size_bytes);
+    }
+    clear_local_passcode_key(*joined);
+    return result;
+}
+
+bool discard_prepared_photo_album_bodies(const QString& cache_path, const std::string& scope,
+        const chat::PendingPhotoAlbumSend& intent, QString* error) {
+    QString reason;
+    const auto directory = chat::valid_pending_photo_album_send(intent) && scope == intent.account_scope
+        ? body_directory(cache_path, scope, intent.sender_user_id, false, reason) : QString();
+    const bool removed = !directory.isEmpty() && retire_body(body_file(directory, intent.request_id), reason);
+    if (error) {
+        *error = reason.isEmpty() && !removed ? "pending_album_body_invalid" : reason;
+    }
+    return removed;
 }
 
 bool prune_prepared_attachment_bodies(
@@ -371,6 +529,9 @@ bool prune_prepared_attachment_bodies(
         for (const auto& message : peer.messages) {
             if (!message.send_body_key.empty()) {
                 retained.insert(QString::fromStdString(message.send_body_key));
+            }
+            if (message.send_album_size > 0 && !message.send_request_id.empty()) {
+                retained.insert(QString::fromStdString(message.send_request_id));
             }
         }
     }

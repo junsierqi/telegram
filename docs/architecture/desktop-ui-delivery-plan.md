@@ -4212,3 +4212,33 @@ checks original metadata and durable receipt reuse. Protected frontend body
 storage, native ordinary/stash composer activation, affected page inspection and
 final feature regression remain required next steps. This slice does not complete
 the album feature or either stage checkpoint.
+
+### Protected original ordinary album bytes
+
+The desktop account cache keeps each original album's ordered bytes in one
+bounded protected container, alongside existing scalar pending-media files.
+Create-only publication preserves existing data. Identical publication reuses
+the file; changed bytes, metadata, key or payload purpose fail without replacement.
+The authenticated header contains a versioned digest of the complete original
+typed intent. Length framing hashes raw string bytes and all option/member/format
+fields, avoiding delimiter ambiguity or text normalization during identity checks.
+
+Reopening authenticates the complete container and expected byte count before
+returning every original part in order. Core continues to hold metadata only.
+Its per-member body references identify the original members; the group operation
+key names their single physical container. Existing scalar payload headers and
+public functions remain compatible. Focused private protected read/publication
+helpers serve both payload kinds.
+
+After a corresponding snapshot is durable, existing pruning retains referenced
+album containers and retires unreferenced owned names. Admission rollback applies
+only to a file the caller knows it newly published. Existing unrelated-file,
+symbolic-link and actor-directory rules still apply. Protection does not establish
+service permissions or change Python ownership of durable messages.
+
+The account-cache tests exercise actual protection and disk reopening with
+explicit 2/10-part byte/key fixtures, full original metadata binding, immutable
+conflicts, purpose separation, corrupt/oversized input, snapshot restoration,
+rollback and retirement, alongside existing scalar/cache regressions. OS key-store
+persistence, native ordinary/stash composer recovery, real UI inspection and final
+feature regression remain separate required work; neither stage is complete.

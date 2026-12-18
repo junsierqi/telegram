@@ -7,6 +7,7 @@
 #include <QByteArrayView>
 #include <QStringList>
 #include <optional>
+#include <vector>
 
 namespace telegram_like::client::app_desktop {
 
@@ -55,6 +56,18 @@ enum class CachePublishResult { Published, Existing, Failed };
 // Admission rollback only: the caller tracks this exact body as newly published.
 [[nodiscard]] bool discard_prepared_attachment_body(
     const QString& cache_path, const std::string& scope, const chat::PendingAttachmentSend& intent,
+    QString* error = nullptr);
+
+// One protected container binds every ordered part to the complete original
+// album intent. Rollback applies only to a caller-known newly Published file.
+[[nodiscard]] CachePublishResult save_prepared_photo_album_bodies(
+    const QString& cache_path, const std::string& scope, const chat::PendingPhotoAlbumSend& intent,
+    const std::vector<QByteArray>& contents, QByteArrayView key, QString* error = nullptr);
+[[nodiscard]] std::optional<std::vector<QByteArray>> read_prepared_photo_album_bodies(
+    const QString& cache_path, const std::string& scope, const chat::PendingPhotoAlbumSend& intent,
+    QByteArrayView key, QString* error = nullptr);
+[[nodiscard]] bool discard_prepared_photo_album_bodies(
+    const QString& cache_path, const std::string& scope, const chat::PendingPhotoAlbumSend& intent,
     QString* error = nullptr);
 
 } // namespace telegram_like::client::app_desktop
