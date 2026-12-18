@@ -1,8 +1,8 @@
 """Atomic ordinary photo-album forwarding over owned real APIs and storage.
 
 Generated PNGs, save/late-authority/ACK faults and concurrent clients are explicit
-fixtures. Native activation, Qt-free SDK integration and live PostgreSQL remain
-separate acceptance work.
+fixtures. Optional compiled Qt-free SDK checks use witnessed wire faults.
+Durable native activation and live PostgreSQL remain separate acceptance work.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -484,14 +485,199 @@ def restart(storage: dict) -> dict:
             "real_process_ack_loss_receipts_and_recipient_bytes": True}
 
 
+def verify_sdk(binary: Path, directory: Path) -> dict:
+    directory.mkdir(parents=True, exist_ok=False)
+    binary = binary.resolve()
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    fixtures = []
+    for name, content, _, _ in PHOTOS:
+        path = directory / name
+        path.write_bytes(content)
+        fixtures.append(str(path.resolve()))
+
+    def run(address, mode, manifest, label=None):
+        path = directory / ((label or mode) + "-manifest.json")
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        result = subprocess.run([str(binary), str(address[1]), mode, str(path.resolve()), *fixtures],
+                                capture_output=True, text=True, timeout=60)
+        (directory / ((label or mode) + ".log")).write_text(result.stdout + result.stderr, encoding="utf-8")
+        assert result.returncode == 0, (mode, result.stdout, result.stderr)
+
+    def seed(app, address, count=2, private=False, reforward=False):
+        with Peer(address) as alice, Peer(address) as bob:
+            alice.login("alice")
+            bob.login("bob")
+            saved = open_chat(alice, alice.actor)["conversation_id"]
+            source = send_album(bob if private else alice, "sdk-forward-source",
+                                [PHOTOS[index % 2] for index in range(count)])
+            if reforward:
+                origin = source["message_ids"]
+                source = forward(alice, request(PEER, origin, saved, "sdk-reforward-source"))
+                assert all(row["forwarded_from_message_id"] == identifier
+                           for row, identifier in zip(source["messages"], origin))
+                result = {"source": saved, "target": PEER, "ids": source["message_ids"]}
+            else:
+                result = {"source": PEER, "target": saved, "ids": source["message_ids"]}
+            if private:
+                app.block_mute_service.block("u_bob", "u_alice")
+            app.drafts_service.save("u_alice", result["target"], "Keep SDK forward draft")
+            return result
+
+    mutations = {
+        "key": lambda b: b.update(request_id="foreign-key"),
+        "peer": lambda b: b.update(conversation_id=PEER),
+        "source": lambda b: b.update(source_conversation_id="foreign-source"),
+        "source-order": lambda b: b["source_message_ids"].reverse(),
+        "source-count": lambda b: b["source_message_ids"].pop(),
+        "source-type": lambda b: b["source_message_ids"].__setitem__(0, 12),
+        "author": lambda b: b.update(drop_author="false"),
+        "captions": lambda b: b.update(drop_media_captions=True),
+        "replay": lambda b: b.update(replayed="false"),
+        "ids-count": lambda b: b["message_ids"].pop(),
+        "ids-duplicate": lambda b: b["message_ids"].__setitem__(1, b["message_ids"][0]),
+        "ids-type": lambda b: b["message_ids"].__setitem__(0, 1),
+        "local-id": lambda b: b["message_ids"].__setitem__(0, "local_pending"),
+        "source-id": lambda b: b.update(message_ids=b["source_message_ids"]),
+        "missing-members": lambda b: b["messages"].pop(),
+        "member-order": lambda b: b["messages"].reverse(),
+        "member-id": lambda b: b["messages"][0].update(message_id="foreign-message"),
+        "member-actor": lambda b: b["messages"][0].update(sender_user_id="u_bob"),
+        "member-peer": lambda b: b["messages"][0].update(conversation_id=PEER),
+        "size": lambda b: b["messages"][0].update(size_bytes=0),
+        "fractional-size": lambda b: b["messages"][0].update(size_bytes=1.5),
+        "group": lambda b: b["messages"][0].update(grouped_id=""),
+        "split-group": lambda b: b["messages"][1].update(grouped_id="media_group_" + "0" * 32),
+        "format": lambda b: b["messages"][0].update(formatting={"spans": [{"offset": 0, "length": 0, "tags": "**"}], "blocks": []}),
+        "missing-format": lambda b: b["messages"][0].pop("formatting"),
+        "kind": lambda b: b["messages"][0].update(contact_card={}),
+        "schedule": lambda b: b["messages"][0].update(scheduled_at_ms=1e100),
+        "mime": lambda b: b["messages"][0].update(mime_type="video/mp4"),
+        "attachment": lambda b: b["messages"][0].update(attachment_id="pending"),
+        "text-type": lambda b: b["messages"][0].update(text=13),
+        "origin-type": lambda b: b["messages"][0].update(forwarded_from_name=13),
+        "origin-partial": lambda b: b["messages"][0].update(forwarded_from_sender_user_id=""),
+        "origin-union": lambda b: b["messages"][0].update(forwarded_from_name="Foreign name"),
+        "origin-missing": lambda b: b["messages"][0].update(**{key: "" for key in PUBLIC}),
+        "leaked-author": lambda b: b["messages"][0].update(forwarded_from_name="Leaked origin"),
+        "retained-caption": lambda b: b["messages"][0].update(text="Retained caption"),
+        "retained-format": lambda b: b["messages"][0].update(formatting={"spans": [{"offset": 0, "length": 1, "tags": "**"}], "blocks": []}),
+        "reply": lambda b: b["messages"][0].update(reply_to_message_id="msg_1"),
+        "story": lambda b: b["messages"][0].update(story_reply_to_id="foreign-story"),
+    }
+    modes = ["normal", "ten", "drop-author", "drop-captions", "name-only", "reforward", "freeze",
+             "invalid-input", "rebind-user", "rebind-session", "drop", "forward-only-capability",
+             "cap-missing", "cap-false", "cap-malformed", "cap-foreign"]
+    modes += ["bad-" + name for name in mutations]
+    modes += ["bad-envelope-actor", "bad-envelope-session", "bad-type"]
+    rows = []
+    for mode in modes:
+        app = ServerApplication()
+        calls, witnessed, dropped = [], [], []
+        with local_server(app) as address:
+            manifest = seed(app, address, 10 if mode == "ten" else 2,
+                            private=mode == "name-only", reforward=mode == "reforward")
+        before = deepcopy(app.state.message_send_receipts)
+        draft = app.drafts_service.get("u_alice", manifest["target"])
+        dispatch = app.dispatch
+
+        def mutate(message, **options):
+            result = dispatch(message, **options)
+            if message.get("type") == FORWARD.value:
+                calls.append(deepcopy(message["payload"]))
+            target = ("account_features_response" if mode.startswith("cap-") or mode == "forward-only-capability"
+                      else RESPONSE.value if mode.startswith("bad-") else "")
+            if result.get("type") != target or witnessed:
+                return result
+            result = deepcopy(result)
+            body = result["payload"]
+            if mode == "cap-missing":
+                body.pop("photo_album_forward_supported")
+            elif mode == "cap-false":
+                body["photo_album_forward_supported"] = False
+            elif mode == "cap-malformed":
+                body["photo_album_forward_supported"] = "true"
+            elif mode == "cap-foreign":
+                body["user_id"] = "u_bob"
+            elif mode == "forward-only-capability":
+                for key in ("photo_album_send_supported", "media_send_once_supported", "media_send_clear_draft_supported"):
+                    body.pop(key)
+            elif mode == "bad-envelope-actor":
+                result["actor_user_id"] = "u_bob"
+            elif mode == "bad-envelope-session":
+                result["session_id"] = "foreign-session"
+            elif mode == "bad-type":
+                result["type"] = "message_deliver"
+            else:
+                mutations[mode.removeprefix("bad-")](body)
+            witnessed.append(mode)
+            return result
+
+        def configure(server):
+            nonlocal dropped
+            if mode == "drop":
+                dropped = drop_first_reply(server, lambda frame: frame.get("type") == RESPONSE.value, "request_id")
+
+        with patch.object(app, "dispatch", side_effect=mutate), local_server(app, configure) as address:
+            run(address, mode, manifest)
+        if mode.startswith(("bad-", "cap-")) or mode == "forward-only-capability":
+            assert witnessed == [mode], (mode, witnessed)
+        if mode.startswith(("cap-", "rebind-")) or mode == "invalid-input":
+            assert not calls and app.state.message_send_receipts == before
+        else:
+            assert calls and all(call == request(manifest["source"], manifest["ids"], manifest["target"],
+                "sdk.photo.album.forward", drop_author=mode in ("drop-author", "drop-captions",
+                    "bad-leaked-author", "bad-retained-caption", "bad-retained-format"),
+                drop_media_captions=mode in ("drop-captions", "bad-retained-caption", "bad-retained-format")) for call in calls)
+            receipt = app.state.message_send_receipts[("u_alice", "sdk.photo.album.forward")]
+            assert len(receipt.message_ids) == len(manifest["ids"])
+            assert len(app.state.message_send_receipts) == len(before) + 1
+        assert app.drafts_service.get("u_alice", manifest["target"]) == draft
+        if mode == "drop":
+            assert dropped == ["sdk.photo.album.forward"] and len(calls) == 2
+        rows.append({"mode": mode, "passed": True, "wire_fault_witnessed": witnessed,
+                     "forward_calls": len(calls), "dropped_replies": len(dropped)})
+        (directory / "completed.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+        print("[ok] photo album forward SDK", mode, flush=True)
+    processes = []
+    for backend in ("json", "sqlite"):
+        with tempfile.TemporaryDirectory(prefix="owned-forward-sdk-restart-") as temporary:
+            root = Path(temporary)
+            storage = {"attachment_dir": str(root / "blobs")}
+            storage["state_file" if backend == "json" else "db_file"] = str(root / "state")
+            app = ServerApplication(**storage)
+            with local_server(app) as address:
+                manifest = seed(app, address)
+            with process_service(storage, True) as first:
+                run(first["address"], "process-drop-create", manifest, backend + "-process-drop-create")
+            assert first["dropped"] == ["sdk.photo.album.forward"]
+            receipt = ServerApplication(**storage).state.message_send_receipts[("u_alice", "sdk.photo.album.forward")]
+            with process_service(storage) as second:
+                run(second["address"], "process-replay", manifest, backend + "-process-replay")
+            assert first["pid"] != second["pid"]
+            assert ServerApplication(**storage).state.message_send_receipts[("u_alice", "sdk.photo.album.forward")] == receipt
+            processes.append({"backend": backend, "pids": [first["pid"], second["pid"]], "same_receipt": True})
+    assert hashlib.sha256(binary.read_bytes()).hexdigest() == digest
+    result = {"passed": True, "binary_sha256": digest, "modes": rows, "process_restarts": processes,
+              "boundary": "Real compiled Qt-free SDK/TCP/JSON/SQLite; generated PNG, metadata subclass and witnessed wire/ACK fixtures. No durable native/full-feature/livePG/stage acceptance."}
+    (directory / "proof.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--case", action="append", choices=("round_trip", "manifest_and_authority",
         "atomic_and_late", "replay_and_lifetime", "concurrent_and_delta", "lost_ack", "restart"))
     parser.add_argument("--backend", action="append", choices=("memory", "json", "sqlite"))
+    parser.add_argument("--sdk-binary", type=Path)
+    parser.add_argument("--sdk-only", action="store_true")
     args = parser.parse_args()
+    if args.sdk_only and not args.sdk_binary:
+        parser.error("--sdk-only requires --sdk-binary")
     args.evidence_dir.mkdir(parents=True, exist_ok=False)
+    if args.sdk_only:
+        verify_sdk(args.sdk_binary, args.evidence_dir / "sdk")
+        return
     names = ("round_trip", "manifest_and_authority", "atomic_and_late", "replay_and_lifetime",
              "concurrent_and_delta", "lost_ack", "restart")
     records = []
@@ -511,8 +697,9 @@ def main() -> None:
             (args.evidence_dir / "completed.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
             print("[ok]", backend, name, flush=True)
     assert records
-    (args.evidence_dir / "proof.json").write_text(json.dumps({"passed": True, "cases": records,
-        "boundary": "Real owned TCP/memory/JSON/SQLite; explicit PNG/save/late-authority/ACK fixtures. No SDK/native/whole-feature/livePG/stage acceptance."}, indent=2), encoding="utf-8")
+    sdk = verify_sdk(args.sdk_binary, args.evidence_dir / "sdk") if args.sdk_binary else None
+    (args.evidence_dir / "proof.json").write_text(json.dumps({"passed": True, "cases": records, "sdk": sdk,
+        "boundary": "Real owned TCP/memory/JSON/SQLite; explicit PNG/save/late-authority/ACK fixtures. SDK accepted only when compiled binary supplied; no native/whole-feature/livePG/stage acceptance."}, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

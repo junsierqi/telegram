@@ -686,6 +686,7 @@ struct AccountFeaturesResult {
     bool media_send_clear_draft_supported{false};
     bool media_send_once_supported{false};
     bool photo_album_send_supported{false};
+    bool photo_album_forward_supported{false};
 };
 
 enum class PresenceApproximation { Unknown, Recently, Week, Month, LongAgo };
@@ -724,6 +725,18 @@ struct PhotoAlbumSendResult : AckResult {
     std::vector<std::string> message_ids;
     std::vector<MessageResult> messages;
     bool replayed{false};
+};
+
+struct PhotoAlbumForwardResult : AckResult {
+    std::string source_conversation_id;
+    std::vector<std::string> source_message_ids;
+    std::string conversation_id;
+    std::string request_id;
+    std::vector<std::string> message_ids;
+    std::vector<MessageResult> messages;
+    bool replayed{false};
+    bool drop_author{false};
+    bool drop_media_captions{false};
 };
 
 struct SessionCallSettingsResult : AckResult {

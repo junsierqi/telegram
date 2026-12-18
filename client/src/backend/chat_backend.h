@@ -1183,6 +1183,14 @@ public:
         result.error_message = "Sending photo albums is unavailable for this provider.";
         return result;
     }
+    virtual PhotoAlbumForwardResult forward_photo_album_once(
+            const std::string&, const std::vector<std::string>&, const std::string&,
+            const std::string&, const MessageForwardOptions& = {}) {
+        PhotoAlbumForwardResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Forwarding photo albums is unavailable for this provider.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

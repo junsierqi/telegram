@@ -4356,3 +4356,37 @@ remain required compatibility checks in actual and isolated candidate roots.
 This is the Python prerequisite. The Qt-free SDK, durable desktop forwarding
 integration, actual whole-album activation/pages and final overall regression
 remain required before accepting the complete feature or either stage.
+
+### TASK-342 / REQ-96: Qt-free ordinary photo-album forwarding SDK
+
+`ChatBackend::forward_photo_album_once` is an optional original-key operation for
+two to ten ordered source photo IDs. Providers default to `unsupported_provider`;
+`photo_album_forward_supported` defaults to false. The project transport requires
+this capability independently of photo-upload capabilities. Its dedicated result
+preserves source IDs, target, original key, full destination IDs, current visible
+messages, replay state and the original drop-author/drop-caption flags.
+
+The transport freezes caller intent before capability lookup, binds the accepted
+actor/session through lookup and acknowledgement, and checks exact source, target,
+key and Boolean option echoes. A private photo-receipt decoder shared with ordinary
+uploads validates canonical member types, complete unique IDs, ordered current
+subsets, PNG metadata, grouping, formatting and excluded message kinds. Uploads
+retain their original-content checks. Forwarding separately checks attribution
+privacy shape and drop rules; current edited captions and partial/empty replay
+remain valid. Unexpected response types produce `bad_response`. No scalar fallback,
+attachment copy, Qt dependency or new persistence mechanism is introduced.
+
+`photo_album_forward_sdk_test` and the API driver's optional `--sdk-binary` path
+exercise the actual compiled provider over TCP, including two/ten photos, existing
+drop options, name-only privacy, reforwarding, caller mutation during capability
+lookup, account/session changes, draft preservation and current edited/deleted
+replay. Malformed capability/receipt cases require witnessed mutations of real
+service responses. Lost committed ACKs are checked both by reconnect and by fresh
+JSON/SQLite service processes. Generated PNGs, the metadata subclass callback and
+wire/ACK faults are explicit test fixtures. Old ordinary-upload, scalar-forward,
+media, account and API regressions remain required in independently frozen actual
+and candidate roots with separate executable output directories.
+
+This accepts the SDK prerequisite only. Durable portable/native group-forward
+intent, desktop activation, recipient page inspection and final overall regression
+remain required before accepting the complete feature or stages one and two.

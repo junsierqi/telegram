@@ -676,6 +676,11 @@ public:
         const std::string& request_id, const backend::MessageSendOptions& options = {},
         ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) override;
 
+    [[nodiscard]] backend::PhotoAlbumForwardResult forward_photo_album_once(
+        const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
+        const std::string& target_conversation_id, const std::string& request_id,
+        const backend::MessageForwardOptions& options = {}) override;
+
 private:
     [[nodiscard]] backend::BusinessBotDeletion request_business_bot_deletion(
         const backend::BusinessBotDeleteRequest& request, std::uint32_t permission,

@@ -2851,6 +2851,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.media_send_clear_draft_supported = extract_bool(*payload_obj, "media_send_clear_draft_supported");
     result.media_send_once_supported = extract_bool(*payload_obj, "media_send_once_supported");
     result.photo_album_send_supported = extract_bool(*payload_obj, "photo_album_send_supported");
+    result.photo_album_forward_supported = extract_bool(*payload_obj, "photo_album_forward_supported");
     result.stars_balance = static_cast<int>(extract_number(*payload_obj, "stars_balance"));
     result.wallet_balance = static_cast<int>(extract_number(*payload_obj, "wallet_balance"));
     result.gifts_available = static_cast<int>(extract_number(*payload_obj, "gifts_available"));
@@ -10416,6 +10417,114 @@ media::StickerActionResult ControlPlaneClient::sticker_catalog_action(const medi
     return {Status::Applied, {}};
 }
 
+namespace {
+
+std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
+        const JsonObject& body, const std::string& peer, const std::string& key,
+        const std::string& actor, std::size_t expected_count) {
+    backend::PhotoAlbumSendResult result;
+    const auto* replayed_value = find_member(body, "replayed");
+    const auto* replayed = replayed_value ? std::get_if<bool>(&replayed_value->storage) : nullptr;
+    const auto* ids_value = find_member(body, "message_ids");
+    const auto* ids = ids_value ? ids_value->as_array() : nullptr;
+    const auto* messages_value = find_member(body, "messages");
+    const auto* messages = messages_value ? messages_value->as_array() : nullptr;
+    if (extract_string(body, "conversation_id") != peer || extract_string(body, "request_id") != key
+            || !replayed || !ids || ids->size() != expected_count || !messages
+            || messages->size() > ids->size() || (!*replayed && messages->size() != ids->size())) {
+        return std::nullopt;
+    }
+    for (const auto& value : *ids) {
+        const auto* identifier = value.as_string();
+        if (!identifier || identifier->empty() || identifier->size() > 256
+                || identifier->find('\0') != std::string::npos || identifier->starts_with("local_")
+                || std::find(result.message_ids.begin(), result.message_ids.end(), *identifier) != result.message_ids.end()) {
+            return std::nullopt;
+        }
+        result.message_ids.push_back(*identifier);
+    }
+    std::size_t next_position = 0;
+    std::string group;
+    for (const auto& value : *messages) {
+        const auto* fields = value.as_object();
+        if (!fields) {
+            return std::nullopt;
+        }
+        for (const auto* name : {"conversation_id", "message_id", "sender_user_id", "text",
+                                 "attachment_id", "filename", "mime_type", "reply_to_message_id"}) {
+            const auto* field = find_member(*fields, name);
+            if (!field || !field->as_string()) {
+                return std::nullopt;
+            }
+        }
+        for (const auto* name : {"forwarded_from_conversation_id", "forwarded_from_message_id",
+                                 "forwarded_from_sender_user_id", "forwarded_from_name", "story_reply_to_id"}) {
+            const auto* field = find_member(*fields, name);
+            if (field && !field->is_string()) {
+                return std::nullopt;
+            }
+        }
+        const auto identifier = extract_string(*fields, "message_id");
+        const auto found = std::find(result.message_ids.begin() + next_position, result.message_ids.end(), identifier);
+        const auto size = read_nonnegative_integer(*fields, "size_bytes", media::photo_max_bytes);
+        const auto created = read_nonnegative_integer(*fields, "created_at_ms");
+        const auto scheduled_at = read_nonnegative_integer(*fields, "scheduled_at_ms");
+        const auto period = read_nonnegative_integer(*fields, "schedule_repeat_period");
+        const auto* silent_value = find_member(*fields, "silent");
+        const auto* silent = silent_value ? std::get_if<bool>(&silent_value->storage) : nullptr;
+        const auto* scheduled_value = find_member(*fields, "scheduled");
+        const auto* scheduled = scheduled_value ? std::get_if<bool>(&scheduled_value->storage) : nullptr;
+        if (found == result.message_ids.end() || !size || !*size || !created || !*created
+                || !scheduled_at || *scheduled_at || !period || *period || !silent || !scheduled || *scheduled) {
+            return std::nullopt;
+        }
+        for (const auto* name : {"contact_card", "poll", "checklist", "document_media",
+                                 "call_action", "pin_action", "business_bot"}) {
+            const auto* field = find_member(*fields, name);
+            if (field && !std::holds_alternative<std::nullptr_t>(field->storage)) {
+                return std::nullopt;
+            }
+        }
+        const auto position = static_cast<std::size_t>(found - result.message_ids.begin());
+        next_position = position + 1;
+        MessageResult message;
+        fill_message_result(message, *fields);
+        if (!message.ok || message.conversation_id != peer || message.sender_user_id != actor
+                || message.mime_type != "image/png" || message.attachment_id.empty() || message.attachment_id == "pending"
+                || message.filename.empty() || message.grouped_id.empty()
+                || (!group.empty() && message.grouped_id != group)
+                || message.contact_card || message.poll || message.checklist || message.document_media
+                || message.call_action || message.pin_action || message.business_bot
+                || message.scheduled_at_ms || message.schedule_repeat_period
+                || !message.story_reply_to_id.empty()) {
+            return std::nullopt;
+        }
+        group = message.grouped_id;
+        const auto* formatting = find_member(*fields, "formatting");
+        if (!formatting) {
+            return std::nullopt;
+        }
+        if (!std::holds_alternative<std::nullptr_t>(formatting->storage)) {
+            const auto* layout = formatting->as_object();
+            const auto* spans = layout ? find_member(*layout, "spans") : nullptr;
+            const auto* blocks = layout ? find_member(*layout, "blocks") : nullptr;
+            if (!spans || !spans->is_array() || !blocks || !blocks->is_array()
+                    || spans->as_array()->size() != message.formatting.spans.size()
+                    || blocks->as_array()->size() != message.formatting.blocks.size()) {
+                return std::nullopt;
+            }
+        }
+        result.messages.push_back(std::move(message));
+    }
+    result.conversation_id = peer;
+    result.request_id = key;
+    result.replayed = *replayed;
+    result.ok = true;
+    return result;
+}
+
+} // namespace
+
 backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
         const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& photos,
         const std::string& request_id, const backend::MessageSendOptions& options,
@@ -10515,104 +10624,161 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
             || extract_string(*envelope.as_object(), "session_id") != session) {
         return invalid();
     }
-    const auto* replayed_value = find_member(*body, "replayed");
-    const auto* replayed = replayed_value ? std::get_if<bool>(&replayed_value->storage) : nullptr;
-    const auto* ids_value = find_member(*body, "message_ids");
-    const auto* ids = ids_value ? ids_value->as_array() : nullptr;
-    const auto* messages_value = find_member(*body, "messages");
-    const auto* messages = messages_value ? messages_value->as_array() : nullptr;
-    if (extract_string(*body, "conversation_id") != peer || extract_string(*body, "request_id") != key
-            || !replayed || !ids || ids->size() != expected.size() || !messages
-            || messages->size() > ids->size() || (!*replayed && messages->size() != ids->size())) {
+    auto receipt = read_photo_album_receipt(*body, peer, key, actor, expected.size());
+    if (!receipt) {
         return invalid();
     }
-    for (const auto& value : *ids) {
-        const auto* identifier = value.as_string();
-        if (!identifier || identifier->empty() || identifier->size() > 256
-                || identifier->find('\0') != std::string::npos || identifier->starts_with("local_")
-                || std::find(result.message_ids.begin(), result.message_ids.end(), *identifier) != result.message_ids.end()) {
-            return invalid();
-        }
-        result.message_ids.push_back(*identifier);
-    }
-    std::size_t next_position = 0;
-    std::string group;
-    for (const auto& value : *messages) {
-        const auto* fields = value.as_object();
-        if (!fields) {
-            return invalid();
-        }
-        for (const auto* name : {"conversation_id", "message_id", "sender_user_id", "text",
-                                 "attachment_id", "filename", "mime_type", "reply_to_message_id"}) {
-            const auto* field = find_member(*fields, name);
-            if (!field || !field->as_string()) {
-                return invalid();
-            }
-        }
-        const auto identifier = extract_string(*fields, "message_id");
-        const auto found = std::find(result.message_ids.begin() + next_position, result.message_ids.end(), identifier);
-        const auto size = read_nonnegative_integer(*fields, "size_bytes", media::photo_max_bytes);
-        const auto created = read_nonnegative_integer(*fields, "created_at_ms");
-        const auto scheduled_at = read_nonnegative_integer(*fields, "scheduled_at_ms");
-        const auto period = read_nonnegative_integer(*fields, "schedule_repeat_period");
-        const auto* silent_value = find_member(*fields, "silent");
-        const auto* silent = silent_value ? std::get_if<bool>(&silent_value->storage) : nullptr;
-        const auto* scheduled_value = find_member(*fields, "scheduled");
-        const auto* scheduled = scheduled_value ? std::get_if<bool>(&scheduled_value->storage) : nullptr;
-        if (found == result.message_ids.end() || !size || !*size || !created || !*created
-                || !scheduled_at || *scheduled_at || !period || *period || !silent || !scheduled || *scheduled) {
-            return invalid();
-        }
-        for (const auto* name : {"contact_card", "poll", "checklist", "document_media",
-                                 "call_action", "pin_action", "business_bot"}) {
-            const auto* field = find_member(*fields, name);
-            if (field && !std::holds_alternative<std::nullptr_t>(field->storage)) {
-                return invalid();
-            }
-        }
-        const auto position = static_cast<std::size_t>(found - result.message_ids.begin());
-        next_position = position + 1;
-        MessageResult message;
-        fill_message_result(message, *fields);
-        if (!message.ok || message.conversation_id != peer || message.sender_user_id != actor
-                || message.mime_type != "image/png" || message.attachment_id.empty() || message.attachment_id == "pending"
-                || message.filename.empty() || message.grouped_id.empty()
-                || (!group.empty() && message.grouped_id != group)
-                || message.contact_card || message.poll || message.checklist || message.document_media
-                || message.call_action || message.pin_action || message.business_bot
-                || message.scheduled_at_ms || message.schedule_repeat_period
-                || !message.forwarded_from_message_id.empty() || !message.forwarded_from_conversation_id.empty()
-                || !message.forwarded_from_sender_user_id.empty() || !message.forwarded_from_name.empty()
-                || !message.story_reply_to_id.empty()) {
-            return invalid();
-        }
-        group = message.grouped_id;
-        const auto* formatting = find_member(*fields, "formatting");
-        if (!formatting) {
-            return invalid();
-        }
-        if (!std::holds_alternative<std::nullptr_t>(formatting->storage)) {
-            const auto* layout = formatting->as_object();
-            const auto* spans = layout ? find_member(*layout, "spans") : nullptr;
-            const auto* blocks = layout ? find_member(*layout, "blocks") : nullptr;
-            if (!spans || !spans->is_array() || !blocks || !blocks->is_array()
-                    || spans->as_array()->size() != message.formatting.spans.size()
-                    || blocks->as_array()->size() != message.formatting.blocks.size()) {
-                return invalid();
-            }
-        }
+    for (std::size_t position = 0; position != receipt->messages.size(); ++position) {
+        const auto& message = receipt->messages[position];
         const auto& original = expected[position];
-        if (!*replayed && (message.filename != original.filename || *size != static_cast<long long>(original.size_bytes)
-                || message.text != original.text || formatting_json(message.formatting) != original.formatting
-                || message.reply_to_message_id != original_options.reply_to_message_id
-                || *silent != original_options.silent)) {
+        if (!message.forwarded_from_message_id.empty() || !message.forwarded_from_conversation_id.empty()
+                || !message.forwarded_from_sender_user_id.empty() || !message.forwarded_from_name.empty()
+                || (!receipt->replayed && (message.filename != original.filename
+                    || message.size_bytes != static_cast<long long>(original.size_bytes)
+                    || message.text != original.text || formatting_json(message.formatting) != original.formatting
+                    || message.reply_to_message_id != original_options.reply_to_message_id
+                    || message.silent != original_options.silent))) {
             return invalid();
         }
-        result.messages.push_back(std::move(message));
     }
-    result.conversation_id = peer;
+    return *receipt;
+}
+
+backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
+        const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
+        const std::string& target_conversation_id, const std::string& request_id,
+        const backend::MessageForwardOptions& options) {
+    backend::PhotoAlbumForwardResult result;
+    const auto valid_identifier = [](const std::string& value, std::size_t maximum) {
+        return !value.empty() && value.size() <= maximum && value.find('\0') == std::string::npos;
+    };
+    if (!valid_identifier(source_conversation_id, 128) || !valid_identifier(target_conversation_id, 128)
+            || !backend::valid_send_request_id(request_id) || !options.valid()
+            || source_message_ids.size() < 2 || source_message_ids.size() > media::media_group_max_items) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    for (std::size_t index = 0; index != source_message_ids.size(); ++index) {
+        const auto& identifier = source_message_ids[index];
+        if (!valid_identifier(identifier, 256) || identifier.starts_with("local_")
+                || std::find(source_message_ids.begin(), source_message_ids.begin() + index, identifier)
+                    != source_message_ids.begin() + index) {
+            result.error_code = "invalid_input_payload";
+            return result;
+        }
+    }
+    const auto source = source_conversation_id;
+    const auto identifiers = source_message_ids;
+    const auto target = target_conversation_id;
+    const auto key = request_id;
+    const auto original_options = options;
+    const auto actor = user_id_;
+    const auto session = session_id_;
+    const auto features = account_features_get();
+    if (!features.ok) {
+        result.error_code = features.error_code;
+        result.error_message = features.error_message;
+        return result;
+    }
+    if (actor.empty() || session.empty() || features.user_id != actor
+            || user_id_ != actor || session_id_ != session) {
+        result.error_code = "invalid_session";
+        return result;
+    }
+    if (!features.photo_album_forward_supported) {
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    std::string manifest = "[";
+    for (const auto& identifier : identifiers) {
+        if (manifest.size() > 1) {
+            manifest += ',';
+        }
+        manifest += quote(identifier);
+    }
+    manifest += ']';
+    const auto response = send_and_wait("photo_album_forward_request",
+        "{\"source_conversation_id\":" + quote(source) + ",\"source_message_ids\":" + manifest
+        + ",\"target_conversation_id\":" + quote(target) + ",\"request_id\":" + quote(key)
+        + ",\"drop_author\":" + (original_options.drop_author ? "true" : "false")
+        + ",\"drop_media_captions\":" + (original_options.drop_media_captions ? "true" : "false") + '}');
+    if (user_id_ != actor || session_id_ != session) {
+        result.error_code = "invalid_session";
+        return result;
+    }
+    const auto body = parse_domain_response(response, "photo_album_forward_response", result);
+    if (!body) {
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    const auto invalid = [] {
+        backend::PhotoAlbumForwardResult failed;
+        failed.error_code = "bad_response";
+        failed.error_message = "The album acknowledgement does not match the original forward.";
+        return failed;
+    };
+    JsonValue envelope;
+    if (!response || !JsonParser(*response).parse(envelope) || !envelope.is_object()
+            || extract_string(*envelope.as_object(), "actor_user_id") != actor
+            || extract_string(*envelope.as_object(), "session_id") != session) {
+        return invalid();
+    }
+    const auto* source_ids_value = find_member(*body, "source_message_ids");
+    const auto* source_ids = source_ids_value ? source_ids_value->as_array() : nullptr;
+    const auto boolean = [&](const char* name) -> const bool* {
+        const auto* value = find_member(*body, name);
+        return value ? std::get_if<bool>(&value->storage) : nullptr;
+    };
+    const auto* drop_author = boolean("drop_author");
+    const auto* drop_captions = boolean("drop_media_captions");
+    if (extract_string(*body, "source_conversation_id") != source
+            || !source_ids || source_ids->size() != identifiers.size()
+            || !drop_author || *drop_author != original_options.drop_author
+            || !drop_captions || *drop_captions != original_options.drop_media_captions) {
+        return invalid();
+    }
+    for (std::size_t index = 0; index != identifiers.size(); ++index) {
+        const auto* identifier = (*source_ids)[index].as_string();
+        if (!identifier || *identifier != identifiers[index]) {
+            return invalid();
+        }
+    }
+    auto receipt = read_photo_album_receipt(*body, target, key, actor, identifiers.size());
+    if (!receipt) {
+        return invalid();
+    }
+    for (const auto& identifier : receipt->message_ids) {
+        if (std::find(identifiers.begin(), identifiers.end(), identifier) != identifiers.end()) {
+            return invalid();
+        }
+    }
+    for (const auto& message : receipt->messages) {
+        const bool any_reference = !message.forwarded_from_conversation_id.empty()
+            || !message.forwarded_from_message_id.empty() || !message.forwarded_from_sender_user_id.empty();
+        const bool full_reference = valid_identifier(message.forwarded_from_conversation_id, 128)
+            && valid_identifier(message.forwarded_from_message_id, 256)
+            && valid_identifier(message.forwarded_from_sender_user_id, 128);
+        if (!message.reply_to_message_id.empty()
+                || (original_options.drop_author && (any_reference || !message.forwarded_from_name.empty()))
+                || (!original_options.drop_author && (any_reference
+                    ? !full_reference || !message.forwarded_from_name.empty()
+                    : message.forwarded_from_name.empty() || message.forwarded_from_name.find('\0') != std::string::npos))
+                || (original_options.drop_media_captions && !receipt->replayed
+                    && (!message.text.empty() || !message.formatting.empty()))) {
+            return invalid();
+        }
+    }
+    result.source_conversation_id = source;
+    result.source_message_ids = identifiers;
+    result.conversation_id = target;
     result.request_id = key;
-    result.replayed = *replayed;
+    result.message_ids = std::move(receipt->message_ids);
+    result.messages = std::move(receipt->messages);
+    result.replayed = receipt->replayed;
+    result.drop_author = original_options.drop_author;
+    result.drop_media_captions = original_options.drop_media_captions;
     result.ok = true;
     return result;
 }
