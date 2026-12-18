@@ -39,6 +39,8 @@ public:
                                 const backend::MessageResult& result);
     bool settle_photo_album_send(const std::string& scope, const chat::PendingPhotoAlbumSend& intent,
                                  const backend::PhotoAlbumSendResult& result);
+    bool settle_photo_album_forward(const std::string& scope, const chat::PendingPhotoAlbumForward& intent,
+                                    const backend::PhotoAlbumForwardResult& result);
     // Accepted capability metadata can stage local recovery while disconnected;
     // the provider/service must authenticate and authorize any later network send.
     const backend::AccountFeaturesResult* account_features() const;

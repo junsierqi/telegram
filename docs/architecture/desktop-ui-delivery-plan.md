@@ -4390,3 +4390,46 @@ and candidate roots with separate executable output directories.
 This accepts the SDK prerequisite only. Durable portable/native group-forward
 intent, desktop activation, recipient page inspection and final overall regression
 remain required before accepting the complete feature or stages one and two.
+
+### TASK-343 / REQ-97: Portable original-reference photo-album forwarding
+
+`PendingPhotoAlbumForward` retains the accepted account scope and actor, target,
+original operation key, ordered local/source ID pairs and original drop options.
+A typed `send_forward_source` marker in the existing account snapshot distinguishes
+reference forwarding from uploads. No image bodies or second outbox/receipt store
+are needed. Python continues to authorize and resolve source content; local photo
+metadata is preview data and does not establish public forwarding attribution.
+
+Admission checks two to ten ordered canonical PNG members from one source group
+and publishes a complete provisional local group. Fail, shared-view retry and
+cancel operate on the whole original group. Current source changes, missing
+source history and newer destination input do not replace its references, key or
+options. Scalar text/media and ordinary upload operations cannot reinterpret it.
+Strict marker/group decoding checks all types, flags, members, order, identity and
+cross-key relationships before publishing account data. Interrupted groups recover
+as failed; invalid saves fail preflight before truncating an existing file. Normal
+legacy snapshots remain compatible, and the old reader rejects this pending kind.
+
+Upload and forward receipts share focused canonical-photo validation/publication,
+while upload original-content checks and forward source/drop/privacy checks stay
+separate. Settlement preserves known current edits, deletions, deduplication,
+member order and newer last-message facts, including partial/empty replay. A
+retained `AccountSession` owns completion after frontend views close and after
+transport disconnection; foreign scope, changed identity, retirement, replaced or
+cancelled local intent cannot apply a late completion.
+
+`photo_album_forward_outbox_test` and `validate_photo_album_forward_outbox.py`
+cover portable lifecycle/counterexamples, malformed snapshots, old-reader and
+save-preflight controls, plus actual SDK/TCP JSON and SQLite direct sends and
+distinct-process recovery after committed ACK loss. Recovery deliberately changes
+the current source/selection/drop options, edits or deletes target members and
+removes original source messages; the saved operation and current receipt remain
+authoritative. Recipient fetches verify original bytes and server drafts remain
+intact. Generated photos, synthetic typed negative cases and ACK faults are
+explicit fixtures; actual/candidate builds and retained upload/SDK/account paths
+require independent verification. The intermittent initial-login investigation
+recorded in TASK-342 remains open for overall regression.
+
+This is the portable prerequisite. Native recipient/options/comment/stash/retry
+integration, actual page inspection and final overall regression remain required
+before accepting the complete forwarding feature or stages one and two.

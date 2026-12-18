@@ -2,6 +2,7 @@
 
 #include "backend/backend_models.h"
 #include "backend/message_send_options.h"
+#include "backend/message_forward_options.h"
 #include "backend/text_send_operation.h"
 #include "media/document_media.h"
 
@@ -17,6 +18,13 @@
 #include <unordered_set>
 
 namespace telegram_like::client::chat {
+
+struct PendingPhotoAlbumForwardSource {
+    std::string conversation_id;
+    std::string message_id;
+    backend::MessageForwardOptions options;
+    bool operator==(const PendingPhotoAlbumForwardSource&) const = default;
+};
 
 struct Message {
     std::string message_id;
@@ -66,6 +74,7 @@ struct Message {
     std::optional<backend::BusinessBotAuthor> business_bot;
     int send_album_index{0};
     int send_album_size{0};
+    std::optional<PendingPhotoAlbumForwardSource> send_forward_source;
 };
 
 // A copy of one original text intent; retries never read the current composer.
@@ -118,6 +127,27 @@ struct PendingPhotoAlbumSend {
 };
 
 [[nodiscard]] bool valid_pending_photo_album_send(const PendingPhotoAlbumSend& intent);
+
+struct PendingPhotoAlbumForwardPart {
+    std::string local_message_id;
+    std::string source_message_id;
+    bool operator==(const PendingPhotoAlbumForwardPart&) const = default;
+};
+
+// Original references only; Python authorizes and resolves the forwarded content.
+struct PendingPhotoAlbumForward {
+    std::string account_scope;
+    std::string conversation_id;
+    std::string sender_user_id;
+    std::string request_id;
+    std::string grouped_id;
+    std::string source_conversation_id;
+    backend::MessageForwardOptions options;
+    std::vector<PendingPhotoAlbumForwardPart> parts;
+    bool operator==(const PendingPhotoAlbumForward&) const = default;
+};
+
+[[nodiscard]] bool valid_pending_photo_album_forward(const PendingPhotoAlbumForward& intent);
 
 // Device-local ordinary composer intent. An empty body is a pending clear.
 // The service still authorizes and owns every cloud draft operation.
@@ -264,6 +294,17 @@ public:
         const PendingPhotoAlbumSend& intent, const std::string& error);
     [[nodiscard]] bool resolve_pending_photo_album_send(
         const PendingPhotoAlbumSend& intent, const backend::PhotoAlbumSendResult& result);
+    [[nodiscard]] std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward(
+        const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
+        const std::string& conversation_id, const backend::MessageForwardOptions& options = {});
+    [[nodiscard]] std::optional<PendingPhotoAlbumForward> pending_photo_album_forward(
+        const std::string& conversation_id, const std::string& local_message_id) const;
+    [[nodiscard]] std::optional<PendingPhotoAlbumForward> retry_pending_photo_album_forward(
+        const std::string& conversation_id, const std::string& local_message_id);
+    [[nodiscard]] bool fail_pending_photo_album_forward(
+        const PendingPhotoAlbumForward& intent, const std::string& error);
+    [[nodiscard]] bool resolve_pending_photo_album_forward(
+        const PendingPhotoAlbumForward& intent, const backend::PhotoAlbumForwardResult& result);
     void resolve_pending_message(const std::string& conversation_id,
                                  const std::string& local_message_id,
                                  const backend::MessageResult& message);
@@ -318,6 +359,8 @@ public:
     [[nodiscard]] bool load_from_file(const std::string& path, std::string* error = nullptr);
 
 private:
+    bool publish_photo_album_receipt(const std::string& conversation_id, const std::string& request_id,
+        const std::vector<std::string>& message_ids, const std::vector<backend::MessageResult>& messages);
     [[nodiscard]] std::string new_send_request_id() const;
     bool mark_send_retry(const std::string& conversation_id, const std::string& local_message_id);
     [[nodiscard]] Conversation& ensure_conversation(const std::string& conversation_id);

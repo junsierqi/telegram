@@ -87,6 +87,30 @@ bool valid_pending_photo_album_send(const PendingPhotoAlbumSend& intent) {
     return total <= static_cast<long long>(backend::attachment_upload_max_bytes);
 }
 
+bool valid_pending_photo_album_forward(const PendingPhotoAlbumForward& intent) {
+    const auto valid_id = [](const std::string& value, std::size_t maximum) {
+        return !value.empty() && value.size() <= maximum && value.find('\0') == std::string::npos;
+    };
+    if (intent.account_scope.empty() || !valid_id(intent.sender_user_id, 128)
+            || !valid_id(intent.conversation_id, 128) || !valid_id(intent.source_conversation_id, 128)
+            || !backend::valid_send_request_id(intent.request_id) || !intent.options.valid()
+            || intent.grouped_id != "media_group_" + intent.request_id
+            || !media::valid_media_group_id(intent.grouped_id)
+            || intent.parts.size() < 2 || intent.parts.size() > media::media_group_max_items) {
+        return false;
+    }
+    std::unordered_set<std::string> locals, sources;
+    for (const auto& part : intent.parts) {
+        if (!valid_id(part.local_message_id, 256) || !part.local_message_id.starts_with("local_")
+                || part.local_message_id.size() <= 6 || !locals.insert(part.local_message_id).second
+                || !valid_id(part.source_message_id, 256) || part.source_message_id.starts_with("local_")
+                || !sources.insert(part.source_message_id).second) {
+            return false;
+        }
+    }
+    return true;
+}
+
 namespace {
 using telegram_like::client::transport::JsonObject;
 using telegram_like::client::transport::JsonArray;
@@ -107,7 +131,7 @@ bool local_pending_identity(const Message& message, const std::string& actor) {
 }
 
 bool text_send_metadata(const Message& message) {
-    return !message.send_album_size && !message.send_album_index
+    return !message.send_forward_source && !message.send_album_size && !message.send_album_index
         && !message.text.empty() && message.attachment_id.empty() && message.filename.empty()
         && !message.document_media && !message.send_media_clear_draft.has_value()
         && message.send_body_key.empty() && !message.contact_card && !message.poll && !message.checklist
@@ -117,7 +141,8 @@ bool text_send_metadata(const Message& message) {
 }
 
 bool attachment_send_metadata_base(const Message& message) {
-    return message.attachment_id == "pending" && !message.filename.empty() && !message.mime_type.empty()
+    return !message.send_forward_source && message.attachment_id == "pending"
+        && !message.filename.empty() && !message.mime_type.empty()
         && message.size_bytes > 0 && message.send_clear_draft
         && !message.contact_card && !message.poll && !message.checklist && !message.call_action && !message.pin_action
         && message.story_reply_to_id.empty() && message.forwarded_from_message_id.empty()
@@ -150,6 +175,40 @@ bool photo_album_member_metadata(const Message& message) {
         && backend::valid_send_request_id(message.send_request_id)
         && message.send_body_key == message.send_request_id + ".part." + std::to_string(message.send_album_index)
         && backend::valid_send_request_id(message.send_body_key);
+}
+
+bool canonical_forward_photo(const Message& message) {
+    return !message.deleted && !message.message_id.empty() && !message.message_id.starts_with("local_")
+        && !message.attachment_id.empty() && message.attachment_id != "pending"
+        && !message.filename.empty() && message.mime_type == "image/png"
+        && message.size_bytes > 0 && message.size_bytes <= media::photo_max_bytes && message.created_at_ms > 0
+        && !message.grouped_id.empty() && media::valid_media_group_id(message.grouped_id)
+        && !message.scheduled && !message.scheduled_at_ms && !message.schedule_repeat_period
+        && !message.document_media && !message.contact_card && !message.poll && !message.checklist
+        && !message.call_action && !message.pin_action && !message.send_forward_source
+        && message.send_request_id.empty() && message.send_body_key.empty()
+        && !message.send_album_size && !message.send_album_index
+        && message.delivery_state != "pending" && message.delivery_state != "failed";
+}
+
+bool photo_album_forward_member_metadata(const Message& message) {
+    return message.send_forward_source && message.send_forward_source->options.valid()
+        && message.send_album_size >= 2 && message.send_album_size <= static_cast<int>(media::media_group_max_items)
+        && message.send_album_index >= 0 && message.send_album_index < message.send_album_size
+        && !message.attachment_id.empty() && message.attachment_id != "pending"
+        && !message.filename.empty() && message.mime_type == "image/png"
+        && message.size_bytes > 0 && message.size_bytes <= media::photo_max_bytes && message.created_at_ms > 0
+        && !message.scheduled && !message.scheduled_at_ms && !message.schedule_repeat_period
+        && !message.document_media && !message.contact_card && !message.poll && !message.checklist
+        && !message.call_action && !message.pin_action && !message.business_bot
+        && message.reply_to_message_id.empty() && message.story_reply_to_id.empty()
+        && message.forwarded_from_message_id.empty() && message.forwarded_from_conversation_id.empty()
+        && message.forwarded_from_sender_user_id.empty() && message.forwarded_from_name.empty()
+        && !message.silent && message.send_clear_draft && message.send_body_key.empty() && !message.send_media_clear_draft
+        && message.grouped_id == "media_group_" + message.send_request_id
+        && backend::valid_send_request_id(message.send_request_id)
+        && (!message.send_forward_source->options.drop_media_captions
+            || (message.text.empty() && message.formatting.empty()));
 }
 
 bool equal_formatting(const backend::TextFormatting& left, const backend::TextFormatting& right) {
@@ -185,21 +244,24 @@ bool valid_pending_photo_albums(const ChatStore& store) {
     std::unordered_set<std::string> checked;
     for (const auto& peer : store.conversation_view()) {
         for (const auto& message : peer.messages) {
-            if (!message.send_album_size && !message.send_album_index) {
+            if (!message.send_album_size && !message.send_album_index && !message.send_forward_source) {
                 continue;
             }
-            if (!photo_album_member_metadata(message)) {
+            if (!(message.send_forward_source ? photo_album_forward_member_metadata(message)
+                                              : photo_album_member_metadata(message))) {
                 return false;
             }
             if (!checked.insert(message.send_request_id).second) {
                 continue;
             }
-            const auto intent = store.pending_photo_album_send(peer.conversation_id, message.message_id);
-            if (!intent) {
+            const bool complete = message.send_forward_source
+                ? store.pending_photo_album_forward(peer.conversation_id, message.message_id).has_value()
+                : store.pending_photo_album_send(peer.conversation_id, message.message_id).has_value();
+            if (!complete) {
                 return false;
             }
             if (std::any_of(store.local_drafts().begin(), store.local_drafts().end(), [&](const auto& entry) {
-                    return entry.second.submitted_request_id == intent->request_id;
+                    return entry.second.submitted_request_id == message.send_request_id;
                 })) {
                 return false;
             }
@@ -1650,81 +1712,104 @@ bool ChatStore::fail_pending_photo_album_send(const PendingPhotoAlbumSend& inten
     return true;
 }
 
-bool ChatStore::resolve_pending_photo_album_send(
-        const PendingPhotoAlbumSend& intent, const backend::PhotoAlbumSendResult& result) {
-    if (intent.parts.empty() || !result.ok || result.conversation_id != intent.conversation_id
-            || result.request_id != intent.request_id || result.message_ids.size() != intent.parts.size()
-            || result.messages.size() > result.message_ids.size()
-            || (!result.replayed && result.messages.size() != result.message_ids.size())) {
-        return false;
-    }
-    const auto current = pending_photo_album_send(intent.conversation_id, intent.parts.front().local_message_id);
-    if (!current || !same_album_intent(*current, intent)) {
+namespace {
+
+bool valid_photo_album_receipt(const ChatStore& store, const std::string& conversation_id,
+        const std::string& actor, std::size_t count, const std::vector<std::string>& message_ids,
+        const std::vector<backend::MessageResult>& messages, bool replayed) {
+    if (message_ids.size() != count || messages.size() > count || (!replayed && messages.size() != count)) {
         return false;
     }
     std::unordered_set<std::string> ids;
-    for (const auto& identifier : result.message_ids) {
+    for (const auto& identifier : message_ids) {
         if (identifier.empty() || identifier.size() > 256 || identifier.starts_with("local_")
                 || identifier.find('\0') != std::string::npos || !ids.insert(identifier).second) {
             return false;
         }
-        const auto* known = find_message(account_data().conversations, intent.conversation_id, identifier);
-        if (known && known->sender_user_id != intent.sender_user_id) {
+        const auto* known = find_message(store.conversation_view(), conversation_id, identifier);
+        if (known && known->sender_user_id != actor) {
             return false;
         }
     }
     std::size_t next_position = 0;
     std::string group;
-    for (const auto& message : result.messages) {
-        const auto found = std::find(result.message_ids.begin() + next_position, result.message_ids.end(), message.message_id);
-        if (found == result.message_ids.end() || !message.ok || message.conversation_id != intent.conversation_id
-                || message.sender_user_id != intent.sender_user_id || message.attachment_id.empty()
+    for (const auto& message : messages) {
+        const auto found = std::find(message_ids.begin() + next_position, message_ids.end(), message.message_id);
+        if (found == message_ids.end() || !message.ok || message.conversation_id != conversation_id
+                || message.sender_user_id != actor || message.attachment_id.empty()
                 || message.attachment_id == "pending" || message.mime_type != "image/png" || message.filename.empty()
                 || message.size_bytes <= 0 || message.size_bytes > media::photo_max_bytes || message.created_at_ms <= 0
                 || message.grouped_id.empty() || !media::valid_media_group_id(message.grouped_id)
                 || (!group.empty() && message.grouped_id != group) || message.scheduled || message.scheduled_at_ms
                 || message.schedule_repeat_period || message.document_media || message.contact_card || message.poll
                 || message.checklist || message.call_action || message.pin_action || message.business_bot
-                || !message.forwarded_from_message_id.empty() || !message.forwarded_from_conversation_id.empty()
-                || !message.forwarded_from_sender_user_id.empty() || !message.forwarded_from_name.empty()
                 || !message.story_reply_to_id.empty()) {
             return false;
         }
-        const auto position = static_cast<std::size_t>(found - result.message_ids.begin());
-        next_position = position + 1;
+        next_position = static_cast<std::size_t>(found - message_ids.begin()) + 1;
         group = message.grouped_id;
-        const auto& part = intent.parts[position];
-        if (!result.replayed && (message.filename != part.filename || message.size_bytes != part.size_bytes
-                || message.text != part.text || !equal_formatting(message.formatting, part.formatting)
-                || message.silent != intent.options.silent || message.reply_to_message_id != intent.options.reply_to_message_id)) {
-            return false;
-        }
-        const auto* known = find_message(account_data().conversations, intent.conversation_id, message.message_id);
+        const auto* known = find_message(store.conversation_view(), conversation_id, message.message_id);
         if (known && !known->deleted && known->grouped_id != message.grouped_id) {
             return false;
         }
     }
-    auto& peer = ensure_conversation(intent.conversation_id);
+    return true;
+}
+
+} // namespace
+
+bool ChatStore::resolve_pending_photo_album_send(
+        const PendingPhotoAlbumSend& intent, const backend::PhotoAlbumSendResult& result) {
+    if (intent.parts.empty() || !result.ok || result.conversation_id != intent.conversation_id
+            || result.request_id != intent.request_id) {
+        return false;
+    }
+    const auto current = pending_photo_album_send(intent.conversation_id, intent.parts.front().local_message_id);
+    if (!current || !same_album_intent(*current, intent)
+            || !valid_photo_album_receipt(*this, intent.conversation_id, intent.sender_user_id,
+                intent.parts.size(), result.message_ids, result.messages, result.replayed)) {
+        return false;
+    }
+    for (const auto& message : result.messages) {
+        const auto found = std::find(result.message_ids.begin(), result.message_ids.end(), message.message_id);
+        const auto& part = intent.parts[static_cast<std::size_t>(found - result.message_ids.begin())];
+        if (!message.forwarded_from_message_id.empty() || !message.forwarded_from_conversation_id.empty()
+                || !message.forwarded_from_sender_user_id.empty() || !message.forwarded_from_name.empty()
+                || (!result.replayed && (message.filename != part.filename || message.size_bytes != part.size_bytes
+                    || message.text != part.text || !equal_formatting(message.formatting, part.formatting)
+                    || message.silent != intent.options.silent
+                    || message.reply_to_message_id != intent.options.reply_to_message_id))) {
+            return false;
+        }
+    }
+    return publish_photo_album_receipt(intent.conversation_id, intent.request_id, result.message_ids, result.messages);
+}
+
+bool ChatStore::publish_photo_album_receipt(const std::string& conversation_id,
+        const std::string& request_id, const std::vector<std::string>& message_ids,
+        const std::vector<backend::MessageResult>& messages) {
+    const std::unordered_set<std::string> ids(message_ids.begin(), message_ids.end());
+    auto& peer = ensure_conversation(conversation_id);
     auto changed = peer;
     std::vector<Message> canonical;
-    const auto deleted = account_data().deleted_message_ids.find(intent.conversation_id);
-    for (const auto& identifier : result.message_ids) {
-        if (const auto* known = find_message(account_data().conversations, intent.conversation_id, identifier)) {
+    const auto deleted = account_data().deleted_message_ids.find(conversation_id);
+    for (const auto& identifier : message_ids) {
+        if (const auto* known = find_message(account_data().conversations, conversation_id, identifier)) {
             canonical.push_back(*known);
             continue;
         }
-        const auto delivered = std::find_if(result.messages.begin(), result.messages.end(),
+        const auto delivered = std::find_if(messages.begin(), messages.end(),
             [&](const auto& message) { return message.message_id == identifier; });
-        if (delivered != result.messages.end()
+        if (delivered != messages.end()
                 && (deleted == account_data().deleted_message_ids.end() || !deleted->second.contains(identifier))) {
-            canonical.push_back(message_from_result(intent.conversation_id, *delivered));
+            canonical.push_back(message_from_result(conversation_id, *delivered));
         }
     }
     std::vector<Message> published;
     published.reserve(changed.messages.size());
     bool inserted = false;
     for (auto& message : changed.messages) {
-        const bool member = (message.send_request_id == intent.request_id && message.send_album_size > 0)
+        const bool member = (message.send_request_id == request_id && message.send_album_size > 0)
             || ids.contains(message.message_id);
         if (!member) {
             published.push_back(std::move(message));
@@ -1736,7 +1821,7 @@ bool ChatStore::resolve_pending_photo_album_send(
         }
     }
     changed.messages = std::move(published);
-    for (const auto& message : result.messages) {
+    for (const auto& message : messages) {
         const auto known = std::find_if(changed.messages.begin(), changed.messages.end(),
             [&](const auto& row) { return row.message_id == message.message_id; });
         if (known == changed.messages.end()) {
@@ -1753,6 +1838,215 @@ bool ChatStore::resolve_pending_photo_album_send(
     return true;
 }
 
+std::optional<PendingPhotoAlbumForward> ChatStore::add_pending_photo_album_forward(
+        const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
+        const std::string& conversation_id, const backend::MessageForwardOptions& options) {
+    PendingPhotoAlbumForward intent{account_scope(), conversation_id, current_user_id(), new_send_request_id(),
+        {}, source_conversation_id, options, {}};
+    intent.grouped_id = "media_group_" + intent.request_id;
+    if (source_message_ids.size() < 2 || source_message_ids.size() > media::media_group_max_items) {
+        return {};
+    }
+    const auto source = std::find_if(account_data().conversations.begin(), account_data().conversations.end(),
+        [&](const auto& peer) { return peer.conversation_id == source_conversation_id; });
+    if (source == account_data().conversations.end()) {
+        return {};
+    }
+    auto next = source->messages.begin();
+    auto counter = account_data().local_message_counter;
+    std::vector<Message> previews;
+    std::string group;
+    for (const auto& identifier : source_message_ids) {
+        const auto found = std::find_if(next, source->messages.end(),
+            [&](const auto& row) { return row.message_id == identifier; });
+        if (found == source->messages.end() || !canonical_forward_photo(*found)
+                || (!group.empty() && group != found->grouped_id)) {
+            return {};
+        }
+        group = found->grouped_id;
+        next = found + 1;
+        intent.parts.push_back({next_local_message_id(counter, account_data().conversations,
+            account_data().deleted_message_ids), identifier});
+        previews.push_back(*found);
+    }
+    if (!valid_pending_photo_album_forward(intent)
+            || std::any_of(local_drafts().begin(), local_drafts().end(), [&](const auto& entry) {
+                return entry.second.submitted_request_id == intent.request_id;
+            })) {
+        return {};
+    }
+    for (const auto& peer : account_data().conversations) {
+        if (std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& row) {
+                return row.send_request_id == intent.request_id || row.grouped_id == intent.grouped_id;
+            })) {
+            return {};
+        }
+    }
+    const auto found = std::find_if(account_data().conversations.begin(), account_data().conversations.end(),
+        [&](const auto& peer) { return peer.conversation_id == conversation_id; });
+    auto changed = found == account_data().conversations.end() ? Conversation{} : *found;
+    changed.conversation_id = conversation_id;
+    const auto timestamp = now_ms();
+    for (std::size_t index = 0; index != previews.size(); ++index) {
+        auto& message = previews[index];
+        message.message_id = intent.parts[index].local_message_id;
+        message.conversation_id = conversation_id;
+        message.sender_user_id = intent.sender_user_id;
+        message.created_at_ms = timestamp;
+        message.edited = false;
+        message.pinned = false;
+        message.silent = false;
+        message.delivery_state = "pending";
+        message.delivery_error.clear();
+        message.preview_text.clear();
+        message.reaction_summary.clear();
+        message.reply_to_message_id.clear();
+        message.story_reply_to_id.clear();
+        message.forwarded_from_conversation_id.clear();
+        message.forwarded_from_message_id.clear();
+        message.forwarded_from_sender_user_id.clear();
+        message.forwarded_from_name.clear();
+        message.business_bot.reset();
+        message.media_unread.reset();
+        message.mention_status.reset();
+        message.send_request_id = intent.request_id;
+        message.send_clear_draft = true;
+        message.send_media_clear_draft.reset();
+        message.grouped_id = intent.grouped_id;
+        message.send_album_index = static_cast<int>(index);
+        message.send_album_size = static_cast<int>(previews.size());
+        message.send_forward_source = PendingPhotoAlbumForwardSource{source_conversation_id,
+            intent.parts[index].source_message_id, options};
+        if (options.drop_media_captions) {
+            message.text.clear();
+            message.formatting = {};
+        }
+        changed.messages.push_back(std::move(message));
+    }
+    if (found == account_data().conversations.end()) {
+        account_data().conversations.push_back(std::move(changed));
+    } else {
+        *found = std::move(changed);
+    }
+    account_data().local_message_counter = counter;
+    return intent;
+}
+
+std::optional<PendingPhotoAlbumForward> ChatStore::pending_photo_album_forward(
+        const std::string& conversation_id, const std::string& local_message_id) const {
+    const auto* first = find_message(account_data().conversations, conversation_id, local_message_id);
+    if (!first || !photo_album_forward_member_metadata(*first)
+            || !local_pending_identity(*first, current_user_id())) {
+        return {};
+    }
+    PendingPhotoAlbumForward intent{account_scope(), conversation_id, first->sender_user_id,
+        first->send_request_id, first->grouped_id, first->send_forward_source->conversation_id,
+        first->send_forward_source->options, {}};
+    for (const auto& peer : account_data().conversations) {
+        for (const auto& message : peer.messages) {
+            if (message.send_request_id != intent.request_id) {
+                continue;
+            }
+            if (peer.conversation_id != conversation_id || message.conversation_id != conversation_id
+                    || !photo_album_forward_member_metadata(message)
+                    || !local_pending_identity(message, current_user_id())
+                    || message.grouped_id != intent.grouped_id || message.send_album_size != first->send_album_size
+                    || message.delivery_state != first->delivery_state
+                    || message.send_album_index != static_cast<int>(intent.parts.size())
+                    || message.send_forward_source->conversation_id != intent.source_conversation_id
+                    || message.send_forward_source->options != intent.options) {
+                return {};
+            }
+            intent.parts.push_back({message.message_id, message.send_forward_source->message_id});
+        }
+    }
+    return intent.parts.size() == static_cast<std::size_t>(first->send_album_size)
+        && valid_pending_photo_album_forward(intent) ? std::optional(std::move(intent)) : std::nullopt;
+}
+
+std::optional<PendingPhotoAlbumForward> ChatStore::retry_pending_photo_album_forward(
+        const std::string& conversation_id, const std::string& local_message_id) {
+    const auto intent = pending_photo_album_forward(conversation_id, local_message_id);
+    const auto* first = find_message(account_data().conversations, conversation_id, local_message_id);
+    if (!intent || !first || first->delivery_state != "failed") {
+        return {};
+    }
+    auto& peer = ensure_conversation(conversation_id);
+    auto changed = peer;
+    for (auto& message : changed.messages) {
+        if (message.send_request_id == intent->request_id) {
+            message.delivery_state = "pending";
+            message.delivery_error.clear();
+        }
+    }
+    peer = std::move(changed);
+    return intent;
+}
+
+bool ChatStore::fail_pending_photo_album_forward(const PendingPhotoAlbumForward& intent, const std::string& error) {
+    if (intent.parts.empty()) {
+        return false;
+    }
+    const auto current = pending_photo_album_forward(intent.conversation_id, intent.parts.front().local_message_id);
+    if (!current || *current != intent) {
+        return false;
+    }
+    auto& peer = ensure_conversation(intent.conversation_id);
+    auto changed = peer;
+    for (auto& message : changed.messages) {
+        if (message.send_request_id == intent.request_id) {
+            message.delivery_state = "failed";
+            message.delivery_error = error;
+        }
+    }
+    peer = std::move(changed);
+    return true;
+}
+
+bool ChatStore::resolve_pending_photo_album_forward(
+        const PendingPhotoAlbumForward& intent, const backend::PhotoAlbumForwardResult& result) {
+    if (intent.parts.empty() || !result.ok || result.conversation_id != intent.conversation_id
+            || result.request_id != intent.request_id || result.source_conversation_id != intent.source_conversation_id
+            || result.source_message_ids.size() != intent.parts.size()
+            || result.drop_author != intent.options.drop_author
+            || result.drop_media_captions != intent.options.drop_media_captions) {
+        return false;
+    }
+    const auto current = pending_photo_album_forward(intent.conversation_id, intent.parts.front().local_message_id);
+    if (!current || *current != intent
+            || !valid_photo_album_receipt(*this, intent.conversation_id, intent.sender_user_id,
+                intent.parts.size(), result.message_ids, result.messages, result.replayed)) {
+        return false;
+    }
+    for (std::size_t index = 0; index != intent.parts.size(); ++index) {
+        if (result.source_message_ids[index] != intent.parts[index].source_message_id
+                || std::find(result.message_ids.begin(), result.message_ids.end(), result.source_message_ids[index])
+                    != result.message_ids.end()) {
+            return false;
+        }
+    }
+    const auto valid_id = [](const std::string& value, std::size_t maximum) {
+        return !value.empty() && value.size() <= maximum && value.find('\0') == std::string::npos;
+    };
+    for (const auto& message : result.messages) {
+        const bool any_reference = !message.forwarded_from_conversation_id.empty()
+            || !message.forwarded_from_message_id.empty() || !message.forwarded_from_sender_user_id.empty();
+        const bool full_reference = valid_id(message.forwarded_from_conversation_id, 128)
+            && valid_id(message.forwarded_from_message_id, 256) && valid_id(message.forwarded_from_sender_user_id, 128);
+        if (!message.reply_to_message_id.empty()
+                || (intent.options.drop_author && (any_reference || !message.forwarded_from_name.empty()))
+                || (!intent.options.drop_author && (any_reference
+                    ? !full_reference || !message.forwarded_from_name.empty()
+                    : message.forwarded_from_name.empty() || message.forwarded_from_name.find('\0') != std::string::npos))
+                || (intent.options.drop_media_captions && !result.replayed
+                    && (!message.text.empty() || !message.formatting.empty()))) {
+            return false;
+        }
+    }
+    return publish_photo_album_receipt(intent.conversation_id, intent.request_id, result.message_ids, result.messages);
+}
+
+
 void ChatStore::resolve_pending_message(const std::string& conversation_id,
                                                const std::string& local_message_id,
                                                const backend::MessageResult& message) {
@@ -1766,6 +2060,9 @@ void ChatStore::resolve_pending_message(const std::string& conversation_id,
     auto it = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& m) {
         return m.message_id == local_message_id;
     });
+    if (it != conversation.messages.end() && it->send_album_size) {
+        return;
+    }
     if (it != conversation.messages.end() && !it->send_request_id.empty()) {
         if (it->deleted || it->sender_user_id != account_data().current_user_id ||
             (it->delivery_state != "pending" && it->delivery_state != "failed") ||
@@ -1859,7 +2156,11 @@ void ChatStore::fail_pending_message(const std::string& conversation_id,
         return;
     }
     if (message->send_album_size) {
-        if (const auto intent = pending_photo_album_send(conversation_id, local_message_id)) {
+        if (message->send_forward_source) {
+            if (const auto intent = pending_photo_album_forward(conversation_id, local_message_id)) {
+                (void)fail_pending_photo_album_forward(*intent, error);
+            }
+        } else if (const auto intent = pending_photo_album_send(conversation_id, local_message_id)) {
             (void)fail_pending_photo_album_send(*intent, error);
         }
         return;
@@ -2664,6 +2965,14 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
                 out << ",\"send_body_key\":";
                 write_string(out, message.send_body_key);
             }
+            if (const auto& source = message.send_forward_source) {
+                out << ",\"send_forward_source\":{\"conversation_id\":";
+                write_string(out, source->conversation_id);
+                out << ",\"message_id\":";
+                write_string(out, source->message_id);
+                out << ",\"drop_author\":" << (source->options.drop_author ? "true" : "false")
+                    << ",\"drop_media_captions\":" << (source->options.drop_media_captions ? "true" : "false") << '}';
+            }
             if (message.send_album_size) {
                 out << ",\"send_album_index\":" << message.send_album_index
                     << ",\"send_album_size\":" << message.send_album_size;
@@ -3041,7 +3350,47 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                         continue;
                     }
                     const auto& msg_object = *msg_value.as_object();
-                    if (find_member(msg_object, "send_album_size") || find_member(msg_object, "send_album_index")) {
+                    std::optional<PendingPhotoAlbumForwardSource> forward_source;
+                    if (const auto* value = find_member(msg_object, "send_forward_source")) {
+                        const auto* fields = value->as_object();
+                        const auto* source = fields ? find_member(*fields, "conversation_id") : nullptr;
+                        const auto* identifier = fields ? find_member(*fields, "message_id") : nullptr;
+                        const auto* author = fields ? find_member(*fields, "drop_author") : nullptr;
+                        const auto* captions = fields ? find_member(*fields, "drop_media_captions") : nullptr;
+                        const auto* drop_author = author ? std::get_if<bool>(&author->storage) : nullptr;
+                        const auto* drop_captions = captions ? std::get_if<bool>(&captions->storage) : nullptr;
+                        if (!fields || fields->size() != 4 || !source || !source->as_string()
+                                || !identifier || !identifier->as_string() || !drop_author || !drop_captions
+                                || (*drop_captions && !*drop_author)) {
+                            if (error) {
+                                *error = "invalid_photo_album_forward_intent";
+                            }
+                            return false;
+                        }
+                        forward_source = PendingPhotoAlbumForwardSource{*source->as_string(), *identifier->as_string(),
+                            {*drop_author, *drop_captions}};
+                        for (const auto* name : {"message_id", "conversation_id", "sender_user_id", "attachment_id",
+                                                 "filename", "mime_type", "text", "delivery_state", "grouped_id",
+                                                 "send_request_id"}) {
+                            const auto* field = find_member(msg_object, name);
+                            if (!field || !field->as_string()) {
+                                if (error) {
+                                    *error = "invalid_photo_album_forward_intent";
+                                }
+                                return false;
+                            }
+                        }
+                        for (const auto* name : {"silent", "deleted", "edited", "scheduled", "pinned"}) {
+                            const auto* field = find_member(msg_object, name);
+                            if (!field || !std::get_if<bool>(&field->storage)) {
+                                if (error) {
+                                    *error = "invalid_photo_album_forward_intent";
+                                }
+                                return false;
+                            }
+                        }
+                    }
+                    if (forward_source || find_member(msg_object, "send_album_size") || find_member(msg_object, "send_album_index")) {
                         const auto size = transport::read_nonnegative_integer(msg_object, "size_bytes", 8 * 1024 * 1024);
                         const auto timestamp = transport::read_nonnegative_integer(
                             msg_object, "created_at_ms", 9007199254740991LL);
@@ -3094,6 +3443,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                         return false;
                     }
                     Message message;
+                    message.send_forward_source = std::move(forward_source);
                     message.message_id = string_or_empty(msg_object, "message_id");
                     if (message.message_id.empty()) {
                         continue;
@@ -3230,7 +3580,8 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                                 || !local_pending_identity(message, saved_user)
                                 || (!account_data().current_user_id.empty() && account_data().current_user_id != saved_user)
                                 || message.conversation_id != conversation.conversation_id
-                                || (message.send_album_size ? !photo_album_member_metadata(message)
+                                || (message.send_album_size ? !(message.send_forward_source
+                                    ? photo_album_forward_member_metadata(message) : photo_album_member_metadata(message))
                                     : message.send_body_key.empty() ? !text_send_metadata(message)
                                                                   : !reliable_attachment_metadata(message))
                                 || (!message.send_album_size && !send_request_ids.insert(*value).second))) {
@@ -3276,7 +3627,8 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                             return false;
                         }
                     }
-                    if (message.send_album_size && message.send_body_key.empty()) {
+                    if ((message.send_album_size && !message.send_forward_source && message.send_body_key.empty())
+                            || (message.send_forward_source && !photo_album_forward_member_metadata(message))) {
                         if (error) {
                             *error = "invalid_photo_album_send_intent";
                         }
@@ -3365,6 +3717,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
     if(message.deleted) {
         message.send_request_id.clear();
         message.send_body_key.clear();
+        message.send_forward_source.reset();
         message.send_album_index = 0;
         message.send_album_size = 0;
         message.send_clear_draft = true;
@@ -3496,20 +3849,35 @@ void ChatStore::apply_message_deleted(const std::string& conversation_id, const 
     }
     const auto* queued = find_message(account_data().conversations, conversation_id, message_id);
     if (queued && queued->send_album_size) {
-        const auto intent = pending_photo_album_send(conversation_id, message_id);
-        if (!intent) {
-            return;
+        std::string request_id;
+        std::vector<std::string> local_ids;
+        if (queued->send_forward_source) {
+            const auto intent = pending_photo_album_forward(conversation_id, message_id);
+            if (!intent) {
+                return;
+            }
+            request_id = intent->request_id;
+            for (const auto& part : intent->parts) {
+                local_ids.push_back(part.local_message_id);
+            }
+        } else {
+            const auto intent = pending_photo_album_send(conversation_id, message_id);
+            if (!intent) {
+                return;
+            }
+            request_id = intent->request_id;
+            for (const auto& part : intent->parts) {
+                local_ids.push_back(part.local_message_id);
+            }
         }
         auto changed = *peer;
         const auto previous = account_data().deleted_message_ids.find(conversation_id);
         auto deleted = previous == account_data().deleted_message_ids.end()
             ? std::unordered_set<std::string>{} : previous->second;
-        for (const auto& part : intent->parts) {
-            deleted.insert(part.local_message_id);
-        }
+        deleted.insert(local_ids.begin(), local_ids.end());
         account_data().deleted_message_ids.insert_or_assign(conversation_id, std::move(deleted));
         for (auto& message : changed.messages) {
-            if (message.send_request_id == intent->request_id) {
+            if (message.send_request_id == request_id) {
                 message.deleted = true;
                 preserve_message_deletion(message);
             }

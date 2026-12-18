@@ -286,3 +286,6 @@ target_link_libraries(photo_album_outbox_test PRIVATE client_core)
 
 add_executable(photo_album_forward_sdk_test "${core_sources}/transport/photo_album_forward_test.cpp")
 target_link_libraries(photo_album_forward_sdk_test PRIVATE client_core)
+
+add_executable(photo_album_forward_outbox_test "${core_sources}/chat/photo_album_forward_outbox_test.cpp")
+target_link_libraries(photo_album_forward_outbox_test PRIVATE client_core)
