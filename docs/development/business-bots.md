@@ -826,3 +826,26 @@ button, preserving the composer draft through cancellation, failure and retry.
 Acceptance requires separate actual/candidate Core/API/persistence/native evidence,
 current original images and final overall regression recorded in the ledger.
 Desktop/Python stages and whole-page acceptance remain open.
+
+## Ordinary supported-media deletion observations (TASK-331 / REQ-85)
+
+The optional `business_bot_media_deletion_events_request`/`response` reuses the
+existing query and ID-only deletion result. One media cursor covers the eight
+already-supported photo, file, voice, music, video, video-note, animation and
+sticker domains. The accepted plaintext deletion feed and its cursor keep their
+existing meaning. Neither feed returns a deleted body, caption, attributes or bytes.
+
+Capture requires the original connection observation, current per-kind media
+consent and typed visibility before canonical removal. Current connection, source,
+Premium, recipients, pause, both blocks and ViewMessages1 still apply. Local hiding
+notifies only the losing owner. Reading IDs grants no deletion or other action.
+GET, unchanged saves, pruning and failed saves cannot enable legacy connections;
+a genuine successful configuration change enables future eligible removals.
+
+The desktop uses the existing Delete confirmation and scope controls, preserves
+ordinary drafts, and distinguishes pending from available media notices. Older
+providers omit the optional capability pair and remain explicitly unsupported;
+there is no plaintext-feed or general-history fallback. Acceptance requires actual
+and isolated Core/API/persistence/native evidence, current original page inspection
+and final overall regression in the ledger. Expiry, history clear, account deletion,
+new formats, playback, full pages/platforms and stages1/2 remain open.

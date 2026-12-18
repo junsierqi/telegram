@@ -33,6 +33,9 @@ if TYPE_CHECKING:
     from .chat import ChatService
 
 
+_MEDIA_CONTENT_KINDS = ("photo", "file", "voice", "music", "video", "video_note", "animation", "sticker")
+
+
 class BusinessBotExecutionService:
     def __init__(self, state: InMemoryState, bots: BusinessBotsService,
                  chats: BusinessBotChatsService, chat: ChatService,
@@ -275,17 +278,24 @@ class BusinessBotExecutionService:
         return self._events(actor, request, kind="edit")
 
     def deletion_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+        return self._deletion_events(actor, request, media=False)
+
+    def media_deletion_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+        return self._deletion_events(actor, request, media=True)
+
+    def _deletion_events(self, actor: str, request: BusinessBotEventsRequestPayload, *, media: bool) -> dict:
+        prefix = "media_" if media else ""
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
-            if not runtime["deletion_event_access"]:
+            if not runtime[prefix + "deletion_event_access"]:
                 raise self._denied()
-            ceiling = runtime["next_deletion_event_id"]
+            ceiling = runtime["next_" + prefix + "deletion_event_id"]
             if (type(request.after_event_id) is not int or not 0 <= request.after_event_id <= ceiling
                     or type(request.limit) is not int or not 1 <= request.limit <= 30):
                 raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
             events = []
             cursor = request.after_event_id
-            for event in runtime["deletion_events"]:
+            for event in runtime[prefix + "deletion_events"]:
                 if event["event_id"] <= cursor:
                     continue
                 cursor = event["event_id"]
@@ -325,20 +335,8 @@ class BusinessBotExecutionService:
                     policy = self._chats.get(request.owner_user_id, event["conversation_id"])
                     if not policy["execution_permissions"] & 1:
                         continue
-                    read_message = {
-                        "text": self._chat.business_text_message,
-                        "edit": self._chat.business_edited_text_message,
-                        "photo": self._chat.business_photo_message,
-                        "file": self._chat.business_file_message,
-                        "voice": self._chat.business_voice_message,
-                        "music": self._chat.business_music_message,
-                        "video": self._chat.business_video_message,
-                        "video_note": self._chat.business_video_note_message,
-                        "animation": self._chat.business_animation_message,
-                        "sticker": self._chat.business_sticker_message,
-                    }[kind]
-                    message = read_message(
-                        event["conversation_id"], request.owner_user_id, event["message_id"])
+                    message = self._read_observed_message(
+                        kind, event["conversation_id"], request.owner_user_id, event["message_id"])
                 except ServiceError:
                     continue
                 if message is None:
@@ -354,6 +352,27 @@ class BusinessBotExecutionService:
                 cursor = last_event
             return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
                     "events": events, "next_event_id": cursor, "has_more": cursor < last_event}
+
+    def _read_observed_message(self, kind: str, conversation_id: str, owner: str, message_id: str) -> dict | None:
+        read_message = {
+            "text": self._chat.business_text_message,
+            "edit": self._chat.business_edited_text_message,
+            "photo": self._chat.business_photo_message,
+            "file": self._chat.business_file_message,
+            "voice": self._chat.business_voice_message,
+            "music": self._chat.business_music_message,
+            "video": self._chat.business_video_message,
+            "video_note": self._chat.business_video_note_message,
+            "animation": self._chat.business_animation_message,
+            "sticker": self._chat.business_sticker_message,
+        }[kind]
+        return read_message(conversation_id, owner, message_id)
+
+    def _media_removal_observable(self, runtime: dict, conversation_id: str, owner: str, message: dict) -> bool:
+        if self._chat.is_business_text(message):
+            return False
+        return any(runtime[kind + "_access"] and self._read_observed_message(
+            kind, conversation_id, owner, message["message_id"]) is not None for kind in _MEDIA_CONTENT_KINDS)
 
     def photo_chunk(self, actor: str, request: BusinessBotPhotoChunkRequestPayload) -> dict:
         return self._attachment_chunk(actor, request, kind="photo")
@@ -534,30 +553,39 @@ class BusinessBotExecutionService:
                             continue
                         features = self._state.account_features.get(owner, {})
                         current = bot_runtime(features, policy["bot_id"], policy["configuration_revision"])
-                        if current is None or not current["deletion_event_access"]:
+                        if current is None or not (
+                                current["deletion_event_access"] or current["media_deletion_event_access"]):
                             continue
                         observed = {event["message_id"] for event in current["events"]
                                     if event["conversation_id"] == conversation.conversation_id}
-                        selected = [message["message_id"] for message in messages
-                                    if message["message_id"] in observed
+                        text_ids = [message["message_id"] for message in messages
+                                    if current["deletion_event_access"] and message["message_id"] in observed
                                     and self._chat.business_edited_text_message(
                                         conversation.conversation_id, owner, message["message_id"]) is not None]
+                        media_ids = [message["message_id"] for message in messages
+                                     if current["media_deletion_event_access"] and message["message_id"] in observed
+                                     and self._media_removal_observable(
+                                         current, conversation.conversation_id, owner, message)]
                     except ServiceError:
                         # An unavailable Bot must not prevent ordinary deletion.
                         continue
-                    if not selected:
+                    if not text_ids and not media_ids:
                         continue
                     previous[owner] = features
                     updated = deepcopy(current)
-                    if updated["next_deletion_event_id"] > MAX_RUNTIME_REVISION - len(selected):
-                        self._state.account_features[owner] = {
-                            key: value for key, value in features.items() if key != BUSINESS_BOT_RUNTIME_FEATURE}
-                        continue
-                    for identifier in selected:
-                        updated["next_deletion_event_id"] += 1
-                        updated["deletion_events"].append({"event_id": updated["next_deletion_event_id"],
-                            "conversation_id": conversation.conversation_id, "message_id": identifier})
-                    self._state.account_features[owner] = {**features, BUSINESS_BOT_RUNTIME_FEATURE: updated}
+                    for counter, references, identifiers in (
+                            ("next_deletion_event_id", "deletion_events", text_ids),
+                            ("next_media_deletion_event_id", "media_deletion_events", media_ids)):
+                        if updated[counter] > MAX_RUNTIME_REVISION - len(identifiers):
+                            self._state.account_features[owner] = {
+                                key: value for key, value in features.items() if key != BUSINESS_BOT_RUNTIME_FEATURE}
+                            break
+                        for identifier in identifiers:
+                            updated[counter] += 1
+                            updated[references].append({"event_id": updated[counter],
+                                "conversation_id": conversation.conversation_id, "message_id": identifier})
+                    else:
+                        self._state.account_features[owner] = {**features, BUSINESS_BOT_RUNTIME_FEATURE: updated}
             yield
         except BaseException:
             for owner, features in previous.items():

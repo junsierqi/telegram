@@ -295,6 +295,7 @@ void verify_business_bot_edits(const BusinessBotsSmokeActions& actions, const QJ
 void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
     const QDir directory(actions.evidence);
     const auto scenario = parameters.value("case").toString();
+    const bool media_feed = parameters.value("media_feed").toBool();
     const bool read_only = scenario == "read-only";
     require(actions.open_message_deleter && actions.compose_text && actions.messages
         && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
@@ -317,11 +318,14 @@ void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions
         }), "Actual deletion settings did not load");
         return page;
     };
-    const auto capability = QStringLiteral("Text message deletion events are enabled.");
+    const auto capability = media_feed ? QStringLiteral("Media message deletion events are enabled.")
+                                       : QStringLiteral("Text message deletion events are enabled.");
+    const auto pending_capability = media_feed ? QStringLiteral("enable media message deletion events")
+                                               : QStringLiteral("enable text message deletion events");
     QPointer<QDialog> page(open_settings());
     auto* status = page->findChild<QLabel*>("businessBotExecutionUnavailable");
     if (scenario == "legacy") {
-        require(status && status->text().contains("enable text message deletion events")
+        require(status && status->text().contains(pending_capability)
             && !status->text().contains(capability), "Legacy connection silently acquired deletion notices");
         capture("deletion-events-legacy-pending");
         signal("deletion-events-legacy-ready");
@@ -352,7 +356,7 @@ void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions
     page = open_settings();
     status = page->findChild<QLabel*>("businessBotExecutionUnavailable");
     require(status && status->text().contains(capability)
-        && !status->text().contains("enable text message deletion events")
+        && !status->text().contains(pending_capability)
         && page->findChild<QCheckBox*>("businessBotPermission_2")->isChecked() == !read_only,
         "Reopened deletion settings differ from authoritative consent");
     capture("deletion-events-active-settings");
@@ -365,6 +369,7 @@ void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions
     require(target_file.open(QIODevice::ReadOnly), "Actual deletion target missing");
     const auto target = QJsonDocument::fromJson(target_file.readAll()).object();
     const auto message_id = target.value("message_id").toString();
+    const auto attachment_id = target.value("attachment_id").toString();
     const auto find_message = [&]() -> QModelIndex {
         auto* model = actions.messages->model();
         for (int row = 0; model && row < model->rowCount(); ++row) {
@@ -378,7 +383,8 @@ void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions
     require(!message_id.isEmpty() && wait_for([&] {
         const auto index = find_message();
         return index.isValid() && index.data(BubbleMessageModel::TextRole).toString()
-            == target.value("original_text").toString();
+            == target.value("original_text").toString() && (!media_feed || (!attachment_id.isEmpty()
+                && index.data(BubbleMessageModel::AttachmentIdRole).toString() == attachment_id));
     }), "Actual owner deletion target did not reach timeline");
     const auto draft = parameters.value("draft").toString();
     const auto button = [](QDialog* dialog, QMessageBox::StandardButton standard) -> QPushButton* {
@@ -454,6 +460,7 @@ void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions
     require(witness.open(QIODevice::WriteOnly) && witness.write(QJsonDocument(QJsonObject{
         {"message_id", message_id}, {"draft_preserved", true}, {"row_removed", true},
         {"actual_ui_submit", true}, {"for_everyone", scenario != "own-only"},
+        {"original_attachment_id", attachment_id},
         {"scope_controls_fully_visible", scope_controls_fully_visible}}).toJson()) > 0,
         "Actual deletion frame witness missing");
     signal("deletion-events-ui-submitted");

@@ -2650,3 +2650,25 @@ clear and account-delete notifications remain separately tracked.
 Acceptance evidence must include real UI/Core/API integration, JSON/SQLite service
 process restart, transaction faults, actual/candidate verification, current images
 and final overall regression. Full desktop and service stages remain open.
+
+## Ordinary supported-media deletion observations (TASK-331 / REQ-85)
+
+Private `media_deletion_event_access`, `next_media_deletion_event_id` and
+`media_deletion_events` form one optional all-or-none group. Absence means false,
+zero and empty. References contain only event, conversation and message IDs linked
+to the original connection observation; no media content or attributes are copied.
+The existing plaintext deletion group and every prior consent/cursor remain separate.
+
+Python stages eligible references through the existing canonical deletion context,
+using the established typed media readers and current connection consent before
+removal. Single/global batch/local-hide and authorized Bot received deletion retain
+their existing locks, body/view/attachment/change and receipt transaction. Failed
+writes roll back together; retries and receipt replays add no duplicate reference.
+Delivery resolves current connection/chat authority and actual removal, without
+reading deleted media. Counter exhaustion retires the runtime without preventing
+ordinary deletion. There is no new store, schema or action permission.
+
+Acceptance requires real UI/Core/API integration, JSON/SQLite new service processes,
+legacy and authority controls, rollback/concurrency, separate actual/candidate checks,
+current original pages and final regression. Live PostgreSQL, expiry/history-clear/
+account-delete notices, full desktop/service/platform acceptance remain open.

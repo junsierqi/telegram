@@ -35095,6 +35095,9 @@ protected:
                     + (live->snapshot.deletion_events_available ? "Text message deletion events are enabled. " : "")
                     + (live->snapshot.deletion_events_pending
                         ? "Change and save this configuration to enable text message deletion events. " : "")
+                    + (live->snapshot.media_deletion_events_available ? "Media message deletion events are enabled. " : "")
+                    + (live->snapshot.media_deletion_events_pending
+                        ? "Change and save this configuration to enable media message deletion events. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35216,6 +35219,9 @@ protected:
                             || (reply.execution_permissions & 1))
                         && !(reply.deletion_events_available && reply.deletion_events_pending)
                         && (!(reply.deletion_events_available || reply.deletion_events_pending)
+                            || (reply.execution_permissions & 1))
+                        && !(reply.media_deletion_events_available && reply.media_deletion_events_pending)
+                        && (!(reply.media_deletion_events_available || reply.media_deletion_events_pending)
                             || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {

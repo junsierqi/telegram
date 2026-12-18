@@ -642,6 +642,8 @@ class MessageType(StrEnum):
     BUSINESS_BOT_EDIT_EVENTS_RESPONSE = "business_bot_edit_events_response"
     BUSINESS_BOT_DELETION_EVENTS_REQUEST = "business_bot_deletion_events_request"
     BUSINESS_BOT_DELETION_EVENTS_RESPONSE = "business_bot_deletion_events_response"
+    BUSINESS_BOT_MEDIA_DELETION_EVENTS_REQUEST = "business_bot_media_deletion_events_request"
+    BUSINESS_BOT_MEDIA_DELETION_EVENTS_RESPONSE = "business_bot_media_deletion_events_response"
     BUSINESS_BOT_VIDEO_EVENTS_RESPONSE = "business_bot_video_events_response"
     BUSINESS_BOT_VIDEO_NOTE_EVENTS_RESPONSE = "business_bot_video_note_events_response"
     BUSINESS_BOT_ANIMATION_EVENTS_RESPONSE = "business_bot_animation_events_response"
@@ -3610,7 +3612,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                         MessageType.BUSINESS_BOT_ANIMATION_EVENTS_REQUEST,
                         MessageType.BUSINESS_BOT_STICKER_EVENTS_REQUEST,
                         MessageType.BUSINESS_BOT_EDIT_EVENTS_REQUEST,
-                        MessageType.BUSINESS_BOT_DELETION_EVENTS_REQUEST):
+                        MessageType.BUSINESS_BOT_DELETION_EVENTS_REQUEST,
+                        MessageType.BUSINESS_BOT_MEDIA_DELETION_EVENTS_REQUEST):
         if not isinstance(payload, dict) or set(payload) != {
                 "owner_user_id", "connection_id", "after_event_id", "limit"}:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)

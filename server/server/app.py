@@ -2028,6 +2028,7 @@ class ServerApplication:
                             MessageType.BUSINESS_BOT_STICKER_EVENTS_REQUEST,
                             MessageType.BUSINESS_BOT_EDIT_EVENTS_REQUEST,
                             MessageType.BUSINESS_BOT_DELETION_EVENTS_REQUEST,
+                            MessageType.BUSINESS_BOT_MEDIA_DELETION_EVENTS_REQUEST,
                             MessageType.BUSINESS_BOT_VIDEO_CHUNK_REQUEST,
                             MessageType.BUSINESS_BOT_VIDEO_NOTE_CHUNK_REQUEST,
                             MessageType.BUSINESS_BOT_ANIMATION_CHUNK_REQUEST,
@@ -2141,6 +2142,9 @@ class ServerApplication:
                 elif message_type == MessageType.BUSINESS_BOT_DELETION_EVENTS_REQUEST:
                     result = self.business_bot_execution.deletion_events(session.user_id, payload)
                     response_type = MessageType.BUSINESS_BOT_DELETION_EVENTS_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_MEDIA_DELETION_EVENTS_REQUEST:
+                    result = self.business_bot_execution.media_deletion_events(session.user_id, payload)
+                    response_type = MessageType.BUSINESS_BOT_MEDIA_DELETION_EVENTS_RESPONSE
                 elif message_type == MessageType.BUSINESS_BOT_ANIMATION_CHUNK_REQUEST:
                     result = self.business_bot_execution.animation_chunk(session.user_id, payload)
                     response_type = MessageType.BUSINESS_BOT_ANIMATION_CHUNK_RESPONSE

@@ -6096,6 +6096,8 @@ backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optio
                                     parsed.edit_access_available, parsed.edit_access_pending)
         || !read_bot_content_access(*body, parsed.execution_permissions, "deletion_events_available", "deletion_events_pending",
                                     parsed.deletion_events_available, parsed.deletion_events_pending)
+        || !read_bot_content_access(*body, parsed.execution_permissions, "media_deletion_events_available", "media_deletion_events_pending",
+                                    parsed.media_deletion_events_available, parsed.media_deletion_events_pending)
         || !read_bot_configuration(*configuration, actor, parsed.configuration)
         || parsed.can_disconnect != !parsed.configuration.bot_id.empty()) {
         return failed;
@@ -6397,6 +6399,18 @@ backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
 
 backend::BusinessBotDeletionEvents ControlPlaneClient::business_bot_deletion_events(
         const backend::BusinessBotEventsQuery& query) {
+    return request_business_bot_deletion_events(
+        query, "business_bot_deletion_events_request", "business_bot_deletion_events_response");
+}
+
+backend::BusinessBotDeletionEvents ControlPlaneClient::business_bot_media_deletion_events(
+        const backend::BusinessBotEventsQuery& query) {
+    return request_business_bot_deletion_events(
+        query, "business_bot_media_deletion_events_request", "business_bot_media_deletion_events_response");
+}
+
+backend::BusinessBotDeletionEvents ControlPlaneClient::request_business_bot_deletion_events(
+        const backend::BusinessBotEventsQuery& query, const std::string& operation, const std::string& response_type) {
     backend::BusinessBotDeletionEvents failed;
     const auto actor = user_id();
     const auto session = session_id();
@@ -6407,11 +6421,11 @@ backend::BusinessBotDeletionEvents ControlPlaneClient::business_bot_deletion_eve
         failed.error_code = "invalid_input_payload";
         return failed;
     }
-    const auto body = request_business_bots("business_bot_deletion_events_request",
+    const auto body = request_business_bots(operation,
         "{\"owner_user_id\":" + quote(query.owner_user_id) + ",\"connection_id\":" + quote(query.connection_id)
             + ",\"after_event_id\":" + std::to_string(query.after_event_id)
             + ",\"limit\":" + std::to_string(query.limit) + '}',
-        "business_bot_deletion_events_response", failed);
+        response_type, failed);
     if (!body) {
         return failed;
     }

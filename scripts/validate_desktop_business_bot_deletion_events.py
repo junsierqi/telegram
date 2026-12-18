@@ -27,24 +27,41 @@ from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
 
-def run_case(args) -> dict:
+def run_case(args, *, media_kind: str | None = None) -> dict:
+    read_events = deletion_events
+    fields = DELETION_FIELDS
+    operation = DELETION_EVENTS
+    sdk_mode = "deletion-events"
+    capability = "deletion_events"
+    counter = "next_deletion_event_id"
+    if media_kind is not None:
+        from scripts.validate_business_bot_media_deletion_events import (
+            MEDIA_DELETION_EVENTS, MEDIA_FIELDS, MEDIA_KINDS, media_deletion_events, observe_media, post_media,
+        )
+        assert media_kind in MEDIA_KINDS
+        read_events, fields, operation = media_deletion_events, MEDIA_FIELDS, MEDIA_DELETION_EVENTS
+        sdk_mode, capability, counter = (
+            "media-deletion-events", "media_deletion_events", "next_media_deletion_event_id")
     evidence = args.evidence_dir.resolve()
     evidence.mkdir(parents=True, exist_ok=False)
     options = {"db_file": str(evidence / "service.sqlite3")}
+    if media_kind is not None:
+        options["attachment_dir"] = str(evidence / "blobs")
     seed, registrations, identities = fixture(options)
     seed.state.conversations[CHAT].messages.clear()
     with local_server(seed) as endpoint, Peer(endpoint) as owner:
         owner.login("alice")
         connect(owner, identities["studio"], permissions=3 if args.case == "read-only" else 1)
     if args.case == "legacy":
-        for field in DELETION_FIELDS:
+        for field in fields:
             runtime(seed).pop(field)
         seed.state.save_runtime_state()
     app = ServerApplication(**options, business_bot_registrations=registrations, business_bot_execution_enabled=True)
     draft = "Preserved ordinary deletion draft"
     original_text = "Actual native ordinary deletion target Ω🙂"
     (evidence / "business-bot-deletion-events-input.json").write_text(json.dumps({
-        "case": args.case, "theme": args.theme, "scale": args.scale, "draft": draft}), encoding="utf-8")
+        "case": args.case, "theme": args.theme, "scale": args.scale, "draft": draft,
+        "media_feed": media_kind is not None}), encoding="utf-8")
     preferences = evidence / "Telegram-like"
     preferences.mkdir()
     (preferences / "app_desktop_workflow_test.ini").write_text(
@@ -55,6 +72,7 @@ def run_case(args) -> dict:
     deletion_fault = False
     canonical = {}
     sdk_actor = ""
+    target_attachment_id = ""
     owner_hidden = False
     cancellation_checked = False
 
@@ -99,7 +117,7 @@ def run_case(args) -> dict:
         return response
 
     def worker(endpoint: tuple) -> None:
-        nonlocal sdk_actor, owner_hidden, cancellation_checked
+        nonlocal sdk_actor, owner_hidden, cancellation_checked, target_attachment_id
         try:
             with Peer(endpoint) as bot, Peer(endpoint) as owner:
                 bot.login("studio")
@@ -111,9 +129,9 @@ def run_case(args) -> dict:
                     before = deepcopy(app.state.account_features)
                     with patch.object(app.state, "save_runtime_state", wraps=app.state.save_runtime_state) as save:
                         current = connect(owner, identities["studio"], permissions=1)
-                        assert current["deletion_events_pending"] and save.call_count == 0
+                        assert current[capability + "_pending"] and save.call_count == 0
                     assert app.state.account_features == before
-                    sdk_run(args.sdk_binary, endpoint, evidence, {"mode": "deletion-events", "owner_user_id": "u_alice",
+                    sdk_run(args.sdk_binary, endpoint, evidence, {"mode": sdk_mode, "owner_user_id": "u_alice",
                         "connection_id": connection["connection_id"], "expected_error": "conversation_permission_denied"},
                         "legacy-deletion-events-denied")
                     signal("deletion-events-legacy-checked")
@@ -121,21 +139,29 @@ def run_case(args) -> dict:
                 connection = connections(bot)["connections"][0]
                 current = settings(owner)
                 assert sdk_actor == current["configuration"]["bot_id"]
-                assert current["deletion_events_available"] and not current["deletion_events_pending"]
+                assert current[capability + "_available"] and not current[capability + "_pending"]
                 assert current["execution_permissions"] == (1 if args.case == "read-only" else 3)
-                message = incoming(owner, original_text)
-                created = events(bot, connection)
+                if media_kind is None:
+                    message = incoming(owner, original_text)
+                    created = events(bot, connection)
+                else:
+                    message = post_media(owner, media_kind, caption=original_text)
+                    created = observe_media(bot, connection, media_kind)
                 assert len(created["events"]) == 1 and created["events"][0]["message"]["message_id"] == message["message_id"]
+                target_attachment_id = message.get("attachment_id", "")
+                assert media_kind is None or target_attachment_id
                 cursor = created["next_event_id"]
-                sdk_run(args.sdk_binary, endpoint, evidence, {"mode": "events", "owner_user_id": "u_alice",
-                    "connection_id": connection["connection_id"], "expected_count": 1,
-                    "message_id": message["message_id"], "expected_text": original_text}, "consume-original")
+                if media_kind is None:
+                    sdk_run(args.sdk_binary, endpoint, evidence, {"mode": "events", "owner_user_id": "u_alice",
+                        "connection_id": connection["connection_id"], "expected_count": 1,
+                        "message_id": message["message_id"], "expected_text": original_text}, "consume-original")
                 (evidence / "deletion-events-target.json").write_text(json.dumps({
-                    "message_id": message["message_id"], "original_text": original_text}), encoding="utf-8")
+                    "message_id": message["message_id"], "original_text": original_text,
+                    "attachment_id": target_attachment_id}), encoding="utf-8")
                 signal("deletion-events-target-ready")
                 if args.case == "normal":
                     barrier("deletion-events-cancel-ready")
-                    assert not deletion_events(bot, connection)["events"]
+                    assert not read_events(bot, connection)["events"]
                     target = next(row for row in app.state.conversations[CHAT].messages
                                   if row["message_id"] == message["message_id"])
                     assert target["text"] == original_text and not target.get("deleted")
@@ -143,7 +169,7 @@ def run_case(args) -> dict:
                     signal("deletion-events-cancel-checked")
                 if args.case == "delete-save-failure":
                     barrier("deletion-events-failure-ready")
-                    assert deletion_fault and not deletion_events(bot, connection)["events"]
+                    assert deletion_fault and not read_events(bot, connection)["events"]
                     target = next(row for row in app.state.conversations[CHAT].messages
                                   if row["message_id"] == message["message_id"])
                     assert target["text"] == original_text and not target.get("deleted")
@@ -160,14 +186,17 @@ def run_case(args) -> dict:
                     else:
                         assert row.get("deleted") is True and not row["text"] and not owner_hidden
                     canonical.update(deepcopy(row))
-                actual = deletion_events(bot, connection)
+                actual = read_events(bot, connection)
                 assert len(actual["events"]) == 1 and actual["next_event_id"] == 1
                 assert actual["events"][0] == {"event_id": 1, "conversation_id": CHAT,
                     "peer_user_id": "u_bob", "message_id": message["message_id"]}
                 assert not events(bot, connection, after=cursor)["events"] and not edit_events(bot, connection)["events"]
                 assert runtime(app)["next_event_id"] == cursor and runtime(app)["next_edit_event_id"] == 0
+                if media_kind is not None:
+                    assert not deletion_events(bot, connection)["events"]
+                    assert runtime(app)["next_deletion_event_id"] == 0
                 start = len(trace)
-                sdk_run(args.sdk_binary, endpoint, evidence, {"mode": "deletion-events", "owner_user_id": "u_alice",
+                sdk_run(args.sdk_binary, endpoint, evidence, {"mode": sdk_mode, "owner_user_id": "u_alice",
                     "connection_id": connection["connection_id"], "expected_count": 1,
                     "message_id": message["message_id"], "conversation_id": CHAT, "peer_user_id": "u_bob",
                     "expected_next_event_id": 1, "expected_has_more": 0}, "actual-native-deletion-events")
@@ -175,8 +204,8 @@ def run_case(args) -> dict:
                 bot_calls = [row["type"] for row in sdk_trace if row["actor"] == sdk_actor]
                 (evidence / "sdk-trace.json").write_text(json.dumps({
                     "bot_user_id": sdk_actor, "calls": sdk_trace, "bot_operations": bot_calls}, indent=2), encoding="utf-8")
-                assert [operation for operation in bot_calls if operation.startswith("business_bot")] == [DELETION_EVENTS.value]
-                assert not any(operation.startswith("attachment_fetch") for operation in bot_calls)
+                assert [value for value in bot_calls if value.startswith("business_bot")] == [operation.value]
+                assert not any(value.startswith("attachment_fetch") for value in bot_calls)
                 signal("deletion-events-sdk-checked")
         except BaseException:
             failures.append(traceback.format_exc())
@@ -233,22 +262,25 @@ def run_case(args) -> dict:
                if value["message_id"] == canonical["message_id"])
     assert row == canonical
     assert (canonical["message_id"] in restored.chat_service.hidden_message_ids(CHAT, "u_alice")) == owner_hidden
-    assert restored.business_bots.get("u_alice")["deletion_events_available"]
-    assert runtime(restored)["next_deletion_event_id"] == 1
+    assert restored.business_bots.get("u_alice")[capability + "_available"]
+    assert runtime(restored)[counter] == 1
     frame = json.loads((evidence / "deletion-events-frame.json").read_text())
     assert frame["message_id"] == canonical["message_id"] and frame["for_everyone"] == (args.case != "own-only")
     assert all(frame[key] for key in (
         "draft_preserved", "row_removed", "actual_ui_submit", "scope_controls_fully_visible"))
+    if media_kind is not None:
+        assert frame["original_attachment_id"] == target_attachment_id
     images = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in evidence.glob("*.png")}
     assert len(images) == (5 if args.case in ("config-save-failure", "delete-save-failure") else 4), images
-    proof = {"case": args.case, "theme": args.theme, "scale": args.scale,
+    proof = {"case": args.case, "theme": args.theme, "scale": args.scale, "media_kind": media_kind,
         "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
         "sdk_sha256": hashlib.sha256(args.sdk_binary.read_bytes()).hexdigest(), "images": images,
-        "canonical_message": canonical, "owner_hidden": owner_hidden, "actual_ui_deletion": True,
+        "canonical_message": canonical, "original_attachment_id": target_attachment_id,
+        "owner_hidden": owner_hidden, "actual_ui_deletion": True,
         "sdk_exact_ID_only_notice": True, "bot_user_id": sdk_actor, "old_cursors_unchanged": True,
         "sdk_no_fallback": True, "configuration_fault": config_fault, "deletion_fault": deletion_fault,
         "cancel_preserved_message": cancellation_checked, "production_object_reload": True, "frame": frame,
-        "boundary": "Actual native confirmation/checkbox/Delete/Core/Python SQLite/TCP and Bot SDK. Named registry/Premium/legacy/fault/text fixtures; object reload is not new service PID. Offscreen Qt-factor fixture, not physical DPR/context-menu gesture/fullpage/platform/system integration/stage acceptance. Current original images require actual inspection."}
+        "boundary": "Actual native confirmation/checkbox/Delete/Core/Python SQLite/TCP and Bot SDK. Named registry/Premium/legacy/fault/text or supported-media fixtures; object reload is not new service PID. Offscreen Qt-factor fixture, not physical DPR/context-menu gesture/fullpage/platform/system integration/stage acceptance. Current original images require actual inspection."}
     (evidence / "proof.json").write_text(json.dumps(proof, indent=2), encoding="utf-8")
     print("[ok] actual native Bot deletion observations", args.case, args.theme, args.scale, flush=True)
     return proof

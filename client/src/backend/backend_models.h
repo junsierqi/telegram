@@ -1326,6 +1326,8 @@ struct BusinessBots : AckResult {
     bool edit_access_pending = false;
     bool deletion_events_available = false;
     bool deletion_events_pending = false;
+    bool media_deletion_events_available = false;
+    bool media_deletion_events_pending = false;
 };
 
 enum class BusinessBotChatAction { Pause, Resume, Remove };

@@ -1168,6 +1168,12 @@ public:
         result.error_message = "Bot message deletion events are unavailable.";
         return result;
     }
+    virtual BusinessBotDeletionEvents business_bot_media_deletion_events(const BusinessBotEventsQuery&) {
+        BusinessBotDeletionEvents result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Bot media deletion events are unavailable.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

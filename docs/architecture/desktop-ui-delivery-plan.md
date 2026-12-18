@@ -4060,3 +4060,22 @@ durability, separate actual/candidate checks, current original images and final
 overall regression. A private test adapter opening the existing dialog does not
 prove physical context-menu gestures. Media, expiry, history-clear and account-delete
 notifications, full pages, platforms, system integration and stages1/2 remain open.
+
+## Ordinary supported-media deletion observations (TASK-331 / REQ-85)
+
+The existing ordinary Delete confirmation, peer scope checkbox, Cancel/Delete and
+composer draft lifecycle also drive deletion observations for the eight supported
+media domains. No parallel dialog or renderer is added. Settings distinguish media
+notice availability from pending explicit consent, independently of plaintext notices.
+
+The Qt-free optional method reuses the ID-only result and event query. Python owns
+current authority, media eligibility and durable references in the canonical deletion
+transaction. Both failed writes and owner-only visibility retain their existing meaning;
+the Bot receives only removal IDs through its own authenticated connection.
+
+Acceptance requires the actual controls, typed media observation, canonical removal
+or local hiding, retained draft, Bot SDK and durable recovery; separate actual/candidate
+verification, current original views and final regression are recorded in the ledger.
+Offscreen factors and the private dialog adapter do not prove physical context-menu
+gestures, hardware DPR or whole-page/platform acceptance. Remaining notification/media
+formats, playback, system integration and the first two stage checkpoints stay open.

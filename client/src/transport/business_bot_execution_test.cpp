@@ -68,6 +68,12 @@ int main(int argc, char** argv) {
             && unavailable_deletions.connection.owner_user_id.empty()
             && unavailable_deletions.next_event_id == 0 && !unavailable_deletions.has_more,
             "Default deletion event method granted authority");
+        const auto unavailable_media_deletions = client.ChatBackend::business_bot_media_deletion_events({});
+        require(!unavailable_media_deletions.ok && unavailable_media_deletions.error_code == "unsupported_provider"
+            && unavailable_media_deletions.events.empty() && unavailable_media_deletions.bot_user_id.empty()
+            && unavailable_media_deletions.connection.owner_user_id.empty()
+            && unavailable_media_deletions.next_event_id == 0 && !unavailable_media_deletions.has_more,
+            "Default media deletion event method granted authority");
         const auto port = std::stoi(argv[1]);
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
@@ -75,7 +81,7 @@ int main(int argc, char** argv) {
         if (mode == "settings" || mode == "file-settings" || mode == "voice-settings"
             || mode == "music-settings" || mode == "video-settings" || mode == "video-note-settings"
             || mode == "animation-settings" || mode == "sticker-settings" || mode == "edit-settings"
-            || mode == "deletion-events-settings") {
+            || mode == "deletion-events-settings" || mode == "media-deletion-events-settings") {
             const auto result = client.business_bot_settings();
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.user_id.empty()
@@ -88,7 +94,8 @@ int main(int argc, char** argv) {
                     && !result.animation_access_available && !result.animation_access_pending
                     && !result.sticker_access_available && !result.sticker_access_pending
                     && !result.edit_access_available && !result.edit_access_pending
-                    && !result.deletion_events_available && !result.deletion_events_pending,
+                    && !result.deletion_events_available && !result.deletion_events_pending
+                    && !result.media_deletion_events_available && !result.media_deletion_events_pending,
                     "Failed settings retained partial content capability");
             } else {
                 require(result.ok && result.user_id == client.user_id(), "Actual settings identity differs");
@@ -152,15 +159,25 @@ int main(int argc, char** argv) {
                         && result.deletion_events_pending == bool(number("expected_deletion_events_pending")),
                         "Actual deletion event capability differs");
                 }
+                if (mode == "media-deletion-events-settings"
+                    || transport::find_member(input, "expected_media_deletion_events_available")
+                    || transport::find_member(input, "expected_media_deletion_events_pending")) {
+                    require(result.media_deletion_events_available == bool(number("expected_media_deletion_events_available"))
+                        && result.media_deletion_events_pending == bool(number("expected_media_deletion_events_pending")),
+                        "Actual media deletion event capability differs");
+                }
             }
-        } else if (mode == "deletion-events" || mode == "invalid-deletion-events") {
+        } else if (mode == "deletion-events" || mode == "invalid-deletion-events"
+                   || mode == "media-deletion-events" || mode == "invalid-media-deletion-events") {
             backend::BusinessBotEventsQuery query{
                 text("owner_user_id"), text("connection_id"), number("after_event_id"),
                 static_cast<int>(number("limit", 30))};
-            if (mode == "invalid-deletion-events") {
+            if (mode == "invalid-deletion-events" || mode == "invalid-media-deletion-events") {
                 query.after_event_id = -1;
             }
-            const auto result = client.business_bot_deletion_events(query);
+            const bool media = mode == "media-deletion-events" || mode == "invalid-media-deletion-events";
+            const auto result = media ? client.business_bot_media_deletion_events(query)
+                                      : client.business_bot_deletion_events(query);
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
                     && result.connection.owner_user_id.empty() && result.connection.connection_id.empty()

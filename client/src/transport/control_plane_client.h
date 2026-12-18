@@ -668,6 +668,8 @@ public:
         const backend::BusinessBotEventsQuery& query) override;
     [[nodiscard]] backend::BusinessBotDeletionEvents business_bot_deletion_events(
         const backend::BusinessBotEventsQuery& query) override;
+    [[nodiscard]] backend::BusinessBotDeletionEvents business_bot_media_deletion_events(
+        const backend::BusinessBotEventsQuery& query) override;
 
 private:
     [[nodiscard]] backend::BusinessBotDeletion request_business_bot_deletion(
@@ -678,6 +680,8 @@ private:
     enum class BusinessBotContent { Text, Photo, File, Voice, Music, Video, VideoNote, Animation, Sticker, Edit };
     [[nodiscard]] backend::BusinessBotEvents request_business_bot_events(
         const backend::BusinessBotEventsQuery& query, BusinessBotContent kind);
+    [[nodiscard]] backend::BusinessBotDeletionEvents request_business_bot_deletion_events(
+        const backend::BusinessBotEventsQuery& query, const std::string& operation, const std::string& response_type);
     [[nodiscard]] backend::BusinessBotAttachmentChunk request_business_bot_attachment_chunk(
         const backend::BusinessBotAttachmentChunkRequest& request, BusinessBotContent kind);
     [[nodiscard]] backend::QuickReplyPhotoBatchUploadResult upload_quick_reply_photo_batch(
