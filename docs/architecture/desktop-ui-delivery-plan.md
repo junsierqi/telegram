@@ -4242,3 +4242,53 @@ conflicts, purpose separation, corrupt/oversized input, snapshot restoration,
 rollback and retirement, alongside existing scalar/cache regressions. OS key-store
 persistence, native ordinary/stash composer recovery, real UI inspection and final
 feature regression remain separate required work; neither stage is complete.
+
+### Native ordinary photo-album sending and recovery
+
+The existing ordinary and stash file-confirmation pages share the immediate
+2–10 static-photo send branch. Accepted album, reliable-media and draft-policy
+capabilities gate that branch. Unsupported grouped selections remain in their
+prepared UI; they never fall back to independent scalar or private-template
+messages. Captured content is decoded and normalized to bounded PNG parts,
+retaining ordered captions, rich formatting, reply and silent options.
+
+The frontend publishes complete protected original bytes and saves the pending
+Core metadata before starting a network worker. Refused admission keeps prepared
+files and only rolls back this attempt's newly published container/local rows.
+Durable admission transfers ownership to the existing outbox, including when the
+network reply is later lost. Stash handoff therefore consumes that prepared
+selection once; failed delivery is retried from the saved operation.
+
+The worker reopens the complete original protected batch and sends its original
+key and options through the ordinary album SDK. AccountSession checks the accepted
+scope, actor and transport lifetime before whole-group success/failure. Retained
+account runtime persistence handles completion independently of the original view;
+only the matching current view updates upload progress. Failed groups expose one
+whole-operation Retry path, and removing any local member cancels the local group.
+Neither operation reconstructs intent from current composer text or original
+source paths. Known canonical edits/deletions and newer drafts retain ownership.
+
+Pending album previews use distinct original-body keys in the existing bounded
+thumbnail cache. They reopen authenticated original bytes and decode bounded
+images off the UI thread, then check current account/scope/generation and pending
+ownership before publishing frames. Removed, replaced, locked or closed contexts
+cannot restore stale previews. Canonical attachment-key rendering remains intact.
+Native checks compare each pending and restored canonical frame against distinct
+fixture colors, including pending previews after a fresh GUI process and original
+source removal; screenshots wait for loaded frames and transient feedback.
+
+`--ui-photo-album-outbox-smoke` uses isolated settings/cache paths and the production
+native confirmation, stash and Retry/Remove controls. Its maintained driver
+`scripts/validate_desktop_photo_album_outbox.py` creates explicit photo fixtures
+and owned SQLite/TCP services, drops a committed reply when requested, and starts
+fresh desktop/service processes. It checks complete original byte hashes against
+recipient fetches, stable full-ID receipts, captions/options, cache refusal,
+corruption/removal and absence of scalar fallback, and captures affected pages.
+Portable AccountSession tests cover actual ordinary sends and foreign, malformed,
+offline, late and retired/rebound completion boundaries.
+
+This scope requires independent actual/candidate builds, runtime checks and page
+review before acceptance. Other grouped formats, mixed/split selections,
+schedules, whole-album forwarding, complete platform/system/package and whole
+stage acceptance remain open. Mobile and Wallet implementation still follows
+separate discussion after the first two stages.

@@ -80,6 +80,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/account_sign_out_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/text_outbox_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/text_outbox_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/photo_album_outbox_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/photo_album_outbox_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/owned_conversations_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/owned_conversations_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/contact_selection_smoke.cpp"

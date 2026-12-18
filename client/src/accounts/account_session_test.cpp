@@ -536,6 +536,48 @@ void run(const std::string& host, unsigned short port) {
         && !a->store().pending_attachment_send(media_intent->conversation_id, media_local)
         && !a->settle_attachment_send(a->store().account_scope(), *media_intent, media_result),
         "Retained media settlement duplicated or retained the pending row");
+    // Explicit generated PNG fixture; exercise the actual ordinary SDK/service.
+    const unsigned char album_png[]{
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d, 0x24, 0x00, 0x00, 0x00,
+        0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xb8, 0xa3, 0x61, 0xf3,
+        0x1f, 0x84, 0x19, 0x60, 0x0c, 0x00, 0x4f, 0xf4, 0x08, 0xfd, 0xa3, 0xac,
+        0x5c, 0x36, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+        0x60, 0x82,
+    };
+    const std::string album_body(reinterpret_cast<const char*>(album_png), sizeof(album_png));
+    const std::vector<backend::PhotoAlbumUploadPart> album_parts{
+        {"one.png", album_body, "Retained album first", {}},
+        {"two.png", album_body, "Retained album second", {}},
+    };
+    const auto album_intent = a->store().add_pending_photo_album_send("conv_alice_bob", album_parts);
+    require(album_intent.has_value(), "Retained original album intent absent");
+    const auto album_result = alice->send_photo_album_once(album_intent->conversation_id, album_parts,
+        album_intent->request_id, album_intent->options);
+    require(album_result.ok && album_result.messages.size() == 2
+        && bob->fetch_attachment(album_result.messages[0].attachment_id).content == album_body,
+        "Actual retained album send/recipient bytes failed");
+    auto malformed_album = album_result;
+    malformed_album.message_ids[1] = malformed_album.message_ids[0];
+    require(!a->settle_photo_album_send(a->store().account_scope(), *album_intent, malformed_album)
+        && !a->settle_photo_album_send("foreign-scope", *album_intent, album_result)
+        && !b->settle_photo_album_send(b->store().account_scope(), *album_intent, album_result),
+        "Foreign/malformed whole album completion applied");
+    auto shared_album_view = a->fork_view();
+    a->store().apply_sent_message(album_intent->conversation_id, album_result.messages[0]);
+    a->store().apply_message_edited(album_intent->conversation_id, album_result.message_ids[0], "Current album edit");
+    require(a->settle_photo_album_send(a->store().account_scope(), *album_intent, album_result)
+        && !shared_album_view.pending_photo_album_send(album_intent->conversation_id,
+            album_intent->parts[0].local_message_id)
+        && !a->settle_photo_album_send(a->store().account_scope(), *album_intent, album_result),
+        "Retained album settlement was partial, late or lost shared ownership");
+    const auto& settled_album = peer(a->store(), album_intent->conversation_id).messages;
+    const auto edited_album = std::find_if(settled_album.begin(), settled_album.end(), [&](const auto& message) {
+        return message.message_id == album_result.message_ids[0];
+    });
+    require(edited_album != settled_album.end() && edited_album->text == "Current album edit",
+        "Retained album completion overwrote a current canonical edit");
     alice->disconnect();
     require(!a->valid() && a->owns_local_identity() && a->account_features(),
         "A transient disconnection discarded owned local recovery capability metadata");
@@ -547,6 +589,12 @@ void run(const std::string& host, unsigned short port) {
     require(offline_intent && a->settle_attachment_send(a->store().account_scope(), *offline_intent, unavailable)
         && a->store().retry_pending_attachment_send("conv_alice_bob", offline_local),
         "Offline media failure could not preserve and retry its original local intent");
+    const auto offline_album = a->store().add_pending_photo_album_send("conv_alice_bob", album_parts);
+    backend::PhotoAlbumSendResult offline_album_result;
+    offline_album_result.error_code = "transport_error";
+    require(offline_album && a->settle_photo_album_send(a->store().account_scope(), *offline_album, offline_album_result)
+        && a->store().retry_pending_photo_album_send(offline_album->conversation_id,
+            offline_album->parts[1].local_message_id), "Offline whole album original retry was lost");
     alice->disconnect();
     require(alice->connect(host, port), "The owned rebound-provider fixture could not reconnect");
     const auto rebound = alice->login("bob", "bob_pw", "runtime-core-rebound");
@@ -555,6 +603,8 @@ void run(const std::string& host, unsigned short port) {
             "Retiring a stale owner disconnected another bound identity");
     require(!a->accepts_push("message_deliver", delivered) && !a->account_features() && !a->owns_local_identity(),
         "A retired account still accepts queued events or local capabilities");
+    require(!a->settle_photo_album_send(a->store().account_scope(), *offline_album, offline_album_result),
+        "Retired/rebound account accepted a queued album completion");
     require(b->retire() && !bob->is_connected() && alice->profile_get().ok,
             "Retiring one account stopped a different account transport");
     alice->disconnect();

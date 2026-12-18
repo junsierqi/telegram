@@ -1383,7 +1383,10 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             const auto found = photo_groups_.constFind(QString::fromStdString(m.message_id));
             if (found != photo_groups_.cend()) {
                 for (const auto& member : *found) {
-                    const auto frame = thumbnails_.value(QString::fromStdString(member.attachment_id));
+                    const auto key = member.send_album_size > 0 && member.attachment_id == "pending"
+                        ? QStringLiteral("pending-photo-album:") + QString::fromStdString(member.send_body_key)
+                        : QString::fromStdString(member.attachment_id);
+                    const auto frame = thumbnails_.value(key);
                     result.push_back(QVariantMap{{"id", QString::fromStdString(member.message_id)},
                         {"attachment", QString::fromStdString(member.attachment_id)}, {"frame", frame},
                         {"size", frame.isNull() ? QSize(4, 3) : frame.size()}});

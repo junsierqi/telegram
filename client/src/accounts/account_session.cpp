@@ -213,6 +213,18 @@ bool AccountSession::settle_attachment_send(const std::string& scope, const chat
         && (!result.ok || !store_.pending_attachment_send(intent.conversation_id, intent.local_message_id));
 }
 
+bool AccountSession::settle_photo_album_send(const std::string& scope, const chat::PendingPhotoAlbumSend& intent,
+        const backend::PhotoAlbumSendResult& result) {
+    if (!owns_local_identity() || scope != store_.account_scope() || intent.account_scope != scope
+            || intent.sender_user_id != authentication_.user_id || !chat::valid_pending_photo_album_send(intent)
+            || (!result.request_id.empty() && result.request_id != intent.request_id)
+            || (!result.conversation_id.empty() && result.conversation_id != intent.conversation_id)) {
+        return false;
+    }
+    return result.ok ? store_.resolve_pending_photo_album_send(intent, result)
+        : store_.fail_pending_photo_album_send(intent, result.error_code + " " + result.error_message);
+}
+
 bool AccountSession::accepts_push(const std::string& type, const std::string& envelope) const {
     if (retired_) {
         return false;
