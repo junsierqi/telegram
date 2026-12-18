@@ -208,7 +208,7 @@ bool native_media(const QModelIndex& index) {
 
 bool standalone_media(const QModelIndex& index) {
     return native_media(index)
-        && index.data(BubbleMessageModel::TextRole).toString().isEmpty()
+        && (native_video_note(index) || index.data(BubbleMessageModel::TextRole).toString().isEmpty())
         && index.data(BubbleMessageModel::SenderRole).toString().isEmpty()
         && index.data(BubbleMessageModel::ForwardedFromRole).toString().isEmpty()
         && index.data(BubbleMessageModel::ReplyToRole).toString().isEmpty();
@@ -1934,7 +1934,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         m.forwardedHeight=native_text_lines(QStringLiteral("Forwarded from %1").arg(forwarded),base_font(13,true),contentMax,2).size()*service.height();
     }
     QString shownText = deleted ? QStringLiteral("<deleted>") : strip_message_markers(text,index.data(BubbleMessageModel::SampleMetadataRole).toBool());
-    if (sticker || systemMessage || dateChipMessage || pollMessage) {
+    if (sticker || videoNote || systemMessage || dateChipMessage || pollMessage) {
         shownText.clear();
     }
     QFontMetrics fm(base_font(13));
@@ -2529,7 +2529,7 @@ void BubbleDelegate::paint(QPainter* painter,
     } else {
         QString shownText = deleted ? QStringLiteral("<deleted>") : strip_message_markers(text,index.data(BubbleMessageModel::SampleMetadataRole).toBool());
         if (index.data(BubbleMessageModel::StickerDocumentRole).toBool()
-            || systemMessage || dateChipMessage || pollMessage) {
+            || native_video_note(index) || systemMessage || dateChipMessage || pollMessage) {
             shownText.clear();
         }
         painter->setPen(is_conference_invitation(index) ? accentText : primaryText);

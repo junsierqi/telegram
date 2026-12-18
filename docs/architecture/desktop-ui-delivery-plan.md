@@ -4094,6 +4094,22 @@ and attachment identity. Cancel, draft, deletion scope, durable removal and the 
 own SDK remain part of that workflow. Standalone raster probes and offscreen factors
 do not establish full sticker-format, physical DPR, full-page or platform acceptance.
 
+## Round-video raw-body visibility (TASK-334 / REQ-88)
+
+Telegram Desktop 7.4.4 `Gif::hideMessageText` hides text for video messages.
+The native timeline applies this rule to round-video standalone classification,
+measurement and painting. Existing empty-text circular media and time/status
+presentation remain the reference; ordinary video and other media keep captions.
+API, shared Core and durable Python service records retain their original text.
+
+The existing native deletion workflow compares the actual round-video delegate
+against an empty-TextRole identity proxy, checking dimensions, original pixels,
+raw text and attachment identity. The same helper retains the sticker witness.
+Acceptance requires real Cancel/draft/scope/deletion/SDK/reload controls, separate
+actual and candidate verification, original frame inspection and final overall
+regression. The ledger records results. Generated media placeholders and offscreen
+factors do not establish full playback, physical DPR, whole-page or platform acceptance.
+
 ## Delegated reads of supported media (TASK-333 / REQ-87)
 
 The existing native unselected-chat unread badge and read-update path also reflect

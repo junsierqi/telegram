@@ -294,10 +294,11 @@ void verify_business_bot_edits(const BusinessBotsSmokeActions& actions, const QJ
     await("edit-sdk-checked");
 }
 
-void verify_hidden_sticker_text(QListView* view, const QModelIndex& target, const QDir& directory) {
-    class EmptyStickerText final : public QIdentityProxyModel {
+void verify_hidden_media_text(QListView* view, const QModelIndex& target, const QDir& directory,
+                             const QString& probe_name) {
+    class EmptyMediaText final : public QIdentityProxyModel {
     public:
-        explicit EmptyStickerText(const QModelIndex& target) : target_(target) {
+        explicit EmptyMediaText(const QModelIndex& target) : target_(target) {
         }
         QVariant data(const QModelIndex& index, int role) const override {
             if (role == BubbleMessageModel::TextRole && mapToSource(index) == target_) {
@@ -311,11 +312,11 @@ void verify_hidden_sticker_text(QListView* view, const QModelIndex& target, cons
     empty_text.setSourceModel(view->model());
     const auto control = empty_text.mapFromSource(target);
     const auto raw_text = target.data(BubbleMessageModel::TextRole).toString();
-    const auto render = [&](const QModelIndex& index) {
+    const auto render = [&](const QModelIndex& index, int width) {
         QStyleOptionViewItem option;
         option.initFrom(view);
         option.widget = view;
-        option.rect = QRect(0, 0, view->viewport()->width(), 500);
+        option.rect = QRect(0, 0, width, 500);
         option.rect.setHeight(view->itemDelegate()->sizeHint(option, index).height());
         QImage image(option.rect.size(), QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
@@ -323,24 +324,35 @@ void verify_hidden_sticker_text(QListView* view, const QModelIndex& target, cons
         view->itemDelegate()->paint(&painter, option, index);
         return image;
     };
-    const auto actual = render(target);
-    const auto empty = render(control);
-    require(directory.mkdir("sticker-body-probe"), "Sticker body probe directory unavailable");
-    const QDir probe(directory.filePath("sticker-body-probe"));
+    const auto actual = render(target, view->viewport()->width());
+    const auto empty = render(control, view->viewport()->width());
+    require(directory.mkdir(probe_name), "Media body probe directory unavailable");
+    const QDir probe(directory.filePath(probe_name));
     require(actual.save(probe.filePath("actual.png")) && empty.save(probe.filePath("empty-control.png")),
-        "Original sticker delegate images unavailable");
+        "Original media delegate images unavailable");
     const bool same_size = actual.size() == empty.size();
     const bool same_pixels = actual == empty;
     const bool text_preserved = target.data(BubbleMessageModel::TextRole).toString() == raw_text;
+    QJsonArray widths;
+    bool widths_match = true;
+    for (const int width : {160, 320, view->viewport()->width()}) {
+        const auto sized_actual = render(target, width);
+        const auto sized_empty = render(control, width);
+        const bool matches = sized_actual == sized_empty;
+        widths_match = widths_match && matches;
+        widths.append(QJsonObject{{"width", width}, {"same_size", sized_actual.size() == sized_empty.size()},
+            {"same_pixels", matches}});
+    }
     QFile witness(probe.filePath("proof.json"));
     require(witness.open(QIODevice::WriteOnly) && witness.write(QJsonDocument(QJsonObject{
         {"raw_text", raw_text}, {"raw_text_preserved", text_preserved},
         {"actual_height", actual.height()}, {"empty_height", empty.height()},
         {"same_size", same_size}, {"same_pixels", same_pixels},
+        {"widths", widths}, {"widths_match", widths_match},
         {"attachment_id", target.data(BubbleMessageModel::AttachmentIdRole).toString()}}).toJson()) > 0,
-        "Sticker body probe witness unavailable");
-    require(same_size && same_pixels && text_preserved,
-        "Sticker raw text changes native geometry or pixels");
+        "Media body probe witness unavailable");
+    require(same_size && same_pixels && text_preserved && widths_match,
+        "Hidden media raw text changes native geometry or pixels");
 }
 
 void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
@@ -438,7 +450,9 @@ void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions
                 && index.data(BubbleMessageModel::AttachmentIdRole).toString() == attachment_id));
     }), "Actual owner deletion target did not reach timeline");
     if (find_message().data(BubbleMessageModel::StickerDocumentRole).toBool()) {
-        verify_hidden_sticker_text(actions.messages, find_message(), directory);
+        verify_hidden_media_text(actions.messages, find_message(), directory, "sticker-body-probe");
+    } else if (find_message().data(BubbleMessageModel::VideoNoteDocumentRole).toBool()) {
+        verify_hidden_media_text(actions.messages, find_message(), directory, "round-video-body-probe");
     }
     const auto draft = parameters.value("draft").toString();
     const auto button = [](QDialog* dialog, QMessageBox::StandardButton standard) -> QPushButton* {
