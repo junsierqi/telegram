@@ -849,3 +849,19 @@ there is no plaintext-feed or general-history fallback. Acceptance requires actu
 and isolated Core/API/persistence/native evidence, current original page inspection
 and final overall regression in the ledger. Expiry, history clear, account deletion,
 new formats, playback, full pages/platforms and stages1/2 remain open.
+
+## Supported-media MarkAsRead4 (TASK-333 / REQ-87)
+
+The existing `business_bot_mark_read_request` also accepts incoming photo, file,
+voice, music, video, video-note, animation and sticker targets already observed by
+the current connection. The existing action4 and the corresponding current media
+access consent are both required. Missing or false media consent, stale connections,
+hidden, deleted, scheduled, invalid or blocked content remains unavailable. Plaintext
+behavior and the ID-only request/acknowledgement stay unchanged.
+
+Python resolves targets through the established typed readers and delegates to the
+same canonical read transaction, including unread marks, private read times, owner
+and peer pushes, rollback and monotonic retries. No new permission, consent flag,
+route, Core interface or read ledger is introduced. The shared API and native read
+validators retain their text defaults; the media entries reuse those workflows.
+Acceptance evidence and remaining stage work are recorded in the idea-to-code ledger.

@@ -4093,3 +4093,16 @@ test-only empty-text view, including dimensions, pixels and unchanged original t
 and attachment identity. Cancel, draft, deletion scope, durable removal and the Bot's
 own SDK remain part of that workflow. Standalone raster probes and offscreen factors
 do not establish full sticker-format, physical DPR, full-page or platform acceptance.
+
+## Delegated reads of supported media (TASK-333 / REQ-87)
+
+The existing native unselected-chat unread badge and read-update path also reflect
+authorized Bot reads of the eight supported ordinary media kinds. The Bot uses its
+own Qt-free SDK session; Python checks existing action4, current content consent,
+original observation and current authority before committing the canonical read.
+No new page, renderer or desktop read-state owner is added.
+
+The maintained native read workflow checks the unread count before and after the
+real Bot action, then preserves attributed replies, drafts, Pause/Resume and Remove.
+Separate service contexts, current original views and final overall regression are
+required; offscreen factors do not establish hardware, full-page or platform acceptance.

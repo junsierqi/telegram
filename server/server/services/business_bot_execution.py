@@ -692,6 +692,13 @@ class BusinessBotExecutionService:
                 raise self._denied()
             message = self._chat.business_text_message(
                 request.conversation_id, request.owner_user_id, request.message_id)
+            if message is None:
+                for kind in _MEDIA_CONTENT_KINDS:
+                    if runtime[kind + "_access"]:
+                        message = self._read_observed_message(
+                            kind, request.conversation_id, request.owner_user_id, request.message_id)
+                        if message is not None:
+                            break
             if (message is None or message["sender_user_id"] != policy["peer_user_id"]
                     or message.get("business_bot")):
                 raise self._denied()

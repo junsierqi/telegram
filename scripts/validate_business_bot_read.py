@@ -57,10 +57,20 @@ def child(options, registrations, target, expected, ready, release):
         assert release.wait(25)
 
 
-def verify_store(label: str, directory: Path, sdk_binary: Path | None) -> dict:
+def read_target(peer: Peer, text: str, media_kind: str | None = None) -> dict:
+    if media_kind is None:
+        return incoming(peer, text)
+    from scripts.validate_business_bot_media_deletion_events import post_media
+    return post_media(peer, media_kind, caption=text)
+
+
+def verify_store(label: str, directory: Path, sdk_binary: Path | None, *,
+                 media_kind: str | None = None) -> dict:
     directory.mkdir()
     options = {} if label == "memory" else {
         "state_file" if label == "json" else "db_file": str(directory / ("state.json" if label == "json" else "state.sqlite3"))}
+    if media_kind is not None:
+        options["attachment_dir"] = str(directory / "blobs")
     app, registrations, identities = fixture(options)
     sdk_runs = []
     def sdk(endpoint, scenario, name):
@@ -77,12 +87,48 @@ def verify_store(label: str, directory: Path, sdk_binary: Path | None) -> dict:
         owner.login("alice")
         bot.login("studio")
         bob.login("bob")
-        old_message = incoming(bob, "Before connection")
+        old_message = read_target(bob, "Before connection", media_kind)
         connect(owner, identities["studio"], permissions=7)
         connection = connections(bot)["connections"][0]
-        target = incoming(bob, "Actual incoming read target")
+        target = read_target(bob, "Actual incoming read target", media_kind)
         request = intent(connection, target["message_id"])
         assert get(owner)["execution_permissions"] == 7
+        if media_kind is not None:
+            from server.server.business_bot_runtime import prune_bot_runtime
+            features = app.state.account_features["u_alice"]
+            runtime = features["business_bot_runtime"]
+            field = media_kind + "_access"
+            consent = runtime[field]
+            assert consent is True
+            for missing in (False, True):
+                if missing:
+                    runtime.pop(field)
+                else:
+                    runtime[field] = False
+                before = read_state(app)
+                current = payload(owner.request(MessageType.BUSINESS_BOTS_GET_REQUEST, {}))
+                same = payload(owner.request(MessageType.BUSINESS_BOTS_UPDATE_REQUEST,
+                    {"revision": current["revision"], "configuration": current["configuration"]}))
+                assert same == current and read_state(app) == before
+                error(bot.request(READ, request), "conversation_permission_denied")
+                copied = deepcopy(features)
+                prune_bot_runtime(copied, "unrelated", bot_id=identities["studio"],
+                    revision=connection["configuration_revision"])
+                assert copied["business_bot_runtime"].get(field, False) is False
+                assert read_state(app) == before
+                runtime[field] = consent
+            for blocker, blocked in ((owner, "u_bob"), (bob, "u_alice")):
+                payload(blocker.request(MessageType.BLOCK_USER_REQUEST,
+                    {"target_user_id": blocked}), "block_user_ack")
+                before = read_state(app)
+                error(bot.request(READ, request), "conversation_permission_denied")
+                assert read_state(app) == before
+                payload(blocker.request(MessageType.UNBLOCK_USER_REQUEST,
+                    {"target_user_id": blocked}), "block_user_ack")
+            before = read_state(app)
+            with patch.object(app.chat_service, "hidden_message_ids", return_value={target["message_id"]}):
+                error(bot.request(READ, request), "conversation_permission_denied")
+            assert read_state(app) == before
         before = read_state(app)
         target_row = next(m for m in app.state.conversations[CHAT].messages
                           if m["message_id"] == target["message_id"])
@@ -106,8 +152,7 @@ def verify_store(label: str, directory: Path, sdk_binary: Path | None) -> dict:
                       {"pause_revision": -1}, {"conversation_id": ""}, {"extra": True}):
             assert bot.request(READ, {**request, **extra})["type"] == "error"
         assert read_state(app) == before
-        outgoing = payload(owner.request(MessageType.MESSAGE_SEND,
-            {"conversation_id": CHAT, "text": "Owner outgoing is not a read target"}), "message_deliver")
+        outgoing = read_target(owner, "Owner outgoing is not a read target", media_kind)
         error(bot.request(READ, intent(connection, outgoing["message_id"])), "conversation_permission_denied")
         payload(owner.request(MessageType.CONVERSATION_UNREAD_MARK_UPDATE_REQUEST,
             {"conversation_id": CHAT, "unread_mark": True}), "conversation_unread_mark_update_response")
@@ -134,7 +179,7 @@ def verify_store(label: str, directory: Path, sdk_binary: Path | None) -> dict:
         before = read_state(app)
         assert not payload(bot.request(READ, request), RESPONSE)["changed"]
         assert read_state(app) == before
-        later = incoming(bob, "Later incoming for race and lost ACK")
+        later = read_target(bob, "Later incoming for race and lost ACK", media_kind)
         race_request = intent(connection, later["message_id"])
         results, failures = [], []
         barrier = threading.Barrier(2)
@@ -205,7 +250,7 @@ def verify_store(label: str, directory: Path, sdk_binary: Path | None) -> dict:
         connect(owner, identities["studio"], permissions=7)
         current_connection = connections(bot)["connections"][0]
         error(bot.request(READ, request), "conversation_permission_denied")
-        final = incoming(bob, "Post-upgrade durable target")
+        final = read_target(bob, "Post-upgrade durable target", media_kind)
         final_request = intent(current_connection, final["message_id"])
         sdk(endpoint, {"mode": "mark-read", **final_request, "expected_changed": 1,
             "expected_last_read_message_id": final["message_id"]}, "sdk-fresh-read")
@@ -247,7 +292,7 @@ def verify_store(label: str, directory: Path, sdk_binary: Path | None) -> dict:
         assert get(owner)["execution_permissions"] == 7
         final_id = final["message_id"]
     restarted = None
-    if options:
+    if label != "memory":
         context = multiprocessing.get_context("spawn")
         ready, release = context.Queue(), context.Event()
         process = context.Process(target=child, args=(options, registrations, final_id, final_id, ready, release))
@@ -259,13 +304,17 @@ def verify_store(label: str, directory: Path, sdk_binary: Path | None) -> dict:
             release.set()
             process.join(10)
             assert not process.is_alive() and process.exitcode == 0
-    return {"store": label, "actual_tcp": True, "canonical_rollback": True,
+    return {"store": label, "media_kind": media_kind, "actual_tcp": True, "canonical_rollback": True,
         "current_policy_monotonic_race": True, "private_owner_peer_push": True,
         "legacy_no_silent_activation": True, "distinct_process_restart": restarted, "sdk_runs": sdk_runs}
 
 
-def verify_lost_ack(directory: Path) -> dict:
-    app, _, identities = fixture({})
+def verify_lost_ack(directory: Path, *, media_kind: str | None = None) -> dict:
+    options = {}
+    if media_kind is not None:
+        directory.mkdir()
+        options["attachment_dir"] = str(directory / "blobs")
+    app, _, identities = fixture(options)
     dropped = []
     def configure(server):
         dropped.append(drop_first_reply(server, lambda r: r.get("type") == RESPONSE, "message_id"))
@@ -273,7 +322,7 @@ def verify_lost_ack(directory: Path) -> dict:
         owner.login("alice")
         bob.login("bob")
         connect(owner, identities["studio"], permissions=7)
-        target = incoming(bob, "Actual lost read acknowledgement")
+        target = read_target(bob, "Actual lost read acknowledgement", media_kind)
         with Peer(endpoint) as bot:
             bot.login("studio")
             connection = connections(bot)["connections"][0]

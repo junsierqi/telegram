@@ -2672,3 +2672,16 @@ Acceptance requires real UI/Core/API integration, JSON/SQLite new service proces
 legacy and authority controls, rollback/concurrency, separate actual/candidate checks,
 current original pages and final regression. Live PostgreSQL, expiry/history-clear/
 account-delete notices, full desktop/service/platform acceptance remain open.
+
+## Scoped media read targets (TASK-333 / REQ-87)
+
+Existing MarkAsRead4 resolves the eight supported ordinary media kinds only under
+their current per-kind content consent and original connection observations. The
+current connection, peer, visibility and action authority still gate every request.
+The canonical read transaction owns markers, unread marks, preference versions,
+private read times and owner/peer pushes; no additional durable domain is created.
+Legacy activation and missing media consent do not upgrade through reads or no-ops.
+
+Verification uses actual API/Core/native unread badges, memory/JSON/SQLite,
+distinct durable-service processes, rollback, replay and separate actual/candidate
+contexts. Whole service, full-page, platform and first-two-stage acceptance remain open.

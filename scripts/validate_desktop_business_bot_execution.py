@@ -25,7 +25,11 @@ from server.server.app import ServerApplication
 from server.server.services.business_bots import BusinessBotRegistration
 
 
-def run_case(args) -> dict:
+def run_case(args, *, media_kind: str | None = None) -> dict:
+    if media_kind is not None:
+        from scripts.validate_business_bot_media_deletion_events import MEDIA_KINDS, observe_media
+        from scripts.validate_business_bot_read import read_target
+        assert media_kind in MEDIA_KINDS and args.case == "mark-read"
     evidence = args.evidence_dir.resolve()
     evidence.mkdir(parents=True, exist_ok=False)
     options = {"db_file": str(evidence / "service.sqlite3"), "attachment_dir": str(evidence / "blobs")}
@@ -129,8 +133,14 @@ def run_case(args) -> dict:
                 with Peer(endpoint) as bob, Peer(endpoint) as bot:
                     bob.login("bob")
                     bot.login(username)
-                    target = incoming(bob, "Incoming to unselected native chat for Bot mark-read")
+                    text = "Incoming to unselected native chat for Bot mark-read"
+                    target = (read_target(bob, text, media_kind) if media_kind is not None
+                              else incoming(bob, text))
                     connection = connections(bot)["connections"][0]
+                    if media_kind is not None:
+                        observed = observe_media(bot, connection, media_kind)
+                        assert any(row["message"]["message_id"] == target["message_id"]
+                                   for row in observed["events"])
                     before_marker = app.state.conversations[CHAT].read_markers.get("u_alice")
                     barrier("execution-read-observed")
                     assert app.state.conversations[CHAT].read_markers.get("u_alice") == before_marker
@@ -245,7 +255,7 @@ def run_case(args) -> dict:
         font_fixture = json.loads((evidence / "execution-font.json").read_text(encoding="utf-8"))
         assert font_fixture["han_fallback_fixture"] and font_fixture["actual_name_glyphs_present"]
         font_fixture["file_sha256"] = hashlib.sha256(font_file.read_bytes()).hexdigest()
-    proof = {"font_fixture": font_fixture, "case": args.case, "theme": args.theme, "scale": args.scale, "sdk_runs": sdk_runs, "geometry": geometry,
+    proof = {"font_fixture": font_fixture, "case": args.case, "media_kind": media_kind, "theme": args.theme, "scale": args.scale, "sdk_runs": sdk_runs, "geometry": geometry,
         "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
         "sdk_sha256": hashlib.sha256(args.sdk_binary.read_bytes()).hexdigest(), "images": images,
         "boundary": "Actual native Qt6.11.3 and Bot-session SDK over owned TCP/SQLite; named trusted registry/Premium and installed CJK offscreen font fixtures. Other Bot rights/media/edit/delete and hardware acceptance remain open."}
