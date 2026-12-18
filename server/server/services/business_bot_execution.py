@@ -274,6 +274,36 @@ class BusinessBotExecutionService:
     def edit_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
         return self._events(actor, request, kind="edit")
 
+    def deletion_events(self, actor: str, request: BusinessBotEventsRequestPayload) -> dict:
+        with self._chat.message_mutation():
+            settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
+            if not runtime["deletion_event_access"]:
+                raise self._denied()
+            ceiling = runtime["next_deletion_event_id"]
+            if (type(request.after_event_id) is not int or not 0 <= request.after_event_id <= ceiling
+                    or type(request.limit) is not int or not 1 <= request.limit <= 30):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            events = []
+            cursor = request.after_event_id
+            for event in runtime["deletion_events"]:
+                if event["event_id"] <= cursor:
+                    continue
+                cursor = event["event_id"]
+                try:
+                    policy = self._chats.get(request.owner_user_id, event["conversation_id"])
+                    if not policy["execution_permissions"] & 1 or not self._chat.business_message_removed(
+                            event["conversation_id"], request.owner_user_id, event["message_id"]):
+                        continue
+                except ServiceError:
+                    continue
+                events.append({**event, "peer_user_id": policy["peer_user_id"]})
+                if len(events) == request.limit:
+                    break
+            if len(events) < request.limit:
+                cursor = ceiling
+            return {"bot_user_id": actor, **self._connection_value(request.owner_user_id, settings),
+                    "events": events, "next_event_id": cursor, "has_more": cursor < ceiling}
+
     def _events(self, actor: str, request: BusinessBotEventsRequestPayload, *, kind: str) -> dict:
         with self._chat.message_mutation():
             settings, runtime = self._connection(actor, request.owner_user_id, request.connection_id)
@@ -485,6 +515,52 @@ class BusinessBotExecutionService:
             yield
         except BaseException:
             for owner, features in saved_features.items():
+                self._state.account_features[owner] = features
+            raise
+
+    @contextmanager
+    def stage_message_deletions(self, conversation: ConversationRecord, messages: list[dict],
+                                actor: str, for_everyone: bool) -> Iterator[None]:
+        """Observe eligible IDs before removal, inside the canonical transaction."""
+        previous = {}
+        try:
+            if self._bots.execution_enabled and conversation.effective_peer_kind == "user":
+                for owner in conversation.participant_user_ids:
+                    if not for_everyone and actor != owner:
+                        continue
+                    try:
+                        policy = self._chats.get(owner, conversation.conversation_id)
+                        if not policy["execution_permissions"] & 1:
+                            continue
+                        features = self._state.account_features.get(owner, {})
+                        current = bot_runtime(features, policy["bot_id"], policy["configuration_revision"])
+                        if current is None or not current["deletion_event_access"]:
+                            continue
+                        observed = {event["message_id"] for event in current["events"]
+                                    if event["conversation_id"] == conversation.conversation_id}
+                        selected = [message["message_id"] for message in messages
+                                    if message["message_id"] in observed
+                                    and self._chat.business_edited_text_message(
+                                        conversation.conversation_id, owner, message["message_id"]) is not None]
+                    except ServiceError:
+                        # An unavailable Bot must not prevent ordinary deletion.
+                        continue
+                    if not selected:
+                        continue
+                    previous[owner] = features
+                    updated = deepcopy(current)
+                    if updated["next_deletion_event_id"] > MAX_RUNTIME_REVISION - len(selected):
+                        self._state.account_features[owner] = {
+                            key: value for key, value in features.items() if key != BUSINESS_BOT_RUNTIME_FEATURE}
+                        continue
+                    for identifier in selected:
+                        updated["next_deletion_event_id"] += 1
+                        updated["deletion_events"].append({"event_id": updated["next_deletion_event_id"],
+                            "conversation_id": conversation.conversation_id, "message_id": identifier})
+                    self._state.account_features[owner] = {**features, BUSINESS_BOT_RUNTIME_FEATURE: updated}
+            yield
+        except BaseException:
+            for owner, features in previous.items():
                 self._state.account_features[owner] = features
             raise
 

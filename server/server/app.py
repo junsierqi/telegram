@@ -358,6 +358,7 @@ class ServerApplication:
             business_automation=self.business_automation,
             stage_business_bot_messages=self._stage_business_bot_messages,
             stage_business_bot_message_edit=self._stage_business_bot_message_edit,
+            stage_business_bot_message_deletions=self._stage_business_bot_message_deletions,
             is_online=lambda user_id: self.presence_service.is_user_online(user_id),
             on_business_reply=self._defer_business_reply,
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
@@ -2026,6 +2027,7 @@ class ServerApplication:
                             MessageType.BUSINESS_BOT_ANIMATION_EVENTS_REQUEST,
                             MessageType.BUSINESS_BOT_STICKER_EVENTS_REQUEST,
                             MessageType.BUSINESS_BOT_EDIT_EVENTS_REQUEST,
+                            MessageType.BUSINESS_BOT_DELETION_EVENTS_REQUEST,
                             MessageType.BUSINESS_BOT_VIDEO_CHUNK_REQUEST,
                             MessageType.BUSINESS_BOT_VIDEO_NOTE_CHUNK_REQUEST,
                             MessageType.BUSINESS_BOT_ANIMATION_CHUNK_REQUEST,
@@ -2136,6 +2138,9 @@ class ServerApplication:
                 elif message_type == MessageType.BUSINESS_BOT_EDIT_EVENTS_REQUEST:
                     result = self.business_bot_execution.edit_events(session.user_id, payload)
                     response_type = MessageType.BUSINESS_BOT_EDIT_EVENTS_RESPONSE
+                elif message_type == MessageType.BUSINESS_BOT_DELETION_EVENTS_REQUEST:
+                    result = self.business_bot_execution.deletion_events(session.user_id, payload)
+                    response_type = MessageType.BUSINESS_BOT_DELETION_EVENTS_RESPONSE
                 elif message_type == MessageType.BUSINESS_BOT_ANIMATION_CHUNK_REQUEST:
                     result = self.business_bot_execution.animation_chunk(session.user_id, payload)
                     response_type = MessageType.BUSINESS_BOT_ANIMATION_CHUNK_RESPONSE
@@ -5578,6 +5583,13 @@ class ServerApplication:
     ) -> AbstractContextManager[None]:
         service = getattr(self, "business_bot_execution", None)
         return service.stage_message_edit(conversation, previous, message) if service is not None else nullcontext()
+
+    def _stage_business_bot_message_deletions(
+        self, conversation: ConversationRecord, messages: list[dict], actor: str, for_everyone: bool,
+    ) -> AbstractContextManager[None]:
+        service = getattr(self, "business_bot_execution", None)
+        return (service.stage_message_deletions(conversation, messages, actor, for_everyone)
+                if service is not None else nullcontext())
 
     def _push_bot_connection_changed(self, owner: str, bots: set[str]) -> None:
         for bot in bots:

@@ -222,6 +222,8 @@ class BusinessBotsService:
                 "sticker_access_pending": bool(execution & 1 and not runtime["sticker_access"]),
                 "edit_access_available": bool(execution & 1 and runtime["edit_access"]),
                 "edit_access_pending": bool(execution & 1 and not runtime["edit_access"]),
+                "deletion_events_available": bool(execution & 1 and runtime["deletion_event_access"]),
+                "deletion_events_pending": bool(execution & 1 and not runtime["deletion_event_access"]),
                 "configuration": configuration,
                 "current_bot": self._identity(configuration["bot_id"], actor),
             }

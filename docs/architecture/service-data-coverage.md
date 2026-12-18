@@ -2624,3 +2624,29 @@ failure restores both. No new permission bit, schema, store or general access gr
 Acceptance requires actual UI/Core/API integration, JSON/SQLite new-process checks,
 separate actual/candidate verification, current native images and overall regression.
 The ledger records results; full service, desktop and other platform acceptance stays open.
+
+## Ordinary plaintext deletion observations (TASK-330 / REQ-84)
+
+The optional ID-only deletion feed stores private connection-relative references
+under `deletion_event_access`, `next_deletion_event_id` and `deletion_events`.
+The optional group is all-or-none; absence means disabled, zero and empty. Current
+original observation is required, and no old message body becomes service data.
+Creation, edit and media cursors, prior consent markers and deletion receipts keep
+their existing meanings. Automatic pruning preserves consent and filters references.
+
+One optional canonical deletion context captures eligible references before
+single or batch mutation. Body, changes, local visibility, attachment state,
+ordinary/Bot receipts and new references commit or roll back in the existing
+transaction. Ordinary receipt preparation includes the staged account features;
+it cannot replace them with a pre-staging snapshot. Replay adds no new reference.
+Only the owner losing visibility receives a local-hide notice.
+
+Delivery resolves current removal and current authority, returns only IDs and
+never recreates deleted content. Consent requires an explicit successful policy
+change. Source, Premium, recipients, pause, both blocks and ViewMessages1 still
+apply. No new action right, store or schema is introduced. Media, expiry, history
+clear and account-delete notifications remain separately tracked.
+
+Acceptance evidence must include real UI/Core/API integration, JSON/SQLite service
+process restart, transaction faults, actual/candidate verification, current images
+and final overall regression. Full desktop and service stages remain open.

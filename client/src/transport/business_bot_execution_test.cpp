@@ -62,13 +62,20 @@ int main(int argc, char** argv) {
         require(!unavailable.ok && unavailable.error_code == "unsupported_provider"
             && unavailable.events.empty() && unavailable.bot_user_id.empty()
             && unavailable.connection.owner_user_id.empty(), "Default edit method granted authority");
+        const auto unavailable_deletions = client.ChatBackend::business_bot_deletion_events({});
+        require(!unavailable_deletions.ok && unavailable_deletions.error_code == "unsupported_provider"
+            && unavailable_deletions.events.empty() && unavailable_deletions.bot_user_id.empty()
+            && unavailable_deletions.connection.owner_user_id.empty()
+            && unavailable_deletions.next_event_id == 0 && !unavailable_deletions.has_more,
+            "Default deletion event method granted authority");
         const auto port = std::stoi(argv[1]);
         require(port > 0 && port < 65536 && client.connect("127.0.0.1", static_cast<unsigned short>(port))
             && client.login(username, username + "_pw", "bot-execution-sdk-" + username + '-' + mode).ok,
             "Actual fixture account login failed");
         if (mode == "settings" || mode == "file-settings" || mode == "voice-settings"
             || mode == "music-settings" || mode == "video-settings" || mode == "video-note-settings"
-            || mode == "animation-settings" || mode == "sticker-settings" || mode == "edit-settings") {
+            || mode == "animation-settings" || mode == "sticker-settings" || mode == "edit-settings"
+            || mode == "deletion-events-settings") {
             const auto result = client.business_bot_settings();
             if (!expected_error.empty()) {
                 require(!result.ok && result.error_code == expected_error && result.user_id.empty()
@@ -80,7 +87,8 @@ int main(int argc, char** argv) {
                     && !result.video_note_access_available && !result.video_note_access_pending
                     && !result.animation_access_available && !result.animation_access_pending
                     && !result.sticker_access_available && !result.sticker_access_pending
-                    && !result.edit_access_available && !result.edit_access_pending,
+                    && !result.edit_access_available && !result.edit_access_pending
+                    && !result.deletion_events_available && !result.deletion_events_pending,
                     "Failed settings retained partial content capability");
             } else {
                 require(result.ok && result.user_id == client.user_id(), "Actual settings identity differs");
@@ -137,6 +145,46 @@ int main(int argc, char** argv) {
                     require(result.edit_access_available == bool(number("expected_edit_available"))
                         && result.edit_access_pending == bool(number("expected_edit_pending")),
                         "Actual text edit capability differs");
+                }
+                if (mode == "deletion-events-settings" || transport::find_member(input, "expected_deletion_events_available")
+                    || transport::find_member(input, "expected_deletion_events_pending")) {
+                    require(result.deletion_events_available == bool(number("expected_deletion_events_available"))
+                        && result.deletion_events_pending == bool(number("expected_deletion_events_pending")),
+                        "Actual deletion event capability differs");
+                }
+            }
+        } else if (mode == "deletion-events" || mode == "invalid-deletion-events") {
+            backend::BusinessBotEventsQuery query{
+                text("owner_user_id"), text("connection_id"), number("after_event_id"),
+                static_cast<int>(number("limit", 30))};
+            if (mode == "invalid-deletion-events") {
+                query.after_event_id = -1;
+            }
+            const auto result = client.business_bot_deletion_events(query);
+            if (!expected_error.empty()) {
+                require(!result.ok && result.error_code == expected_error && result.bot_user_id.empty()
+                    && result.connection.owner_user_id.empty() && result.connection.connection_id.empty()
+                    && result.events.empty() && result.next_event_id == 0 && !result.has_more,
+                    "Failed deletion events retained partial authority or IDs");
+            } else {
+                require(result.ok && result.bot_user_id == client.user_id()
+                    && result.connection.owner_user_id == query.owner_user_id
+                    && result.connection.connection_id == query.connection_id
+                    && (result.connection.execution_permissions & 1)
+                    && result.events.size() == static_cast<std::size_t>(number("expected_count")),
+                    "Actual deletion event scope or count differs");
+                if (transport::find_member(input, "expected_next_event_id")) {
+                    require(result.next_event_id == number("expected_next_event_id"), "Deletion event cursor differs");
+                }
+                if (transport::find_member(input, "expected_has_more")) {
+                    require(result.has_more == bool(number("expected_has_more")), "Deletion event pagination differs");
+                }
+                if (!text("message_id").empty()) {
+                    require(!result.events.empty() && result.events.front().message_id == text("message_id")
+                        && (text("conversation_id").empty()
+                            || result.events.front().conversation_id == text("conversation_id"))
+                        && (text("peer_user_id").empty() || result.events.front().peer_user_id == text("peer_user_id")),
+                        "Actual deletion event identity differs");
                 }
             }
         } else if (mode == "photo-chunk" || mode == "photo-download" || mode == "invalid-photo-chunk") {

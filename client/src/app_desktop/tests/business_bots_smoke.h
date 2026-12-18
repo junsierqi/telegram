@@ -36,6 +36,7 @@ struct BusinessBotsSmokeActions {
     std::function<QWidget*(const QString&)> open_message_photo;
     std::function<QImage()> message_photo_image;
     std::function<QWidget*(const QString&, const QString&)> open_text_editor;
+    std::function<QDialog*(const QString&, const QString&)> open_message_deleter;
 };
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions);

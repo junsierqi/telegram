@@ -4040,3 +4040,23 @@ Acceptance requires actual native edit/draft/role checks, the Bot's own SDK sess
 durability, separate actual/candidate verification, current original images and final
 overall regression. Evidence belongs in the ledger. Rich edit payloads, captions,
 deletion events, full pages, platforms, system integration and stages1/2 remain open.
+
+## Ordinary plaintext deletion observations (TASK-330 / REQ-84)
+
+The existing ordinary Delete confirmation and scope checkbox remove a message for
+everyone or hide it only for the owner. The composer draft survives cancellation,
+failure and retry. Bot settings distinguish actual deletion-event availability
+from pending explicit consent; requested rights alone do not imply capability.
+
+The Qt-free optional API returns connection-scoped message IDs under an independent
+cursor. Python stages eligible plaintext references in the canonical single/batch
+deletion transaction, preserving receipt and visibility rollback. Local hiding
+notifies only the hiding owner. Current authority and original observation are
+required; no old body, new deletion permission or general history grant is added.
+
+Acceptance requires the actual confirmation/checkbox/Delete controls, canonical
+removal or local visibility, preserved draft and the Bot's own SDK session, with
+durability, separate actual/candidate checks, current original images and final
+overall regression. A private test adapter opening the existing dialog does not
+prove physical context-menu gestures. Media, expiry, history-clear and account-delete
+notifications, full pages, platforms, system integration and stages1/2 remain open.

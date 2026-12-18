@@ -13,7 +13,7 @@ import secrets
 import threading
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from typing import Callable
 
 from ..business_bot_runtime import retained_bot_message_ids, stored_bot_author
@@ -180,6 +180,8 @@ class ChatService:
             [ConversationRecord, list[dict]], AbstractContextManager[None]] | None = None,
         stage_business_bot_message_edit: Callable[
             [ConversationRecord, dict, dict], AbstractContextManager[None]] | None = None,
+        stage_business_bot_message_deletions: Callable[
+            [ConversationRecord, list[dict], str, bool], AbstractContextManager[None]] | None = None,
     ) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
@@ -188,6 +190,7 @@ class ChatService:
         self._business_automation = business_automation
         self._stage_business_bot_messages = stage_business_bot_messages
         self._stage_business_bot_message_edit = stage_business_bot_message_edit
+        self._stage_business_bot_message_deletions = stage_business_bot_message_deletions
         self.forward_privacy = PeoplePrivacy(
             state,
             "forward_privacy",
@@ -838,6 +841,17 @@ class ChatService:
                for peer in conversation.participant_user_ids if peer != actor):
             return None
         return self.business_text_message(conversation_id, actor, message_id)
+
+    def business_message_removed(self, conversation_id: str, actor: str, message_id: str) -> bool:
+        conversation = self._require_participant(conversation_id, actor)
+        if any(self._blocks_profile_pair(actor, peer)
+               for peer in conversation.participant_user_ids if peer != actor):
+            return False
+        try:
+            message = self._find_message(conversation, message_id)
+        except ServiceError:
+            return False
+        return bool(message.get("deleted") or message_id in self.hidden_message_ids(conversation_id, actor))
 
     def is_business_photo(self, message: dict) -> bool:
         return self._is_business_attachment(message, permission=GroupPermission.PHOTO)
@@ -3897,7 +3911,8 @@ class ChatService:
                 message, poll_attachment_ids(message),
             )
             try:
-                with self._save_message_mutation(conversation, message):
+                with self._save_message_mutation(
+                        conversation, message, business_delete=not scheduled, deletion_actor=actor_user_id):
                     message["deleted"] = True
                     message["text"] = ""
                     message.pop("contact_card", None)
@@ -3954,7 +3969,7 @@ class ChatService:
         # share the existing account-settings lock; all durable snapshots wait
         # until the message/view/receipt transaction has saved or rolled back.
         with self._membership_lock, self._delivery_lock, self._state.account_settings_lock:
-            with self._state.persistence_guard():
+            with self._state.persistence_guard(), ExitStack() as bot_deletions:
                 conversation = self._require_participant(conversation_id, actor_user_id)
                 received_scope = _received_sender_user_id is not None
                 if (received_scope and (conversation.effective_peer_kind != "user"
@@ -3982,9 +3997,6 @@ class ChatService:
                             and conversation.effective_peer_kind != "channel"
                             and not call_message_participant(self._state, conversation, message, actor_user_id)):
                         raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
-                receipt = self._deletion_receipts.prepare(
-                    actor_user_id, request_id, fingerprint, now_ms,
-                ) if _receipt_scope is None else None
                 sequence, changes = conversation.change_seq, list(conversation.changes)
                 previous_messages = [(message, dict(message)) for message in messages]
                 key = (actor_user_id, conversation_id)
@@ -3997,6 +4009,13 @@ class ChatService:
                     for identifier in attachment_ids if identifier in self._state.attachments
                 }
                 orphaned = []
+                if self._stage_business_bot_message_deletions is not None:
+                    bot_deletions.enter_context(self._stage_business_bot_message_deletions(
+                        conversation, messages, actor_user_id, for_everyone))
+                # Receipt changes snapshot account features, including staged Bot references.
+                receipt = self._deletion_receipts.prepare(
+                    actor_user_id, request_id, fingerprint, now_ms,
+                ) if _receipt_scope is None else None
                 try:
                     if for_everyone:
                         selected_ids = set(message_ids)
@@ -4058,15 +4077,20 @@ class ChatService:
         return result
 
     @contextmanager
-    def _save_message_mutation(self, conversation: ConversationRecord, message: dict, *, business_edit: bool = False):
+    def _save_message_mutation(self, conversation: ConversationRecord, message: dict, *,
+                               business_edit: bool = False, business_delete: bool = False,
+                               deletion_actor: str = ""):
         with self._state.persistence_guard():
             previous = dict(message)
             sequence, changes = conversation.change_seq, list(conversation.changes)
             try:
-                yield
-                with (self._stage_business_bot_message_edit(conversation, previous, message)
-                      if business_edit and self._stage_business_bot_message_edit is not None else nullcontext()):
-                    self._state.save_runtime_state()
+                with (self._stage_business_bot_message_deletions(conversation, [message], deletion_actor, True)
+                      if business_delete and self._stage_business_bot_message_deletions is not None
+                      else nullcontext()):
+                    yield
+                    with (self._stage_business_bot_message_edit(conversation, previous, message)
+                          if business_edit and self._stage_business_bot_message_edit is not None else nullcontext()):
+                        self._state.save_runtime_state()
             except Exception:
                 message.clear()
                 message.update(previous)

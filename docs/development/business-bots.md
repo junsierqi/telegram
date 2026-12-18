@@ -799,3 +799,30 @@ The desktop reuses its existing Edit bar, composer and Send control, preserving 
 ordinary draft. Acceptance requires native and SDK integration, new-process durable
 checks, separate actual/candidate verification, current images and overall regression;
 the ledger records results. Desktop/Python stages and full-page acceptance stay open.
+
+## Ordinary plaintext deletion observations (TASK-330 / REQ-84)
+
+The optional `business_bot_deletion_events_request`/`response` reuses the existing
+event query and connection envelope. Each event contains only `event_id`,
+`conversation_id`, `peer_user_id` and `message_id`. Its independent cursor preserves
+created, edited and media feed meanings. No historical body is retained or returned.
+Older providers omit both capability flags and explicitly return unsupported;
+clients do not fall back to created events or general history.
+
+Only removal of currently visible ordinary plaintext already observed by the
+current connection is captured. Single deletion and batch deletion for everyone
+notify consenting owners losing the message. Local hiding notifies only the owner
+who hides it. Replays and failed writes add no duplicate notice. Media, scheduled,
+expiry, history-clear and account-delete notifications remain separate work.
+
+Private consent is conservative for existing runtimes. GET, unchanged saves,
+pruning and failed saves never activate it. A genuine successful configuration
+change enables future eligible removals. Capture and delivery check current
+connection, trusted source, Premium, recipients, pause, both blocks and ViewMessages1.
+Reading a notice grants no reply, read-marker or deletion authority.
+
+The native path reuses the ordinary Delete confirmation, scope checkbox and Delete
+button, preserving the composer draft through cancellation, failure and retry.
+Acceptance requires separate actual/candidate Core/API/persistence/native evidence,
+current original images and final overall regression recorded in the ledger.
+Desktop/Python stages and whole-page acceptance remain open.

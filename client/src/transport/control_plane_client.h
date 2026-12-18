@@ -666,6 +666,8 @@ public:
 
     [[nodiscard]] backend::BusinessBotEvents business_bot_edit_events(
         const backend::BusinessBotEventsQuery& query) override;
+    [[nodiscard]] backend::BusinessBotDeletionEvents business_bot_deletion_events(
+        const backend::BusinessBotEventsQuery& query) override;
 
 private:
     [[nodiscard]] backend::BusinessBotDeletion request_business_bot_deletion(

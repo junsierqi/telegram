@@ -292,6 +292,174 @@ void verify_business_bot_edits(const BusinessBotsSmokeActions& actions, const QJ
     await("edit-sdk-checked");
 }
 
+void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
+    const QDir directory(actions.evidence);
+    const auto scenario = parameters.value("case").toString();
+    const bool read_only = scenario == "read-only";
+    require(actions.open_message_deleter && actions.compose_text && actions.messages
+        && design::is_dark_theme() == (parameters.value("theme").toString() == "dark")
+        && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(parameters.value("scale").toInt())),
+        "Actual deletion event adapter/theme/scale differs");
+    const auto signal = [&](const QString& name) {
+        QFile file(directory.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Deletion event checkpoint failed");
+    };
+    const auto await = [&](const QString& name) {
+        require(wait_for([&] { return QFile::exists(directory.filePath(name)); }, 15000),
+            "Actual deletion SDK checkpoint missing");
+    };
+    const auto capture = [&](const QString& name) { capture_business_host(actions.host, directory, name); };
+    const auto open_settings = [&]() -> QDialog* {
+        auto* page = actions.open_page();
+        require(page && wait_for([&] {
+            auto* reply = page->findChild<QCheckBox*>("businessBotPermission_2");
+            return reply && reply->isEnabled() && page->findChild<QPushButton*>("businessBotSelected");
+        }), "Actual deletion settings did not load");
+        return page;
+    };
+    const auto capability = QStringLiteral("Text message deletion events are enabled.");
+    QPointer<QDialog> page(open_settings());
+    auto* status = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+    if (scenario == "legacy") {
+        require(status && status->text().contains("enable text message deletion events")
+            && !status->text().contains(capability), "Legacy connection silently acquired deletion notices");
+        capture("deletion-events-legacy-pending");
+        signal("deletion-events-legacy-ready");
+        await("deletion-events-legacy-checked");
+    } else {
+        require(status && status->text().contains(capability), "Current deletion capability missing");
+        capture("deletion-events-initial-settings");
+    }
+    auto* reply = page->findChild<QCheckBox*>("businessBotPermission_2");
+    if (!reply->isVisible()) {
+        click(page->findChild<QPushButton*>("businessBotGroup_lng_chatbots_manage_messages"));
+    }
+    require(wait_for([&] { return reply->isVisible() && reply->isEnabled(); })
+        && reply->isChecked() == read_only, "Actual deletion configuration fixture differs");
+    click(reply);
+    require(reply->isChecked() == !read_only, "Actual deletion configuration did not change");
+    leave_page(page);
+    if (scenario == "config-save-failure") {
+        require(wait_for([&] {
+            auto* error = page ? page->findChild<QLabel*>("businessBotError") : nullptr;
+            return page && page->isVisible() && reply->isEnabled() && reply->isChecked()
+                && error && !error->text().isEmpty() && status_visible(page, error);
+        }), "Failed deletion configuration lost its draft");
+        capture("deletion-events-config-failure");
+        leave_page(page);
+    }
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Actual deletion configuration did not save");
+    page = open_settings();
+    status = page->findChild<QLabel*>("businessBotExecutionUnavailable");
+    require(status && status->text().contains(capability)
+        && !status->text().contains("enable text message deletion events")
+        && page->findChild<QCheckBox*>("businessBotPermission_2")->isChecked() == !read_only,
+        "Reopened deletion settings differ from authoritative consent");
+    capture("deletion-events-active-settings");
+    leave_page(page);
+    require(wait_for([&] { return !page || !page->isVisible(); }), "Unchanged deletion settings did not close");
+    actions.select_chat(true);
+    signal("deletion-events-active-ready");
+    await("deletion-events-target-ready");
+    QFile target_file(directory.filePath("deletion-events-target.json"));
+    require(target_file.open(QIODevice::ReadOnly), "Actual deletion target missing");
+    const auto target = QJsonDocument::fromJson(target_file.readAll()).object();
+    const auto message_id = target.value("message_id").toString();
+    const auto find_message = [&]() -> QModelIndex {
+        auto* model = actions.messages->model();
+        for (int row = 0; model && row < model->rowCount(); ++row) {
+            const auto index = model->index(row, 0);
+            if (index.data(BubbleMessageModel::MessageIdRole).toString() == message_id) {
+                return index;
+            }
+        }
+        return {};
+    };
+    require(!message_id.isEmpty() && wait_for([&] {
+        const auto index = find_message();
+        return index.isValid() && index.data(BubbleMessageModel::TextRole).toString()
+            == target.value("original_text").toString();
+    }), "Actual owner deletion target did not reach timeline");
+    const auto draft = parameters.value("draft").toString();
+    const auto button = [](QDialog* dialog, QMessageBox::StandardButton standard) -> QPushButton* {
+        for (auto* value : dialog->findChildren<QPushButton*>()) {
+            if (value->property("nativeStandardButton").toInt() == int(standard)) {
+                return value;
+            }
+        }
+        return nullptr;
+    };
+    QPointer<QDialog> confirmation(actions.open_message_deleter(message_id, draft));
+    require(confirmation && confirmation->isVisible() && actions.compose_text() == draft,
+        "Actual deletion confirmation did not preserve draft");
+    if (scenario == "normal") {
+        click(button(confirmation, QMessageBox::No));
+        require(wait_for([&] { return !confirmation || !confirmation->isVisible(); })
+            && find_message().isValid() && actions.compose_text() == draft,
+            "Cancelling deletion changed message or ordinary draft");
+        signal("deletion-events-cancel-ready");
+        await("deletion-events-cancel-checked");
+        confirmation = actions.open_message_deleter(message_id, draft);
+    }
+    require(confirmation && confirmation->isVisible(), "Actual deletion dialog unavailable");
+    auto* everyone = confirmation->findChild<QCheckBox*>("deleteForEveryone");
+    require(everyone && everyone->isVisible() && everyone->isEnabled() && everyone->isChecked(),
+        "Actual ordinary deletion scope fixture differs");
+    if (scenario == "own-only") {
+        click(everyone);
+        require(!everyone->isChecked(), "Actual owner-only deletion scope did not change");
+    }
+    const auto fully_visible = [&](QWidget* control) {
+        if (!control || !control->isVisible()) {
+            return false;
+        }
+        for (auto* ancestor = control->parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
+            if (!ancestor->rect().contains(QRect(control->mapTo(ancestor, QPoint()), control->size()))) {
+                return false;
+            }
+            if (ancestor == confirmation) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto scope_ready = [&] {
+        return fully_visible(everyone) && (scenario != "own-only"
+            || fully_visible(confirmation->findChild<QCheckBox*>("deleteRememberChoice")));
+    };
+    // The confirmation slide owns an unparented animation; wait for actual clipping bounds.
+    capture_business_host(actions.host, directory, "deletion-events-confirmation", scope_ready);
+    const bool scope_controls_fully_visible = scope_ready();
+    require(scope_controls_fully_visible, "Actual deletion scope controls remain clipped");
+    click(button(confirmation, QMessageBox::Yes));
+    if (scenario == "delete-save-failure") {
+        require(wait_for([&] {
+            auto* error = confirmation ? confirmation->findChild<QLabel*>("nativeMessageError") : nullptr;
+            auto* retry = confirmation ? button(confirmation, QMessageBox::Yes) : nullptr;
+            return confirmation && confirmation->isVisible() && error && !error->text().isEmpty()
+                && error->isVisible() && retry && retry->isEnabled() && find_message().isValid()
+                && actions.compose_text() == draft;
+        }), "Failed canonical deletion lost its message/draft/retry");
+        capture("deletion-events-delete-failure");
+        signal("deletion-events-failure-ready");
+        await("deletion-events-failure-checked");
+        click(button(confirmation, QMessageBox::Yes));
+    }
+    const auto ready = [&] {
+        return (!confirmation || !confirmation->isVisible()) && !find_message().isValid()
+            && actions.compose_text() == draft;
+    };
+    capture_business_host(actions.host, directory, "deletion-events-after-submit", ready);
+    QFile witness(directory.filePath("deletion-events-frame.json"));
+    require(witness.open(QIODevice::WriteOnly) && witness.write(QJsonDocument(QJsonObject{
+        {"message_id", message_id}, {"draft_preserved", true}, {"row_removed", true},
+        {"actual_ui_submit", true}, {"for_everyone", scenario != "own-only"},
+        {"scope_controls_fully_visible", scope_controls_fully_visible}}).toJson()) > 0,
+        "Actual deletion frame witness missing");
+    signal("deletion-events-ui-submitted");
+    await("deletion-events-sdk-checked");
+}
+
 enum class BusinessBotMediaKind { Photo, File, Voice, Music, Video, VideoNote, Animation, Sticker };
 
 void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters,
@@ -2407,6 +2575,13 @@ void verify_business_bot_chat(const BusinessBotsSmokeActions& actions, const QJs
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions) {
     const QDir directory(actions.evidence);
+    QFile deletion_events_input(directory.filePath("business-bot-deletion-events-input.json"));
+    if (deletion_events_input.exists()) {
+        require(deletion_events_input.open(QIODevice::ReadOnly), "Owned deletion event parameters missing");
+        verify_business_bot_deletion_events(actions, QJsonDocument::fromJson(deletion_events_input.readAll()).object());
+        std::cout << "[bots-deletion-events] actual native confirmation/settings/Bot events verified\n";
+        return;
+    }
     QFile edit_input(directory.filePath("business-bot-edit-input.json"));
     if (edit_input.exists()) {
         require(edit_input.open(QIODevice::ReadOnly), "Owned text edit parameters missing");

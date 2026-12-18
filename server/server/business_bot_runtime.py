@@ -38,7 +38,7 @@ def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str],
                     voice_access: bool = True, music_access: bool = True,
                     video_access: bool = True, video_note_access: bool = True,
                     animation_access: bool = True, sticker_access: bool = True,
-                    edit_access: bool = True) -> dict:
+                    edit_access: bool = True, deletion_event_access: bool = True) -> dict:
     return {
         "bot_id": bot_id, "configuration_revision": revision,
         "existing_users": sorted(set(existing_users)), "next_event_id": 0,
@@ -48,6 +48,8 @@ def new_bot_runtime(bot_id: str, revision: int, existing_users: list[str],
         "video_note_access": video_note_access, "animation_access": animation_access,
         "sticker_access": sticker_access,
         "edit_access": edit_access, "next_edit_event_id": 0, "edit_events": [],
+        "deletion_event_access": deletion_event_access, "next_deletion_event_id": 0,
+        "deletion_events": [],
     }
 
 
@@ -58,7 +60,8 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
     invalid = ServiceError(ErrorCode.UNKNOWN, "Stored bot message connection is invalid.")
     if (not isinstance(value, dict) or set(value) - {
             "photo_access", "file_access", "voice_access", "music_access", "video_access", "video_note_access",
-            "animation_access", "sticker_access", "edit_access", "next_edit_event_id", "edit_events"} not in (
+            "animation_access", "sticker_access", "edit_access", "next_edit_event_id", "edit_events",
+            "deletion_event_access", "next_deletion_event_id", "deletion_events"} not in (
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts"},
             {"bot_id", "configuration_revision", "existing_users", "next_event_id", "events", "receipts",
              "activation_permissions"},
@@ -118,6 +121,26 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
                 or (event["conversation_id"], event["message_id"]) not in observed):
             raise invalid
         previous = event["event_id"]
+    deletion_fields = {"deletion_event_access", "next_deletion_event_id", "deletion_events"}
+    present = deletion_fields.intersection(value)
+    deletion_access = value.get("deletion_event_access", False)
+    deletion_cursor = value.get("next_deletion_event_id", 0)
+    deletion_events = value.get("deletion_events", [])
+    if ((present and present != deletion_fields) or type(deletion_access) is not bool
+            or type(deletion_cursor) is not int or not 0 <= deletion_cursor <= MAX_RUNTIME_REVISION
+            or not isinstance(deletion_events, list)
+            or (not deletion_access and (deletion_cursor or deletion_events))):
+        raise invalid
+    previous = 0
+    for event in deletion_events:
+        if (not isinstance(event, dict) or set(event) != {"event_id", "conversation_id", "message_id"}
+                or type(event["event_id"]) is not int
+                or not previous < event["event_id"] <= deletion_cursor
+                or not valid_runtime_text(event["conversation_id"], 128)
+                or not valid_runtime_text(event["message_id"], 256)
+                or (event["conversation_id"], event["message_id"]) not in observed):
+            raise invalid
+        previous = event["event_id"]
     for key, receipt in value["receipts"].items():
         if (not isinstance(key, str) or _REQUEST_ID.fullmatch(key) is None
                 or not isinstance(receipt, dict)
@@ -149,7 +172,9 @@ def bot_runtime(features: dict, bot_id: str, revision: int) -> dict | None:
             "video_note_access": value.get("video_note_access", False),
             "animation_access": value.get("animation_access", False),
             "sticker_access": value.get("sticker_access", False),
-            "edit_access": edit_access, "next_edit_event_id": edit_cursor, "edit_events": edit_events}
+            "edit_access": edit_access, "next_edit_event_id": edit_cursor, "edit_events": edit_events,
+            "deletion_event_access": deletion_access, "next_deletion_event_id": deletion_cursor,
+            "deletion_events": deletion_events}
 
 
 def runtime_after_configuration(
@@ -169,7 +194,8 @@ def runtime_after_configuration(
                                video_access=previous["video_access"],
                                video_note_access=previous["video_note_access"],
                                animation_access=previous["animation_access"],
-                               sticker_access=previous["sticker_access"], edit_access=previous["edit_access"])
+                               sticker_access=previous["sticker_access"], edit_access=previous["edit_access"],
+                               deletion_event_access=previous["deletion_event_access"])
     return None
 
 
@@ -222,7 +248,8 @@ def prune_bot_runtime(
                                 video_note_access=value.get("video_note_access", False),
                                 animation_access=value.get("animation_access", False),
                                 sticker_access=value.get("sticker_access", False),
-                                edit_access=value.get("edit_access", False))
+                                edit_access=value.get("edit_access", False),
+                                deletion_event_access=value.get("deletion_event_access", False))
     value["existing_users"] = [peer for peer in value["existing_users"] if peer != user_id]
     if conversation_ids is not None:
         value["events"] = [event for event in value["events"]
@@ -230,6 +257,9 @@ def prune_bot_runtime(
         if "edit_events" in value:
             value["edit_events"] = [event for event in value["edit_events"]
                                     if event["conversation_id"] in conversation_ids]
+        if "deletion_events" in value:
+            value["deletion_events"] = [event for event in value["deletion_events"]
+                                        if event["conversation_id"] in conversation_ids]
         value["receipts"] = {key: receipt for key, receipt in value["receipts"].items()
                              if receipt["conversation_id"] in conversation_ids}
         if "deletions" in value:

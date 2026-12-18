@@ -6094,6 +6094,8 @@ backend::BusinessBots ControlPlaneClient::business_bot_settings(const std::optio
                                     parsed.sticker_access_available, parsed.sticker_access_pending)
         || !read_bot_content_access(*body, parsed.execution_permissions, "edit_access_available", "edit_access_pending",
                                     parsed.edit_access_available, parsed.edit_access_pending)
+        || !read_bot_content_access(*body, parsed.execution_permissions, "deletion_events_available", "deletion_events_pending",
+                                    parsed.deletion_events_available, parsed.deletion_events_pending)
         || !read_bot_configuration(*configuration, actor, parsed.configuration)
         || parsed.can_disconnect != !parsed.configuration.bot_id.empty()) {
         return failed;
@@ -6382,6 +6384,65 @@ backend::BusinessBotEvents ControlPlaneClient::request_business_bot_events(
         }
         event.event_id = *identifier;
         event.message.conversation_id = event.conversation_id;
+        previous = *identifier;
+        parsed.events.push_back(std::move(event));
+    }
+    if ((parsed.has_more && *next <= query.after_event_id) || user_id() != actor || session_id() != session) {
+        return failed;
+    }
+    parsed.next_event_id = *next;
+    parsed.ok = true;
+    return parsed;
+}
+
+backend::BusinessBotDeletionEvents ControlPlaneClient::business_bot_deletion_events(
+        const backend::BusinessBotEventsQuery& query) {
+    backend::BusinessBotDeletionEvents failed;
+    const auto actor = user_id();
+    const auto session = session_id();
+    if (!valid_business_bot_identifier(query.owner_user_id) || query.owner_user_id == actor
+        || !valid_business_bot_identifier(query.connection_id, 512)
+        || query.after_event_id < 0 || query.after_event_id > 9007199254740991LL
+        || query.limit < 1 || query.limit > 30) {
+        failed.error_code = "invalid_input_payload";
+        return failed;
+    }
+    const auto body = request_business_bots("business_bot_deletion_events_request",
+        "{\"owner_user_id\":" + quote(query.owner_user_id) + ",\"connection_id\":" + quote(query.connection_id)
+            + ",\"after_event_id\":" + std::to_string(query.after_event_id)
+            + ",\"limit\":" + std::to_string(query.limit) + '}',
+        "business_bot_deletion_events_response", failed);
+    if (!body) {
+        return failed;
+    }
+    backend::BusinessBotDeletionEvents parsed;
+    const auto next = read_nonnegative_integer(*body, "next_event_id");
+    const auto* entry = find_member(*body, "events");
+    const auto* values = entry ? entry->as_array() : nullptr;
+    if (body->size() != 10
+        || !read_bot_text(*body, "bot_user_id", parsed.bot_user_id, 1024) || parsed.bot_user_id != actor
+        || !read_bot_connection(*body, actor, parsed.connection)
+        || parsed.connection.owner_user_id != query.owner_user_id || parsed.connection.connection_id != query.connection_id
+        || !read_bot_flag(*body, "has_more", parsed.has_more) || !next || *next < query.after_event_id
+        || !values || values->size() > query.limit || (parsed.has_more && values->size() != query.limit)) {
+        return failed;
+    }
+    auto previous = query.after_event_id;
+    for (const auto& value : *values) {
+        const auto* object = value.as_object();
+        backend::BusinessBotDeletionEvent event;
+        const auto identifier = object ? read_nonnegative_integer(*object, "event_id") : std::nullopt;
+        if (!object || object->size() != 4 || !identifier || *identifier <= previous || *identifier > *next
+            || !read_bot_text(*object, "conversation_id", event.conversation_id, 128)
+            || !valid_business_bot_identifier(event.conversation_id, 128)
+            || !read_bot_text(*object, "peer_user_id", event.peer_user_id, 1024)
+            || !valid_business_bot_identifier(event.peer_user_id)
+            || event.peer_user_id == actor || event.peer_user_id == query.owner_user_id
+            || !read_bot_text(*object, "message_id", event.message_id, 256)
+            || !valid_business_bot_identifier(event.message_id, 256)) {
+            return failed;
+        }
+        event.event_id = *identifier;
         previous = *identifier;
         parsed.events.push_back(std::move(event));
     }

@@ -1324,6 +1324,8 @@ struct BusinessBots : AckResult {
     bool sticker_access_pending = false;
     bool edit_access_available = false;
     bool edit_access_pending = false;
+    bool deletion_events_available = false;
+    bool deletion_events_pending = false;
 };
 
 enum class BusinessBotChatAction { Pause, Resume, Remove };
@@ -1400,6 +1402,21 @@ struct BusinessBotEvents : AckResult {
     std::string bot_user_id;
     BusinessBotConnection connection;
     std::vector<BusinessBotEvent> events;
+    long long next_event_id = 0;
+    bool has_more = false;
+};
+
+struct BusinessBotDeletionEvent {
+    long long event_id = 0;
+    std::string conversation_id;
+    std::string peer_user_id;
+    std::string message_id;
+};
+
+struct BusinessBotDeletionEvents : AckResult {
+    std::string bot_user_id;
+    BusinessBotConnection connection;
+    std::vector<BusinessBotDeletionEvent> events;
     long long next_event_id = 0;
     bool has_more = false;
 };

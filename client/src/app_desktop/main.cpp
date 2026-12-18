@@ -35092,6 +35092,9 @@ protected:
                     + (live->snapshot.edit_access_available ? "Text message edit events are enabled. " : "")
                     + (live->snapshot.edit_access_pending
                         ? "Change and save this configuration to enable text message edit events. " : "")
+                    + (live->snapshot.deletion_events_available ? "Text message deletion events are enabled. " : "")
+                    + (live->snapshot.deletion_events_pending
+                        ? "Change and save this configuration to enable text message deletion events. " : "")
                     + "Other bot actions are unavailable.")
                 : live->enabled && live->snapshot.execution_reconnect_required
                     ? "Reconnect this bot to enable text access. Other actions are unavailable."
@@ -35210,6 +35213,9 @@ protected:
                             || (reply.execution_permissions & 1))
                         && !(reply.edit_access_available && reply.edit_access_pending)
                         && (!(reply.edit_access_available || reply.edit_access_pending)
+                            || (reply.execution_permissions & 1))
+                        && !(reply.deletion_events_available && reply.deletion_events_pending)
+                        && (!(reply.deletion_events_available || reply.deletion_events_pending)
                             || (reply.execution_permissions & 1))
                         && reply.execution_available == (reply.execution_permissions != 0);
                     if (!valid_reply) {
@@ -51539,6 +51545,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 show_composer_reply_bar(message_id, "Edit");
                 load_message_into_composer(message_id);
                 return composer_;
+            };
+            actions.open_message_deleter = [this](const QString& message_id, const QString& draft) -> QDialog* {
+                composer_->setText(draft);
+                delete_message_action(message_id);
+                for (auto* dialog : findChildren<QDialog*>("deleteMessageModal")) {
+                    if (dialog->isVisible()) {
+                        return dialog;
+                    }
+                }
+                return nullptr;
             };
             desktop_ui::verify_business_bots(actions);
             qApp->exit(0);
