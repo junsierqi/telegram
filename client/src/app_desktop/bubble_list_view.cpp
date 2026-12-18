@@ -1376,7 +1376,27 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case GifLoadedRole: return !m.deleted&&!media::is_sticker(m.document_media,m.mime_type)&&gif_infos_.value(QString::fromStdString(m.attachment_id)).loaded;
         case GifActiveRole: {const auto state=gif_frames_.value(QString::fromStdString(m.message_id));return !m.deleted&&state.attachment==QString::fromStdString(m.attachment_id)&&state.active;}
         case GifErrorRole: {const auto state=gif_frames_.value(QString::fromStdString(m.message_id));return !m.deleted&&state.attachment==QString::fromStdString(m.attachment_id)?state.error:QString();}
-        case MediaDimensionsRole: {if(m.deleted)return QSize();if(media::is_sticker(m.document_media,m.mime_type))return QSize(m.document_media->width,m.document_media->height);const auto info=gif_infos_.value(QString::fromStdString(m.attachment_id));if(!info.dimensions.isEmpty())return info.dimensions;if(m.document_media&&m.document_media->width>0&&m.document_media->height>0)return QSize(m.document_media->width,m.document_media->height);return thumbnails_.value(QString::fromStdString(m.attachment_id)).size();}
+        case MediaDimensionsRole: {
+            if (m.deleted) {
+                return QSize();
+            }
+            if (m.attachment_id == "pending" && !m.send_body_key.empty()
+                    && m.mime_type == "image/png" && !m.document_media) {
+                return thumbnails_.value(QStringLiteral("pending-photo-album:")
+                    + QString::fromStdString(m.send_body_key)).size();
+            }
+            if (media::is_sticker(m.document_media, m.mime_type)) {
+                return QSize(m.document_media->width, m.document_media->height);
+            }
+            const auto info = gif_infos_.value(QString::fromStdString(m.attachment_id));
+            if (!info.dimensions.isEmpty()) {
+                return info.dimensions;
+            }
+            if (m.document_media && m.document_media->width > 0 && m.document_media->height > 0) {
+                return QSize(m.document_media->width, m.document_media->height);
+            }
+            return thumbnails_.value(QString::fromStdString(m.attachment_id)).size();
+        }
         case VideoDurationRole: {if(m.deleted||media::is_sticker(m.document_media,m.mime_type))return qint64(-1);const auto decoded=video_durations_.value(QString::fromStdString(m.attachment_id),-1);return decoded>=0?decoded:m.document_media&&m.document_media->duration_ms>0?qint64(m.document_media->duration_ms):qint64(-1);}
         case PhotoGroupRole: {
             QVariantList result;
@@ -1408,7 +1428,10 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             if (media::is_sent_as_file(m.document_media)) return QVariant::fromValue(QPixmap());
             if(m.deleted) return QVariant::fromValue(QPixmap());
             if (m.attachment_id.empty()) return QVariant::fromValue(QPixmap());
-            const QString key = QString::fromStdString(m.attachment_id);
+            const QString key = m.attachment_id == "pending" && !m.send_body_key.empty()
+                    && m.mime_type == "image/png" && !m.document_media
+                ? QStringLiteral("pending-photo-album:") + QString::fromStdString(m.send_body_key)
+                : QString::fromStdString(m.attachment_id);
             if(media::is_sticker(m.document_media,m.mime_type))return QVariant::fromValue(sticker_frames_.value(QString::fromStdString(m.message_id)).image);
             const auto gif=gif_frames_.value(QString::fromStdString(m.message_id));
             if(gif.active&&gif.attachment==key&&!gif.frame.isNull())return QVariant::fromValue(gif.frame);

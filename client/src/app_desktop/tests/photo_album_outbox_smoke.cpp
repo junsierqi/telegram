@@ -24,6 +24,7 @@
 #include <QWidget>
 #include <algorithm>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -176,7 +177,12 @@ bool frames_match(const PhotoAlbumOutboxSmokeActions& actions, const std::vector
     }
     std::unordered_set<std::string> seen;
     for (int row = 0; row < view->model()->rowCount(); ++row) {
-        const auto group = view->model()->index(row, 0).data(BubbleMessageModel::PhotoGroupRole).toList();
+        const auto model_index = view->model()->index(row, 0);
+        auto group = model_index.data(BubbleMessageModel::PhotoGroupRole).toList();
+        if (group.empty()) {
+            group.push_back(QVariantMap{{"id", model_index.data(BubbleMessageModel::MessageIdRole)},
+                {"frame", model_index.data(BubbleMessageModel::ThumbnailRole)}});
+        }
         for (const auto& value : group) {
             const auto item = value.toMap();
             const auto identifier = item.value("id").toString().toStdString();
@@ -192,7 +198,7 @@ bool frames_match(const PhotoAlbumOutboxSmokeActions& actions, const std::vector
             const auto index = static_cast<int>(found - identifiers.begin());
             const auto image = frame.toImage();
             if (image.pixelColor(image.width() / 2, image.height() / 2)
-                    != QColor(40 + index * 15, 90 + index * 7, 180 - index * 8)) {
+                    != QColor((40 + index * 15) % 256, 90 + index * 7, 180 - index * 8)) {
                 return false;
             }
         }
@@ -238,6 +244,204 @@ private:
     HANDLE handle_ = INVALID_HANDLE_VALUE;
 #endif
 };
+std::vector<chat::Message> split_rows(const chat::ChatStore& store, bool pending_only) {
+    std::vector<chat::Message> result;
+    for (const auto& room : store.conversation_view()) {
+        if (room.conversation_id != peer) {
+            continue;
+        }
+        for (const auto& message : room.messages) {
+            if (!message.deleted && message.filename.starts_with("album-source-")
+                    && (!pending_only || !message.send_request_id.empty())) {
+                result.push_back(message);
+            }
+        }
+    }
+    return result;
+}
+
+void verify_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folder,
+        const QJsonObject& config) {
+    const auto phase = config.value("phase").toString();
+    const auto scenario = config.value("case").toString();
+    const int count = config.value("count").toInt();
+    const bool direct = scenario == "direct" || scenario == "direct-stash";
+    require(count == 11 || count == 12 || count == 20, "Unknown native split count");
+    if (phase == "first") {
+        actions.primary_sign_in();
+    } else {
+        require(phase == "restore" || phase == "replay", "Unknown split recovery phase");
+        actions.restore();
+    }
+    require(wait_for([&] { return actions.logged_in() && actions.store().current_user_id() == "u_alice"
+        && actions.media_ready() && QFileInfo::exists(actions.cache_path()); }), "Split account/cache unavailable");
+    if (phase == "first" && scenario == "cache-save-failure") {
+        const auto before = read(actions.cache_path());
+        {
+            SnapshotBlocker blocked(folder, actions.cache_path());
+            actions.send(count, false);
+        }
+        require(split_rows(actions.store(), true).empty() && actions.sheet_kept()
+            && read(actions.cache_path()) == before, "Refused split admission lost prepared state or published rows");
+        QDirIterator files(actions.cache_path() + ".pending-media", {"send-*.bin"},
+            QDir::Files, QDirIterator::Subdirectories);
+        require(!files.hasNext(), "Refused split admission retained a newly published body");
+        require(actions.host->grab().save(folder.filePath("photo-album-split-cache-error.png")), "Split cache capture failed");
+        write_json(folder, "photo-album-first.json", {{"cache_save_failed", true},
+            {"prepared_sheet_kept", true}, {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+        return;
+    }
+    if (phase == "first") {
+        if (!direct) {
+            actions.disconnect_provider();
+        }
+        actions.send(count, scenario == "stash" || scenario == "direct-stash");
+        require(direct ? split_rows(actions.store(), true).size() == static_cast<std::size_t>(count) : wait_for([&] {
+            const auto rows = split_rows(actions.store(), true);
+            return rows.size() == static_cast<std::size_t>(count)
+                && std::all_of(rows.begin(), rows.end(), [](const auto& row) { return row.delivery_state == "failed"; });
+        }), "Offline split did not retain every original member");
+        const auto rows = split_rows(actions.store(), true);
+        require(split_rows(disk_store(actions), true).size() == rows.size(), "Split metadata was not durably saved");
+        QJsonArray members;
+        std::vector<std::string> local_ids;
+        std::map<std::string, std::vector<QByteArray>> album_bodies;
+        std::map<std::string, int> sizes;
+        for (const auto& row : rows) {
+            QByteArray body;
+            if (row.send_album_size > 0) {
+                const auto intent = actions.store().pending_photo_album_send(peer, row.message_id);
+                require(intent.has_value(), "Split album original intent missing");
+                if (!album_bodies.contains(intent->request_id)) {
+                    const auto original = read_prepared_photo_album_bodies(actions.cache_path(),
+                        actions.store().account_scope(), *intent, actions.cache_key());
+                    require(original.has_value(), "Split album protected original bytes unavailable");
+                    album_bodies.emplace(intent->request_id, *original);
+                }
+                body = album_bodies.at(intent->request_id).at(row.send_album_index);
+            } else {
+                const auto intent = actions.store().pending_attachment_send(peer, row.message_id);
+                require(intent && row.mime_type == "image/png" && row.grouped_id.empty(), "Split tail is not an independent photo");
+                const auto original = read_prepared_attachment_body(actions.cache_path(),
+                    actions.store().account_scope(), *intent, actions.cache_key());
+                require(original.has_value(), "Split tail protected original bytes unavailable");
+                body = *original;
+            }
+            ++sizes[row.send_request_id];
+            local_ids.push_back(row.message_id);
+            members.push_back(QJsonObject{{"local_id", QString::fromStdString(row.message_id)},
+                {"request_id", QString::fromStdString(row.send_request_id)},
+                {"grouped_id", QString::fromStdString(row.grouped_id)},
+                {"filename", QString::fromStdString(row.filename)},
+                {"body_sha256", QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex())}});
+            clear_local_passcode_key(body);
+        }
+        for (auto& [request, bodies] : album_bodies) {
+            for (auto& body : bodies) {
+                clear_local_passcode_key(body);
+            }
+        }
+        require(sizes.size() == 2, "Split must retain two source-sized operations");
+        for (const auto& [request, size] : sizes) {
+            require(size == 10 || size == count - 10, "Split operation exceeded source boundary");
+        }
+        require(wait_for([&] { return frames_match(actions, local_ids, true); }),
+            "Split pending original frames, including independent tail, differ");
+        for (int index = 0; index < count; ++index) {
+            require(QFile::remove(folder.filePath("album-source-" + QString::number(index) + ".png")),
+                "Split original source removal failed");
+        }
+        require(actions.composer_text() == newer_draft, "Split admission replaced newer draft");
+        if (direct) {
+            require(wait_for([&] {
+                const auto unfinished = split_rows(actions.store(), true);
+                const auto current = split_rows(actions.store(), false);
+                std::vector<std::string> confirmed;
+                std::vector<std::string> expected;
+                for (const auto& row : current) {
+                    if (row.send_request_id.empty()) {
+                        confirmed.push_back(row.filename);
+                    }
+                }
+                for (int index = 10; index < count; ++index) {
+                    expected.push_back("album-source-" + std::to_string(index) + ".png");
+                }
+                // A dropped ACK leaves the first group uncertain locally.
+                // Its actual commit is checked by the service driver; only the
+                // later successful operation is confirmed in this GUI process.
+                return unfinished.size() == 10 && confirmed == expected
+                    && std::all_of(unfinished.begin(), unfinished.end(), [&](const auto& row) {
+                        return row.delivery_state == "failed" && row.send_request_id == rows.front().send_request_id;
+                    });
+            }), "Initial ordered split did not leave only the uncertain first operation");
+        }
+        require(actions.composer_text() == newer_draft, "Initial split completion replaced the newer draft");
+        capture_settled(actions, folder, "photo-album-split-pending.png");
+        write_json(folder, "photo-album-first.json", {{"members", members}, {"operation_count", 2},
+            {"original_sources_removed", true}, {"pending_pixels_verified", true},
+            {"direct_partial_completion", direct},
+            {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+        return;
+    }
+    auto rows = split_rows(actions.store(), true);
+    require(rows.size() == static_cast<std::size_t>(phase == "restore" ? count : 10),
+        "Fresh split process did not retain exactly unfinished original operations");
+    std::vector<std::string> local_ids;
+    for (const auto& row : rows) {
+        local_ids.push_back(row.message_id);
+    }
+    require(wait_for([&] { return frames_match(actions, local_ids, true); }), "Fresh split original preview pixels differ");
+    std::unordered_set<std::string> retried;
+    QJsonArray keys;
+    for (const auto& row : rows) {
+        if (!retried.insert(row.send_request_id).second) {
+            continue;
+        }
+        auto* menu = actions.open_menu(row.message_id);
+        auto* retry = action(menu, row.send_album_size > 0 ? "retryPhotoAlbumSendAction" : "retryAttachmentSendAction");
+        require(retry->isEnabled(), "Split original retry is disabled");
+        retry->trigger();
+        retry->trigger();
+        menu->close();
+        require(wait_for([&] {
+            const auto pending = split_rows(actions.store(), true);
+            return std::none_of(pending.begin(), pending.end(), [&](const auto& current) {
+                return current.send_request_id == row.send_request_id && current.delivery_state != "failed";
+            });
+        }), "Split retry did not settle its original operation");
+        keys.push_back(QString::fromStdString(row.send_request_id));
+    }
+    const auto remaining = split_rows(actions.store(), true);
+    if (phase == "restore") {
+        require(remaining.size() == 10 && split_rows(disk_store(actions), true).size() == 10,
+            "Lost first album reply did not preserve only its original pending group");
+        require(std::all_of(remaining.begin(), remaining.end(), [&](const auto& row) {
+            return row.send_request_id == rows.front().send_request_id && row.delivery_state == "failed";
+        }), "Partial completion left wrong or mixed pending operation");
+        capture_settled(actions, folder, "photo-album-split-partial.png");
+    } else {
+        require(remaining.empty() && split_rows(disk_store(actions), true).empty(), "Replayed split remained pending");
+        const auto complete = split_rows(actions.store(), false);
+        std::vector<std::string> ids;
+        QJsonArray canonical;
+        for (const auto& row : complete) {
+            require(row.attachment_id != "pending", "Final split includes a placeholder");
+            ids.push_back(row.message_id);
+            canonical.push_back(QString::fromStdString(row.message_id));
+        }
+        require(ids.size() == static_cast<std::size_t>(count)
+            && std::unordered_set<std::string>(ids.begin(), ids.end()).size() == ids.size(), "Split canonical mapping duplicated or incomplete");
+        require(wait_for([&] { return frames_match(actions, ids); }), "Canonical split/tail original pixels differ");
+        QDirIterator files(actions.cache_path() + ".pending-media", {"send-*.bin"}, QDir::Files, QDirIterator::Subdirectories);
+        require(!files.hasNext(), "Completed split retained original body containers");
+        capture_settled(actions, folder, "photo-album-split-complete.png");
+        write_json(folder, "photo-album-final.json", {{"message_ids", canonical}, {"canonical_pixels_verified", true}});
+    }
+    require(actions.composer_text() == newer_draft, "Recovered split completion replaced the newer draft");
+    write_json(folder, "photo-album-" + phase + ".json", {{"retried_keys", keys},
+        {"remaining_count", static_cast<int>(remaining.size())}, {"pending_pixels_verified", true},
+        {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+}
 } // namespace
 
 void verify_photo_album_outbox(const PhotoAlbumOutboxSmokeActions& actions) {
@@ -247,6 +451,10 @@ void verify_photo_album_outbox(const PhotoAlbumOutboxSmokeActions& actions) {
     const auto scenario = config.value("case").toString();
     const int count = config.value("count").toInt();
     const bool stash = scenario == "stash";
+    if (count > 10) {
+        verify_split(actions, folder, config);
+        return;
+    }
     require(count == 2 || count == 10, "Unknown owned album size fixture");
     if (phase == "first") {
         actions.primary_sign_in();

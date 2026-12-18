@@ -4292,3 +4292,30 @@ review before acceptance. Other grouped formats, mixed/split selections,
 schedules, whole-album forwarding, complete platform/system/package and whole
 stage acceptance remain open. Mobile and Wallet implementation still follows
 separate discussion after the first two stages.
+
+### Source-sized ordinary photo selections
+
+Immediate static-photo selections up to twenty items use the existing shared
+ordinary/stash path. Following the pinned source, each album contains at most
+ten members; a final singleton uses the existing independent photo operation.
+The entire selection is normalized and all original typed operations and protected
+bodies are saved before the first network request. Refused admission removes only
+this attempt's local members and newly published containers, retaining the file
+confirmation page. Python's album limit and existing scalar protocol stay intact.
+
+One initial worker submits these operations in selection order. Each operation
+keeps its own durable key and existing Retry/Remove semantics. Successful siblings
+are not resubmitted when an uncertain operation is recovered. A final independent
+photo also decodes its protected original preview through the existing bounded
+thumbnail cache, with the same current-account and stale-callback checks.
+
+The maintained split driver uses explicit generated images, offline admission,
+a dropped committed first-album reply, and three fresh GUI/service processes to
+check original byte hashes, per-group receipts, captions/options, ordered canonical
+members and only-unfinished retry. Owned snapshot denial checks full local rollback.
+Initial online ordinary/stash sends also drop the first group reply while later
+operations succeed, then recover only that unfinished group in a fresh process.
+Native pixel checks include the singleton and source removal. Acceptance requires
+independent current/candidate builds, retained workflows and actual page review;
+other formats/options, larger selections, schedules, whole-album forwarding and
+complete platform/stage acceptance remain separate required work.

@@ -17240,15 +17240,17 @@ private:
         thumbnail_cache_.remove(old);
     }
 
-    void request_pending_photo_album_thumbnails() {
+    void request_pending_photo_thumbnails() {
         if (!client_ || local_desktop_locked_ || active_cache_file_.empty() || account_cache_key().size() != 32) {
             return;
         }
         const auto prefix = QStringLiteral("pending-photo-album:");
+        const auto is_pending_photo = [](const auto& message) {
+            return !message.deleted && message.attachment_id == "pending" && !message.send_body_key.empty()
+                && message.mime_type == "image/png" && !message.document_media;
+        };
         const auto* peer = store_.selected_conversation();
-        const bool selected_pending = peer && std::any_of(peer->messages.begin(), peer->messages.end(), [](const auto& message) {
-            return message.send_album_size > 0 && !message.deleted;
-        });
+        const bool selected_pending = peer && std::any_of(peer->messages.begin(), peer->messages.end(), is_pending_photo);
         bool cached_pending = false;
         for (auto found = thumbnail_cache_.cbegin(); found != thumbnail_cache_.cend() && !cached_pending; ++found) {
             cached_pending = found.key().startsWith(prefix);
@@ -17259,7 +17261,7 @@ private:
         QSet<QString> retained;
         for (const auto& conversation : store_.conversation_view()) {
             for (const auto& message : conversation.messages) {
-                if (message.send_album_size > 0 && !message.deleted) {
+                if (is_pending_photo(message)) {
                     retained.insert(prefix + qstr(message.send_body_key));
                 }
             }
@@ -17277,14 +17279,24 @@ private:
         QSet<QString> visited;
         for (const auto& message : peer->messages) {
             const auto marker = prefix + "job:" + qstr(message.send_request_id);
-            if (message.send_album_size <= 0 || visited.contains(marker)) {
+            if (!is_pending_photo(message) || visited.contains(marker)) {
                 continue;
             }
             visited.insert(marker);
-            const auto intent = store_.pending_photo_album_send(peer->conversation_id, message.message_id);
-            if (!intent || thumbnail_inflight_.contains(marker) || thumbnail_inflight_.size() >= 8
-                    || std::all_of(intent->parts.begin(), intent->parts.end(), [&](const auto& part) {
-                        return thumbnail_cache_.contains(prefix + qstr(part.body_key));
+            const auto album = store_.pending_photo_album_send(peer->conversation_id, message.message_id);
+            const auto singleton = album ? std::optional<telegram_like::client::chat::PendingAttachmentSend>{}
+                : store_.pending_attachment_send(peer->conversation_id, message.message_id);
+            std::vector<QString> body_keys;
+            if (album) {
+                for (const auto& part : album->parts) {
+                    body_keys.push_back(prefix + qstr(part.body_key));
+                }
+            } else if (singleton) {
+                body_keys.push_back(prefix + qstr(singleton->body_key));
+            }
+            if (body_keys.empty() || thumbnail_inflight_.contains(marker) || thumbnail_inflight_.size() >= 8
+                    || std::all_of(body_keys.begin(), body_keys.end(), [&](const auto& key) {
+                        return thumbnail_cache_.contains(key);
                     })) {
                 continue;
             }
@@ -17294,11 +17306,21 @@ private:
             const auto key = account_cache_key();
             const auto provider = client_;
             const auto generation = session_generation_;
-            std::thread([guard = QPointer<DesktopWindow>(this), intent = *intent, marker, ticket, path,
-                    key, provider, generation, prefix] {
-                auto bodies = desktop_ui::read_prepared_photo_album_bodies(path, intent.account_scope, intent, key);
+            const auto scope = store_.account_scope();
+            const auto actor = store_.current_user_id();
+            const auto conversation = peer->conversation_id;
+            const auto local = message.message_id;
+            const auto request = message.send_request_id;
+            std::thread([guard = QPointer<DesktopWindow>(this), album, singleton, marker, ticket, path,
+                    key, provider, generation, scope, actor, conversation, local, request, body_keys] {
+                std::optional<std::vector<QByteArray>> bodies;
+                if (album) {
+                    bodies = desktop_ui::read_prepared_photo_album_bodies(path, scope, *album, key);
+                } else if (const auto body = desktop_ui::read_prepared_attachment_body(path, scope, *singleton, key)) {
+                    bodies = std::vector<QByteArray>{*body};
+                }
                 QVector<QPair<QString, QImage>> frames;
-                for (std::size_t index = 0; index < intent.parts.size(); ++index) {
+                for (std::size_t index = 0; index < body_keys.size(); ++index) {
                     QImage image;
                     if (bodies) {
                         {
@@ -17323,23 +17345,24 @@ private:
                         }
                         desktop_ui::clear_local_passcode_key((*bodies)[index]);
                     }
-                    frames.push_back({prefix + qstr(intent.parts[index].body_key), std::move(image)});
+                    frames.push_back({body_keys[index], std::move(image)});
                 }
-                QMetaObject::invokeMethod(qApp, [guard, intent, marker, ticket, provider, generation,
-                        frames = std::move(frames)] {
+                QMetaObject::invokeMethod(qApp, [guard, marker, ticket, provider, generation, scope, actor,
+                        conversation, local, request, frames = std::move(frames)] {
                     if (!guard || guard->thumbnail_inflight_.value(marker) != ticket) {
                         return;
                     }
                     guard->thumbnail_inflight_.remove(marker);
                     if (guard->shutting_down_ || guard->presentation_closed_ || guard->local_desktop_locked_
                             || guard->client_ != provider || guard->session_generation_ != generation
-                            || guard->store_.account_scope() != intent.account_scope
-                            || guard->store_.current_user_id() != intent.sender_user_id) {
+                            || guard->store_.account_scope() != scope
+                            || guard->store_.current_user_id() != actor) {
                         return;
                     }
-                    const auto current = guard->store_.pending_photo_album_send(
-                        intent.conversation_id, intent.parts.front().local_message_id);
-                    if (!current || current->request_id != intent.request_id) {
+                    const auto current_album = guard->store_.pending_photo_album_send(conversation, local);
+                    const auto current_singleton = guard->store_.pending_attachment_send(conversation, local);
+                    if ((!current_album || current_album->request_id != request)
+                            && (!current_singleton || current_singleton->request_id != request)) {
                         return;
                     }
                     QSet<QString> protected_keys;
@@ -17362,7 +17385,8 @@ private:
         if(!client_)return;const auto* conv=source ? source : store_.selected_conversation();if(!conv)return;
         const auto preferences=native_auto_download_preferences();
         const auto request = [&](const desktop_ui::DesktopMessage& m, const std::string& aid, bool option_photo) {
-            if (!option_photo && m.send_album_size > 0 && m.attachment_id == "pending") return;
+            if (!option_photo && m.attachment_id == "pending" && !m.send_body_key.empty()
+                    && m.mime_type == "image/png" && !m.document_media) return;
             if(aid.empty()||thumbnail_inflight_.size()>=8)return;
             const auto key=qstr(aid);const bool gif=!option_photo&&client_media::is_animation(m.document_media,m.mime_type);
             const bool typedAnimation=!option_photo&&m.document_media&&m.document_media->kind==client_media::DocumentMediaKind::Animation;
@@ -51900,7 +51924,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 for (int index = 0; index < count; ++index) {
                     QImage image(index == 0 ? 1600 : 80 + index * 3,
                         index == 0 ? 1200 : 60 + index * 2, QImage::Format_RGB32);
-                    image.fill(QColor(40 + index * 15, 90 + index * 7, 180 - index * 8));
+                    image.fill(QColor((40 + index * 15) % 256, 90 + index * 7, 180 - index * 8));
                     const auto path = QDir(qstr(args_.smoke_save_dir)).filePath(
                         "album-source-" + QString::number(index) + ".png");
                     require(image.save(path, "PNG"), "Owned native album PNG fixture write failed");
@@ -64717,7 +64741,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         messages_->refresh();
         refresh_document_availability();
         if(!composer_reply_target_id_.isEmpty()) { if(composer_target_loaded(composer_snapshot())) refresh_composer_reply_preview(); else hide_composer_reply_bar(); }
-        request_pending_photo_album_thumbnails();
+        request_pending_photo_thumbnails();
         request_thumbnails_for_visible_messages();
         // Header send actions use historyStatusFgTyping/windowActiveTextFg.
         if (typing_indicator_ != nullptr) {
@@ -68432,29 +68456,56 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             intent.options, std::move(progress), 256 * 1024);
     }
 
-    void dispatch_prepared_photo_album(const telegram_like::client::chat::PendingPhotoAlbumSend& intent) {
-        begin_attachment_uploads(1);
+    void dispatch_prepared_photo_albums(
+            const std::vector<telegram_like::client::chat::PendingPhotoAlbumSend>& albums,
+            const std::optional<telegram_like::client::chat::PendingAttachmentSend>& singleton = {}) {
+        begin_attachment_uploads(static_cast<int>(albums.size()) + (singleton ? 1 : 0));
         const auto provider = client_;
         const auto scope = store_.account_scope();
+        const auto actor = store_.current_user_id();
         const auto generation = session_generation_;
         const auto window = QPointer<DesktopWindow>(this);
         const auto retained_owner = QPointer<DesktopWindow>(account_domain());
         const auto path = qstr(active_cache_file_);
         const auto key = account_cache_key();
-        const auto progress = attachment_upload_progress(provider, generation, scope, intent.sender_user_id);
-        std::thread([window, retained_owner, provider, scope, generation, path, key, progress, intent] {
-            const auto result = send_prepared_photo_album_intent(provider, scope, intent, path, key, progress);
-            QMetaObject::invokeMethod(qApp, [window, retained_owner, provider, scope, generation, intent, result] {
-                if (retained_owner) {
-                    retained_owner->settle_retained_photo_album_send(provider, scope, intent, result);
-                }
-                if (window && !window->shutting_down_ && window->client_ == provider
-                        && window->session_generation_ == generation && window->store_.account_scope() == scope
-                        && window->store_.current_user_id() == intent.sender_user_id) {
-                    window->finish_attachment_upload(result.ok, "photo album");
-                }
-            }, Qt::QueuedConnection);
+        const auto progress = attachment_upload_progress(provider, generation, scope, actor);
+        // Each source-sized operation has its own original durable key. One
+        // worker preserves the initial selection order across group boundaries.
+        std::thread([window, retained_owner, provider, scope, actor, generation, path, key,
+                progress, albums, singleton] {
+            for (const auto& intent : albums) {
+                const auto result = send_prepared_photo_album_intent(provider, scope, intent, path, key, progress);
+                QMetaObject::invokeMethod(qApp, [window, retained_owner, provider, scope, actor,
+                        generation, intent, result] {
+                    if (retained_owner) {
+                        retained_owner->settle_retained_photo_album_send(provider, scope, intent, result);
+                    }
+                    if (window && !window->shutting_down_ && window->client_ == provider
+                            && window->session_generation_ == generation && window->store_.account_scope() == scope
+                            && window->store_.current_user_id() == actor) {
+                        window->finish_attachment_upload(result.ok, "photo album");
+                    }
+                }, Qt::QueuedConnection);
+            }
+            if (singleton) {
+                const auto result = send_prepared_attachment_intent(provider, scope, *singleton, path, key, progress);
+                QMetaObject::invokeMethod(qApp, [window, retained_owner, provider, scope, actor,
+                        generation, intent = *singleton, result] {
+                    if (retained_owner) {
+                        retained_owner->settle_retained_attachment_send(provider, scope, intent, result);
+                    }
+                    if (window && !window->shutting_down_ && window->client_ == provider
+                            && window->session_generation_ == generation && window->store_.account_scope() == scope
+                            && window->store_.current_user_id() == actor) {
+                        window->finish_attachment_upload(result);
+                    }
+                }, Qt::QueuedConnection);
+            }
         }).detach();
+    }
+
+    void dispatch_prepared_photo_album(const telegram_like::client::chat::PendingPhotoAlbumSend& intent) {
+        dispatch_prepared_photo_albums({intent});
     }
 
     static transport::MessageResult send_prepared_attachment_intent(
@@ -71516,7 +71567,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             && features && features->photo_album_send_supported && features->media_send_once_supported
             && features->media_send_clear_draft_supported && !active_cache_file_.empty()
             && account_cache_key().size() == 32 && !cache_writes_blocked_ && files.size() >= 2
-            && files.size() <= client_media::media_group_max_items
+            && files.size() <= 20
             && std::all_of(files.begin(), files.end(), [](const auto& file) {
                 return prepared_desktop_photo(file) && !file.video && !file.animated && !file.as_document
                     && !prepared_desktop_media_options(file) && !file.caption_above;
@@ -71570,32 +71621,75 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 str(text), project_text_formatting(rich)});
             bodies.push_back(std::move(bytes));
         }
-        const auto intent = store_.add_pending_photo_album_send(conversation, photos, options);
-        if (!intent) {
-            show_native_toast("This photo album could not be prepared. Your files have been kept.");
-            return false;
+        using telegram_like::client::chat::PendingAttachmentSend;
+        using telegram_like::client::chat::PendingPhotoAlbumSend;
+        std::vector<PendingPhotoAlbumSend> albums;
+        std::vector<PendingPhotoAlbumSend> published_albums;
+        std::optional<PendingAttachmentSend> singleton;
+        std::string singleton_local;
+        bool published_singleton = false;
+        bool admitted = true;
+        const auto path = qstr(active_cache_file_);
+        const auto scope = store_.account_scope();
+        const auto key = account_cache_key();
+        for (std::size_t offset = 0; offset < photos.size(); offset += client_media::media_group_max_items) {
+            const auto count = std::min(client_media::media_group_max_items, photos.size() - offset);
+            desktop_ui::CachePublishResult saved = desktop_ui::CachePublishResult::Failed;
+            if (count == 1) {
+                const auto& photo = photos[offset];
+                auto scalar_options = options;
+                scalar_options.media_clear_draft = false;
+                singleton_local = store_.add_pending_attachment_send(conversation, photo.text, photo.filename,
+                    "image/png", static_cast<long long>(photo.content.size()), scalar_options, photo.formatting);
+                singleton = store_.pending_attachment_send(conversation, singleton_local);
+                if (singleton) {
+                    saved = desktop_ui::save_prepared_attachment_body(path, scope, *singleton, bodies[offset], key);
+                    published_singleton = saved == desktop_ui::CachePublishResult::Published;
+                }
+            } else {
+                const std::vector<backend::PhotoAlbumUploadPart> group(photos.begin() + offset,
+                    photos.begin() + offset + count);
+                const auto intent = store_.add_pending_photo_album_send(conversation, group, options);
+                if (intent) {
+                    albums.push_back(*intent);
+                    const std::vector<QByteArray> group_bodies(bodies.begin() + offset, bodies.begin() + offset + count);
+                    saved = desktop_ui::save_prepared_photo_album_bodies(path, scope, *intent, group_bodies, key);
+                    if (saved == desktop_ui::CachePublishResult::Published) {
+                        published_albums.push_back(*intent);
+                    }
+                }
+            }
+            if (saved == desktop_ui::CachePublishResult::Failed) {
+                admitted = false;
+                break;
+            }
         }
-        const auto saved = desktop_ui::save_prepared_photo_album_bodies(qstr(active_cache_file_),
-            store_.account_scope(), *intent, bodies, account_cache_key());
         for (auto& body : bodies) {
             desktop_ui::clear_local_passcode_key(body);
         }
-        if (saved == desktop_ui::CachePublishResult::Failed || !save_cache()) {
-            store_.apply_message_deleted(conversation, intent->parts.front().local_message_id);
-            if (saved == desktop_ui::CachePublishResult::Published) {
-                (void)desktop_ui::discard_prepared_photo_album_bodies(qstr(active_cache_file_),
-                    store_.account_scope(), *intent);
+        if (!admitted || !save_cache()) {
+            for (const auto& intent : albums) {
+                store_.apply_message_deleted(conversation, intent.parts.front().local_message_id);
+            }
+            if (!singleton_local.empty()) {
+                store_.apply_message_deleted(conversation, singleton_local);
+            }
+            for (const auto& intent : published_albums) {
+                (void)desktop_ui::discard_prepared_photo_album_bodies(path, scope, intent);
+            }
+            if (published_singleton) {
+                (void)desktop_ui::discard_prepared_attachment_body(path, scope, *singleton);
             }
             render_store();
-            show_native_toast("Could not save this photo album. Check local storage and try again. Your files have been kept.");
+            show_native_toast("Could not save these photos. Check local storage and try again. Your files have been kept.");
             return false;
         }
-        // Durable outbox ownership consumes the prepared stash once, including
-        // a later lost reply. Retry always belongs to this original operation.
+        // All source-sized operations are durable before handing off any part.
+        // Retry owns each original operation; the prepared stash is consumed once.
         if (completed) {
             completed({}, {});
         }
-        dispatch_prepared_photo_album(*intent);
+        dispatch_prepared_photo_albums(albums, singleton);
         if (store_.selected_conversation_id() == conversation) {
             messages_->scrollToBottom();
         }
