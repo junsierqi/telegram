@@ -4319,3 +4319,40 @@ Native pixel checks include the singleton and source removal. Acceptance require
 independent current/candidate builds, retained workflows and actual page review;
 other formats/options, larger selections, schedules, whole-album forwarding and
 complete platform/stage acceptance remain separate required work.
+
+### Atomic ordinary photo-album forward API
+
+The optional authenticated photo-album forward operation accepts two to ten
+ordered, visible static-photo message IDs from one source group. Python checks
+source visibility, target delivery policy and existing forwarding options. The
+shared private forward preparation preserves scalar attribution, forward privacy,
+caption removal and Saved-source behavior; the scalar public API stays intact.
+The destination receives a fresh group identity and existing attachment references.
+No client-supplied sender or attachment metadata establishes authority.
+
+All destination members and one actor-scoped full-ID receipt commit through the
+existing message transaction and persistence guard. Every original source is
+checked again at commit, each new member has a durable change entry, and fanout
+and offline notification work starts only after successful commit. No extra blob
+copies, receipt store or schema are introduced. Failed writes or late permission
+changes leave no partial destination group or new forwarding receipt.
+
+A matching original operation returns stable full destination IDs and the current
+visible surviving destination rows. Source edits, deletion or loss of source
+membership do not resend an already committed operation. Target participation is
+still required. Locally hidden, deleted or fully removed destination members are
+not recreated; changed source IDs, target or flags conflict with the original key.
+Existing shared-reference cleanup keeps forwarded bytes available after source
+message deletion. Existing drop-author and drop-caption rules also apply to each
+member, including hidden-name attribution and reforwarding.
+
+The maintained API driver covers memory, JSON and SQLite, two and ten photos,
+all existing forward flags, Saved origin, real recipient bytes, invalid manifests,
+late source/target membership, photo policy, block and new-chat privacy changes,
+write rollback, concurrent sessions, missed delta, local hiding, partial/empty
+replay, committed ACK loss and fresh service processes. Old scalar forward,
+privacy/author, ordinary album, reliable media/text and compiled account callers
+remain required compatibility checks in actual and isolated candidate roots.
+This is the Python prerequisite. The Qt-free SDK, durable desktop forwarding
+integration, actual whole-album activation/pages and final overall regression
+remain required before accepting the complete feature or either stage.

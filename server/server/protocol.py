@@ -757,6 +757,8 @@ class MessageType(StrEnum):
     PHOTO_ALBUM_UPLOAD_INIT_REQUEST = "photo_album_upload_init_request"
     PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST = "photo_album_upload_complete_request"
     PHOTO_ALBUM_SEND_RESPONSE = "photo_album_send_response"
+    PHOTO_ALBUM_FORWARD_REQUEST = "photo_album_forward_request"
+    PHOTO_ALBUM_FORWARD_RESPONSE = "photo_album_forward_response"
     # Phone-number + OTP authentication (M90)
     PHONE_OTP_REQUEST = "phone_otp_request"
     PHONE_OTP_REQUEST_RESPONSE = "phone_otp_request_response"
@@ -1898,6 +1900,7 @@ class AccountFeaturesResponsePayload:
     media_send_clear_draft_supported: bool = False
     media_send_once_supported: bool = False
     photo_album_send_supported: bool = False
+    photo_album_forward_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -2949,6 +2952,29 @@ class PhotoAlbumSendResponsePayload:
     message_ids: list[str]
     messages: list[MessageDeliverPayload]
     replayed: bool
+
+
+@dataclass(slots=True)
+class PhotoAlbumForwardRequestPayload:
+    source_conversation_id: str
+    source_message_ids: list[str]
+    target_conversation_id: str
+    request_id: str
+    drop_author: bool = False
+    drop_media_captions: bool = False
+
+
+@dataclass(slots=True)
+class PhotoAlbumForwardResponsePayload:
+    source_conversation_id: str
+    source_message_ids: list[str]
+    conversation_id: str
+    request_id: str
+    message_ids: list[str]
+    messages: list[MessageDeliverPayload]
+    replayed: bool
+    drop_author: bool
+    drop_media_captions: bool
 
 
 @dataclass(slots=True)
@@ -4413,6 +4439,17 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.PUSH_TOKEN_LIST_REQUEST:
         return {}
+    if message_type == MessageType.PHOTO_ALBUM_FORWARD_REQUEST:
+        required = {"source_conversation_id", "source_message_ids", "target_conversation_id", "request_id"}
+        allowed = required | {"drop_author", "drop_media_captions"}
+        if (not isinstance(payload, dict) or required - set(payload) or set(payload) - allowed
+                or any(not isinstance(payload.get(name), str) or not payload[name]
+                       for name in ("source_conversation_id", "target_conversation_id", "request_id"))
+                or not isinstance(payload.get("source_message_ids"), list)
+                or type(payload.get("drop_author", False)) is not bool
+                or type(payload.get("drop_media_captions", False)) is not bool):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return PhotoAlbumForwardRequestPayload(**payload)
     if message_type in (MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST,
                         MessageType.PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST):
         if not isinstance(payload, dict):

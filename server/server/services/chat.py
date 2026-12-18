@@ -1449,9 +1449,13 @@ class ChatService:
         now_ms: int,
         *,
         forward_source: tuple[str, str] | None = None,
+        additional_forward_sources: tuple[tuple[str, str], ...] = (),
         send_receipt: MessageSendReceipt | None = None,
     ) -> None:
         first = messages[0]
+        if additional_forward_sources and (forward_source is None
+                or len(additional_forward_sources) + 1 != len(messages)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         if (send_receipt is not None and send_receipt.message_ids
                 and send_receipt.message_ids != tuple(message["message_id"] for message in messages)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
@@ -1482,9 +1486,10 @@ class ChatService:
                     )
                     initialize_media_read(message)
                 if forward_source is not None:
-                    source = self._require_participant(forward_source[0], actor)
-                    if self._find_visible_message(source, forward_source[1], actor).get("deleted"):
-                        raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+                    for source_conversation, source_message in (forward_source, *additional_forward_sources):
+                        source = self._require_participant(source_conversation, actor)
+                        if self._find_visible_message(source, source_message, actor).get("deleted"):
+                            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
                 replies, reply_attachments = (
                     ([], []) if scheduled or first.get("business_bot")
                     else self._business_responses(conversation, actor, now_ms)
@@ -1543,11 +1548,14 @@ class ChatService:
                                 if next_scheduled is not None:
                                     conversation.messages.append(next_scheduled)
                                 if not scheduled:
-                                    self._record_change(
-                                        conversation, kind="message_deliver",
-                                        message_id=first["message_id"], sender_user_id=actor,
-                                        text=first["text"],
-                                    )
+                                    # A forwarded album needs every member in missed deltas.
+                                    changes_to_record = messages if additional_forward_sources else [first]
+                                    for delivered in changes_to_record:
+                                        self._record_change(
+                                            conversation, kind="message_deliver",
+                                            message_id=delivered["message_id"],
+                                            sender_user_id=delivered["sender_user_id"], text=delivered["text"],
+                                        )
                                 self._save_message_batch()
                             except Exception:
                                 del conversation.messages[previous_message_count:]
@@ -4293,6 +4301,101 @@ class ChatService:
             request_id=request_id,
         )
 
+    def forward_photo_album_once(
+        self,
+        *,
+        source_conversation_id: str,
+        source_message_ids: list[str],
+        target_conversation_id: str,
+        actor_user_id: str,
+        request_id: str,
+        drop_author: bool = False,
+        drop_media_captions: bool = False,
+    ) -> tuple[list[str], list[MessageDeliverPayload], bool]:
+        request_id = validate_send_request_id(request_id)
+        if (not request_id
+                or not all(isinstance(value, str) and value and len(value) <= 128 and "\0" not in value
+                           for value in (source_conversation_id, target_conversation_id, actor_user_id))
+                or type(source_message_ids) is not list or not 2 <= len(source_message_ids) <= MEDIA_GROUP_MAX_ITEMS
+                or any(not isinstance(value, str) or not value or len(value) > 256 or "\0" in value
+                       for value in source_message_ids)
+                or len(set(source_message_ids)) != len(source_message_ids)
+                or type(drop_author) is not bool or type(drop_media_captions) is not bool
+                or (drop_media_captions and not drop_author)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose an ordered photo album and valid forwarding options.")
+        fingerprint = intent_fingerprint({
+            "kind": "photo_album_forward", "source_conversation_id": source_conversation_id,
+            "source_message_ids": source_message_ids, "target_conversation_id": target_conversation_id,
+            "drop_author": drop_author, "drop_media_captions": drop_media_captions,
+        })
+        with self.message_mutation():
+            previous = self._state.message_send_receipts.get((actor_user_id, request_id))
+            target = (self._require_participant(target_conversation_id, actor_user_id) if previous
+                      else self.require_message_delivery(target_conversation_id, actor_user_id))
+            if previous is not None:
+                if (previous.user_id != actor_user_id or previous.request_id != request_id
+                        or previous.conversation_id != target_conversation_id or previous.fingerprint != fingerprint
+                        or len(previous.message_ids) != len(source_message_ids)
+                        or previous.message_id != previous.message_ids[0]):
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD,
+                                       "This forwarding operation was already used for another intent.")
+                current = []
+                for identifier in previous.message_ids:
+                    try:
+                        message = self._find_visible_message(target, identifier, actor_user_id)
+                    except ServiceError as error:
+                        if error.code != ErrorCode.UNKNOWN_MESSAGE:
+                            raise
+                        continue
+                    if (message.get("sender_user_id") != actor_user_id
+                            or message.get("send_request_id") != request_id):
+                        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "The stored album identity does not match.")
+                    if not message.get("deleted"):
+                        current.append(self._message_delivery(target_conversation_id, message))
+                return list(previous.message_ids), current, True
+            source = self._require_participant(source_conversation_id, actor_user_id)
+            originals = [self._find_visible_message(source, identifier, actor_user_id)
+                         for identifier in source_message_ids]
+            positions = {message["message_id"]: index for index, message in enumerate(source.messages)}
+            order = [positions[identifier] for identifier in source_message_ids]
+            group = optional_media_group_id(originals[0].get("grouped_id", ""))
+            if not group or order != sorted(order):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose photos in their original album order.")
+            for message in originals:
+                if message.get("deleted"):
+                    raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+                filename, mime_type, size_bytes = self._attachment_meta(message)
+                validate_photo_metadata(filename, mime_type, size_bytes)
+                if (message.get("scheduled") or message.get("grouped_id") != group
+                        or not message.get("attachment_id")
+                        or any(message.get(name) for name in (
+                            "document_media", "contact_card", "poll", "checklist", "call_action", "pin_action"))):
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose visible photos from one album.")
+            destination_group = optional_media_group_id(new_media_group_id())
+            if (not destination_group or destination_group == group
+                    or any(message.get("grouped_id") == destination_group for message in target.messages)):
+                raise ServiceError(ErrorCode.UNKNOWN, "The forwarded photo group could not be created.")
+            now = self._now_ms()
+            messages = []
+            for identifier in source_message_ids:
+                message = self._prepare_forward_message(
+                    source_conversation_id, identifier, target, actor_user_id, drop_author, drop_media_captions,
+                )
+                message.update(grouped_id=destination_group, created_at_ms=now, send_request_id=request_id)
+                messages.append(message)
+            identifiers = tuple(message["message_id"] for message in messages)
+            receipt = MessageSendReceipt(
+                actor_user_id, request_id, target_conversation_id, identifiers[0], fingerprint, identifiers,
+            )
+            self._commit_new_messages(
+                target, messages, now, forward_source=(source_conversation_id, source_message_ids[0]),
+                additional_forward_sources=tuple((source_conversation_id, identifier)
+                                                 for identifier in source_message_ids[1:]),
+                send_receipt=receipt,
+            )
+            return list(identifiers), [self._message_delivery(target_conversation_id, message)
+                                       for message in messages], False
+
     def _forward_message(
         self,
         *,
@@ -4324,60 +4427,10 @@ class ChatService:
                     conflict_message="This forwarding operation was already used for another intent.",
                 )
                 return self._message_delivery(target_conversation_id, message), True
-            source_conversation = self._require_participant(source_conversation_id, actor_user_id)
-            source = self._find_visible_message(source_conversation, source_message_id, actor_user_id)
-            if source.get("deleted"):
-                raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-            reject_pin_action_mutation(source)
-            if call_message_payload(source.get("call_action")) is not None:
-                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be forwarded.")
-            if source.get("checklist") and target.effective_peer_kind == "channel":
-                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
-                                   "Checklists cannot be forwarded to a channel.")
-            poll_record = poll_record_for_message(source, self._state.poll_records)
-            if (poll_record is not None and poll_record.data.get("public_votes")
-                    and target.effective_peer_kind == "channel"):
-                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
-                                   "Public-vote polls cannot be forwarded to a channel.")
-            text = str(source.get("text", ""))
-            if not text.strip() and not source.get("attachment_id"):
-                raise ServiceError(ErrorCode.EMPTY_MESSAGE)
-            attribution = {} if drop_author else self._forward_attribution(
-                source, source_conversation_id, source_message_id, actor_user_id,
+            message = self._prepare_forward_message(
+                source_conversation_id, source_message_id, target, actor_user_id,
+                drop_author, drop_media_captions,
             )
-            remove_caption = (drop_media_captions and bool(source.get("attachment_id"))
-                              and poll_record is None)
-            message = {
-                "message_id": self._allocate_message_id(target),
-                "sender_user_id": actor_user_id,
-                "text": "" if remove_caption else text,
-                "created_at_ms": self._now_ms(),
-                **attribution,
-            }
-            if source.get("attachment_id"):
-                message["attachment_id"] = str(source["attachment_id"])
-                if source.get("document_media"):
-                    message["document_media"] = source["document_media"]
-            if poll_record is not None:
-                message["poll_id"] = poll_record.poll_id
-                message["poll"] = poll_record.data
-                message["poll_forwarded"] = True
-            if source.get("checklist"):
-                checklist = deepcopy(source["checklist"])
-                checklist["revision"] = 1
-                message["checklist"] = checklist
-            if source.get("contact_card"):
-                message["contact_card"] = dict(source["contact_card"])
-            if source.get("formatting") and not remove_caption:
-                message["formatting"] = source["formatting"]
-            if target.effective_peer_kind == "user" and target.participant_user_ids == [actor_user_id]:
-                # Private grouping describes the immediate Saved source, not public attribution.
-                origin_fields = ("saved_source_conversation_id", "saved_source_message_id")
-                if source_conversation is not target:
-                    message["saved_source_conversation_id"] = source_conversation_id
-                    message["saved_source_message_id"] = source_message_id
-                elif all(isinstance(source.get(name), str) and source[name] for name in origin_fields):
-                    message.update((name, source[name]) for name in origin_fields)
             receipt = None
             if request_id:
                 message["send_request_id"] = request_id
@@ -4389,6 +4442,71 @@ class ChatService:
                 forward_source=(source_conversation_id, source_message_id), send_receipt=receipt,
             )
             return self._message_delivery(target_conversation_id, message), False
+
+    def _prepare_forward_message(
+        self,
+        source_conversation_id: str,
+        source_message_id: str,
+        target: ConversationRecord,
+        actor_user_id: str,
+        drop_author: bool,
+        drop_media_captions: bool,
+    ) -> dict:
+        source_conversation = self._require_participant(source_conversation_id, actor_user_id)
+        source = self._find_visible_message(source_conversation, source_message_id, actor_user_id)
+        if source.get("deleted"):
+            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+        reject_pin_action_mutation(source)
+        if call_message_payload(source.get("call_action")) is not None:
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be forwarded.")
+        if source.get("checklist") and target.effective_peer_kind == "channel":
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
+                               "Checklists cannot be forwarded to a channel.")
+        poll_record = poll_record_for_message(source, self._state.poll_records)
+        if (poll_record is not None and poll_record.data.get("public_votes")
+                and target.effective_peer_kind == "channel"):
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
+                               "Public-vote polls cannot be forwarded to a channel.")
+        text = str(source.get("text", ""))
+        if not text.strip() and not source.get("attachment_id"):
+            raise ServiceError(ErrorCode.EMPTY_MESSAGE)
+        attribution = {} if drop_author else self._forward_attribution(
+            source, source_conversation_id, source_message_id, actor_user_id,
+        )
+        remove_caption = (drop_media_captions and bool(source.get("attachment_id"))
+                          and poll_record is None)
+        message = {
+            "message_id": self._allocate_message_id(target),
+            "sender_user_id": actor_user_id,
+            "text": "" if remove_caption else text,
+            "created_at_ms": self._now_ms(),
+            **attribution,
+        }
+        if source.get("attachment_id"):
+            message["attachment_id"] = str(source["attachment_id"])
+            if source.get("document_media"):
+                message["document_media"] = source["document_media"]
+        if poll_record is not None:
+            message["poll_id"] = poll_record.poll_id
+            message["poll"] = poll_record.data
+            message["poll_forwarded"] = True
+        if source.get("checklist"):
+            checklist = deepcopy(source["checklist"])
+            checklist["revision"] = 1
+            message["checklist"] = checklist
+        if source.get("contact_card"):
+            message["contact_card"] = dict(source["contact_card"])
+        if source.get("formatting") and not remove_caption:
+            message["formatting"] = source["formatting"]
+        if target.effective_peer_kind == "user" and target.participant_user_ids == [actor_user_id]:
+            # Private grouping describes the immediate Saved source, not public attribution.
+            origin_fields = ("saved_source_conversation_id", "saved_source_message_id")
+            if source_conversation is not target:
+                message["saved_source_conversation_id"] = source_conversation_id
+                message["saved_source_message_id"] = source_message_id
+            elif all(isinstance(source.get(name), str) and source[name] for name in origin_fields):
+                message.update((name, source[name]) for name in origin_fields)
+        return message
 
     def _message_delivery(self, conversation_id: str, message: dict) -> MessageDeliverPayload:
         filename, mime_type, size_bytes = self._attachment_meta(message)

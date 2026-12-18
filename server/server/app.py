@@ -155,6 +155,8 @@ from .protocol import (
     PhotoAlbumUploadInitRequestPayload,
     PhotoAlbumUploadCompleteRequestPayload,
     PhotoAlbumSendResponsePayload,
+    PhotoAlbumForwardRequestPayload,
+    PhotoAlbumForwardResponsePayload,
     AttachmentUploadInitResponsePayload,
     AttachmentUploadChunkRequestPayload,
     AttachmentUploadChunkAckPayload,
@@ -2919,6 +2921,44 @@ class ServerApplication:
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
+                    message=exc,
+                )
+
+        if message_type == MessageType.PHOTO_ALBUM_FORWARD_REQUEST:
+            try:
+                assert isinstance(payload, PhotoAlbumForwardRequestPayload)
+                identifiers, messages, replayed = self.chat_service.forward_photo_album_once(
+                    source_conversation_id=payload.source_conversation_id,
+                    source_message_ids=payload.source_message_ids,
+                    target_conversation_id=payload.target_conversation_id,
+                    actor_user_id=session.user_id, request_id=payload.request_id,
+                    drop_author=payload.drop_author, drop_media_captions=payload.drop_media_captions,
+                )
+                if not replayed:
+                    for message in messages:
+                        self._fanout_to_conversation(
+                            conversation_id=payload.target_conversation_id, origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.MESSAGE_DELIVER,
+                            payload=message, correlation_id=f"push_{message.message_id}",
+                        )
+                    if messages:
+                        self._enqueue_mock_pushes_for_offline_recipients(
+                            conversation_id=payload.target_conversation_id, sender_user_id=session.user_id,
+                            body_summary=notification_text(messages[0].text or messages[0].filename,
+                                                           messages[0].formatting),
+                        )
+                return make_response(
+                    MessageType.PHOTO_ALBUM_FORWARD_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id,
+                    payload=PhotoAlbumForwardResponsePayload(
+                        payload.source_conversation_id, payload.source_message_ids,
+                        payload.target_conversation_id, payload.request_id, identifiers, messages, replayed,
+                        payload.drop_author, payload.drop_media_captions,
+                    ),
+                ).to_dict()
+            except ValueError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
                     message=exc,
                 )
 
@@ -6169,6 +6209,7 @@ class ServerApplication:
                 media_send_clear_draft_supported=True,
                 media_send_once_supported=True,
                 photo_album_send_supported=True,
+                photo_album_forward_supported=True,
             )
 
     def _error_response(
