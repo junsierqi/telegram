@@ -4433,3 +4433,45 @@ recorded in TASK-342 remains open for overall regression.
 This is the portable prerequisite. Native recipient/options/comment/stash/retry
 integration, actual page inspection and final overall regression remain required
 before accepting the complete forwarding feature or stages one and two.
+
+### TASK-344 / REQ-98: Durable original comment before photo-album forwarding
+
+The comment-aware `add_pending_photo_album_forward` overload links an existing
+original immediate `PendingTextSend` to a group at admission. The original public
+overload and unlinked four-field source markers remain compatible. Only the text
+row owns its body, formatting and send policy. Group markers retain its original
+local ID/key and an empty-or-canonical confirmed message ID; there is no redundant
+Boolean, copied text payload, new store, schema or service operation.
+
+Unconfirmed links require exactly one matching same-account/actor/target text row.
+Confirmed links cannot retain or reuse that pending operation. Complete member
+references and confirmation IDs must agree before snapshot publication; invalid
+links fail save preflight before output or file truncation. Existing original
+keys remain distinct and are reserved while their linked operation exists. The
+previous reader rejects linked pending snapshots, while ordinary unlinked and
+fully settled snapshots remain compatible.
+
+A bound accepted text receipt confirms the link without changing the immutable
+group intent. Group success is rejected before confirmation. Shared recovery
+retries original unconfirmed text first and skips already confirmed text on group
+retry. Linked pending text cannot be edited into another operation. Current known
+canonical edits/deletions and newer input survive settlement, and the confirmed
+comment ID anchors text-before-group order even at equal timestamps. Removing
+unconfirmed text cancels its dependent groups; removing a group removes its
+unconfirmed text only when no other group still references it. Delivered comments
+remain independent, and late cancelled receipts cannot recreate local data.
+
+`AccountSession::settle_photo_album_forward_comment` provides narrowly scoped
+accepted-account completion after view and transport closure, bound to the
+existing group/text relationship. Ordinary text settlement requirements remain
+unchanged. The new standalone C++ and Python checks exercise actual SDK/TCP JSON
+and SQLite direct sends and distinct-process recovery with separate committed
+text/group ACK loss. They witness original request keys and order, changed current
+input/options, caption edits, source and accepted-comment deletion, partial/empty
+group replay, recipient bytes and preserved drafts. Synthetic typed/cache cases,
+generated PNGs and dropped replies are explicit fixtures. Independent actual and
+candidate builds and old group/text/upload/SDK/account regressions remain required.
+
+This accepts portable comment ordering only. Native recipient/options/comment/
+stash/retry activation, actual pages and final overall regression remain next;
+neither the complete forwarding feature nor stages one and two are complete.

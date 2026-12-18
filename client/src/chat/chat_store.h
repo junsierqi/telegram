@@ -19,10 +19,18 @@
 
 namespace telegram_like::client::chat {
 
+struct PhotoAlbumForwardCommentReference {
+    std::string local_message_id;
+    std::string request_id;
+    bool operator==(const PhotoAlbumForwardCommentReference&) const = default;
+};
+
 struct PendingPhotoAlbumForwardSource {
     std::string conversation_id;
     std::string message_id;
     backend::MessageForwardOptions options;
+    std::optional<PhotoAlbumForwardCommentReference> comment;
+    std::string confirmed_comment_message_id;
     bool operator==(const PendingPhotoAlbumForwardSource&) const = default;
 };
 
@@ -144,6 +152,7 @@ struct PendingPhotoAlbumForward {
     std::string source_conversation_id;
     backend::MessageForwardOptions options;
     std::vector<PendingPhotoAlbumForwardPart> parts;
+    std::optional<PhotoAlbumForwardCommentReference> comment;
     bool operator==(const PendingPhotoAlbumForward&) const = default;
 };
 
@@ -297,6 +306,10 @@ public:
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward(
         const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
         const std::string& conversation_id, const backend::MessageForwardOptions& options = {});
+    [[nodiscard]] std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward(
+        const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
+        const std::string& conversation_id, const backend::MessageForwardOptions& options,
+        const PendingTextSend& comment);
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> pending_photo_album_forward(
         const std::string& conversation_id, const std::string& local_message_id) const;
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> retry_pending_photo_album_forward(
@@ -305,6 +318,10 @@ public:
         const PendingPhotoAlbumForward& intent, const std::string& error);
     [[nodiscard]] bool resolve_pending_photo_album_forward(
         const PendingPhotoAlbumForward& intent, const backend::PhotoAlbumForwardResult& result);
+    // Local ordering only; Python still authorizes both original operations.
+    [[nodiscard]] bool photo_album_forward_ready(const PendingPhotoAlbumForward& intent) const;
+    [[nodiscard]] std::optional<PendingTextSend> pending_photo_album_forward_comment(
+        const PendingPhotoAlbumForward& intent) const;
     void resolve_pending_message(const std::string& conversation_id,
                                  const std::string& local_message_id,
                                  const backend::MessageResult& message);
@@ -360,7 +377,18 @@ public:
 
 private:
     bool publish_photo_album_receipt(const std::string& conversation_id, const std::string& request_id,
-        const std::vector<std::string>& message_ids, const std::vector<backend::MessageResult>& messages);
+        const std::vector<std::string>& message_ids, const std::vector<backend::MessageResult>& messages,
+        const std::string& ordered_after_message_id = {});
+    std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward_impl(
+        const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
+        const std::string& conversation_id, const backend::MessageForwardOptions& options,
+        const PendingTextSend* comment);
+    std::vector<PendingPhotoAlbumForward> unconfirmed_photo_album_forwards(
+        const PendingTextSend& comment) const;
+    void confirm_photo_album_forward_comment(const PendingTextSend& comment, const std::string& message_id);
+    bool cancel_photo_album_members(const std::string& conversation_id, const std::string& request_id,
+        const std::vector<std::string>& local_message_ids);
+    bool cancel_pending_photo_album_forward(const PendingPhotoAlbumForward& intent, bool remove_comment);
     [[nodiscard]] std::string new_send_request_id() const;
     bool mark_send_retry(const std::string& conversation_id, const std::string& local_message_id);
     [[nodiscard]] Conversation& ensure_conversation(const std::string& conversation_id);

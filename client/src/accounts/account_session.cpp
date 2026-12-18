@@ -237,6 +237,20 @@ bool AccountSession::settle_photo_album_forward(const std::string& scope,
         : store_.fail_pending_photo_album_forward(intent, result.error_code + " " + result.error_message);
 }
 
+bool AccountSession::settle_photo_album_forward_comment(const std::string& scope,
+        const chat::PendingPhotoAlbumForward& intent, const backend::MessageResult& result) {
+    if (!owns_local_identity() || scope != store_.account_scope() || intent.account_scope != scope
+            || intent.sender_user_id != authentication_.user_id) {
+        return false;
+    }
+    const auto comment = store_.pending_photo_album_forward_comment(intent);
+    if (!comment || !settle_send(scope, *comment, result, true)) {
+        return false;
+    }
+    return result.ok ? store_.photo_album_forward_ready(intent)
+        : store_.fail_pending_photo_album_forward(intent, result.error_code + " " + result.error_message);
+}
+
 bool AccountSession::accepts_push(const std::string& type, const std::string& envelope) const {
     if (retired_) {
         return false;
