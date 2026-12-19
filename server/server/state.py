@@ -1079,8 +1079,10 @@ class InMemoryState:
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email) WHERE email <> ''")
 
     def _save_sqlite_state(self) -> None:
+        initialize_schema = self._db_file is not None and not self._db_file.exists()
         with self._connect_sqlite() as conn:
-            self._ensure_sqlite_schema(conn)
+            if initialize_schema:
+                self._ensure_sqlite_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("INSERT OR IGNORE INTO runtime_snapshots (snapshot_key) VALUES ('main')")
             replace_snapshot_rows(
@@ -1352,7 +1354,7 @@ class InMemoryState:
                              [(p.photo_id, p.user_id, p.conversation_id, p.content_b64) for p in self.avatar_blobs.values()])
 
     def _load_sqlite_state(self) -> None:
-        if self._db_file is None or not self._db_file.exists():
+        if self._db_file is None:
             return
         with self._connect_sqlite() as conn:
             self._ensure_sqlite_schema(conn)

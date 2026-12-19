@@ -2685,3 +2685,16 @@ Legacy activation and missing media consent do not upgrade through reads or no-o
 Verification uses actual API/Core/native unread badges, memory/JSON/SQLite,
 distinct durable-service processes, rollback, replay and separate actual/candidate
 contexts. Whole service, full-page, platform and first-two-stage acceptance remain open.
+
+## SQLite startup boundary (TASK-354 / REQ-108)
+
+SQLite schema creation and legacy migration run during state initialization, before
+the service accepts requests. Ordinary session and snapshot persistence use existing
+tables and transactions without repeating schema preparation. A missing database
+file is recreated on the next snapshot save. Initialization failures propagate;
+saved empty snapshots and transaction rollback retain their existing semantics.
+
+The account SDK keeps its 3000ms response deadline. The owned regression can apply
+an explicit post-startup schema delay to detect accidental request-time DDL; this
+fixture does not measure natural latency or establish that all login delays are
+resolved. JSON and PostgreSQL persistence retain their existing boundaries.

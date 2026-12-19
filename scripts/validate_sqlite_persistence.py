@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from server.server.state import InMemoryState  # noqa: E402
 
 
 def _login(app: ServerApplication, username: str, password: str, device_id: str, seq: int) -> dict:
@@ -196,7 +197,78 @@ def test_saved_empty_snapshot_does_not_seed_accounts():
             assert not restored.state.sessions and not restored.state.conversations
 
 
+def test_schema_prepared_before_requests():
+    with tempfile.TemporaryDirectory(prefix="sqlite-startup-") as tmp:
+        path = Path(tmp) / "service.sqlite"
+        app = ServerApplication(db_file=str(path))
+        with app.state._connect_sqlite() as conn:
+            assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'sessions'").fetchone()
+        with patch.object(app.state, "_ensure_sqlite_schema", side_effect=AssertionError("request repeated schema preparation")):
+            session = _login(app, "alice", "alice_pw", "startup-device", 1)
+            response = _send_message(app, session, "no request schema work", 2)
+            assert response["type"] == "message_deliver", response
+            app.state.save_runtime_state()
+        restored = ServerApplication(db_file=str(path))
+        assert session["session_id"] in restored.state.sessions
+        assert any(message["text"] == "no request schema work"
+                   for message in restored.state.conversations["conv_alice_bob"].messages)
+
+
+def test_legacy_schema_migrated_at_startup():
+    with tempfile.TemporaryDirectory(prefix="sqlite-legacy-") as tmp:
+        path = Path(tmp) / "legacy.sqlite"
+        user = ServerApplication().state.users["u_alice"]
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("CREATE TABLE users (user_id TEXT PRIMARY KEY, username TEXT NOT NULL, "
+                         "password_hash TEXT NOT NULL, display_name TEXT NOT NULL)")
+            conn.execute("INSERT INTO users VALUES (?, ?, ?, ?)",
+                         (user.user_id, user.username, user.password_hash, "Legacy Alice"))
+            conn.commit()
+        finally:
+            conn.close()
+        app = ServerApplication(db_file=str(path))
+        assert set(app.state.users) == {"u_alice"}
+        assert app.state.users["u_alice"].display_name == "Legacy Alice"
+        with patch.object(app.state, "_ensure_sqlite_schema", side_effect=AssertionError("migration deferred to login")):
+            session = _login(app, "alice", "alice_pw", "legacy-device", 1)
+        assert session["session_id"] in ServerApplication(db_file=str(path)).state.sessions
+
+
+def test_missing_database_recreated_on_save():
+    with tempfile.TemporaryDirectory(prefix="sqlite-recreate-") as tmp:
+        path = Path(tmp) / "service.sqlite"
+        app = ServerApplication(db_file=str(path))
+        session = _login(app, "alice", "alice_pw", "recreate-device", 1)
+        _send_message(app, session, "survives recreation", 2)
+        path.unlink()
+        app.state.save_runtime_state()
+        restored = ServerApplication(db_file=str(path))
+        assert session["session_id"] in restored.state.sessions
+        assert any(message["text"] == "survives recreation"
+                   for message in restored.state.conversations["conv_alice_bob"].messages)
+
+
+def test_schema_failure_surfaces_and_retry_migrates():
+    with tempfile.TemporaryDirectory(prefix="sqlite-init-failure-") as tmp:
+        path = Path(tmp) / "service.sqlite"
+        with patch.object(InMemoryState, "_ensure_sqlite_schema", side_effect=sqlite3.OperationalError("fixture schema failure")):
+            try:
+                ServerApplication(db_file=str(path))
+            except sqlite3.OperationalError:
+                pass
+            else:
+                raise AssertionError("Schema initialization failure swallowed")
+        app = ServerApplication(db_file=str(path))
+        session = _login(app, "alice", "alice_pw", "retry-device", 1)
+        assert session["session_id"] in ServerApplication(db_file=str(path)).state.sessions
+
+
 SCENARIOS = [
+    ("schema_prepared_before_requests", test_schema_prepared_before_requests),
+    ("legacy_schema_migrated_at_startup", test_legacy_schema_migrated_at_startup),
+    ("missing_database_recreated_on_save", test_missing_database_recreated_on_save),
+    ("schema_failure_surfaces_and_retry_migrates", test_schema_failure_surfaces_and_retry_migrates),
     ("snapshot_failure_preserves_prior_state", test_snapshot_failure_preserves_prior_state),
     ("sqlite_persists_core_state", test_sqlite_persists_core_state),
     ("json_mode_still_works", test_json_mode_still_works),
