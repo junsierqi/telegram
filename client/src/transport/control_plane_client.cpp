@@ -1348,13 +1348,47 @@ MessageResult ControlPlaneClient::forward_message_with_options(
         result.error_code = "rate_limited";
         return result;
     }
+    result = forward_message_with_request(source_conversation_id, source_message_id,
+        target_conversation_id, *request_id, options, actor);
+    if (result.ok || result.error_code == "invalid_input_payload" || result.error_code == "unknown_conversation"
+            || result.error_code == "conversation_access_denied" || result.error_code == "unknown_message"
+            || result.error_code == "message_already_deleted" || result.error_code == "empty_message"
+            || result.error_code == "conversation_permission_denied" || result.error_code == "unsupported_provider") {
+        mutation_requests_->complete(key, *request_id);
+    }
+    return result;
+}
+
+MessageResult ControlPlaneClient::forward_message_once(
+        const std::string& source_conversation_id, const std::string& source_message_id,
+        const std::string& target_conversation_id, const std::string& request_id,
+        const backend::MessageForwardOptions& options) {
+    const auto actor = user_id_;
+    return forward_message_with_request(source_conversation_id, source_message_id,
+        target_conversation_id, request_id, options, actor);
+}
+
+MessageResult ControlPlaneClient::forward_message_with_request(
+        const std::string& source_conversation_id, const std::string& source_message_id,
+        const std::string& target_conversation_id, const std::string& request_id,
+        const backend::MessageForwardOptions& options, const std::string& actor) {
+    MessageResult result;
+    const auto valid_identifier = [](const std::string& value) {
+        return !value.empty() && value.size() <= 256 && value.find('\0') == std::string::npos;
+    };
+    if (!options.valid() || !backend::valid_text_send_request_id(request_id)
+            || !valid_identifier(source_conversation_id) || !valid_identifier(source_message_id)
+            || !valid_identifier(target_conversation_id)) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
     const auto response = send_and_wait("message_forward",
         "{\"source_conversation_id\":" + quote(source_conversation_id)
         + ",\"source_message_id\":" + quote(source_message_id)
         + ",\"target_conversation_id\":" + quote(target_conversation_id)
         + ",\"drop_author\":" + (options.drop_author ? "true" : "false")
         + ",\"drop_media_captions\":" + (options.drop_media_captions ? "true" : "false")
-        + ",\"request_id\":" + quote(*request_id) + "}");
+        + ",\"request_id\":" + quote(request_id) + "}");
     if (!response) {
         result.error_code = "transport_error";
         return result;
@@ -1371,12 +1405,6 @@ MessageResult ControlPlaneClient::forward_message_with_options(
         if (result.error_code.empty()) {
             result.error_code = "bad_response";
         }
-        if (result.error_code == "invalid_input_payload" || result.error_code == "unknown_conversation"
-                || result.error_code == "conversation_access_denied" || result.error_code == "unknown_message"
-                || result.error_code == "message_already_deleted" || result.error_code == "empty_message"
-                || result.error_code == "conversation_permission_denied" || result.error_code == "unsupported_provider") {
-            mutation_requests_->complete(key, *request_id);
-        }
         return result;
     }
     const auto boolean = [&](std::string_view name) -> const bool* {
@@ -1390,7 +1418,7 @@ MessageResult ControlPlaneClient::forward_message_with_options(
     const auto* text = find_member(*body, "text");
     if (!replayed || !drop_author || *drop_author != options.drop_author
             || !drop_captions || *drop_captions != options.drop_media_captions
-            || extract_string(*body, "request_id") != *request_id
+            || extract_string(*body, "request_id") != request_id
             || extract_string(*body, "conversation_id") != target_conversation_id
             || extract_string(*body, "sender_user_id") != actor
             || extract_string(*body, "source_conversation_id") != source_conversation_id
@@ -1451,9 +1479,8 @@ MessageResult ControlPlaneClient::forward_message_with_options(
         return result;
     }
     result.conversation_id = target_conversation_id;
-    result.request_id = *request_id;
+    result.request_id = request_id;
     result.replayed = *replayed;
-    mutation_requests_->complete(key, *request_id);
     return result;
 }
 

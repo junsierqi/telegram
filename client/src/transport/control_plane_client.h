@@ -191,6 +191,10 @@ public:
     [[nodiscard]] MessageResult forward_message_with_options(
         const std::string& source_conversation_id, const std::string& source_message_id,
         const std::string& target_conversation_id, const backend::MessageForwardOptions& options) override;
+    [[nodiscard]] MessageResult forward_message_once(
+        const std::string& source_conversation_id, const std::string& source_message_id,
+        const std::string& target_conversation_id, const std::string& request_id,
+        const backend::MessageForwardOptions& options = {}) override;
 
     [[nodiscard]] MessageReactionResult toggle_reaction(const std::string& conversation_id,
                                                         const std::string& message_id,
@@ -718,6 +722,10 @@ private:
     [[nodiscard]] MessagePinResult request_pin_update(
         const std::string& operation, const std::string& payload,
         const std::string& conversation_id, const std::string& message_id, bool pinned);
+    [[nodiscard]] MessageResult forward_message_with_request(
+        const std::string& source_conversation_id, const std::string& source_message_id,
+        const std::string& target_conversation_id, const std::string& request_id,
+        const backend::MessageForwardOptions& options, const std::string& actor);
     [[nodiscard]] MessageSearchResult search_messages_impl(const std::string& query,
                                                           const std::string& conversation_id, int limit, int offset,
                                                           bool archived_only);

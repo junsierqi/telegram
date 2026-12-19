@@ -4542,3 +4542,24 @@ Mixed selections, singleton group fragments, other media, silent/scheduled
 forwarding, remaining source contexts and full stage/platform acceptance remain
 under the existing ledger. This section records behavior under validation; its
 presence alone is not runtime acceptance.
+
+## Caller-owned scalar forwarding SDK (TASK-348 / REQ-102)
+
+The optional `forward_message_once` interface sends the exact caller request
+identity through the existing `message_forward` protocol and Python receipt.
+Its default provider implementation reports unsupported. Existing forwarding
+entry points retain their automatic process-local operation keys and intentional
+repeat behavior; explicit calls do not allocate, complete or restore that cache.
+
+Both entry points use one actor-bound wire and receipt validator. Source,
+original message, target, request key, options, replay marker and structured
+content retain their existing checks. Replayed content comes from the current
+authorized target copy, including legitimate edits; source disappearance cannot
+create another copy, and a removed or inaccessible target stays authoritative.
+
+Acceptance requires separate actual/candidate builds and real SDK/service
+process recovery, current permission/data checks, malformed replies, explicit
+and automatic operation interleaving, concurrency and retained native callers.
+This is a SDK prerequisite. Protected scalar pending intents and native mixed
+selection remain subsequent work; this section does not accept their UI or
+complete desktop/service stages.
