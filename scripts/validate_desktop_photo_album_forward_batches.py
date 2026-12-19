@@ -66,9 +66,15 @@ FILE_CASES = {
 CASES.update(FILE_CASES)
 AS_FILE_CASES = {"as-" + name: value for name, value in FILE_CASES.items()}
 CASES.update(AS_FILE_CASES)
+VIDEO_CASES = {"video-" + name: value for name, value in FILE_CASES.items()}
+CASES.update(VIDEO_CASES)
 FILE_DOCUMENT = {"kind": "file", "width": 0, "height": 0, "duration_ms": 0}
 AS_FILES = (("original-as-file.png", "image/png", PHOTOS[0][1]),
             ("original-as-file.mp4", "video/mp4", (ROOT / "scripts/fixtures/story-blue.mp4").read_bytes()))
+VIDEO_DOCUMENT = {"kind": "regular", "width": 128, "height": 72, "duration_ms": 1000}
+VIDEO_FILE = ROOT / "scripts/fixtures/business-bot-video.mp4"
+VIDEO_FILES = (("original-video.mp4", "video/mp4", VIDEO_FILE.read_bytes()),
+               ("second-video.mp4", "video/mp4", VIDEO_FILE.read_bytes()))
 
 
 def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ...],
@@ -193,6 +199,8 @@ def verify(args: argparse.Namespace) -> dict:
         "client/src/app_desktop/tests/photo_album_forward_batch_smoke.cpp",
         "scripts/validate_desktop_photo_album_forward_batches.py", "server/server/app.py",
         "server/server/services/chat.py", "scripts/validation_media.py", "scripts/fixtures/story-blue.mp4",
+        "client/src/app_desktop/tests/photo_album_forward_smoke.h", "scripts/fixtures/business-bot-video.mp4",
+        "scripts/fixtures/business-bot-video.json",
     )
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     inputs = {n: sha(ROOT / n) for n in sources}
@@ -210,9 +218,11 @@ def verify(args: argparse.Namespace) -> dict:
         folder.mkdir()
         record_case = case
         explicit_file = case in AS_FILE_CASES
-        case = case.removeprefix("as-") if explicit_file else case
+        video_case = case in VIDEO_CASES
+        case = case.removeprefix("video-") if video_case else case.removeprefix("as-") if explicit_file else case
         file_case = case in FILE_CASES
-        files = AS_FILES if explicit_file else FILES
+        files = VIDEO_FILES if video_case else AS_FILES if explicit_file else FILES
+        document = VIDEO_DOCUMENT if video_case else FILE_DOCUMENT if explicit_file else None
         scenario = case.removeprefix("mixed-") if case.startswith("mixed-") else case
         if file_case:
             scenario = "text-loss" if case == "file-comment-loss" else case.removeprefix("file-")
@@ -239,6 +249,8 @@ def verify(args: argparse.Namespace) -> dict:
                 "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
                 "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "mixed-last-loss",
                     "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
+            if video_case:
+                config.update(video_file=str(VIDEO_FILE), video_document=VIDEO_DOCUMENT, video_color=[0, 135, 254])
             versions = []
             originals = []
 
@@ -257,7 +269,19 @@ def verify(args: argparse.Namespace) -> dict:
                     (folder / (phase + ".log")).read_text(encoding="utf-8"))
                 assert version and version[1] == version[2] == "6.11.3"
                 versions.append({"compile": version[1], "runtime": version[2]})
-                return json.loads((ui / ("album-batch-" + phase + ".json")).read_text())
+                proof = json.loads((ui / ("album-batch-" + phase + ".json")).read_text())
+                if video_case:
+                    if phase == "first":
+                        assert (folder / "album-video-source.png").is_file(), "Actual source decoder frame missing"
+                    operations = config.get("expected_operations", [])
+                    if scenario == "cancel-first":
+                        operations = operations[1:]
+                    elif scenario == "cancel-last":
+                        operations = operations[:-1]
+                    if proof.get("message_ids") and not proof.get("closed_owner") and any(
+                            operation.get("video") for operation in operations):
+                        assert (folder / "album-video-target.png").is_file(), "Actual confirmed-copy decoder frame missing"
+                return proof
 
             drop_index = 0 if scalar_loss or case == "first-loss" else len(counts) - 1
             gate = str(ui / "album-batch-comment-release") if scenario.startswith("cancel-") or config["capture_pending"] else ""
@@ -281,10 +305,10 @@ def verify(args: argparse.Namespace) -> dict:
                         # Ordinary attachment creation has an established two-per-second limit.
                         time.sleep(0.51)
                         filename, mime, content = files[index]
-                        if explicit_file:
+                        if explicit_file or video_case:
                             payload = upload_document(actor, conversation_id=saved, filename=filename,
-                                mime_type=mime, contents=content, document=FILE_DOCUMENT, caption="Original file caption")
-                            assert payload["document_media"] == FILE_DOCUMENT
+                                mime_type=mime, contents=content, document=document, caption="Original file caption")
+                            assert payload["document_media"] == document
                         else:
                             response = actor.request(MessageType.MESSAGE_SEND_ATTACHMENT, {
                                 "conversation_id": saved, "caption": "Original file caption", "filename": filename,
@@ -296,7 +320,7 @@ def verify(args: argparse.Namespace) -> dict:
                         source_rows.append({"id": identifier, "group": "", "photo": False, "file": True,
                             "file_index": index, "attachment": True, "filename": filename, "mime_type": mime,
                             "size_bytes": len(content), "text": "Original file caption", "formatting": None,
-                            "document_media": FILE_DOCUMENT if explicit_file else None})
+                            "document_media": document, "video": video_case})
                         return identifier
 
                     first_file = source_file() if case in {"file-first-loss", "file-cancel-first"} else ""
@@ -353,7 +377,7 @@ def verify(args: argparse.Namespace) -> dict:
                         partitions[-1].append(row)
                     expected = [{"kind": "group" if len(rows) > 1 else "scalar",
                         "ids": [row["id"] for row in rows], "photo": rows[0]["photo"],
-                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media")}
+                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media", "video")}
                            if rows[0].get("file") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
                     config.update(source=saved, destination=PEER, source_groups=source_groups,
@@ -483,6 +507,9 @@ def verify(args: argparse.Namespace) -> dict:
                         assert len(receipt.message_ids) == len(operation["ids"]) if operation["kind"] == "group" else bool(receipt.message_id) and not receipt.message_ids
                 records[-1].update(recipient_original_bytes_and_order=True, newer_input_preserved=True)
             records[-1]["qt_versions"] = versions
+            if video_case:
+                records[-1]["actual_source_decoder_checked"] = True
+                records[-1]["actual_target_decoder_checked"] = (folder / "album-video-target.png").is_file()
             (evidence / "completed.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
             print("[ok] native original scalar/group references", case, config["count"], flush=True)
     assert inputs == {n: sha(ROOT / n) for n in sources} and sha(binary) == digest

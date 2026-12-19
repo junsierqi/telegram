@@ -217,7 +217,10 @@ bool canonical_forward_photo(const Message& message) {
 }
 
 bool scalar_forward_content(const Message& message) {
-    const bool file_document = media::is_sent_as_file(message.document_media) && message.grouped_id.empty()
+    const bool reference_document = (media::is_sent_as_file(message.document_media)
+            || (message.document_media && message.document_media->kind == media::DocumentMediaKind::Regular
+                && message.mime_type == "video/mp4"))
+        && message.grouped_id.empty()
         && media::valid_document_media_for_mime(*message.document_media, message.mime_type);
     const bool text = !message.text.empty() && message.attachment_id.empty() && message.filename.empty()
         && message.mime_type.empty() && !message.size_bytes && !message.document_media;
@@ -226,8 +229,9 @@ bool scalar_forward_content(const Message& message) {
         && message.attachment_id.find('\0') == std::string::npos
         && message.filename.find('\0') == std::string::npos && message.mime_type.find('\0') == std::string::npos
         && message.size_bytes > 0 && message.size_bytes <= static_cast<long long>(backend::attachment_upload_max_bytes)
-        && (!message.document_media || file_document)
-        && (message.mime_type != "image/png" || file_document || message.size_bytes <= media::photo_max_bytes);
+        && (!message.document_media || reference_document)
+        && (message.mime_type != "image/png" || media::is_sent_as_file(message.document_media)
+            || message.size_bytes <= media::photo_max_bytes);
     const bool formatting = message.formatting.spans.size() <= 256 && message.formatting.blocks.size() <= 256
         && std::all_of(message.formatting.spans.begin(), message.formatting.spans.end(), [](const auto& span) {
             return span.offset >= 0 && span.length > 0 && !span.tags.empty();
@@ -4132,7 +4136,10 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                             && !find_member(msg_object, "send_album_index")) {
                         if (const auto* document = find_member(msg_object, "document_media"); document
                                 && !std::holds_alternative<std::nullptr_t>(document->storage)
-                                && (!media::is_sent_as_file(message.document_media)
+                                && (!(media::is_sent_as_file(message.document_media)
+                                        || (message.document_media
+                                            && message.document_media->kind == media::DocumentMediaKind::Regular
+                                            && message.mime_type == "video/mp4"))
                                     || !media::valid_document_media_for_mime(*message.document_media, message.mime_type))) {
                             if (error) {
                                 *error = "invalid_message_forward_intent";

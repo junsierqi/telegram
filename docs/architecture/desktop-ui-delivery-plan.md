@@ -4663,3 +4663,23 @@ independent recipient bytes/metadata and inspected affected pages. Video bytes
 in a file card do not establish video playback acceptance. Other media kinds,
 non-PNG groups, remaining source contexts, platform delivery and complete
 desktop/service stages remain open.
+
+## Ordinary MP4 forwarding references (TASK-353 / REQ-107)
+
+Validated ungrouped Regular documents with video/mp4 MIME reuse the original
+scalar reference and its protected metadata. The existing 64 MiB attachment
+limit applies. File-mode MP4 retains non-inline file presentation; other
+Regular MIME and structured media kinds remain separate acceptance work.
+No public product interface, protocol, service endpoint or schema changes are
+needed for this extension.
+
+Native selections preserve the existing mixed order, original comment and
+request keys through recovery. Ordinary video cards use the existing viewer;
+the current test adapter opens the actual source and confirmed copy, checks
+decoded dimensions, duration, pixels and original bytes, pauses and closes,
+and retains the newer draft. Only the owned test player's local volume is
+temporarily muted and restored. This does not change system audio settings.
+
+Current actual/candidate verification is pending. Metadata-only size bounds
+do not establish a real 64 MiB transfer; basic decoded-video checks do not
+accept every player control or remaining media/source/platform/stage flow.

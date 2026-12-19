@@ -35,6 +35,10 @@ AS_FILE_CASES = ("as-file-png", "as-file-video", "as-file-plain", "as-file-names
     "as-file-forward-lost", "as-file-comment-lost", "as-file-source-gone", "as-file-source-revoked",
     "as-file-target-edited", "as-file-target-gone", "as-file-target-revoked")
 CASES += AS_FILE_CASES
+VIDEO_CASES = ("video-plain", "video-names", "video-caption", "video-forward-lost", "video-comment-lost",
+    "video-source-gone", "video-source-revoked", "video-target-edited", "video-target-gone", "video-target-revoked")
+CASES += VIDEO_CASES
+VIDEO_DOCUMENT = {"kind": "regular", "width": 128, "height": 72, "duration_ms": 1000}
 FILE_DOCUMENT = {"kind": "file", "width": 0, "height": 0, "duration_ms": 0}
 EXPLICIT_FIXTURES = ("explicit-file", "photo-as-file", "video-as-file")
 FILE_BYTES = b"Owned original file reference\x00\r\n\xff"
@@ -47,6 +51,7 @@ SOURCES = (
     "server/server/services/chat.py", "server/server/message_sends.py", "scripts/validation_media.py",
     "client/src/media/document_media.h", "client/src/transport/document_media_codec.cpp",
     "scripts/fixtures/story-blue.mp4",
+    "scripts/fixtures/business-bot-video.mp4", "scripts/fixtures/business-bot-video.json",
 )
 
 
@@ -78,7 +83,7 @@ def verify(args: argparse.Namespace) -> dict:
         run("core-state")
         fixtures = evidence / "fixtures"
         run("emit", "emit", fixtures)
-        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES):
+        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES, "video"):
             path = fixtures / (name + ".json")
             run("current-" + name, "decode", path, "accept")
             if args.legacy_reader:
@@ -88,8 +93,11 @@ def verify(args: argparse.Namespace) -> dict:
             if name == "file" and args.previous_scalar_reader:
                 run("scalar350-file", "decode", path, "reject", executable=args.previous_scalar_reader.resolve())
             if args.previous_file_reader:
-                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES else "accept",
+                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES or name == "video" else "accept",
                     executable=args.previous_file_reader.resolve())
+            if args.previous_document_reader:
+                run("document352-" + name, "decode", path, "reject" if name == "video" else "accept",
+                    executable=args.previous_document_reader.resolve())
             original = json.loads(path.read_text())
             mutations = {
                 "source-null": ("send_forward_source", None),
@@ -116,9 +124,9 @@ def verify(args: argparse.Namespace) -> dict:
                     "filename-nul": ("filename", "bad\0name"), "mime-nul": ("mime_type", "text/plain\0"),
                     "attachment-nul": ("attachment_id", "bad\0id"),
                     "file-group": ("grouped_id", "media_group_" + "a" * 32)})
-            if name in EXPLICIT_FIXTURES:
+            if name in EXPLICIT_FIXTURES or name == "video":
                 mutations.update({
-                    "other-kind": ("document_media", {"kind": "regular", "width": 64, "height": 48, "duration_ms": 1000}),
+                    "other-kind": ("document_media", {"kind": "animation", "width": 64, "height": 48, "duration_ms": 1000}),
                     "file-width": ("document_media", {"kind": "file", "width": -1, "height": 48}),
                     "file-shape": ("document_media", {"kind": "file", "width": 64, "height": 0}),
                     "file-duration": ("document_media", {"kind": "file", "duration_ms": -1}),
@@ -128,6 +136,9 @@ def verify(args: argparse.Namespace) -> dict:
                     "file-group": ("grouped_id", "media_group_" + "a" * 32),
                     "file-over-limit": ("size_bytes", 64 * 1024 * 1024 + 1),
                 })
+            if name == "video":
+                mutations.update({"video-wrong-mime": ("mime_type", "video/webm"),
+                    "video-regular-png": ("mime_type", "image/png")})
             for label, (field, value) in mutations.items():
                 changed = deepcopy(original)
                 row = next(m for room in changed["conversations"] for m in room["messages"]
@@ -142,9 +153,15 @@ def verify(args: argparse.Namespace) -> dict:
     for engine in args.storage or ("sqlite", "json"):
         for selected_case in args.case or CASES:
             explicit_file = selected_case in AS_FILE_CASES
-            ordinary_file = selected_case.startswith("file-") or explicit_file
-            case = selected_case.removeprefix("as-file-") if explicit_file else (
-                selected_case.removeprefix("file-") if ordinary_file else selected_case)
+            video = selected_case in VIDEO_CASES
+            ordinary_file = selected_case.startswith("file-") or explicit_file or video
+            case = selected_case
+            if video:
+                case = selected_case.removeprefix("video-")
+            elif explicit_file:
+                case = selected_case.removeprefix("as-file-")
+            elif ordinary_file:
+                case = selected_case.removeprefix("file-")
             folder = evidence / engine / selected_case
             folder.mkdir(parents=True)
             photo = not ordinary_file and case in {"photo", "caption", "fragment", "source-gone", "target-edited"}
@@ -156,7 +173,7 @@ def verify(args: argparse.Namespace) -> dict:
                         "drop_captions": case in {"caption", "target-edited"},
                         "with_comment": comment, "expect_rejection": False,
                         "forward_replayed": False, "comment_replayed": False,
-                        "document_media": FILE_DOCUMENT if explicit_file else None}
+                        "document_media": VIDEO_DOCUMENT if video else FILE_DOCUMENT if explicit_file else None}
             path = folder / "manifest.json"
             cache = folder / "original-cache.json"
             with tempfile.TemporaryDirectory(prefix="owned-scalar-reference-") as temporary:
@@ -171,7 +188,11 @@ def verify(args: argparse.Namespace) -> dict:
                         payload = {"conversation_id": source_id, "text": "Original scalar text"}
                         kind = MessageType.MESSAGE_SEND
                         if photo or ordinary_file:
-                            if explicit_file:
+                            if video:
+                                content = (ROOT / "scripts/fixtures/business-bot-video.mp4").read_bytes()
+                                filename = "ordinary-video.mp4"
+                                mime = "video/mp4"
+                            elif explicit_file:
                                 content = ((ROOT / "scripts/fixtures/story-blue.mp4").read_bytes() if case == "video"
                                            else FILE_BYTES if case == "plain" else PHOTOS[0][1])
                                 filename = "as-file.mp4" if case == "video" else "as-file.bin" if case == "plain" else "as-file.png"
@@ -185,11 +206,12 @@ def verify(args: argparse.Namespace) -> dict:
                                 "content_b64": base64.b64encode(content).decode("ascii"), "size_bytes": len(content)}
                             kind = MessageType.MESSAGE_SEND_ATTACHMENT
                         def create_source(peer: Peer, conversation_id: str) -> str:
-                            if explicit_file:
+                            if explicit_file or video:
+                                document = VIDEO_DOCUMENT if video else FILE_DOCUMENT
                                 message = upload_document(peer, conversation_id=conversation_id,
-                                    filename=filename, mime_type=mime, contents=content, document=FILE_DOCUMENT,
+                                    filename=filename, mime_type=mime, contents=content, document=document,
                                     caption="Original scalar caption")
-                                assert message["document_media"] == FILE_DOCUMENT
+                                assert message["document_media"] == document
                             else:
                                 message = expect(peer, kind, {**payload, "conversation_id": conversation_id}, "message_deliver")
                             return message["message_id"]
@@ -287,12 +309,12 @@ def verify(args: argparse.Namespace) -> dict:
                             if ordinary_file:
                                 assert fetched["filename"] == filename and fetched["mime_type"] == mime
                                 assert fetched["size_bytes"] == len(content)
-                            if explicit_file:
+                            if explicit_file or video:
                                 synced = expect(recipient, MessageType.CONVERSATION_SYNC,
                                     {"conversation_ids": [target_id]}, "conversation_sync")
                                 delivered = next(message for room in synced["conversations"] for message in room["messages"]
                                     if message["message_id"] == copies[0]["message_id"])
-                                assert delivered["document_media"] == FILE_DOCUMENT
+                                assert delivered["document_media"] == manifest["document_media"]
                 records.append({"storage": engine, "case": selected_case, "passed": True,
                     "request_key": original_key, "service_pid": first["pid"], "sdk_pid": first_pid})
                 (evidence / "completed.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
@@ -312,6 +334,7 @@ def main() -> None:
     parser.add_argument("--forward-reader", type=Path)
     parser.add_argument("--previous-scalar-reader", type=Path)
     parser.add_argument("--previous-file-reader", type=Path)
+    parser.add_argument("--previous-document-reader", type=Path)
     parser.add_argument("--storage", action="append", choices=("sqlite", "json"))
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--skip-codec", action="store_true")

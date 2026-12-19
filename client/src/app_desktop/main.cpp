@@ -51939,6 +51939,96 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             };
             actions.newer_draft = [this] { composer_->setText("Newer forward draft"); };
             actions.composer_text = [this] { return composer_->text(); };
+            actions.verify_video = [this, require](const QJsonObject& config) {
+                const auto wait = [require](const std::function<bool()>& predicate) {
+                    QElapsedTimer timer;
+                    timer.start();
+                    while (!predicate() && timer.elapsed() < 30000) {
+                        qApp->processEvents(QEventLoop::AllEvents, 20);
+                        QThread::msleep(5);
+                    }
+                    require(predicate(), "Original forwarding video decoder did not become ready");
+                };
+                const auto draft = composer_snapshot();
+                const auto old_volume = QSettings().value("media/video_volume");
+                const auto restore = qScopeGuard([this, old_volume] {
+                    if (photo_viewer_) {
+                        photo_viewer_->close();
+                    }
+                    if (old_volume.isValid()) {
+                        QSettings().setValue("media/video_volume", old_volume);
+                    } else {
+                        QSettings().remove("media/video_volume");
+                    }
+                });
+                QSettings().setValue("media/video_volume", 0.);
+                QFile input(config.value("video_file").toString());
+                require(input.open(QIODevice::ReadOnly), "Owned forwarding video fixture unavailable");
+                const auto bytes = input.readAll();
+                require(!bytes.isEmpty(), "Owned forwarding video fixture empty");
+                QModelIndex video_index;
+                for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                    const auto index = messages_->model()->index(row, 0);
+                    if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()
+                            == config.value("message_id").toString()) {
+                        video_index = index;
+                        break;
+                    }
+                }
+                require(video_index.isValid(), "Original forwarding video row missing");
+                messages_->scrollTo(video_index, QAbstractItemView::PositionAtCenter);
+                qApp->processEvents();
+                QStyleOptionViewItem option;
+                option.widget = messages_;
+                option.rect = messages_->visualRect(video_index);
+                const auto* delegate = dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
+                require(delegate && delegate->attachmentCardRect(option, video_index).isEmpty(),
+                    "Regular forwarding video became a file card");
+                const auto hit = delegate->photoRect(option, video_index).center();
+                require(messages_->viewport()->rect().contains(hit), "Forwarding video hit outside viewport");
+                QMouseEvent down(QEvent::MouseButtonPress, QPointF(hit),
+                    QPointF(messages_->viewport()->mapToGlobal(hit)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent up(QEvent::MouseButtonRelease, QPointF(hit),
+                    QPointF(messages_->viewport()->mapToGlobal(hit)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(messages_->viewport(), &down);
+                QApplication::sendEvent(messages_->viewport(), &up);
+                wait([&] {
+                    return photo_viewer_ && photo_viewer_->videoMode()
+                        && !photo_viewer_->currentImage().isNull() && photo_viewer_->videoDuration() > 0;
+                });
+                const auto viewer = QPointer<NativePhotoViewer>(photo_viewer_);
+                const auto space = [&] {
+                    QKeyEvent down(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+                    QKeyEvent up(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
+                    QApplication::sendEvent(viewer, &down);
+                    QApplication::sendEvent(viewer, &up);
+                };
+                if (!viewer->videoRunning()) {
+                    space();
+                }
+                wait([&] { return viewer && viewer->videoDecodedFramePosition() > 0; });
+                if (viewer->videoRunning()) {
+                    space();
+                }
+                require(!viewer->videoRunning(), "Original forwarding video did not pause");
+                const auto frame = viewer->currentImage();
+                const auto document = config.value("video_document").toObject();
+                require(frame.size() == QSize(document.value("width").toInt(), document.value("height").toInt())
+                    && std::abs(viewer->videoDuration() - document.value("duration_ms").toInteger()) <= 100
+                    && viewer->videoAsset() && viewer->videoAsset()->content.read() == bytes,
+                    "Original forwarding video decoder changed dimensions, duration or source bytes");
+                const auto color = frame.pixelColor(frame.width() / 2, frame.height() / 2);
+                const auto expected = config.value("video_color").toArray();
+                require(expected.size() == 3 && std::abs(color.red() - expected[0].toInt()) <= 2
+                    && std::abs(color.green() - expected[1].toInt()) <= 2
+                    && std::abs(color.blue() - expected[2].toInt()) <= 2,
+                    "Original forwarding video frame differs from owned decoded pixels");
+                require(save_gui_smoke_capture(viewer, "album-video-" + config.value("video_phase").toString()),
+                    "Original forwarding video frame capture failed");
+                viewer->close();
+                qApp->processEvents();
+                require(composer_snapshot().text == draft.text, "Original forwarding video changed newer input");
+            };
             actions.open_source = [this, require](const QJsonObject& config) {
                 const auto wait = [require](const std::function<bool()>& predicate) {
                     QElapsedTimer timer;
@@ -65177,6 +65267,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if (text.isEmpty()) {
                     text = last.attachment_id.empty() ? QStringLiteral("Message")
                         : last.inline_mime().starts_with("image/") ? QStringLiteral("Photo")
+                        : last.inline_mime().starts_with("video/") ? QStringLiteral("Video")
                         : last.filename.empty() ? QStringLiteral("Attachment") : qstr(last.filename);
                 }
                 const bool service_text=is_sample_message_prefix(last.text,"[system]");
@@ -70065,7 +70156,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (!targets.contains(qstr(row.message_id))) {
                 continue;
             }
-            const bool file_document = telegram_like::client::media::is_sent_as_file(row.document_media)
+            const bool reference_document = (telegram_like::client::media::is_sent_as_file(row.document_media)
+                    || (row.document_media
+                        && row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Regular
+                        && row.mime_type == "video/mp4"))
                 && row.grouped_id.empty()
                 && telegram_like::client::media::valid_document_media_for_mime(*row.document_media, row.mime_type);
             const bool text = !row.text.empty() && row.attachment_id.empty() && row.filename.empty()
@@ -70075,8 +70169,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 && row.attachment_id.find('\0') == std::string::npos
                 && row.filename.find('\0') == std::string::npos && row.mime_type.find('\0') == std::string::npos
                 && row.size_bytes > 0 && row.size_bytes <= static_cast<long long>(backend::attachment_upload_max_bytes)
-                && (!row.document_media || file_document)
-                && (row.mime_type != "image/png" || file_document
+                && (!row.document_media || reference_document)
+                && (row.mime_type != "image/png" || telegram_like::client::media::is_sent_as_file(row.document_media)
                     || row.size_bytes <= telegram_like::client::media::photo_max_bytes);
             if (row.deleted || row.scheduled || row.scheduled_at_ms || row.schedule_repeat_period
                     || (!text && !attachment) || row.contact_card || row.poll || row.checklist

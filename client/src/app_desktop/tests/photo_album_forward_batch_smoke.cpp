@@ -135,8 +135,10 @@ std::optional<media::DocumentMedia> expected_document(const QJsonObject& operati
         return std::nullopt;
     }
     const auto fields = operation.value("document_media").toObject();
-    require(fields.value("kind").toString() == "file", "Expected file taxonomy unavailable");
-    return media::DocumentMedia{media::DocumentMediaKind::File,
+    const auto kind = fields.value("kind").toString();
+    require(kind == "file" || (kind == "regular" && operation.value("mime_type").toString() == "video/mp4"),
+        "Expected attachment taxonomy unavailable");
+    return media::DocumentMedia{kind == "file" ? media::DocumentMediaKind::File : media::DocumentMediaKind::Regular,
         fields.value("width").toInt(), fields.value("height").toInt(),
         fields.value("duration_ms").toInteger()};
 }
@@ -235,7 +237,7 @@ void assert_file_cards(const PhotoAlbumForwardSmokeActions& actions, const QJson
     require(view && view->model(), "Source file cards unavailable");
     for (const auto& value : expected_operations(config)) {
         const auto operation = value.toObject();
-        if (!operation.contains("document_media") || operation.value("document_media").isNull()) {
+        if (operation.value("document_media").toObject().value("kind").toString() != "file") {
             continue;
         }
         const auto identifier = operation.value("ids").toArray().first().toString();
@@ -319,6 +321,19 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
         require(actions.store().last_message_id(config.value("destination").toString().toStdString())
             == result.last().toString().toStdString(), "Reference last-message fact differs from canonical order");
     }
+    if (config.contains("video_file") && actions.host->isVisible()) {
+        require(static_cast<bool>(actions.verify_video), "Actual forwarding video callback unavailable");
+        for (const auto* copy : copies) {
+            if (copy->document_media && copy->document_media->kind == media::DocumentMediaKind::Regular
+                    && copy->mime_type == "video/mp4") {
+                auto video = config;
+                video.insert("message_id", QString::fromStdString(copy->message_id));
+                video.insert("video_phase", "target");
+                actions.verify_video(video);
+                break;
+            }
+        }
+    }
     return result;
 }
 
@@ -349,8 +364,9 @@ void assert_pending_author_roles(const PhotoAlbumForwardSmokeActions& actions,
             const auto* item = list->item(index);
             if (item->data(Qt::UserRole).toString() == config.value("destination").toString()) {
                 require(item->data(Qt::AccessibleDescriptionRole).toString()
-                    == operations.last().toObject().value("filename").toString(),
-                    "Ordinary file sidebar preview was mislabeled");
+                    == (operations.last().toObject().value("video").toBool()
+                        ? QStringLiteral("Video") : operations.last().toObject().value("filename").toString()),
+                    "Forwarded attachment sidebar preview was mislabeled");
                 found = true;
             }
         }
@@ -396,6 +412,19 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
         require(wait_for([&] { return frames_match(actions, visible_source); }),
             "Actual final source group photo pixels unavailable");
         assert_file_cards(actions, config);
+        if (config.contains("video_file")) {
+            for (const auto& value : expected) {
+                const auto operation = value.toObject();
+                if (operation.value("video").toBool()) {
+                    require(static_cast<bool>(actions.verify_video), "Actual source video callback unavailable");
+                    auto video = config;
+                    video.insert("message_id", operation.value("ids").toArray().first().toString());
+                    video.insert("video_phase", "source");
+                    actions.verify_video(video);
+                    break;
+                }
+            }
+        }
         capture(actions, folder, "album-batch-source.png");
         if (config.value("expect_rejected").toBool()) {
             const auto draft = actions.composer_text();
