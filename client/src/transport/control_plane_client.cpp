@@ -1462,7 +1462,7 @@ MessageResult ControlPlaneClient::forward_message_with_request(
         }
         return true;
     };
-    if (!valid_checklist() || !valid_optional_poll(*body)) {
+    if (!valid_checklist() || !valid_optional_poll(*body) || !valid_optional_contact_card(*body)) {
         result = {};
         result.error_code = "bad_response";
         return result;

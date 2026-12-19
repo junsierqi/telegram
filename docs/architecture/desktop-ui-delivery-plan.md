@@ -4781,3 +4781,34 @@ Both source roots, strict nested metadata/cache/older-reader boundaries, affecte
 original helper callers and inspected light/dark/Windows frames require separate
 verification. This does not accept grouped structured media, all Premium or
 custom-emoji effects, complete controls/pages/platforms or either full stage.
+
+## Ordinary ContactCard original forwarding (TASK-361 / REQ-115)
+
+Registered plain, registered vCard and raw unregistered cards use the existing
+protected scalar reference path. Canonical user ID, public display name,
+username, opaque vCard bytes and raw message text remain separate from the
+private contact book. vCard UID and PHOTO properties do not identify accounts
+or cause resource requests. Python remains the authority for card creation,
+permissions and durable original forwarding receipts.
+
+A shared Qt-free helper bounds card fields and validates UTF-8/control bytes.
+Protected wire/cache boundaries check mandatory string types before the legacy
+codec can normalize them. Original contact receipts must retain all four fields
+and the immutable raw body. The existing display-only vCard parser, protocol,
+service API, schema and forwarding queue remain unchanged.
+
+Native verification exercises existing contact timelines, details fields and
+registered Open Chat actions while preserving newer composer input. Separate
+current/candidate builds and runtime checks cover recovery, mixed selections,
+recipient snapshots and legacy contact/media consumers. This bounded slice does
+not accept remaining structured forwards, full contact-page visual parity,
+platform packaging or either complete stage. Existing authentication and
+connection-reset findings remain open.
+
+Canonical message validation also accepts existing historical phone-contact
+snapshots whose public ID, username and details are deliberately absent. The
+current text presentation remains noninteractive; no private identity is
+reconstructed. Raw contact creation still requires explicit vCard data through
+its existing creator validation. Exact receipt comparison rejects loss of an
+expected rich/raw vCard. Deleting a target clears its text and contact metadata;
+the failed original outbox intent retains its own snapshot and request identity.

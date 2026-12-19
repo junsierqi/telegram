@@ -33,6 +33,8 @@ from scripts.validate_business_bot_animation import animation_fixture
 from scripts.validate_template_voice import voice_bytes
 from scripts.validate_business_bot_video_note import video_note_fixture
 from scripts.validate_business_bot_sticker import sticker_fixture
+from scripts.validate_contact_vcard import VCARD
+from scripts.validate_message_forward_once import LEGACY_CONTACT_USER_ID, seed_redacted_contact
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
@@ -88,6 +90,13 @@ STICKER_CASES = {"sticker-" + format: {"sticker-" + format + "-" + name: value
     for name, value in FILE_CASES.items()} for format in ("webp", "tgs", "webm")}
 for cases in STICKER_CASES.values():
     CASES.update(cases)
+CONTACT_CASES = {kind: {kind + "-" + name: value for name, value in FILE_CASES.items()}
+                 for kind in ("contact", "contact-vcard", "raw-vcard")}
+for cases in CONTACT_CASES.values():
+    CASES.update(cases)
+CONTACT_CASES["redacted-contact"] = {"redacted-contact-" + name: FILE_CASES[name]
+    for name in ("file", "file-loss", "file-mixed")}
+CASES.update(CONTACT_CASES["redacted-contact"])
 STICKER_DOCUMENTS = {kind: sticker_fixture(kind.removeprefix("sticker-"))[1] for kind in STICKER_CASES}
 STICKER_FILES = {kind: tuple((name + "-" + kind + "." + kind.removeprefix("sticker-"),
     sticker_fixture(kind.removeprefix("sticker-"))[2], sticker_fixture(kind.removeprefix("sticker-"))[0])
@@ -123,9 +132,11 @@ VIDEO_FILES = (("original-video.mp4", "video/mp4", VIDEO_FILE.read_bytes()),
 
 
 def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ...],
-          drop_index: int, hold_comment_until: str) -> None:
+          drop_index: int, hold_comment_until: str, redacted_contact: bool = False) -> None:
     try:
         app = ServerApplication(db_file=database)
+        if redacted_contact:
+            seed_redacted_contact(app)
         original = app.dispatch
         observed = {"requests": [], "groups": [], "scalars": [], "text": [],
                     "text_options": [], "new_uploads": 0, "inline_file_fetches": []}
@@ -165,7 +176,8 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
                 payload = frame.get("payload", {})
                 if not payload.get("request_id") or frame.get("correlation_id", "").startswith("push_"):
                     return False
-                comment = frame.get("type") == "message_deliver" and not payload.get("source_conversation_id")
+                comment = (frame.get("type") == "message_deliver" and not payload.get("source_conversation_id")
+                           and not payload.get("contact_card"))
                 if hold_comment_until and comment:
                     deadline = time.monotonic() + 15
                     while not Path(hold_comment_until).exists() and time.monotonic() < deadline:
@@ -197,11 +209,11 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
 
 @contextmanager
 def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[str, ...] = (),
-            drop_index: int = 0, hold_comment_until: str = ""):
+            drop_index: int = 0, hold_comment_until: str = "", redacted_contact: bool = False):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=serve, args=(child, str(database), port, fault, source_keys,
-                                                drop_index, hold_comment_until))
+                                                drop_index, hold_comment_until, redacted_contact))
     process.start()
     child.close()
     state = {}
@@ -238,6 +250,9 @@ def verify(args: argparse.Namespace) -> dict:
     assert binary.is_file() and qt_bin.is_dir()
     evidence.mkdir(parents=True, exist_ok=False)
     sources = (
+        "client/src/backend/contact_card.h", "client/src/transport/contact_card_codec.h",
+        "scripts/validate_contact_vcard.py",
+        "scripts/validate_message_forward_once.py",
         "client/src/app_desktop/main.cpp", "client/src/app_desktop/bubble_list_view.cpp",
         "client/src/chat/chat_store.h", "client/src/chat/chat_store.cpp",
         "client/src/accounts/account_session.cpp", "client/src/transport/control_plane_client.cpp",
@@ -274,6 +289,7 @@ def verify(args: argparse.Namespace) -> dict:
         folder = evidence / case
         folder.mkdir()
         record_case = case
+        contact = next((kind for kind, cases in CONTACT_CASES.items() if case in cases), "")
         explicit_file = case in AS_FILE_CASES
         video_case = case in VIDEO_CASES
         voice = case in VOICE_CASES
@@ -281,7 +297,11 @@ def verify(args: argparse.Namespace) -> dict:
         sticker = next((kind for kind, cases in STICKER_CASES.items() if case in cases), "")
         music = "music" if case in MUSIC_CASES else "regular-audio" if case in REGULAR_AUDIO_CASES else ""
         animation = "gif" if case in GIF_CASES else "gifv" if case in GIFV_CASES else ""
-        if sticker:
+        if contact:
+            case = case.removeprefix(contact + "-")
+            files = FILES
+            document = None
+        elif sticker:
             case = case.removeprefix(sticker + "-")
             files = STICKER_FILES[sticker]
             document = STICKER_DOCUMENTS[sticker]
@@ -411,11 +431,25 @@ def verify(args: argparse.Namespace) -> dict:
 
             drop_index = 0 if scalar_loss or case == "first-loss" else len(counts) - 1
             gate = str(ui / "album-batch-comment-release") if scenario.startswith("cancel-") or config["capture_pending"] else ""
-            with service(database, fault=fault, source_keys=seed_keys, drop_index=drop_index, hold_comment_until=gate) as first:
+            with service(database, fault=fault, source_keys=seed_keys, drop_index=drop_index,
+                         hold_comment_until=gate, redacted_contact=contact == "redacted-contact") as first:
                 first["evidence"] = folder / "first-service.json"
                 with Peer(("127.0.0.1", first["port"])) as actor:
                     actor.login("alice")
                     saved = open_chat(actor, actor.actor)["conversation_id"]
+                    destination = PEER
+                    if contact:
+                        created = actor.request(MessageType.CONVERSATION_CREATE, {
+                            "peer_kind": "group", "title": "Contact forward destination",
+                            "participant_user_ids": ["u_alice", "u_bob"]})
+                        assert created["type"] == "conversation_updated"
+                        destination = created["payload"]["conversation_id"]
+                        if contact not in {"raw-vcard", "redacted-contact"}:
+                            added = actor.request(MessageType.CONTACT_ADD, {
+                                "target_user_id": "u_bob", "display_name": "Private source alias"})
+                            assert added["type"] == "contact_list_response"
+                        config["contact_form"] = contact
+                        config["contact_direct_peer"] = PEER
                     source_rows = []
 
                     def source_note() -> str:
@@ -428,6 +462,23 @@ def verify(args: argparse.Namespace) -> dict:
                         return identifier
 
                     def source_file(index: int = 0) -> str:
+                        if contact:
+                            time.sleep(0.21)
+                            subject = LEGACY_CONTACT_USER_ID if contact == "redacted-contact" else "u_bob"
+                            body = {"conversation_id": saved, "target_user_id": "" if contact == "raw-vcard" else subject}
+                            operation = MessageType.MESSAGE_SEND_CONTACT
+                            if contact not in {"contact", "redacted-contact"}:
+                                operation = MessageType.MESSAGE_SEND_CONTACT_ONCE
+                                body.update(display_name="Shared Contact", vcard=VCARD,
+                                            request_id="owned-native-contact-source-" + str(len(source_rows)))
+                            response = actor.request(operation, body)
+                            assert response["type"] == "message_deliver", response.get("payload", {}).get("code")
+                            payload = response["payload"]
+                            source_rows.append({"id": payload["message_id"], "group": "", "photo": False,
+                                "contact": True, "contact_card": payload["contact_card"],
+                                "text": payload["text"], "formatting": None})
+                            assert "Private source alias" not in json.dumps(payload["contact_card"])
+                            return payload["message_id"]
                         # Ordinary attachment creation has an established two-per-second limit.
                         time.sleep(0.51)
                         filename, mime, content = files[index]
@@ -470,6 +521,9 @@ def verify(args: argparse.Namespace) -> dict:
                             selected.extend((source_file(), source_file(1)))
                         elif case in {"file", "file-names", "file-caption", "file-loss", "file-comment-loss"}:
                             selected = [source_file()]
+                            if contact and options == 2:
+                                # Caption controls belong to selected media; contact labels remain intact.
+                                selected = [*source_groups[0], *selected]
                         else:
                             selected = [first_file, *selected] if first_file else [*selected, source_file()]
                     elif case == "mixed":
@@ -483,16 +537,14 @@ def verify(args: argparse.Namespace) -> dict:
                     elif case == "max-mixed":
                         selected.extend((source_note(), source_note()))
                     elif case == "unsupported":
-                        response = actor.request(MessageType.CONTACT_ADD, {
-                            "target_user_id": "u_bob", "display_name": "Owned source contact"})
-                        assert response["type"] == "contact_list_response", response
                         time.sleep(0.21)
-                        result = actor.request(MessageType.MESSAGE_SEND_CONTACT, {
-                            "conversation_id": saved, "target_user_id": "u_bob"})
-                        assert result["type"] == "message_deliver", result
+                        result = actor.request(MessageType.POLL_CREATE_REQUEST, {
+                            "conversation_id": saved, "question": "Unsupported protected poll",
+                            "options": ["A", "B"], "anonymous": True, "multiple_choice": False})
+                        assert result["type"] == "poll_updated", result.get("payload", {}).get("code")
                         identifier = result["payload"]["message_id"]
                         source_rows.append({"id": identifier, "group": "", "photo": False, "unsupported": True,
-                            "text": result["payload"]["text"], "formatting": None})
+                            "text": "Unsupported protected poll", "formatting": None})
                         selected = [*source_groups[0], identifier]
                     wanted = set(selected)
                     selected_rows = [row for row in source_rows if row["id"] in wanted]
@@ -504,9 +556,11 @@ def verify(args: argparse.Namespace) -> dict:
                     expected = [{"kind": "group" if len(rows) > 1 else "scalar",
                         "ids": [row["id"] for row in rows], "photo": rows[0]["photo"],
                         **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media", "video", "video_note", "sticker", "animation", "voice", "audio")}
-                           if rows[0].get("file") else {})} for rows in partitions]
+                           if rows[0].get("file") else {}),
+                        **({"contact": True, "contact_card": rows[0]["contact_card"]}
+                           if rows[0].get("contact") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
-                    config.update(source=saved, destination=PEER, source_groups=source_groups,
+                    config.update(source=saved, destination=destination, source_groups=source_groups,
                         ordered_ids=[row["id"] for row in selected_rows], ids=list(reversed(selected)),
                         count=len(selected), expected_operations=expected, pixel_ids=pixels)
                 sent = launch("first", first["port"])
@@ -518,7 +572,7 @@ def verify(args: argparse.Namespace) -> dict:
                 payload = record["request"]
                 source_ids = payload.get("source_message_ids", [payload.get("source_message_id")])
                 assert source_ids in [operation["ids"] for operation in expected]
-                assert payload["source_conversation_id"] == saved and payload["target_conversation_id"] == PEER
+                assert payload["source_conversation_id"] == saved and payload["target_conversation_id"] == destination
                 assert payload.get("drop_author", False) == (options > 0)
                 assert payload.get("drop_media_captions", False) == (options == 2)
                 identity = tuple(source_ids)
@@ -580,7 +634,7 @@ def verify(args: argparse.Namespace) -> dict:
                 with service(database, source_keys=seed_keys) as final:
                     with Peer(("127.0.0.1", final["port"])) as recipient:
                         recipient.login("bob")
-                        response = recipient.request(MessageType.CONVERSATION_SYNC, {"conversation_ids": [PEER]})
+                        response = recipient.request(MessageType.CONVERSATION_SYNC, {"conversation_ids": [destination]})
                         assert response["type"] == "conversation_sync", response
                         messages = response["payload"]["conversations"][0]["messages"]
                         comments = [message for message in messages if message["text"] == "Original forward comment"]
@@ -604,6 +658,9 @@ def verify(args: argparse.Namespace) -> dict:
                                 assert group_ids == {""}
                             offset += count
                         for message, source_row in zip(copies, expected_rows):
+                            if source_row.get("contact"):
+                                assert message["contact_card"] == source_row["contact_card"]
+                                assert not message.get("attachment_id")
                             hide_caption = options == 2 and source_row.get("attachment", source_row["photo"])
                             assert message["text"] == ("" if hide_caption else source_row["text"])
                             formatting = source_row["formatting"]

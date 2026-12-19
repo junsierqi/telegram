@@ -2,6 +2,7 @@
 #include "media/photo_item.h"
 #include "transport/control_plane_client.h"
 #include "transport/document_media_codec.h"
+#include "transport/contact_card_codec.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -53,8 +54,21 @@ std::string snapshot(const chat::ChatStore& store) {
 }
 
 enum class SourceContent {
-    Text, Photo, File, ExplicitFile, PhotoAsFile, VideoAsFile, Video, Gif, Gifv, Voice, Music, RegularAudio, VideoNote, StickerWebp, StickerTgs, StickerWebm
+    Text, Photo, File, ExplicitFile, PhotoAsFile, VideoAsFile, Video, Gif, Gifv, Voice, Music, RegularAudio,
+    VideoNote, StickerWebp, StickerTgs, StickerWebm, Contact, ContactVcard, RawVcard, ContactRedacted
 };
+
+bool contact_content(SourceContent content) {
+    return content == SourceContent::Contact || content == SourceContent::ContactVcard
+        || content == SourceContent::RawVcard || content == SourceContent::ContactRedacted;
+}
+
+backend::ContactCard contact_metadata(SourceContent content) {
+    const bool raw = content == SourceContent::RawVcard || content == SourceContent::ContactRedacted;
+    return {raw ? "" : "u_bob", "Shared Contact", raw ? "" : "bob",
+        content == SourceContent::Contact || content == SourceContent::ContactRedacted
+            ? "" : "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u_bob\r\nEND:VCARD"};
+}
 
 void attachment_metadata(backend::MessageResult& message, SourceContent content) {
     if (content == SourceContent::StickerWebp || content == SourceContent::StickerTgs
@@ -115,7 +129,10 @@ chat::ChatStore source_store(SourceContent content = SourceContent::Text) {
         message.text = "Original source text";
         message.created_at_ms = 1000 + index;
         message.formatting.spans.push_back({0, 8, "**"});
-        if (content != SourceContent::Text) {
+        if (contact_content(content)) {
+            message.contact_card = contact_metadata(content);
+            message.formatting = {};
+        } else if (content != SourceContent::Text) {
             message.attachment_id = "fixture-photo-" + std::to_string(index);
             attachment_metadata(message, content);
             if (content == SourceContent::Photo) {
@@ -142,7 +159,9 @@ backend::MessageResult acknowledgement(
         result.forwarded_from_conversation_id = intent.source_conversation_id;
         result.forwarded_from_sender_user_id = "u_bob";
     }
-    if (content != SourceContent::Text) {
+    if (contact_content(content)) {
+        result.contact_card = contact_metadata(content);
+    } else if (content != SourceContent::Text) {
         result.attachment_id = "forwarded-photo";
         attachment_metadata(result, content);
         if (intent.options.drop_media_captions) {
@@ -158,7 +177,9 @@ void verify_state() {
             SourceContent::ExplicitFile, SourceContent::PhotoAsFile, SourceContent::VideoAsFile,
             SourceContent::Video, SourceContent::Gif, SourceContent::Gifv, SourceContent::Voice,
             SourceContent::Music, SourceContent::RegularAudio, SourceContent::VideoNote,
-            SourceContent::StickerWebp, SourceContent::StickerTgs, SourceContent::StickerWebm}) {
+            SourceContent::StickerWebp, SourceContent::StickerTgs, SourceContent::StickerWebm,
+            SourceContent::Contact, SourceContent::ContactVcard, SourceContent::RawVcard,
+            SourceContent::ContactRedacted}) {
         for (const auto flags : {backend::MessageForwardOptions{}, backend::MessageForwardOptions{true, false},
                 backend::MessageForwardOptions{true, true}}) {
             auto store = source_store(content);
@@ -207,11 +228,14 @@ void verify_state() {
             foreign.source_message_id = "foreign-source";
             require(!restored.resolve_pending_message_forward(foreign, receipt), "Replaced scalar intent accepted");
             restored.apply_sent_message(target, receipt);
-            restored.apply_message_edited(target, receipt.message_id, "Newer canonical edit");
+            if (!contact_content(content)) {
+                restored.apply_message_edited(target, receipt.message_id, "Newer canonical edit");
+            }
             receipt.replayed = true;
             require(restored.resolve_pending_message_forward(*original, receipt)
                 && !row(restored, target, local)
-                && row(restored, target, receipt.message_id)->text == "Newer canonical edit",
+                && row(restored, target, receipt.message_id)->text
+                    == (contact_content(content) ? "Original source text" : "Newer canonical edit"),
                 "Scalar receipt overwrote current facts or retained placeholder");
             require(!restored.resolve_pending_message_forward(*original, receipt), "Late scalar receipt applied twice");
             auto removed = source_store(content);
@@ -455,7 +479,35 @@ void verify_state() {
     auto empty_png = owned_store();
     const chat::MessageForwardSourceSnapshot oversized_png{scope, "u_alice", source, {ordinary_png}};
     require(!empty_png.add_pending_message_forward(oversized_png, target), "Ordinary PNG photo limit changed");
-    std::cout << "[ok] " << executions << " scalar text/PNG/file/explicit-File/video/Animation/Voice/Music/VideoNote/Sticker/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
+    for (const auto content : {SourceContent::Contact, SourceContent::ContactVcard, SourceContent::RawVcard,
+            SourceContent::ContactRedacted}) {
+        auto contacts = source_store(content);
+        const auto pending = contacts.add_pending_message_forward(source, "msg_source_0", target, {});
+        require(pending.has_value(), "Canonical contact source refused");
+        const auto retained = snapshot(contacts);
+        std::vector<std::function<void(backend::MessageResult&)>> changes{
+            [](auto& value) { value.contact_card.reset(); },
+            [](auto& value) { value.contact_card->user_id = "u_other"; },
+            [](auto& value) { value.contact_card->display_name = "Other name"; },
+            [](auto& value) { value.contact_card->username = "other"; },
+            [](auto& value) { value.contact_card->vcard += "\r\nNOTE:changed"; },
+            [](auto& value) { value.text = "Changed raw label"; },
+            [](auto& value) { value.formatting.spans.push_back({0, 1, "**"}); },
+            [](auto& value) { value.attachment_id = "unexpected"; },
+        };
+        if (!contact_metadata(content).vcard.empty()) {
+            changes.push_back([](auto& value) { value.contact_card->vcard.clear(); });
+        }
+        for (const auto& change : changes) {
+            auto malformed = acknowledgement(*pending, content);
+            change(malformed);
+            require(!contacts.resolve_pending_message_forward(*pending, malformed) && snapshot(contacts) == retained,
+                "Changed immutable contact receipt published or consumed the original intent");
+        }
+        require(contacts.resolve_pending_message_forward(*pending, acknowledgement(*pending, content)),
+            "Unchanged contact receipt did not recover");
+    }
+    std::cout << "[ok] " << executions << " scalar text/PNG/file/explicit-File/video/Animation/Voice/Music/VideoNote/Sticker/Contact/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
 }
 
 void emit_fixtures(const char* directory) {
@@ -465,7 +517,9 @@ void emit_fixtures(const char* directory) {
             SourceContent::ExplicitFile, SourceContent::PhotoAsFile, SourceContent::VideoAsFile,
             SourceContent::Video, SourceContent::Gif, SourceContent::Gifv, SourceContent::Voice,
             SourceContent::Music, SourceContent::RegularAudio, SourceContent::VideoNote,
-            SourceContent::StickerWebp, SourceContent::StickerTgs, SourceContent::StickerWebm}) {
+            SourceContent::StickerWebp, SourceContent::StickerTgs, SourceContent::StickerWebm,
+            SourceContent::Contact, SourceContent::ContactVcard, SourceContent::RawVcard,
+            SourceContent::ContactRedacted}) {
         auto store = source_store(content);
         const auto pending = store.add_pending_message_forward(source, "msg_source_0", target, {true, content != SourceContent::Text});
         const auto name = content == SourceContent::Text ? "text.json"
@@ -481,7 +535,11 @@ void emit_fixtures(const char* directory) {
             : content == SourceContent::VideoNote ? "video-note.json"
             : content == SourceContent::StickerWebp ? "sticker-webp.json"
             : content == SourceContent::StickerTgs ? "sticker-tgs.json"
-            : content == SourceContent::StickerWebm ? "sticker-webm.json" : "video.json";
+            : content == SourceContent::StickerWebm ? "sticker-webm.json"
+            : content == SourceContent::Contact ? "contact.json"
+            : content == SourceContent::ContactVcard ? "contact-vcard.json"
+            : content == SourceContent::RawVcard ? "raw-vcard.json"
+            : content == SourceContent::ContactRedacted ? "redacted-contact.json" : "video.json";
         require(pending && store.save_to_file((root / name).string()),
             "Scalar fixture emission failed");
     }
@@ -503,6 +561,7 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
         return *boolean;
     };
     const auto expected_document = telegram_like::client::transport::read_document_media(fields);
+    const auto expected_contact = telegram_like::client::transport::read_contact_card(fields);
     auto client = std::dynamic_pointer_cast<telegram_like::client::transport::ControlPlaneClient>(backend::make_backend());
     require(client && client->connect("127.0.0.1", static_cast<unsigned short>(port)), "Owned scalar connect failed");
     const auto auth = client->login("alice", "alice_pw", "portable-scalar-reference");
@@ -548,6 +607,8 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
         require(intent && view.save_to_file(cache_path), "Original scalar protected admission failed");
         require(row(view, intent->conversation_id, intent->local_message_id)->document_media == expected_document,
             "Protected original File metadata differs from configured source");
+        require(backend::equal_contact_card(row(view, intent->conversation_id, intent->local_message_id)->contact_card,
+            expected_contact), "Protected original contact fields differ from configured source");
     }
     // Only the accepted account owner survives the presentation view.
     const auto comment = owner->store().pending_message_forward_comment(*intent);
@@ -569,6 +630,8 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
         require(comment && !comment_result.ok && !receipt.ok, "Lost comment did not stop scalar transport");
     } else if (mode == "forward-drop") {
         require(!receipt.ok && receipt.error_code == "transport_error", "Owned scalar committed reply loss missing");
+    } else if (mode == "forward-corrupt") {
+        require(!receipt.ok && receipt.error_code == "bad_response", "Malformed contact receipt was accepted");
     } else if (flag("expect_rejection")) {
         require(!receipt.ok && (receipt.error_code == "message_already_deleted"
             || receipt.error_code == "conversation_access_denied"), "Current target authority did not reject replay");
@@ -581,6 +644,7 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
     }
     if (receipt.ok) {
         require(receipt.document_media == expected_document, "Canonical File presentation metadata changed");
+        require(backend::equal_contact_card(receipt.contact_card, expected_contact), "Canonical contact fields changed");
         const auto sync = client->conversation_sync();
         require(sync.ok, "Current scalar destination sync failed");
         owner->store().apply_sync(sync);

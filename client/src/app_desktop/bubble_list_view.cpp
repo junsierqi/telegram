@@ -2031,6 +2031,15 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     }
     contentWidth = std::min(contentWidth, contentMax);
 
+    if (!forwarded.isEmpty()) {
+        // Paint wraps at the final bubble width, which can be narrower than contentMax.
+        const int forwarded_height = native_text_lines(
+            QStringLiteral("Forwarded from %1").arg(forwarded),
+            base_font(13, true), contentWidth, 2).size() * QFontMetrics(base_font(13, true)).height();
+        contentHeight += forwarded_height - m.forwardedHeight;
+        m.forwardedHeight = forwarded_height;
+    }
+
     if(native_document(index)&&m.textHeight>0&&reactions.isEmpty()) {
         // Element::skipBlockWidth/Height: dateSpace12 - delta.x2,
         // dateFont.height - delta.y5. Keep a fitting caption date inline.

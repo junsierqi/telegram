@@ -3,6 +3,7 @@
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_local_passcode.h"
 #include "chat/chat_store.h"
+#include "backend/contact_card.h"
 
 #include <QAction>
 #include <QApplication>
@@ -170,10 +171,20 @@ std::optional<media::DocumentMedia> expected_document(const QJsonObject& operati
         fields.value("duration_ms").toInteger()};
 }
 
+std::optional<backend::ContactCard> expected_contact(const QJsonObject& operation) {
+    if (!operation.value("contact").toBool()) {
+        return std::nullopt;
+    }
+    const auto fields = operation.value("contact_card").toObject();
+    return backend::ContactCard{fields.value("user_id").toString().toStdString(),
+        fields.value("display_name").toString().toStdString(), fields.value("username").toString().toStdString(),
+        fields.value("vcard").toString().toStdString()};
+}
+
 void assert_pending_file_metadata(const chat::ChatStore& store, const QJsonObject& config) {
     for (const auto& value : expected_operations(config)) {
         const auto operation = value.toObject();
-        if (!operation.value("file").toBool()) {
+        if (!operation.value("file").toBool() && !operation.value("contact").toBool()) {
             continue;
         }
         const auto source = operation.value("ids").toArray().first().toString().toStdString();
@@ -186,6 +197,8 @@ void assert_pending_file_metadata(const chat::ChatStore& store, const QJsonObjec
                 if (!message.send_forward_source || message.send_forward_source->message_id != source) {
                     continue;
                 }
+                require(backend::equal_contact_card(message.contact_card, expected_contact(operation)),
+                    "Protected contact metadata changed");
                 require(store.pending_message_forward(peer.conversation_id, message.message_id).has_value()
                     && message.filename == operation.value("filename").toString().toStdString()
                     && message.mime_type == operation.value("mime_type").toString().toStdString()
@@ -327,6 +340,8 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
         require(offset + count <= copies.size(), "Canonical reference copies missing");
         if (operation.value("kind").toString() == "scalar") {
             require(count == 1 && copies[offset]->grouped_id.empty(), "Scalar reference became a group");
+            require(backend::equal_contact_card(copies[offset]->contact_card, expected_contact(operation)),
+                "Canonical contact fields changed");
             if (operation.value("file").toBool()) {
                 require(copies[offset]->filename == operation.value("filename").toString().toStdString()
                     && copies[offset]->mime_type == operation.value("mime_type").toString().toStdString()
@@ -347,6 +362,22 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
     if (!result.empty()) {
         require(actions.store().last_message_id(config.value("destination").toString().toStdString())
             == result.last().toString().toStdString(), "Reference last-message fact differs from canonical order");
+    }
+    if (config.contains("contact_form") && actions.host->isVisible()) {
+        require(static_cast<bool>(actions.verify_contact), "Actual contact action callback unavailable");
+        for (const auto* copy : copies) {
+            if (copy->contact_card) {
+                auto contact = config;
+                contact.insert("message_id", QString::fromStdString(copy->message_id));
+                contact.insert("contact_phase", "target");
+                contact.insert("contact_card", QJsonObject{{"user_id", QString::fromStdString(copy->contact_card->user_id)},
+                    {"display_name", QString::fromStdString(copy->contact_card->display_name)},
+                    {"username", QString::fromStdString(copy->contact_card->username)},
+                    {"vcard", QString::fromStdString(copy->contact_card->vcard)}});
+                actions.verify_contact(contact);
+                break;
+            }
+        }
     }
     if (config.contains("video_file") && actions.host->isVisible()) {
         require(static_cast<bool>(actions.verify_video), "Actual forwarding video callback unavailable");
@@ -481,6 +512,20 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
         require(wait_for([&] { return frames_match(actions, visible_source); }),
             "Actual final source group photo pixels unavailable");
         assert_file_cards(actions, config);
+        if (config.contains("contact_form")) {
+            require(static_cast<bool>(actions.verify_contact), "Source contact action callback unavailable");
+            for (const auto& value : expected) {
+                const auto operation = value.toObject();
+                if (operation.value("contact").toBool()) {
+                    auto contact = config;
+                    contact.insert("message_id", operation.value("ids").toArray().first().toString());
+                    contact.insert("contact_phase", "source");
+                    contact.insert("contact_card", operation.value("contact_card"));
+                    actions.verify_contact(contact);
+                    break;
+                }
+            }
+        }
         if (config.contains("video_file")) {
             for (const auto& value : expected) {
                 const auto operation = value.toObject();

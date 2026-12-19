@@ -61,6 +61,38 @@ void units() {
     require(!transport::read_envelope_contact_card(
         R"({"payload":{"contact_card":{"user_id":"u_bob","display_name":"Bob","username":"bob","vcard":null}}})"),
         "Malformed optional detail was silently accepted");
+    const auto strict = [](const std::string& encoded) {
+        transport::JsonValue value;
+        require(transport::JsonParser(encoded).parse(value) && value.is_object(), "Invalid contact unit fixture");
+        return transport::valid_optional_contact_card(*value.as_object());
+    };
+    require(strict("{}") && strict(R"({"contact_card":null})"), "Absent optional contact changed");
+    require(strict(R"({"contact_card":{"user_id":"u_bob","display_name":"Bob","username":"bob"}})"),
+        "Legacy registered contact refused by protected codec");
+    require(strict(R"({"contact_card":{"user_id":"","display_name":"Raw","username":"","vcard":"UID:u_bob"}})"),
+        "Opaque vCard was parsed as an identity or display requirement");
+    require(strict(R"({"contact_card":{"user_id":"","display_name":"New user","username":""}})"),
+        "Canonical legacy privacy-redacted contact was treated as a new raw creation intent");
+    for (const auto* encoded : {
+            R"({"contact_card":true})",
+            R"({"contact_card":{"user_id":false,"display_name":"Raw","username":"","vcard":"UID:u_bob"}})",
+            R"({"contact_card":{"user_id":"","display_name":"Raw","username":false,"vcard":"UID:u_bob"}})",
+            R"({"contact_card":{"user_id":"u_bob","display_name":false,"username":"bob"}})",
+            R"({"contact_card":{"user_id":"u_bob","display_name":"Bob","username":"bob","vcard":false}})",
+            R"({"contact_card":{"user_id":"","display_name":"Raw","username":"bob","vcard":"UID:u_bob"}})",
+            R"({"contact_card":{"user_id":"u_bob","display_name":"   ","username":"bob"}})"}) {
+        require(!strict(encoded), "Malformed protected contact normalized to a valid card");
+    }
+    auto bounded = raw;
+    bounded.vcard.assign(telegram_like::client::contacts::MAX_VCARD_BYTES, 'x');
+    require(backend::valid_message_contact_card(bounded), "Opaque vCard byte boundary refused");
+    bounded.vcard.push_back('x');
+    require(!backend::valid_message_contact_card(bounded), "Oversized vCard accepted");
+    for (const auto invalid : {std::string("\xc0\x80"), std::string(1, '\0'), std::string(1, '\x7f')}) {
+        bounded = raw;
+        bounded.vcard = invalid;
+        require(!backend::valid_message_contact_card(bounded), "Malformed UTF8/control vCard accepted");
+    }
 }
 
 void actual(int argc, char** argv) {

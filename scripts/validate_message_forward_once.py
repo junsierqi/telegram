@@ -38,6 +38,8 @@ CASES = (
     "max-key", "bad-nonce", "bad-missing-nonce", "bad-actor", "bad-target", "bad-source",
     "bad-message", "bad-flags", "bad-replayed", "bad-text", "bad-message-id",
 )
+CASES += tuple("bad-contact-" + field for field in (
+    "card", "user", "name", "handle", "vcard", "raw-handle", "vcard-bytes", "vcard-control"))
 SOURCES = (
     "client/src/backend/chat_backend.h", "client/src/transport/control_plane_client.h",
     "client/src/transport/control_plane_client.cpp", "client/src/transport/message_forward_test.cpp",
@@ -46,9 +48,27 @@ SOURCES = (
 )
 
 
-def serve(pipe, storage: dict, port: int, fault: str) -> None:
+LEGACY_CONTACT_USER_ID = "u_phone_19990000001"
+
+
+def seed_redacted_contact(app: ServerApplication) -> None:
+    """Owned historical-record fixture; creation and forwarding still use authenticated APIs."""
+    legacy = deepcopy(app.state.users["u_bob"])
+    legacy.user_id = LEGACY_CONTACT_USER_ID
+    legacy.username = "phone:+19990000001"
+    legacy.display_name = "+19990000001"
+    legacy.profile_username = None
+    legacy.first_name = legacy.last_name = None
+    app.state.users[legacy.user_id] = legacy
+    app.state.contacts.setdefault("u_alice", []).append(legacy.user_id)
+    app.state.save_runtime_state()
+
+
+def serve(pipe, storage: dict, port: int, fault: str, redacted_contact: bool = False) -> None:
     try:
         app = ServerApplication(**storage)
+        if redacted_contact:
+            seed_redacted_contact(app)
         original = app.dispatch
         observed = {"requests": [], "responses": [], "corrupted": []}
 
@@ -71,6 +91,21 @@ def serve(pipe, storage: dict, port: int, fault: str) -> None:
             }
             if fault == "bad-missing-nonce":
                 payload.pop("request_id")
+            elif fault.startswith("bad-contact-"):
+                card = deepcopy(payload.get("contact_card") or {
+                    "user_id": "", "display_name": "Raw", "username": "", "vcard": "UID:u_bob"})
+                field = fault.removeprefix("bad-contact-")
+                if field == "card":
+                    card = False
+                elif field == "vcard-bytes":
+                    card["vcard"] = "x" * (32 * 1024 + 1)
+                elif field == "vcard-control":
+                    card["vcard"] = "bad\0data"
+                elif field == "raw-handle":
+                    card.update(user_id="", username="bob")
+                else:
+                    card[{"user": "user_id", "name": "display_name", "handle": "username", "vcard": "vcard"}[field]] = False
+                payload["contact_card"] = card
             else:
                 name, value = changes[fault]
                 payload[name] = value
@@ -81,6 +116,9 @@ def serve(pipe, storage: dict, port: int, fault: str) -> None:
         with ThreadedControlPlaneServer(("127.0.0.1", port), app) as server:
             dropped = drop_first_reply(server, lambda frame: frame.get("type") == "message_deliver"
                 and bool(frame.get("payload", {}).get("request_id"))
+                # Reliable contact source creation is setup, before the forward/comment under test.
+                and (not frame.get("payload", {}).get("contact_card")
+                    or bool(frame.get("payload", {}).get("source_message_id")))
                 and not frame.get("correlation_id", "").startswith("push_"), "request_id") if fault == "drop" else []
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
@@ -97,10 +135,10 @@ def serve(pipe, storage: dict, port: int, fault: str) -> None:
 
 
 @contextmanager
-def service(storage: dict, port: int = 0, fault: str = ""):
+def service(storage: dict, port: int = 0, fault: str = "", redacted_contact: bool = False):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
-    process = context.Process(target=serve, args=(child, storage, port, fault))
+    process = context.Process(target=serve, args=(child, storage, port, fault, redacted_contact))
     process.start()
     child.close()
     state = {}

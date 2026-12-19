@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -22,12 +23,13 @@ sys.path.insert(0, str(ROOT))
 from scripts.validate_chat_photo_albums import PHOTOS, send as send_album
 from scripts.validate_connection_resume import Peer
 from scripts.validate_direct_conversations import open_chat
-from scripts.validate_message_forward_once import expect, service
+from scripts.validate_message_forward_once import LEGACY_CONTACT_USER_ID, expect, service
 from scripts.validation_media import upload_document
 from scripts.validate_business_bot_animation import animation_fixture
 from scripts.validate_template_voice import voice_bytes
 from scripts.validate_business_bot_video_note import video_note_fixture
 from scripts.validate_business_bot_sticker import sticker_fixture
+from scripts.validate_contact_vcard import VCARD
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
@@ -55,6 +57,12 @@ STICKER_CASES = {name: tuple(case.replace("video-", name + "-", 1) for case in V
 STICKER_DOCUMENTS = {name: sticker_fixture(name.removeprefix("sticker-"))[1]
                      for name in STICKER_FIXTURES}
 CASES += tuple(case for cases in STICKER_CASES.values() for case in cases)
+CONTACT_FIXTURES = ("contact", "contact-vcard", "raw-vcard", "redacted-contact")
+CONTACT_CASES = {name: tuple(case.replace("video-", name + "-", 1).replace("target-edited", "target-edit-denied")
+    for case in VIDEO_CASES) for name in CONTACT_FIXTURES[:3]}
+CONTACT_CASES["redacted-contact"] = ("redacted-contact-plain", "redacted-contact-forward-lost")
+CASES += tuple(case for cases in CONTACT_CASES.values() for case in cases)
+CASES += ("raw-vcard-bad-contact-user", "raw-vcard-bad-contact-handle")
 VIDEO_NOTE_FIXTURES = ("video-note",)
 VIDEO_NOTE_DOCUMENT = {"kind": "video_note", "width": 64, "height": 64, "duration_ms": 1000}
 MUSIC_FIXTURES = ("music", "regular-audio")
@@ -72,7 +80,8 @@ FILE_DOCUMENT = {"kind": "file", "width": 0, "height": 0, "duration_ms": 0}
 EXPLICIT_FIXTURES = ("explicit-file", "photo-as-file", "video-as-file")
 FILE_BYTES = b"Owned original file reference\x00\r\n\xff"
 SOURCES = (
-    "client/src/chat/chat_store.h", "client/src/chat/chat_store.cpp",
+    "client/src/backend/contact_card.h", "client/src/transport/contact_card_codec.h",
+    "scripts/validate_contact_vcard.py", "client/src/chat/chat_store.h", "client/src/chat/chat_store.cpp",
     "client/src/accounts/account_session.h", "client/src/accounts/account_session.cpp",
     "client/src/chat/message_forward_outbox_test.cpp", "client/core/CMakeLists.txt",
     "client/src/transport/control_plane_client.cpp", "scripts/validate_message_forward_outbox.py",
@@ -121,7 +130,7 @@ def verify(args: argparse.Namespace) -> dict:
         run("core-state")
         fixtures = evidence / "fixtures"
         run("emit", "emit", fixtures)
-        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES, "video", *ANIMATION_FIXTURES, *VOICE_FIXTURES, *MUSIC_FIXTURES, *VIDEO_NOTE_FIXTURES, *STICKER_FIXTURES):
+        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES, "video", *ANIMATION_FIXTURES, *VOICE_FIXTURES, *MUSIC_FIXTURES, *VIDEO_NOTE_FIXTURES, *STICKER_FIXTURES, *CONTACT_FIXTURES):
             path = fixtures / (name + ".json")
             run("current-" + name, "decode", path, "accept")
             if args.legacy_reader:
@@ -131,26 +140,26 @@ def verify(args: argparse.Namespace) -> dict:
             if name == "file" and args.previous_scalar_reader:
                 run("scalar350-file", "decode", path, "reject", executable=args.previous_scalar_reader.resolve())
             if args.previous_file_reader:
-                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES or name == "video" else "accept",
+                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES or name == "video" else "accept",
                     executable=args.previous_file_reader.resolve())
             if args.previous_document_reader:
-                run("document352-" + name, "decode", path, "reject" if name == "video" or name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES else "accept",
+                run("document352-" + name, "decode", path, "reject" if name == "video" or name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
                     executable=args.previous_document_reader.resolve())
             if getattr(args, "previous_video_reader", None):
-                run("video353-" + name, "decode", path, "reject" if name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES else "accept",
+                run("video353-" + name, "decode", path, "reject" if name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
                     executable=args.previous_video_reader.resolve())
             if getattr(args, "previous_animation_reader", None):
-                run("animation356-" + name, "decode", path, "reject" if name in VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES else "accept",
+                run("animation356-" + name, "decode", path, "reject" if name in VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
                     executable=args.previous_animation_reader.resolve())
             if getattr(args, "previous_voice_reader", None):
-                run("voice357-" + name, "decode", path, "reject" if name in MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES else "accept",
+                run("voice357-" + name, "decode", path, "reject" if name in MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
                     executable=args.previous_voice_reader.resolve())
             if getattr(args, "previous_music_reader", None):
-                run("music358-" + name, "decode", path, "reject" if name in VIDEO_NOTE_FIXTURES + STICKER_FIXTURES else "accept",
+                run("music358-" + name, "decode", path, "reject" if name in VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
                     executable=args.previous_music_reader.resolve())
             if getattr(args, "previous_video_note_reader", None):
                 run("video-note359-" + name, "decode", path,
-                    "reject" if name in STICKER_FIXTURES else "accept",
+                    "reject" if name in STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
                     executable=args.previous_video_note_reader.resolve())
             original = json.loads(path.read_text())
             mutations = {
@@ -178,6 +187,23 @@ def verify(args: argparse.Namespace) -> dict:
                     "filename-nul": ("filename", "bad\0name"), "mime-nul": ("mime_type", "text/plain\0"),
                     "attachment-nul": ("attachment_id", "bad\0id"),
                     "file-group": ("grouped_id", "media_group_" + "a" * 32)})
+            if name in CONTACT_FIXTURES:
+                card = next(m["contact_card"] for room in original["conversations"]
+                            for m in room["messages"] if m.get("send_forward_source"))
+                for field in ("user_id", "display_name", "username", "vcard"):
+                    changed_card = {**card, field: False}
+                    mutations["contact-type-" + field] = ("contact_card", changed_card)
+                mutations.update({
+                    "contact-empty-name": ("contact_card", {**card, "display_name": " "}),
+                    "contact-large-name": ("contact_card", {**card, "display_name": "x" * 257}),
+                    "contact-large-vcard": ("contact_card", {**card, "vcard": "x" * (32 * 1024 + 1)}),
+                    "contact-control-vcard": ("contact_card", {**card, "vcard": "bad\0data"}),
+                    "contact-attachment": ("attachment_id", "unexpected"),
+                    "contact-filename": ("filename", "unexpected.txt"),
+                    "contact-group": ("grouped_id", "media_group_" + "a" * 32),
+                })
+                if name == "raw-vcard":
+                    mutations["contact-raw-username"] = ("contact_card", {**card, "username": "bob"})
             if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES or name == "video":
                 mutations.update({
                     "other-kind": ("document_media", {"kind": "regular", "width": 64,
@@ -261,6 +287,9 @@ def verify(args: argparse.Namespace) -> dict:
 
     for engine in args.storage or ("sqlite", "json"):
         for selected_case in args.case or CASES:
+            contact = next((name for name, cases in CONTACT_CASES.items() if selected_case in cases), "")
+            if selected_case.startswith("raw-vcard-bad-contact-"):
+                contact = "raw-vcard"
             explicit_file = selected_case in AS_FILE_CASES
             video = selected_case in VIDEO_CASES
             voice = selected_case in VOICE_CASES
@@ -286,7 +315,9 @@ def verify(args: argparse.Namespace) -> dict:
                 document = None
             ordinary_file = selected_case.startswith("file-") or explicit_file or video or video_note or voice or bool(music) or bool(animation) or bool(sticker)
             case = selected_case
-            if sticker:
+            if contact:
+                case = selected_case.removeprefix(contact + "-")
+            elif sticker:
                 case = selected_case.removeprefix(sticker + "-")
             elif video_note:
                 case = selected_case.removeprefix("video-note-")
@@ -304,11 +335,11 @@ def verify(args: argparse.Namespace) -> dict:
                 case = selected_case.removeprefix("file-")
             folder = evidence / engine / selected_case
             folder.mkdir(parents=True)
-            photo = not ordinary_file and case in {"photo", "caption", "fragment", "source-gone", "target-edited"}
+            photo = not contact and not ordinary_file and case in {"photo", "caption", "fragment", "source-gone", "target-edited"}
             comment = case in {"photo", "caption", "fragment", "comment-lost"} or (
-                ordinary_file and case in {"plain", "names", "png", "video"})
+                (ordinary_file or bool(contact)) and case in {"plain", "names", "png", "video"})
             lost = case in {"forward-lost", "comment-lost", "source-gone", "source-revoked",
-                            "target-edited", "target-gone", "target-revoked"}
+                            "target-edited", "target-edit-denied", "target-gone", "target-revoked"} or case.startswith("bad-contact-")
             manifest = {"drop_author": case in {"names", "caption", "target-edited"},
                         "drop_captions": case in {"caption", "target-edited"},
                         "with_comment": comment, "expect_rejection": False,
@@ -319,7 +350,8 @@ def verify(args: argparse.Namespace) -> dict:
             with tempfile.TemporaryDirectory(prefix="owned-scalar-reference-") as temporary:
                 root = Path(temporary)
                 storage = {"db_file" if engine == "sqlite" else "state_file": str(root / "state")}
-                with service(storage, fault="drop" if lost else "") as first:
+                with service(storage, fault=case if case.startswith("bad-contact-") else "drop" if lost else "",
+                             redacted_contact=contact == "redacted-contact") as first:
                     first["evidence"] = folder / "first-service.json"
                     with Peer(("127.0.0.1", first["port"])) as actor:
                         actor.login("alice")
@@ -365,7 +397,23 @@ def verify(args: argparse.Namespace) -> dict:
                                 "content_b64": base64.b64encode(content).decode("ascii"), "size_bytes": len(content)}
                             kind = MessageType.MESSAGE_SEND_ATTACHMENT
                         def create_source(peer: Peer, conversation_id: str) -> str:
-                            if explicit_file or video or video_note or animation or voice or music or sticker:
+                            if contact:
+                                raw = contact == "raw-vcard"
+                                redacted = contact == "redacted-contact"
+                                subject = LEGACY_CONTACT_USER_ID if redacted else "u_alice" if peer.actor == "u_bob" else "u_bob"
+                                if not raw and not redacted:
+                                    expect(peer, MessageType.CONTACT_ADD, {"target_user_id": subject,
+                                        "display_name": "Private source alias"}, "contact_list_response")
+                                time.sleep(0.21)
+                                body = {"conversation_id": conversation_id, "target_user_id": "" if raw else subject}
+                                operation = MessageType.MESSAGE_SEND_CONTACT
+                                if contact not in {"contact", "redacted-contact"}:
+                                    operation = MessageType.MESSAGE_SEND_CONTACT_ONCE
+                                    body.update(display_name="Shared Contact", vcard=VCARD, request_id="owned-scalar-contact-source")
+                                message = expect(peer, operation, body, "message_deliver")
+                                manifest["contact_card"] = message["contact_card"]
+                                assert "Private source alias" not in json.dumps(message["contact_card"])
+                            elif explicit_file or video or video_note or animation or voice or music or sticker:
                                 message = upload_document(peer, conversation_id=conversation_id,
                                     filename=filename, mime_type=mime, contents=content, document=document,
                                     caption="Original scalar caption")
@@ -393,7 +441,8 @@ def verify(args: argparse.Namespace) -> dict:
                                     "participant_user_ids": ["u_alice", "u_bob"]}, "conversation_updated")["conversation_id"]
                     manifest.update(source=source_id, source_message=source_message, target=target_id)
                     path.write_text(json.dumps(manifest), encoding="utf-8")
-                    mode = "comment-drop" if case == "comment-lost" else "forward-drop" if lost else "normal"
+                    mode = ("forward-corrupt" if case.startswith("bad-contact-") else
+                            "comment-drop" if case == "comment-lost" else "forward-drop" if lost else "normal")
                     first_pid = run(engine + "/" + selected_case + "/first", "sdk", first["port"], mode, cache, path)
                 state = ServerApplication(**storage)
                 original_cache = json.loads(cache.read_text())
@@ -403,7 +452,10 @@ def verify(args: argparse.Namespace) -> dict:
                     assert len(pending) == 1
                     original_key = pending[0]["send_request_id"]
                     original_intent = deepcopy(pending[0]["send_forward_source"])
-                    assert len(first["observed"]["dropped"]) == 1
+                    if case.startswith("bad-contact-"):
+                        assert first["observed"]["corrupted"] == [case]
+                    else:
+                        assert len(first["observed"]["dropped"]) == 1
                     if case == "comment-lost":
                         assert not first["observed"]["requests"]
                         assert first["observed"]["dropped"] == [original_intent["comment"]["request_id"]]
@@ -426,6 +478,10 @@ def verify(args: argparse.Namespace) -> dict:
                             elif case == "target-edited":
                                 expect(actor, MessageType.MESSAGE_EDIT, {"conversation_id": target_id,
                                     "message_id": target_message, "text": "Current scalar target edit"}, "message_edited")
+                            elif case == "target-edit-denied":
+                                response = actor.request(MessageType.MESSAGE_EDIT, {"conversation_id": target_id,
+                                    "message_id": target_message, "text": "Forbidden contact edit"})
+                                assert response["type"] == "error" and response["payload"]["code"] == "message_edit_denied"
                             elif case == "target-gone":
                                 expect(actor, MessageType.MESSAGE_DELETE, {"conversation_id": target_id,
                                     "message_id": target_message}, "message_deleted")
@@ -454,6 +510,21 @@ def verify(args: argparse.Namespace) -> dict:
                     assert copies[0]["deleted"]
                 if case == "target-edited":
                     assert copies[0]["text"] == "Current scalar target edit"
+                if contact:
+                    if case == "target-gone":
+                        assert copies[0]["text"] == "" and "contact_card" not in copies[0]
+                    else:
+                        assert copies[0]["contact_card"] == manifest["contact_card"]
+                    assert not copies[0].get("attachment_id")
+                    if not manifest["expect_rejection"]:
+                        with service(storage) as recipient_service:
+                            with Peer(("127.0.0.1", recipient_service["port"])) as recipient:
+                                recipient.login("bob")
+                                synced = expect(recipient, MessageType.CONVERSATION_SYNC,
+                                    {"conversation_ids": [target_id]}, "conversation_sync")
+                                delivered = next(message for room in synced["conversations"] for message in room["messages"]
+                                                 if message["message_id"] == copies[0]["message_id"])
+                                assert delivered["contact_card"] == manifest["contact_card"]
                 if comment:
                     comments = [m for m in destination.messages if m["text"] == "One original scalar comment"]
                     assert len(comments) == 1

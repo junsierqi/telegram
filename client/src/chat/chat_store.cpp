@@ -246,9 +246,12 @@ bool scalar_forward_content(const Message& message) {
         && std::all_of(message.formatting.blocks.begin(), message.formatting.blocks.end(), [](const auto& block) {
             return block.position >= 0 && block.length >= 0 && block.quote_id >= 0 && !block.tag.empty();
         });
-    return (text || attachment) && formatting && message.created_at_ms > 0
+    const bool contact = message.contact_card && backend::valid_message_contact_card(*message.contact_card)
+        && message.attachment_id.empty() && message.filename.empty() && message.mime_type.empty()
+        && !message.size_bytes && !message.document_media && message.grouped_id.empty();
+    return (message.contact_card ? contact : (text || attachment)) && formatting && message.created_at_ms > 0
         && !message.scheduled && !message.scheduled_at_ms && !message.schedule_repeat_period
-        && !message.contact_card && !message.poll && !message.checklist
+        && !message.poll && !message.checklist
         && !message.call_action && !message.pin_action;
 }
 
@@ -2200,6 +2203,10 @@ bool ChatStore::resolve_pending_message_forward(const PendingMessageForward& int
         return false;
     }
     const auto* row = find_message(account_data().conversations, intent.conversation_id, intent.local_message_id);
+    if (!backend::equal_contact_card(row->contact_card, result.contact_card)
+            || (row->contact_card && (row->text != result.text || !equal_formatting(row->formatting, result.formatting)))) {
+        return false;
+    }
     return publish_send_receipt(intent.conversation_id, intent.request_id, {result.message_id}, {result},
         row->send_forward_source->confirmed_comment_message_id);
 }
@@ -4158,7 +4165,13 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                             }
                             return false;
                         }
-                        for (const auto* name : {"contact_card", "poll", "checklist",
+                        if (!transport::valid_optional_contact_card(msg_object)) {
+                            if (error) {
+                                *error = "invalid_message_forward_intent";
+                            }
+                            return false;
+                        }
+                        for (const auto* name : {"poll", "checklist",
                                                  "call_action", "pin_action", "business_bot"}) {
                             const auto* value = find_member(msg_object, name);
                             if (value && !std::holds_alternative<std::nullptr_t>(value->storage)) {

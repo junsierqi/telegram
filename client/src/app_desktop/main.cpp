@@ -2,6 +2,7 @@
 #include "presentation/message_media_summary.h"
 
 #include "contacts/vcard.h"
+#include "backend/contact_card.h"
 #include "app_desktop/tests/media_summary_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/tests/conversation_calls_smoke.h"
@@ -52074,6 +52075,108 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "Forwarding audio seek capture failed");
                 require(composer_snapshot().text == draft.text, "Forwarding audio playback changed newer draft");
             };
+            actions.verify_contact = [this, require](const QJsonObject& config) {
+                require(!args_.ui_preview, "Contact forwarding used preview simulation");
+                const auto identifier = config.value("message_id").toString();
+                const auto phase = config.value("contact_phase").toString();
+                const auto selected = store_.selected_conversation_id();
+                const auto draft = composer_snapshot();
+                const auto expected = config.value("contact_card").toObject();
+                const auto index_for = [&] {
+                    for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                        const auto index = messages_->model()->index(row, 0);
+                        if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == identifier) {
+                            return index;
+                        }
+                    }
+                    return QModelIndex();
+                };
+                const auto wait = [require](const std::function<bool()>& predicate, const char* message) {
+                    QElapsedTimer timer;
+                    timer.start();
+                    while (!predicate() && timer.elapsed() < 30000) {
+                        qApp->processEvents(QEventLoop::AllEvents, 20);
+                        QThread::msleep(5);
+                    }
+                    require(predicate(), message);
+                };
+                require(index_for().isValid(), "Forwarding contact row unavailable");
+                const bool registered = !expected.value("user_id").toString().isEmpty();
+                const bool details = !expected.value("vcard").toString().isEmpty();
+                const auto body = index_for().data(desktop_ui::BubbleMessageModel::ContactBodyRole).toMap();
+                require(index_for().data(desktop_ui::BubbleMessageModel::ContactProfileRole).toBool() == registered,
+                    "Forwarding contact renderer inferred or lost a public identity");
+                if (!registered && !details) {
+                    require(body.isEmpty() && index_for().data(desktop_ui::BubbleMessageModel::TextRole).toString()
+                        == expected.value("display_name").toString() + "\nContact",
+                        "Legacy redacted contact did not preserve its noninteractive text projection");
+                } else {
+                    require(body.value("user_id").toString() == expected.value("user_id").toString()
+                        && body.value("display_name").toString() == expected.value("display_name").toString()
+                        && body.value("username").toString() == expected.value("username").toString()
+                        && body.value("has_details").toBool() == details,
+                        "Forwarding contact renderer changed canonical identity or details");
+                }
+                const auto click = [&](bool profile) {
+                    messages_->scrollTo(index_for(), QAbstractItemView::PositionAtCenter);
+                    activate_smoke_window();
+                    qApp->processEvents();
+                    auto* delegate = dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
+                    require(delegate, "Forwarding contact delegate unavailable");
+                    QStyleOptionViewItem style;
+                    style.initFrom(messages_);
+                    style.rect = messages_->visualRect(index_for());
+                    const auto area = profile && details
+                        ? delegate->contact_action_rect(style, index_for(), false)
+                        : delegate->contactCardRect(style, index_for());
+                    require(!area.isEmpty() && messages_->viewport()->rect().contains(area.center()),
+                        "Forwarding contact action has no visible target");
+                    const QPointF point = area.center();
+                    QMouseEvent event(QEvent::MouseButtonRelease, point,
+                        QPointF(messages_->viewport()->mapToGlobal(area.center())), Qt::LeftButton,
+                        Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(messages_->viewport(), &event);
+                };
+                messages_->scrollTo(index_for(), QAbstractItemView::PositionAtCenter);
+                require(save_gui_smoke_capture(messages_, "album-contact-" + phase), "Contact timeline capture failed");
+                if (details) {
+                    click(false);
+                    wait([this] { return first_top_level("contactDetailsModal") != nullptr; },
+                        "Actual contact details did not open");
+                    auto* dialog = first_top_level("contactDetailsModal");
+                    const QMap<int, QString> wanted{{3, "+123456789"}, {6, "shared@example.com"},
+                        {8, "https://example.com:8443/person"}, {9, "First\nSecond"}, {12, "Shared Contact"}};
+                    const auto labels = dialog->findChildren<QLabel*>("contactDetailValue");
+                    require(labels.size() == wanted.size(), "Contact details inferred extra UID/PHOTO fields");
+                    QMap<int, QString> actual;
+                    for (const auto* label : labels) {
+                        actual.insert(label->property("contactField").toInt(), label->property("contactRawValue").toString());
+                    }
+                    require(actual == wanted, "Actual contact details changed original vCard fields");
+                    require(save_gui_smoke_capture(dialog, "album-contact-" + phase + "-details"),
+                        "Contact details capture failed");
+                    auto* close = dialog->findChild<QAbstractButton*>("contactDetailsClose");
+                    require(close, "Contact details close control unavailable");
+                    close->click();
+                    wait([this] { return first_top_level("contactDetailsModal") == nullptr; },
+                        "Contact details did not close");
+                    require(store_.selected_conversation_id() == selected, "Raw vCard inferred a chat identity");
+                }
+                if (registered) {
+                    click(true);
+                    wait([&] {
+                        const auto* peer = store_.selected_conversation();
+                        return peer && peer->conversation_id == config.value("contact_direct_peer").toString().toStdString()
+                            && peer->peer_kind == "user"
+                            && std::find(peer->participant_user_ids.begin(), peer->participant_user_ids.end(),
+                                expected.value("user_id").toString().toStdString()) != peer->participant_user_ids.end();
+                    }, "Forwarded registered card did not open its actual direct chat");
+                    store_.set_selected_conversation(selected);
+                    conversation_->setText(qstr(selected));
+                    render_store();
+                }
+                require(composer_snapshot().text == draft.text, "Contact action consumed newer composer input");
+            };
             actions.verify_sticker = [this, require](const QJsonObject& config) {
                 const auto draft = composer_snapshot();
                 const auto identifier = config.value("message_id").toString();
@@ -70526,8 +70629,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 && (!row.document_media || reference_document)
                 && (row.mime_type != "image/png" || telegram_like::client::media::is_sent_as_file(row.document_media)
                     || row.size_bytes <= telegram_like::client::media::photo_max_bytes);
+            const bool contact = row.contact_card && backend::valid_message_contact_card(*row.contact_card)
+                && row.attachment_id.empty() && row.filename.empty() && row.mime_type.empty()
+                && !row.size_bytes && !row.document_media && row.grouped_id.empty();
             if (row.deleted || row.scheduled || row.scheduled_at_ms || row.schedule_repeat_period
-                    || (!text && !attachment) || row.contact_card || row.poll || row.checklist
+                    || (row.contact_card ? !contact : (!text && !attachment)) || row.poll || row.checklist
                     || row.call_action || row.pin_action || row.send_forward_source || !row.send_request_id.empty()
                     || (!row.grouped_id.empty() && (row.mime_type != "image/png"
                         || !telegram_like::client::media::valid_media_group_id(row.grouped_id)))
