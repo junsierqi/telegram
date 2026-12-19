@@ -33,6 +33,7 @@ struct PhotoAlbumForwardSmokeActions {
     std::function<QString()> composer_text;
     std::function<QMenu*(const std::string&)> open_menu;
     std::function<void(const QJsonObject&)> verify_video;
+    std::function<void(const QJsonObject&)> verify_animation;
 };
 void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions);
 } // namespace telegram_like::client::app_desktop

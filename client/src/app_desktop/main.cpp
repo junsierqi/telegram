@@ -10955,6 +10955,17 @@ public:
         static_cast<desktop_ui::PinnedMessagesBar*>(pin_bar_)->action_requested = [this] {
             pinned_bar_action();
         };
+        const auto refresh_visible_previews = [this] {
+            QTimer::singleShot(0, this, [this] {
+                if (!shutting_down_ && !local_desktop_locked_ && messages_->isVisible()) {
+                    request_thumbnails_for_visible_messages();
+                }
+            });
+        };
+        QObject::connect(messages_->verticalScrollBar(), &QScrollBar::valueChanged,
+            this, refresh_visible_previews);
+        QObject::connect(messages_->verticalScrollBar(), &QScrollBar::rangeChanged,
+            this, refresh_visible_previews);
         QObject::connect(messages_, &desktop_ui::BubbleListView::userReadingPositionChanged, this, [this] {
             if (!pinned_bar_controller_ || !pin_bar_->isVisible() || scheduled_history_active()) {
                 return;
@@ -17397,6 +17408,24 @@ private:
     void request_thumbnails_for_visible_messages(const desktop_ui::DesktopConversation* source = nullptr,
             std::function<bool()> source_current = {}, QSet<QString> protected_keys = {}) {
         if(!client_)return;const auto* conv=source ? source : store_.selected_conversation();if(!conv)return;
+        QSet<QString> visible;
+        if (!source && messages_ && messages_->model()) {
+            for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                const auto index = messages_->model()->index(row, 0);
+                if (!messages_->visualRect(index).intersects(messages_->viewport()->rect())) {
+                    continue;
+                }
+                visible.insert(index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString());
+                for (const auto& value : index.data(desktop_ui::BubbleMessageModel::PhotoGroupRole).toList()) {
+                    visible.insert(value.toMap().value("id").toString());
+                }
+            }
+            for (const auto& message : conv->messages) {
+                if (!message.deleted && visible.contains(qstr(message.message_id))) {
+                    protected_keys.insert(qstr(message.attachment_id));
+                }
+            }
+        }
         const auto preferences=native_auto_download_preferences();
         const auto request = [&](const desktop_ui::DesktopMessage& m, const std::string& aid, bool option_photo) {
             if (!option_photo && m.attachment_id == "pending" && !m.send_body_key.empty()
@@ -17466,7 +17495,32 @@ private:
                     const bool allowed = source_current ? source_current() && current_matches
                         : std::any_of(peers.begin(), peers.end(), allowed_in_peer) || current_matches;
                     const auto* grouped = current_matches && subset.view != messages_ ? subset.conversation : nullptr;
-                    if(!allowed||image.isNull())return;
+                    const auto request_more = [this, source_current] {
+                        QTimer::singleShot(0, this, [this, source_current] {
+                            if (!source_current) {
+                                request_thumbnails_for_visible_messages();
+                                return;
+                            }
+                            if (!source_current()) {
+                                return;
+                            }
+                            const auto source = inline_media_source();
+                            if (source.conversation && source.current && source.current()) {
+                                request_thumbnails_for_visible_messages(source.conversation, source.current);
+                            }
+                        });
+                    };
+                    if (!allowed || image.isNull()) {
+                        // An ACK can retire the requesting placeholder while decoding.
+                        // Discard its result and resolve current references and consent again.
+                        if (!allowed && !image.isNull()) {
+                            if (qEnvironmentVariableIntValue("TELEGRAM_RPC_DIAGNOSTICS") == 1) {
+                                std::clog << "[thumbnail] retired reference; resolving current view\n";
+                            }
+                            request_more();
+                        }
+                        return;
+                    }
                     reserve_thumbnail_cache_slot(key, protected_keys);
                     if(gif&&asset){
                         while(!gif_assets_.isEmpty()&&gif_asset_bytes_+bytes>32*1024*1024){const auto old=gif_assets_.begin().key();gif_asset_bytes_-=gif_assets_.take(old)->content.size();gif_preview_infos_[old].loaded=false;thumbnail_cache_.remove(old);}
@@ -17494,31 +17548,30 @@ private:
                     }
                     sync_inline_gifs();
                     if (thumbnail_cache_.size() < 64) {
-                        QTimer::singleShot(0, this, [this, source_current] {
-                            if (!source_current) {
-                                request_thumbnails_for_visible_messages();
-                                return;
-                            }
-                            if (!source_current()) {
-                                return;
-                            }
-                            const auto source = inline_media_source();
-                            if (source.conversation && source.current && source.current()) {
-                                request_thumbnails_for_visible_messages(source.conversation, source.current);
-                            }
-                        });
+                        request_more();
                     }
                 },Qt::QueuedConnection);
             }).detach();
         };
-        for(auto it=conv->messages.rbegin();it!=conv->messages.rend()&&thumbnail_inflight_.size()<8;++it){
-            const auto& m=*it;
-            if(m.deleted)continue;
+        const auto request_message = [&](const auto& m) {
+            if (m.deleted) {
+                return;
+            }
             if(!client_media::is_sticker(m.document_media,m.mime_type)
                 && (m.inline_mime().rfind("image/",0)==0 || client_media::is_animation(m.document_media,m.mime_type)))
                 request(m,m.attachment_id,false);
             if(m.poll)for(const auto& option:m.poll->options)
                 request(m,option.photo_attachment_id,true);
+        };
+        for (auto it = conv->messages.rbegin(); it != conv->messages.rend() && thumbnail_inflight_.size() < 8; ++it) {
+            if (visible.contains(qstr(it->message_id))) {
+                request_message(*it);
+            }
+        }
+        for (auto it = conv->messages.rbegin(); it != conv->messages.rend() && thumbnail_inflight_.size() < 8; ++it) {
+            if (!visible.contains(qstr(it->message_id))) {
+                request_message(*it);
+            }
         }
     }
 
@@ -51939,6 +51992,132 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             };
             actions.newer_draft = [this] { composer_->setText("Newer forward draft"); };
             actions.composer_text = [this] { return composer_->text(); };
+            actions.verify_animation = [this, require](const QJsonObject& config) {
+                const auto wait = [this, require, &config](const std::function<bool()>& predicate, const char* stage) {
+                    QElapsedTimer timer;
+                    timer.start();
+                    while (!predicate() && timer.elapsed() < 30000) {
+                        qApp->processEvents(QEventLoop::AllEvents, 20);
+                        QThread::msleep(5);
+                    }
+                    if (!predicate()) {
+                        const auto id = config.value("message_id").toString();
+                        const auto attachment = attachment_id_for_message(id);
+                        const auto entry = inline_gifs_.value(id);
+                        const auto info = gif_preview_infos_.value(attachment);
+                        QJsonObject state{{"stage", stage}, {"phase", config.value("animation_phase")},
+                            {"thumbnail_cached", thumbnail_cache_.contains(attachment)},
+                            {"cache_entries", int(thumbnail_cache_.size())},
+                            {"thumbnail_inflight", thumbnail_inflight_.contains(attachment)},
+                            {"preview_kind", info.kind}, {"preview_loaded", info.loaded},
+                            {"asset_cached", gif_assets_.contains(attachment)},
+                            {"entry", bool(entry)}, {"entry_paused", entry && entry->paused},
+                            {"entry_failed", entry && entry->failed},
+                            {"manual_pending", manual_gif_pending_.contains(id)},
+                            {"window_active", isActiveWindow()}, {"window_visible", isVisible()},
+                            {"application_state", int(qApp->applicationState())},
+                            {"modal", bool(modal_host_ && modal_host_->activeDialog())},
+                            {"inline_view_matches", inline_gif_view_ == messages_}};
+                        const auto* peer = store_.selected_conversation();
+                        if (peer) {
+                            state.insert("peer_kind", qstr(peer->peer_kind));
+                            for (const auto& message : peer->messages) {
+                                if (qstr(message.message_id) == id) {
+                                    state.insert("autoplay_allowed", gif_autoplay_allowed(*peer, message));
+                                    break;
+                                }
+                            }
+                        }
+                        for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                            const auto index = messages_->model()->index(row, 0);
+                            if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == id) {
+                                state.insert("model_animation", index.data(desktop_ui::BubbleMessageModel::AnimatedDocumentRole).toBool());
+                                state.insert("model_active", index.data(desktop_ui::BubbleMessageModel::GifActiveRole).toBool());
+                                state.insert("row_visible", messages_->visualRect(index).intersects(messages_->viewport()->rect()));
+                                break;
+                            }
+                        }
+                        QFile output(QDir(qstr(args_.smoke_save_dir)).filePath(
+                            "album-animation-" + config.value("animation_phase").toString() + "-state.json"));
+                        if (output.open(QIODevice::WriteOnly)) {
+                            output.write(QJsonDocument(state).toJson());
+                        }
+                    }
+                    require(predicate(), stage);
+                };
+                const auto draft = composer_snapshot();
+                const auto restore = qScopeGuard([this] {
+                    if (photo_viewer_) {
+                        photo_viewer_->close();
+                    }
+                });
+                const auto identifier = config.value("message_id").toString();
+                const auto bytes = QByteArray::fromBase64(config.value("animation_bytes").toString().toLatin1());
+                require(!bytes.isEmpty(), "Owned forwarding animation fixture empty");
+                const auto index_for = [&] {
+                    for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                        const auto index = messages_->model()->index(row, 0);
+                        if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == identifier) {
+                            return index;
+                        }
+                    }
+                    return QModelIndex();
+                };
+                require(index_for().isValid(), "Original forwarding animation row missing");
+                messages_->scrollTo(index_for(), QAbstractItemView::PositionAtCenter);
+                activate_smoke_window();
+                sync_inline_gifs();
+                wait([&] {
+                    const auto index = index_for();
+                    const auto entry = inline_gifs_.value(identifier);
+                    return index.isValid() && index.data(desktop_ui::BubbleMessageModel::AnimatedDocumentRole).toBool()
+                        && index.data(desktop_ui::BubbleMessageModel::GifActiveRole).toBool()
+                        && entry && entry->asset && entry->asset->content.read() == bytes
+                        && !index.data(desktop_ui::BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull();
+                }, "Original forwarding inline animation did not become ready");
+                const auto first = index_for().data(desktop_ui::BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage();
+                wait([&] {
+                    const auto frame = index_for().data(desktop_ui::BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage();
+                    return !frame.isNull() && frame != first;
+                }, "Original forwarding inline animation did not change frames");
+                const auto phase = config.value("animation_phase").toString();
+                require(save_gui_smoke_capture(messages_, "album-animation-" + phase + "-inline"),
+                    "Original forwarding inline animation capture failed");
+                QStyleOptionViewItem option;
+                option.widget = messages_;
+                option.rect = messages_->visualRect(index_for());
+                const auto* delegate = dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
+                require(delegate && delegate->attachmentCardRect(option, index_for()).isEmpty(),
+                    "Forwarding Animation became a File card");
+                const auto hit = delegate->photoRect(option, index_for()).center();
+                require(messages_->viewport()->rect().contains(hit), "Forwarding animation hit outside viewport");
+                QMouseEvent down(QEvent::MouseButtonPress, QPointF(hit),
+                    QPointF(messages_->viewport()->mapToGlobal(hit)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent up(QEvent::MouseButtonRelease, QPointF(hit),
+                    QPointF(messages_->viewport()->mapToGlobal(hit)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(messages_->viewport(), &down);
+                QApplication::sendEvent(messages_->viewport(), &up);
+                wait([&] {
+                    return photo_viewer_ && photo_viewer_->currentItem()
+                        && photo_viewer_->currentItem()->id == identifier && photo_viewer_->streamingMode()
+                        && !photo_viewer_->videoMode() && !photo_viewer_->currentImage().isNull();
+                }, "Original forwarding animation viewer did not become ready");
+                const auto viewer = QPointer<NativePhotoViewer>(photo_viewer_);
+                const auto document = config.value("animation_document").toObject();
+                require(viewer->currentImage().size() == QSize(document.value("width").toInt(), document.value("height").toInt())
+                    && viewer->videoAsset() && viewer->videoAsset()->content.read() == bytes,
+                    "Original forwarding animation changed decoded dimensions or bytes");
+                const auto* controls = viewer->findChild<QWidget*>("mediaPlaybackControls");
+                require(controls && controls->isHidden(), "Forwarded animation exposed ordinary video controls");
+                const auto frame = viewer->currentImage();
+                wait([&] { return viewer && viewer->currentImage() != frame; },
+                    "Original forwarding animation viewer did not change frames");
+                require(save_gui_smoke_capture(viewer, "album-animation-" + phase),
+                    "Original forwarding animation viewer capture failed");
+                viewer->close();
+                qApp->processEvents();
+                require(composer_snapshot().text == draft.text, "Original forwarding animation changed newer input");
+            };
             actions.verify_video = [this, require](const QJsonObject& config) {
                 const auto wait = [require](const std::function<bool()>& predicate) {
                     QElapsedTimer timer;
@@ -70158,8 +70337,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             const bool reference_document = (telegram_like::client::media::is_sent_as_file(row.document_media)
                     || (row.document_media
-                        && row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Regular
-                        && row.mime_type == "video/mp4"))
+                        && ((row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Regular
+                                && row.mime_type == "video/mp4")
+                            || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Animation)))
                 && row.grouped_id.empty()
                 && telegram_like::client::media::valid_document_media_for_mime(*row.document_media, row.mime_type);
             const bool text = !row.text.empty() && row.attachment_id.empty() && row.filename.empty()

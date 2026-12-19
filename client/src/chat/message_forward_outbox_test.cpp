@@ -52,21 +52,29 @@ std::string snapshot(const chat::ChatStore& store) {
     return output.str();
 }
 
-enum class SourceContent { Text, Photo, File, ExplicitFile, PhotoAsFile, VideoAsFile, Video };
+enum class SourceContent { Text, Photo, File, ExplicitFile, PhotoAsFile, VideoAsFile, Video, Gif, Gifv };
 
 void attachment_metadata(backend::MessageResult& message, SourceContent content) {
     message.filename = content == SourceContent::Photo ? "owned.png"
         : content == SourceContent::PhotoAsFile ? "as-file.png"
         : content == SourceContent::VideoAsFile ? "as-file.mp4"
-        : content == SourceContent::Video ? "ordinary-video.mp4" : "owned.txt";
+        : content == SourceContent::Video ? "ordinary-video.mp4"
+        : content == SourceContent::Gif ? "ordinary-animation.gif"
+        : content == SourceContent::Gifv ? "ordinary-animation.mp4" : "owned.txt";
     message.mime_type = content == SourceContent::Photo || content == SourceContent::PhotoAsFile ? "image/png"
-        : content == SourceContent::VideoAsFile || content == SourceContent::Video ? "video/mp4" : "text/plain";
+        : content == SourceContent::Gif ? "image/gif"
+        : content == SourceContent::VideoAsFile || content == SourceContent::Video
+            || content == SourceContent::Gifv ? "video/mp4" : "text/plain";
     message.size_bytes = 3;
     if (content == SourceContent::ExplicitFile || content == SourceContent::PhotoAsFile
             || content == SourceContent::VideoAsFile) {
         message.document_media = media::DocumentMedia{media::DocumentMediaKind::File, 64, 48, 1000};
     } else if (content == SourceContent::Video) {
         message.document_media = media::DocumentMedia{media::DocumentMediaKind::Regular, 128, 72, 1000};
+    } else if (content == SourceContent::Gif || content == SourceContent::Gifv) {
+        message.document_media = content == SourceContent::Gif
+            ? media::DocumentMedia{media::DocumentMediaKind::Animation, 16, 8, 0}
+            : media::DocumentMedia{media::DocumentMediaKind::Animation, 64, 48, 1000};
     }
 }
 
@@ -121,7 +129,8 @@ backend::MessageResult acknowledgement(
 void verify_state() {
     int executions = 0;
     for (const auto content : {SourceContent::Text, SourceContent::Photo, SourceContent::File,
-            SourceContent::ExplicitFile, SourceContent::PhotoAsFile, SourceContent::VideoAsFile, SourceContent::Video}) {
+            SourceContent::ExplicitFile, SourceContent::PhotoAsFile, SourceContent::VideoAsFile,
+            SourceContent::Video, SourceContent::Gif, SourceContent::Gifv}) {
         for (const auto flags : {backend::MessageForwardOptions{}, backend::MessageForwardOptions{true, false},
                 backend::MessageForwardOptions{true, true}}) {
             auto store = source_store(content);
@@ -284,11 +293,11 @@ void verify_state() {
         require(empty.resolve_pending_message_forward(*intent, receipt), "Ordinary file receipt refused");
     }
     for (const auto content : {SourceContent::ExplicitFile, SourceContent::PhotoAsFile,
-            SourceContent::VideoAsFile, SourceContent::Video}) {
+            SourceContent::VideoAsFile, SourceContent::Video, SourceContent::Gif, SourceContent::Gifv}) {
         const auto source_rows = source_store(content);
         const auto original = *row(source_rows, source, "msg_source_0");
         const std::vector<std::function<void(chat::Message&)>> invalid_documents{
-            [](auto& value) { value.document_media->kind = media::DocumentMediaKind::Animation; },
+            [](auto& value) { value.document_media->kind = media::DocumentMediaKind::Voice; },
             [](auto& value) { value.document_media->width = -1; },
             [](auto& value) { value.document_media->height = 0; },
             [](auto& value) { value.document_media->duration_ms = -1; },
@@ -337,26 +346,47 @@ void verify_state() {
     const chat::MessageForwardSourceSnapshot unknown_preview{scope, "u_alice", source, {unknown_details}};
     require(unknown_store.add_pending_message_forward(unknown_preview, target).has_value(),
         "Valid unknown video details lost original reference admission");
+    for (const auto content : {SourceContent::Gif, SourceContent::Gifv}) {
+        const auto original = *row(source_store(content), source, "msg_source_0");
+        for (const auto* mime : {"image/png", "video/webm", "audio/mpeg"}) {
+            auto invalid = original;
+            invalid.mime_type = mime;
+            auto empty = owned_store();
+            const auto before = snapshot(empty);
+            const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {invalid}};
+            require(!empty.add_pending_message_forward(preview, target) && snapshot(empty) == before,
+                "Unsupported Animation document MIME admitted");
+        }
+        auto unknown = original;
+        unknown.document_media = media::DocumentMedia{media::DocumentMediaKind::Animation, 0, 0, 0};
+        auto empty = owned_store();
+        const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {unknown}};
+        require(empty.add_pending_message_forward(preview, target).has_value(),
+            "Valid unknown Animation details lost original reference admission");
+    }
     auto ordinary_png = *row(source_store(SourceContent::Photo), source, "msg_source_0");
     ordinary_png.size_bytes = media::photo_max_bytes + 1;
     auto empty_png = owned_store();
     const chat::MessageForwardSourceSnapshot oversized_png{scope, "u_alice", source, {ordinary_png}};
     require(!empty_png.add_pending_message_forward(oversized_png, target), "Ordinary PNG photo limit changed");
-    std::cout << "[ok] " << executions << " scalar text/PNG/file/explicit-File/video/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
+    std::cout << "[ok] " << executions << " scalar text/PNG/file/explicit-File/video/Animation/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
 }
 
 void emit_fixtures(const char* directory) {
     const std::filesystem::path root(directory);
     require(std::filesystem::create_directories(root), "Owned scalar fixture directory already exists");
     for (const auto content : {SourceContent::Text, SourceContent::Photo, SourceContent::File,
-            SourceContent::ExplicitFile, SourceContent::PhotoAsFile, SourceContent::VideoAsFile, SourceContent::Video}) {
+            SourceContent::ExplicitFile, SourceContent::PhotoAsFile, SourceContent::VideoAsFile,
+            SourceContent::Video, SourceContent::Gif, SourceContent::Gifv}) {
         auto store = source_store(content);
         const auto pending = store.add_pending_message_forward(source, "msg_source_0", target, {true, content != SourceContent::Text});
         const auto name = content == SourceContent::Text ? "text.json"
             : content == SourceContent::Photo ? "photo.json" : content == SourceContent::File ? "file.json"
             : content == SourceContent::ExplicitFile ? "explicit-file.json"
             : content == SourceContent::PhotoAsFile ? "photo-as-file.json"
-            : content == SourceContent::VideoAsFile ? "video-as-file.json" : "video.json";
+            : content == SourceContent::VideoAsFile ? "video-as-file.json"
+            : content == SourceContent::Gif ? "gif.json"
+            : content == SourceContent::Gifv ? "gifv.json" : "video.json";
         require(pending && store.save_to_file((root / name).string()),
             "Scalar fixture emission failed");
     }

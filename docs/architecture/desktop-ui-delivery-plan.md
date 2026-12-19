@@ -4680,6 +4680,32 @@ decoded dimensions, duration, pixels and original bytes, pauses and closes,
 and retains the newer draft. Only the owned test player's local volume is
 temporarily muted and restored. This does not change system audio settings.
 
-Current actual/candidate verification is pending. Metadata-only size bounds
+Actual/candidate acceptance evidence is recorded in the project ledger. Metadata-only size bounds
 do not establish a real 64 MiB transfer; basic decoded-video checks do not
 accept every player control or remaining media/source/platform/stage flow.
+
+## Animation original forwarding (TASK-356 / REQ-110)
+
+Validated ungrouped Animation documents with image/gif or video/mp4 MIME use
+the existing protected original scalar references and 64 MiB attachment cap.
+Original identity, options, comment, metadata and bytes remain authoritative
+through recovery; Python retains permissions, canonical messages and receipts.
+File and Regular video keep their distinct presentation and controls.
+
+The existing inline and streaming animation players supply decoded playback.
+The native smoke adapter checks source and surviving forwarded copies with owned
+GIF and moving silent MP4 fixtures, changing frames, original bytes and dimensions,
+animation controls and newer draft preservation. Evidence belongs in the project
+ledger; metadata-only bounds do not establish a real 64 MiB transfer. Remaining
+media, grouped documents, player controls, source contexts and platform/stage
+acceptance remain separate work.
+
+Preview completion keeps its captured message identity. If acknowledgement
+retires that placeholder while decoding, its result is discarded and the existing
+continuation resolves current references and download consent again. This also
+allows cold GIFV previews to resume after original-reference recovery without
+applying a stale result or changing download preferences.
+Visible message and album-member references take priority when loading previews.
+Scrolling refreshes that priority and protects visible attachment keys within the
+existing 64-entry cache and eight-request bounds, so older selected animations
+can load even when a 100-item source exceeds the preview cache.
