@@ -1,0 +1,367 @@
+#include "accounts/account_session.h"
+#include "transport/control_plane_client.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+namespace backend = telegram_like::client::backend;
+namespace chat = telegram_like::client::chat;
+namespace accounts = telegram_like::client::accounts;
+constexpr auto scope = "owned-photo-album-outbox";
+constexpr auto source = "source-peer";
+constexpr auto target = "target-peer";
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+chat::ChatStore owned_store() {
+    chat::ChatStore result;
+    result.set_account_scope(scope);
+    result.set_current_user("u_alice");
+    return result;
+}
+
+const chat::Message* row(const chat::ChatStore& store, const std::string& cid, const std::string& id) {
+    for (const auto& peer : store.conversation_view()) {
+        for (const auto& message : peer.messages) {
+            if (peer.conversation_id == cid && message.message_id == id) {
+                return &message;
+            }
+        }
+    }
+    return nullptr;
+}
+
+std::string snapshot(const chat::ChatStore& store) {
+    std::ostringstream output;
+    std::string error;
+    require(store.save_to_stream(output, &error), error.c_str());
+    return output.str();
+}
+
+chat::ChatStore source_store(bool photo = false) {
+    auto store = owned_store();
+    for (int index = 0; index != 2; ++index) {
+        backend::MessageResult message;
+        message.ok = true;
+        message.conversation_id = source;
+        message.message_id = "msg_source_" + std::to_string(index);
+        message.sender_user_id = "u_bob";
+        message.text = "Original source text";
+        message.created_at_ms = 1000 + index;
+        message.formatting.spans.push_back({0, 8, "**"});
+        if (photo) {
+            message.attachment_id = "fixture-photo-" + std::to_string(index);
+            message.filename = "owned.png";
+            message.mime_type = "image/png";
+            message.size_bytes = 3;
+            message.grouped_id = "media_group_" + std::string(32, 'a');
+        }
+        store.apply_sent_message(source, message);
+    }
+    return store;
+}
+
+backend::MessageResult acknowledgement(const chat::PendingMessageForward& intent, bool photo = false) {
+    backend::MessageResult result;
+    result.ok = true;
+    result.message_id = "msg_forwarded";
+    result.conversation_id = intent.conversation_id;
+    result.sender_user_id = intent.sender_user_id;
+    result.request_id = intent.request_id;
+    result.created_at_ms = 2000;
+    result.text = "Original source text";
+    if (!intent.options.drop_author) {
+        result.forwarded_from_message_id = intent.source_message_id;
+        result.forwarded_from_conversation_id = intent.source_conversation_id;
+        result.forwarded_from_sender_user_id = "u_bob";
+    }
+    if (photo) {
+        result.attachment_id = "forwarded-photo";
+        result.filename = "owned.png";
+        result.mime_type = "image/png";
+        result.size_bytes = 3;
+        if (intent.options.drop_media_captions) {
+            result.text.clear();
+        }
+    }
+    return result;
+}
+
+void verify_state() {
+    int executions = 0;
+    for (const bool photo : {false, true}) {
+        for (const auto flags : {backend::MessageForwardOptions{}, backend::MessageForwardOptions{true, false},
+                backend::MessageForwardOptions{true, true}}) {
+            auto store = source_store(photo);
+            const auto original = store.add_pending_message_forward(source, "msg_source_0", target, flags);
+            require(original && chat::valid_pending_message_forward(*original), "Original scalar reference refused");
+            const auto local = original->local_message_id;
+            require(!store.pending_text_send(target, local) && !store.pending_attachment_send(target, local)
+                && !store.pending_photo_album_forward(target, local), "Scalar reference became an ordinary send/group");
+            const auto initial = snapshot(store);
+            store.resolve_pending_message(target, local, acknowledgement(*original, photo));
+            require(snapshot(store) == initial, "Generic settlement bypassed original scalar intent");
+            require(store.fail_pending_message_forward(*original, "Owned loss"), "Scalar failure refused");
+            auto restored = owned_store();
+            std::istringstream input(snapshot(store));
+            std::string load_error;
+            require(restored.load_from_stream(input, &load_error), load_error.c_str());
+            const auto retry = restored.retry_pending_message_forward(target, local);
+            require(retry && *retry == *original, "Retry changed original scalar references/options/key");
+            restored.apply_message_deleted(source, "msg_source_0");
+            require(restored.pending_message_forward(target, local) == original, "Source deletion rewrote original intent");
+            auto receipt = acknowledgement(*original, photo);
+            const auto retained = snapshot(restored);
+            const std::vector<std::function<void(backend::MessageResult&)>> invalid{
+                [](auto& value) { value.request_id = "foreign"; },
+                [](auto& value) { value.sender_user_id = "u_bob"; },
+                [](auto& value) { value.conversation_id = "foreign"; },
+                [](auto& value) { value.message_id = "local_fake"; },
+                [](auto& value) { value.created_at_ms = 0; },
+                [](auto& value) { value.silent = true; },
+                [](auto& value) { value.grouped_id = "media_group_" + std::string(32, 'b'); },
+            };
+            for (const auto& change : invalid) {
+                auto bad = receipt;
+                change(bad);
+                require(!restored.resolve_pending_message_forward(*original, bad) && snapshot(restored) == retained,
+                    "Malformed scalar receipt partially published");
+            }
+            auto foreign = *original;
+            foreign.source_message_id = "foreign-source";
+            require(!restored.resolve_pending_message_forward(foreign, receipt), "Replaced scalar intent accepted");
+            restored.apply_sent_message(target, receipt);
+            restored.apply_message_edited(target, receipt.message_id, "Newer canonical edit");
+            receipt.replayed = true;
+            require(restored.resolve_pending_message_forward(*original, receipt)
+                && !row(restored, target, local)
+                && row(restored, target, receipt.message_id)->text == "Newer canonical edit",
+                "Scalar receipt overwrote current facts or retained placeholder");
+            require(!restored.resolve_pending_message_forward(*original, receipt), "Late scalar receipt applied twice");
+            auto removed = source_store(photo);
+            const auto pending = removed.add_pending_message_forward(source, "msg_source_0", target, flags);
+            removed.apply_message_deleted(target, pending->local_message_id);
+            require(!removed.pending_message_forward(target, pending->local_message_id)
+                && !removed.resolve_pending_message_forward(*pending, acknowledgement(*pending, photo)),
+                "Removed scalar reference was resurrected");
+            ++executions;
+        }
+    }
+    auto store = source_store(true);
+    const auto local = store.add_pending_text_send(target, "One original comment");
+    const auto comment = store.pending_text_send(target, local);
+    require(comment.has_value(), "Original comment missing");
+    const auto scalar = store.add_pending_message_forward(source, "msg_source_0", target, {}, comment);
+    const auto group = store.add_pending_photo_album_forward(source, {"msg_source_0", "msg_source_1"}, target, {}, *comment);
+    require(scalar && group && !store.message_forward_ready(*scalar) && !store.photo_album_forward_ready(*group),
+        "Mixed references did not share original comment gate");
+    store.apply_message_deleted(target, scalar->local_message_id);
+    require(store.pending_text_send(target, local).has_value(), "Removing scalar consumed surviving group's comment");
+    const auto second = store.add_pending_message_forward(source, "msg_source_1", target, {}, comment);
+    auto ack = acknowledgement(*second);
+    ack.message_id = "msg_comment";
+    ack.request_id = comment->request_id;
+    ack.text = comment->text;
+    ack.forwarded_from_conversation_id.clear();
+    ack.forwarded_from_message_id.clear();
+    ack.forwarded_from_sender_user_id.clear();
+    store.resolve_pending_message(target, local, ack);
+    require(store.message_forward_ready(*second) && store.photo_album_forward_ready(*group)
+        && !store.pending_text_send(target, local), "Shared comment confirmation did not ready both operations");
+    require(store.resolve_pending_message_forward(*second, acknowledgement(*second, true)), "Ready scalar did not settle");
+    auto empty = owned_store();
+    chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {*row(store, source, "msg_source_0")}};
+    require(empty.add_pending_message_forward(preview, target).has_value()
+        && std::none_of(empty.conversation_view().begin(), empty.conversation_view().end(),
+            [](const auto& peer) { return peer.conversation_id == source; }), "Snapshot imported canonical source history");
+    auto stale = source_store(true);
+    stale.apply_message_deleted(source, "msg_source_0");
+    const auto before_stale = snapshot(stale);
+    require(!stale.add_pending_message_forward(preview, target) && snapshot(stale) == before_stale,
+        "Stale independent preview defeated canonical deletion");
+    auto foreign_preview = preview;
+    foreign_preview.actor_user_id = "u_bob";
+    require(!empty.add_pending_message_forward(foreign_preview, target), "Foreign preview actor admitted");
+    foreign_preview = preview;
+    foreign_preview.account_scope = "foreign-scope";
+    require(!empty.add_pending_message_forward(foreign_preview, target), "Foreign preview scope admitted");
+    auto pending_store = source_store();
+    const auto pending = pending_store.add_pending_message_forward(source, "msg_source_0", target);
+    require(pending && !pending_store.retry_pending_message_forward(target, pending->local_message_id),
+        "Pending scalar operation was concurrently retried");
+    auto alias = pending_store.fork_view();
+    require(pending_store.fail_pending_message_forward(*pending, "Owned loss")
+        && alias.retry_pending_message_forward(target, pending->local_message_id).has_value()
+        && !pending_store.retry_pending_message_forward(target, pending->local_message_id),
+        "Shared scalar retry applied twice");
+    auto cancelled = source_store(true);
+    const auto original_text = cancelled.add_pending_text_send(target, "One cancel comment");
+    const auto original_comment = cancelled.pending_text_send(target, original_text);
+    const auto one = cancelled.add_pending_message_forward(source, "msg_source_0", target, {}, original_comment);
+    const auto two = cancelled.add_pending_message_forward(source, "msg_source_1", target, {}, original_comment);
+    require(one && two, "Shared scalar cancellation setup failed");
+    cancelled.apply_message_deleted(target, one->local_message_id);
+    require(cancelled.pending_text_send(target, original_text).has_value(), "One scalar removed shared comment");
+    cancelled.apply_message_deleted(target, original_text);
+    require(!cancelled.pending_message_forward(target, two->local_message_id), "Comment Remove left scalar dependent");
+    std::cout << "[ok] " << executions << " scalar text/PNG/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
+}
+
+void emit_fixtures(const char* directory) {
+    const std::filesystem::path root(directory);
+    require(std::filesystem::create_directories(root), "Owned scalar fixture directory already exists");
+    for (const bool photo : {false, true}) {
+        auto store = source_store(photo);
+        const auto pending = store.add_pending_message_forward(source, "msg_source_0", target, {true, photo});
+        require(pending && store.save_to_file((root / (photo ? "photo.json" : "text.json")).string()),
+            "Scalar fixture emission failed");
+    }
+}
+
+void real_checks(int port, const std::string& mode, const char* cache_path, const char* manifest_path) {
+    std::ifstream stream(manifest_path, std::ios::binary);
+    std::ostringstream input;
+    input << stream.rdbuf();
+    telegram_like::client::transport::JsonValue manifest;
+    require(telegram_like::client::transport::JsonParser(input.str()).parse(manifest) && manifest.is_object(),
+        "Invalid owned scalar manifest");
+    const auto& fields = *manifest.as_object();
+    const auto text = [&](const char* key) { return telegram_like::client::transport::string_or_empty(fields, key); };
+    const auto flag = [&](const char* key) {
+        const auto* value = telegram_like::client::transport::find_member(fields, key);
+        const auto* boolean = value ? std::get_if<bool>(&value->storage) : nullptr;
+        require(boolean != nullptr, "Missing owned scalar boolean");
+        return *boolean;
+    };
+    auto client = std::dynamic_pointer_cast<telegram_like::client::transport::ControlPlaneClient>(backend::make_backend());
+    require(client && client->connect("127.0.0.1", static_cast<unsigned short>(port)), "Owned scalar connect failed");
+    const auto auth = client->login("alice", "alice_pw", "portable-scalar-reference");
+    require(auth.ok, "Owned scalar authentication failed");
+    auto root = owned_store();
+    if (mode == "resume") {
+        std::string error;
+        require(root.load_from_file(cache_path, &error), error.c_str());
+    } else {
+        const auto sync = client->conversation_sync();
+        require(sync.ok, "Owned scalar source sync failed");
+        root.apply_sync(sync);
+    }
+    auto owner = accounts::AccountSession::adopt("owned-scalar-account", client, auth, std::move(root));
+    require(owner && owner->valid(), "Owned scalar accepted account unavailable");
+    std::optional<chat::PendingMessageForward> intent;
+    {
+        auto view = owner->fork_view();
+        if (mode == "resume") {
+            std::string local;
+            for (const auto& peer : view.conversation_view()) {
+                for (const auto& message : peer.messages) {
+                    if (peer.conversation_id == text("target") && message.send_forward_source
+                            && !message.send_album_size && !message.deleted) {
+                        require(local.empty(), "Multiple unexpected scalar reference intents");
+                        local = message.message_id;
+                    }
+                }
+            }
+            intent = view.retry_pending_message_forward(text("target"), local);
+        } else {
+            std::optional<chat::PendingTextSend> comment;
+            if (flag("with_comment")) {
+                const auto local = view.add_pending_text_send(text("target"), "One original scalar comment");
+                comment = view.pending_text_send(text("target"), local);
+                require(comment.has_value(), "Owned scalar original comment refused");
+            }
+            intent = view.add_pending_message_forward(text("source"), text("source_message"), text("target"),
+                {flag("drop_author"), flag("drop_captions")}, comment);
+            (void)view.stage_local_draft({text("target"), "Newer scalar destination input", "", 0, {}});
+        }
+        require(intent && view.save_to_file(cache_path), "Original scalar protected admission failed");
+    }
+    // Only the accepted account owner survives the presentation view.
+    const auto comment = owner->store().pending_message_forward_comment(*intent);
+    backend::MessageResult comment_result;
+    if (comment) {
+        comment_result = client->send_text_once(comment->conversation_id, comment->text, comment->request_id,
+            comment->options, comment->formatting);
+        require(owner->settle_message_forward_comment(scope, *intent, comment_result),
+            "Original scalar comment settlement refused");
+    }
+    backend::MessageResult receipt;
+    if (owner->store().message_forward_ready(*intent)) {
+        receipt = client->forward_message_once(intent->source_conversation_id, intent->source_message_id,
+            intent->conversation_id, intent->request_id, intent->options);
+    } else {
+        receipt.error_code = "comment_unconfirmed";
+    }
+    if (mode == "comment-drop") {
+        require(comment && !comment_result.ok && !receipt.ok, "Lost comment did not stop scalar transport");
+    } else if (mode == "forward-drop") {
+        require(!receipt.ok && receipt.error_code == "transport_error", "Owned scalar committed reply loss missing");
+    } else if (flag("expect_rejection")) {
+        require(!receipt.ok && (receipt.error_code == "message_already_deleted"
+            || receipt.error_code == "conversation_access_denied"), "Current target authority did not reject replay");
+    } else {
+        require(receipt.ok && receipt.replayed == flag("forward_replayed"), "Original scalar receipt identity changed");
+        if (comment) {
+            require(comment_result.ok && comment_result.replayed == flag("comment_replayed"),
+                "Original scalar comment identity changed");
+        }
+    }
+    if (receipt.ok) {
+        const auto sync = client->conversation_sync();
+        require(sync.ok, "Current scalar destination sync failed");
+        owner->store().apply_sync(sync);
+        if (!receipt.attachment_id.empty()) {
+            const auto fetched = client->fetch_attachment(receipt.attachment_id);
+            require(fetched.ok && !fetched.content.empty(), "Forwarded original PNG could not be downloaded");
+        }
+    }
+    client->disconnect();
+    require(!owner->settle_message_forward("foreign-scope", *intent, receipt), "Foreign scalar scope applied completion");
+    require(owner->settle_message_forward(scope, *intent, receipt), "Closed original owner refused scalar settlement");
+    require(receipt.ok == !owner->store().pending_message_forward(intent->conversation_id, intent->local_message_id),
+        "Scalar settlement did not preserve failed/remove confirmed intent");
+    require(owner->store().local_draft(intent->conversation_id)
+        && owner->store().local_draft(intent->conversation_id)->draft.text == "Newer scalar destination input",
+        "Scalar settlement consumed unrelated newer input");
+    require(owner->store().save_to_file(cache_path), "Settled scalar snapshot save failed");
+    require(owner->retire() && !owner->settle_message_forward(scope, *intent, receipt), "Retired scalar owner applied completion");
+    std::cout << "[ok] actual portable scalar reference " << mode << " original key/comment/owner/current receipt\n";
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc == 1) {
+            verify_state();
+        } else if (argc == 3 && std::string(argv[1]) == "emit") {
+            emit_fixtures(argv[2]);
+        } else if (argc == 4 && std::string(argv[1]) == "decode") {
+            auto store = owned_store();
+            require(!store.add_pending_text_send(target, "Existing protected state").empty(), "Control failed");
+            const auto before = snapshot(store);
+            const bool accepted = store.load_from_file(argv[2]);
+            require(accepted == (std::string(argv[3]) == "accept"), "Unexpected scalar snapshot acceptance");
+            require(accepted || snapshot(store) == before, "Rejected scalar snapshot partly changed account");
+        } else if (argc == 6 && std::string(argv[1]) == "sdk") {
+            const int port = std::stoi(argv[2]);
+            require(port > 0 && port <= 65535, "Invalid owned scalar port");
+            real_checks(port, argv[3], argv[4], argv[5]);
+        } else {
+            throw std::runtime_error("Unknown scalar forward test arguments");
+        }
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "scalar forward outbox: " << error.what() << '\n';
+        return 1;
+    }
+}

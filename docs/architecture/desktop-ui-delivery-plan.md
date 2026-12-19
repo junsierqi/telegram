@@ -4563,3 +4563,31 @@ and automatic operation interleaving, concurrency and retained native callers.
 This is a SDK prerequisite. Protected scalar pending intents and native mixed
 selection remain subsequent work; this section does not accept their UI or
 complete desktop/service stages.
+
+## Portable scalar forwarding intents (TASK-349 / REQ-103)
+
+`PendingMessageForward` records one original scope, actor, source reference,
+target, request identity and forwarding options for ordinary text or a static
+PNG, including one selected member of a source group. The existing protected
+account snapshot retains that reference without copying or uploading the body.
+Independent source snapshots supply preview metadata; canonical edits and
+deletion markers win and source history/cursors are never imported.
+
+The existing original text operation can gate both scalar and album references.
+Confirmation readies surviving references once; Retry preserves original keys,
+Remove respects remaining dependents, and settlement retains current canonical
+target facts and unrelated newer composer input. Only the original accepted
+account owner may settle an operation after its view or connection closes.
+
+Strict snapshots bind the source through existing recognized provenance fields
+and explicitly encode an empty group identity for scalars. Earlier compiled
+readers must refuse these records rather than reinterpret them as ordinary
+text/upload retries. An unknown new field or outer version number alone does
+not provide that protection. Failed probes remain part of the evidence.
+
+Acceptance requires separate actual/candidate Core/account/storage programs,
+real authenticated durable JSON/SQLite process recovery and retained ordinary
+send/group/comment checks. Internal pending source binding does not accept
+hidden-author presentation: native mixed selection, pending previews and
+dispatch remain the next consumer work. Broader media, scheduling, platforms
+and complete desktop/service stages remain open.

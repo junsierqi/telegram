@@ -144,6 +144,24 @@ struct PhotoAlbumForwardSourceSnapshot {
     std::vector<Message> messages;
 };
 
+using MessageForwardSourceSnapshot = PhotoAlbumForwardSourceSnapshot;
+
+// One original source reference; Python resolves content and authorizes delivery.
+struct PendingMessageForward {
+    std::string account_scope;
+    std::string conversation_id;
+    std::string sender_user_id;
+    std::string local_message_id;
+    std::string request_id;
+    std::string source_conversation_id;
+    std::string source_message_id;
+    backend::MessageForwardOptions options;
+    std::optional<PhotoAlbumForwardCommentReference> comment;
+    bool operator==(const PendingMessageForward&) const = default;
+};
+
+[[nodiscard]] bool valid_pending_message_forward(const PendingMessageForward& intent);
+
 struct PendingPhotoAlbumForwardPart {
     std::string local_message_id;
     std::string source_message_id;
@@ -314,6 +332,24 @@ public:
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward(
         const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
         const std::string& conversation_id, const backend::MessageForwardOptions& options = {});
+    [[nodiscard]] std::optional<PendingMessageForward> add_pending_message_forward(
+        const std::string& source_conversation_id, const std::string& source_message_id,
+        const std::string& conversation_id, const backend::MessageForwardOptions& options = {},
+        const std::optional<PendingTextSend>& comment = {});
+    [[nodiscard]] std::optional<PendingMessageForward> add_pending_message_forward(
+        const MessageForwardSourceSnapshot& source, const std::string& conversation_id,
+        const backend::MessageForwardOptions& options = {}, const std::optional<PendingTextSend>& comment = {});
+    [[nodiscard]] std::optional<PendingMessageForward> pending_message_forward(
+        const std::string& conversation_id, const std::string& local_message_id) const;
+    [[nodiscard]] std::optional<PendingMessageForward> retry_pending_message_forward(
+        const std::string& conversation_id, const std::string& local_message_id);
+    [[nodiscard]] bool rollback_pending_message_forward(const PendingMessageForward& intent);
+    [[nodiscard]] bool fail_pending_message_forward(const PendingMessageForward& intent, const std::string& error);
+    [[nodiscard]] bool resolve_pending_message_forward(
+        const PendingMessageForward& intent, const backend::MessageResult& result);
+    [[nodiscard]] bool message_forward_ready(const PendingMessageForward& intent) const;
+    [[nodiscard]] std::optional<PendingTextSend> pending_message_forward_comment(
+        const PendingMessageForward& intent) const;
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward(
         const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
         const std::string& conversation_id, const backend::MessageForwardOptions& options,
@@ -389,7 +425,10 @@ public:
     [[nodiscard]] bool load_from_file(const std::string& path, std::string* error = nullptr);
 
 private:
-    bool publish_photo_album_receipt(const std::string& conversation_id, const std::string& request_id,
+    std::optional<PendingMessageForward> add_pending_message_forward_impl(const Message& source,
+        const std::string& conversation_id, const backend::MessageForwardOptions& options,
+        const std::optional<PendingTextSend>& comment);
+    bool publish_send_receipt(const std::string& conversation_id, const std::string& request_id,
         const std::vector<std::string>& message_ids, const std::vector<backend::MessageResult>& messages,
         const std::string& ordered_after_message_id = {});
     std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward_impl(
@@ -398,6 +437,8 @@ private:
         const PendingTextSend* comment, const std::vector<Message>* source_preview = nullptr);
     std::vector<PendingPhotoAlbumForward> unconfirmed_photo_album_forwards(
         const PendingTextSend& comment) const;
+    std::vector<PendingMessageForward> unconfirmed_message_forwards(const PendingTextSend& comment) const;
+    bool cancel_pending_message_forward(const PendingMessageForward& intent, bool remove_comment);
     void confirm_photo_album_forward_comment(const PendingTextSend& comment, const std::string& message_id);
     bool cancel_photo_album_members(const std::string& conversation_id, const std::string& request_id,
         const std::vector<std::string>& local_message_ids);
