@@ -1,5 +1,7 @@
 #include "accounts/account_session.h"
+#include "media/photo_item.h"
 #include "transport/control_plane_client.h"
+#include "transport/document_media_codec.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -13,6 +15,7 @@ namespace {
 namespace backend = telegram_like::client::backend;
 namespace chat = telegram_like::client::chat;
 namespace accounts = telegram_like::client::accounts;
+namespace media = telegram_like::client::media;
 constexpr auto scope = "owned-photo-album-outbox";
 constexpr auto source = "source-peer";
 constexpr auto target = "target-peer";
@@ -44,11 +47,25 @@ const chat::Message* row(const chat::ChatStore& store, const std::string& cid, c
 std::string snapshot(const chat::ChatStore& store) {
     std::ostringstream output;
     std::string error;
-    require(store.save_to_stream(output, &error), error.c_str());
+    const bool saved = store.save_to_stream(output, &error);
+    require(saved, error.c_str());
     return output.str();
 }
 
-enum class SourceContent { Text, Photo, File };
+enum class SourceContent { Text, Photo, File, ExplicitFile, PhotoAsFile, VideoAsFile };
+
+void attachment_metadata(backend::MessageResult& message, SourceContent content) {
+    message.filename = content == SourceContent::Photo ? "owned.png"
+        : content == SourceContent::PhotoAsFile ? "as-file.png"
+        : content == SourceContent::VideoAsFile ? "as-file.mp4" : "owned.txt";
+    message.mime_type = content == SourceContent::Photo || content == SourceContent::PhotoAsFile ? "image/png"
+        : content == SourceContent::VideoAsFile ? "video/mp4" : "text/plain";
+    message.size_bytes = 3;
+    if (content == SourceContent::ExplicitFile || content == SourceContent::PhotoAsFile
+            || content == SourceContent::VideoAsFile) {
+        message.document_media = media::DocumentMedia{media::DocumentMediaKind::File, 64, 48, 1000};
+    }
+}
 
 chat::ChatStore source_store(SourceContent content = SourceContent::Text) {
     auto store = owned_store();
@@ -63,9 +80,7 @@ chat::ChatStore source_store(SourceContent content = SourceContent::Text) {
         message.formatting.spans.push_back({0, 8, "**"});
         if (content != SourceContent::Text) {
             message.attachment_id = "fixture-photo-" + std::to_string(index);
-            message.filename = content == SourceContent::Photo ? "owned.png" : "owned.txt";
-            message.mime_type = content == SourceContent::Photo ? "image/png" : "text/plain";
-            message.size_bytes = 3;
+            attachment_metadata(message, content);
             if (content == SourceContent::Photo) {
                 message.grouped_id = "media_group_" + std::string(32, 'a');
             }
@@ -92,9 +107,7 @@ backend::MessageResult acknowledgement(
     }
     if (content != SourceContent::Text) {
         result.attachment_id = "forwarded-photo";
-        result.filename = content == SourceContent::Photo ? "owned.png" : "owned.txt";
-        result.mime_type = content == SourceContent::Photo ? "image/png" : "text/plain";
-        result.size_bytes = 3;
+        attachment_metadata(result, content);
         if (intent.options.drop_media_captions) {
             result.text.clear();
         }
@@ -104,7 +117,8 @@ backend::MessageResult acknowledgement(
 
 void verify_state() {
     int executions = 0;
-    for (const auto content : {SourceContent::Text, SourceContent::Photo, SourceContent::File}) {
+    for (const auto content : {SourceContent::Text, SourceContent::Photo, SourceContent::File,
+            SourceContent::ExplicitFile, SourceContent::PhotoAsFile, SourceContent::VideoAsFile}) {
         for (const auto flags : {backend::MessageForwardOptions{}, backend::MessageForwardOptions{true, false},
                 backend::MessageForwardOptions{true, true}}) {
             auto store = source_store(content);
@@ -122,11 +136,14 @@ void verify_state() {
             auto restored = owned_store();
             std::istringstream input(snapshot(store));
             std::string load_error;
-            require(restored.load_from_stream(input, &load_error), load_error.c_str());
+            const bool loaded = restored.load_from_stream(input, &load_error);
+            require(loaded, load_error.c_str());
             const auto retry = restored.retry_pending_message_forward(target, local);
             require(retry && *retry == *original, "Retry changed original scalar references/options/key");
             require(row(restored, target, local)->forwarded_from_sender_user_id == "u_bob",
                 "Pending scalar reload lost original source author preview");
+            require(row(restored, target, local)->document_media == row(store, target, local)->document_media,
+                "Original File presentation metadata changed across restart");
             restored.apply_message_deleted(source, "msg_source_0");
             require(restored.pending_message_forward(target, local) == original, "Source deletion rewrote original intent");
             auto receipt = acknowledgement(*original, content);
@@ -263,17 +280,62 @@ void verify_state() {
             "Oversized ordinary file receipt published");
         require(empty.resolve_pending_message_forward(*intent, receipt), "Ordinary file receipt refused");
     }
-    std::cout << "[ok] " << executions << " scalar text/PNG/file/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
+    for (const auto content : {SourceContent::ExplicitFile, SourceContent::PhotoAsFile, SourceContent::VideoAsFile}) {
+        const auto source_rows = source_store(content);
+        const auto original = *row(source_rows, source, "msg_source_0");
+        const std::vector<std::function<void(chat::Message&)>> invalid_documents{
+            [](auto& value) { value.document_media->kind = media::DocumentMediaKind::Regular; },
+            [](auto& value) { value.document_media->width = -1; },
+            [](auto& value) { value.document_media->height = 0; },
+            [](auto& value) { value.document_media->duration_ms = -1; },
+            [](auto& value) {
+                value.document_media->duration_ms = media::maximum_document_duration_ms + 1;
+            },
+            [](auto& value) { value.document_media->sticker = media::StickerDocument{}; },
+            [](auto& value) { value.grouped_id = "media_group_" + std::string(32, 'a'); },
+            [](auto& value) {
+                value.attachment_id.clear();
+                value.filename.clear();
+                value.mime_type.clear();
+                value.size_bytes = 0;
+            },
+        };
+        for (const auto& change : invalid_documents) {
+            auto invalid = original;
+            change(invalid);
+            auto empty = owned_store();
+            const auto before = snapshot(empty);
+            const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {invalid}};
+            require(!empty.add_pending_message_forward(preview, target) && snapshot(empty) == before,
+                "Malformed/other-kind/grouped/attachmentless File metadata admitted");
+        }
+        auto maximum = original;
+        maximum.size_bytes = backend::attachment_upload_max_bytes;
+        auto empty = owned_store();
+        const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {maximum}};
+        const auto intent = empty.add_pending_message_forward(preview, target);
+        require(intent && row(empty, target, intent->local_message_id)->document_media == maximum.document_media,
+            "Valid File metadata/size boundary lost its presentation");
+    }
+    auto ordinary_png = *row(source_store(SourceContent::Photo), source, "msg_source_0");
+    ordinary_png.size_bytes = media::photo_max_bytes + 1;
+    auto empty_png = owned_store();
+    const chat::MessageForwardSourceSnapshot oversized_png{scope, "u_alice", source, {ordinary_png}};
+    require(!empty_png.add_pending_message_forward(oversized_png, target), "Ordinary PNG photo limit changed");
+    std::cout << "[ok] " << executions << " scalar text/PNG/file/explicit-File/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
 }
 
 void emit_fixtures(const char* directory) {
     const std::filesystem::path root(directory);
     require(std::filesystem::create_directories(root), "Owned scalar fixture directory already exists");
-    for (const auto content : {SourceContent::Text, SourceContent::Photo, SourceContent::File}) {
+    for (const auto content : {SourceContent::Text, SourceContent::Photo, SourceContent::File,
+            SourceContent::ExplicitFile, SourceContent::PhotoAsFile, SourceContent::VideoAsFile}) {
         auto store = source_store(content);
         const auto pending = store.add_pending_message_forward(source, "msg_source_0", target, {true, content != SourceContent::Text});
         const auto name = content == SourceContent::Text ? "text.json"
-            : content == SourceContent::Photo ? "photo.json" : "file.json";
+            : content == SourceContent::Photo ? "photo.json" : content == SourceContent::File ? "file.json"
+            : content == SourceContent::ExplicitFile ? "explicit-file.json"
+            : content == SourceContent::PhotoAsFile ? "photo-as-file.json" : "video-as-file.json";
         require(pending && store.save_to_file((root / name).string()),
             "Scalar fixture emission failed");
     }
@@ -294,6 +356,7 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
         require(boolean != nullptr, "Missing owned scalar boolean");
         return *boolean;
     };
+    const auto expected_document = telegram_like::client::transport::read_document_media(fields);
     auto client = std::dynamic_pointer_cast<telegram_like::client::transport::ControlPlaneClient>(backend::make_backend());
     require(client && client->connect("127.0.0.1", static_cast<unsigned short>(port)), "Owned scalar connect failed");
     const auto auth = client->login("alice", "alice_pw", "portable-scalar-reference");
@@ -301,7 +364,8 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
     auto root = owned_store();
     if (mode == "resume") {
         std::string error;
-        require(root.load_from_file(cache_path, &error), error.c_str());
+        const bool loaded = root.load_from_file(cache_path, &error);
+        require(loaded, error.c_str());
     } else {
         const auto sync = client->conversation_sync();
         require(sync.ok, "Owned scalar source sync failed");
@@ -336,6 +400,8 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
             (void)view.stage_local_draft({text("target"), "Newer scalar destination input", "", 0, {}});
         }
         require(intent && view.save_to_file(cache_path), "Original scalar protected admission failed");
+        require(row(view, intent->conversation_id, intent->local_message_id)->document_media == expected_document,
+            "Protected original File metadata differs from configured source");
     }
     // Only the accepted account owner survives the presentation view.
     const auto comment = owner->store().pending_message_forward_comment(*intent);
@@ -368,6 +434,7 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
         }
     }
     if (receipt.ok) {
+        require(receipt.document_media == expected_document, "Canonical File presentation metadata changed");
         const auto sync = client->conversation_sync();
         require(sync.ok, "Current scalar destination sync failed");
         owner->store().apply_sync(sync);

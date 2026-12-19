@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 from scripts.validate_desktop_photo_album_forward import PHOTOS, Peer, open_chat, send_album
 from scripts.validate_connection_resume import drop_first_reply
+from scripts.validation_media import upload_document
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
@@ -63,6 +64,11 @@ FILE_CASES = {
     "file-max": ([10] * 9 + [8], 0), "file-max-only": ([], 0),
 }
 CASES.update(FILE_CASES)
+AS_FILE_CASES = {"as-" + name: value for name, value in FILE_CASES.items()}
+CASES.update(AS_FILE_CASES)
+FILE_DOCUMENT = {"kind": "file", "width": 0, "height": 0, "duration_ms": 0}
+AS_FILES = (("original-as-file.png", "image/png", PHOTOS[0][1]),
+            ("original-as-file.mp4", "video/mp4", (ROOT / "scripts/fixtures/story-blue.mp4").read_bytes()))
 
 
 def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ...],
@@ -71,7 +77,8 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
         app = ServerApplication(db_file=database)
         original = app.dispatch
         observed = {"requests": [], "groups": [], "scalars": [], "text": [],
-                    "text_options": [], "new_uploads": 0}
+                    "text_options": [], "new_uploads": 0, "inline_file_fetches": []}
+        file_attachments = set()
 
         def dispatch(message: dict, **options) -> dict:
             kind = message.get("type")
@@ -79,6 +86,8 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
             keyed_text = kind in {"message_send", "message_send_formatted"} and payload.get("request_id")
             scalar = kind in {"message_forward", "message_forward_with_options"}
             group = kind == "photo_album_forward_request"
+            if kind == "attachment_fetch_request" and payload.get("attachment_id") in file_attachments:
+                observed["inline_file_fetches"].append(payload["attachment_id"])
             if keyed_text or scalar or group:
                 observed["requests"].append([kind, payload.get("request_id")])
             if keyed_text:
@@ -88,6 +97,9 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
                 if payload.get("request_id") not in source_keys:
                     observed["new_uploads"] += 1
             response = original(message, **options)
+            delivered = response.get("payload", {})
+            if response.get("type") == "message_deliver" and (delivered.get("document_media") or {}).get("kind") == "file":
+                file_attachments.add(delivered["attachment_id"])
             if keyed_text or scalar or group:
                 record = {"request": deepcopy(payload), "response": deepcopy(response)}
                 observed["text" if keyed_text else "scalars" if scalar else "groups"].append(record)
@@ -180,7 +192,7 @@ def verify(args: argparse.Namespace) -> dict:
         "client/src/accounts/account_session.cpp", "client/src/transport/control_plane_client.cpp",
         "client/src/app_desktop/tests/photo_album_forward_batch_smoke.cpp",
         "scripts/validate_desktop_photo_album_forward_batches.py", "server/server/app.py",
-        "server/server/services/chat.py",
+        "server/server/services/chat.py", "scripts/validation_media.py", "scripts/fixtures/story-blue.mp4",
     )
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     inputs = {n: sha(ROOT / n) for n in sources}
@@ -196,7 +208,11 @@ def verify(args: argparse.Namespace) -> dict:
             continue
         folder = evidence / case
         folder.mkdir()
+        record_case = case
+        explicit_file = case in AS_FILE_CASES
+        case = case.removeprefix("as-") if explicit_file else case
         file_case = case in FILE_CASES
+        files = AS_FILES if explicit_file else FILES
         scenario = case.removeprefix("mixed-") if case.startswith("mixed-") else case
         if file_case:
             scenario = "text-loss" if case == "file-comment-loss" else case.removeprefix("file-")
@@ -216,7 +232,7 @@ def verify(args: argparse.Namespace) -> dict:
             (preferences / "app_desktop_workflow_test.ini").write_text(
                 "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic") + "\n", encoding="utf-8")
             database = root / "service.sqlite"
-            config = {"record_case": case, "scenario": scenario,
+            config = {"record_case": record_case, "scenario": scenario,
                 "case": "batch-retry" if scenario == "modal-retry" else case,
                 "options": options, "comment": "Original forward comment",
                 "entry": "batch" if scenario == "modal-retry" else "stash" if scenario == "stash" else "ordinary",
@@ -264,16 +280,23 @@ def verify(args: argparse.Namespace) -> dict:
                     def source_file(index: int = 0) -> str:
                         # Ordinary attachment creation has an established two-per-second limit.
                         time.sleep(0.51)
-                        filename, mime, content = FILES[index]
-                        response = actor.request(MessageType.MESSAGE_SEND_ATTACHMENT, {
-                            "conversation_id": saved, "caption": "Original file caption", "filename": filename,
-                            "mime_type": mime, "content_b64": base64.b64encode(content).decode("ascii"),
-                            "size_bytes": len(content)})
-                        assert response["type"] == "message_deliver", response
-                        identifier = response["payload"]["message_id"]
+                        filename, mime, content = files[index]
+                        if explicit_file:
+                            payload = upload_document(actor, conversation_id=saved, filename=filename,
+                                mime_type=mime, contents=content, document=FILE_DOCUMENT, caption="Original file caption")
+                            assert payload["document_media"] == FILE_DOCUMENT
+                        else:
+                            response = actor.request(MessageType.MESSAGE_SEND_ATTACHMENT, {
+                                "conversation_id": saved, "caption": "Original file caption", "filename": filename,
+                                "mime_type": mime, "content_b64": base64.b64encode(content).decode("ascii"),
+                                "size_bytes": len(content)})
+                            assert response["type"] == "message_deliver", response
+                            payload = response["payload"]
+                        identifier = payload["message_id"]
                         source_rows.append({"id": identifier, "group": "", "photo": False, "file": True,
                             "file_index": index, "attachment": True, "filename": filename, "mime_type": mime,
-                            "size_bytes": len(content), "text": "Original file caption", "formatting": None})
+                            "size_bytes": len(content), "text": "Original file caption", "formatting": None,
+                            "document_media": FILE_DOCUMENT if explicit_file else None})
                         return identifier
 
                     first_file = source_file() if case in {"file-first-loss", "file-cancel-first"} else ""
@@ -290,7 +313,7 @@ def verify(args: argparse.Namespace) -> dict:
                     selected = [identifier for group in source_groups for identifier in group]
                     if file_case:
                         if case == "file-max-only":
-                            selected = [source_file(index % len(FILES)) for index in range(100)]
+                            selected = [source_file(index % len(files)) for index in range(100)]
                         elif case == "files":
                             selected = [source_file(), source_file(1)]
                         elif case == "file-max":
@@ -330,7 +353,7 @@ def verify(args: argparse.Namespace) -> dict:
                         partitions[-1].append(row)
                     expected = [{"kind": "group" if len(rows) > 1 else "scalar",
                         "ids": [row["id"] for row in rows], "photo": rows[0]["photo"],
-                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes")}
+                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media")}
                            if rows[0].get("file") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
                     config.update(source=saved, destination=PEER, source_groups=source_groups,
@@ -339,6 +362,7 @@ def verify(args: argparse.Namespace) -> dict:
                 sent = launch("first", first["port"])
             observed = first["result"]
             assert observed["new_uploads"] == 0
+            assert not observed["inline_file_fetches"], "Explicit File was automatically fetched as inline media"
             traced_keys = {}
             for record in observed["groups"] + observed["scalars"]:
                 payload = record["request"]
@@ -356,7 +380,7 @@ def verify(args: argparse.Namespace) -> dict:
             if rejected or scenario == "cache":
                 assert not observed["requests"] and not observed["groups"] and not observed["scalars"] and not observed["text"]
                 assert sent["rejected_before_transport"] if rejected else sent["cache_refused"]
-                records.append({"case": case, "passed": True, "no_forward_rpc": True})
+                records.append({"case": record_case, "passed": True, "no_forward_rpc": True})
             else:
                 expected_final = expected[1:] if scenario == "cancel-first" else expected[:-1] if scenario == "cancel-last" else expected
                 if first_only:
@@ -368,7 +392,7 @@ def verify(args: argparse.Namespace) -> dict:
                     if scenario.startswith("cancel-"):
                         assert all(key != sent["removed_request"] for _, key in observed["requests"])
                     canonical = sent["message_ids"]
-                    records.append({"case": case, "passed": True, **sent})
+                    records.append({"case": record_case, "passed": True, **sent})
                 else:
                     originals = sent["original_groups"]
                     assert len(originals) == len(expected) and sent["protected_complete_admission"]
@@ -398,7 +422,7 @@ def verify(args: argparse.Namespace) -> dict:
                     assert len(restored["result"]["text"]) == (1 if fault == "text" else 0)
                     assert first["pid"] != restored["pid"] and sent["client_pid"] != recovered["client_pid"]
                     canonical = recovered["message_ids"]
-                    records.append({"case": case, "passed": True, "original_keys": keys,
+                    records.append({"case": record_case, "passed": True, "original_keys": keys,
                         "retry_keys": config["pending_requests"], "client_pids": [sent["client_pid"], recovered["client_pid"]],
                         "service_pids": [first["pid"], restored["pid"]], "message_ids": canonical})
                 # Independent recipient order/content/bytes and durable receipt
@@ -444,10 +468,11 @@ def verify(args: argparse.Namespace) -> dict:
                             if source_row["photo"] or source_row.get("file"):
                                 fetched = recipient.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": message["attachment_id"]})
                                 assert fetched["type"] == "attachment_fetch_response", fetched
-                                expected_bytes = (FILES[source_row["file_index"]][2] if source_row.get("file")
+                                expected_bytes = (files[source_row["file_index"]][2] if source_row.get("file")
                                                   else PHOTOS[source_row["photo_index"]][1])
                                 assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == expected_bytes
                                 if source_row.get("file"):
+                                    assert message.get("document_media") == source_row["document_media"]
                                     for name in ("filename", "mime_type", "size_bytes"):
                                         assert message[name] == source_row[name]
                                         assert fetched["payload"][name] == source_row[name]

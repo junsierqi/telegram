@@ -23,6 +23,7 @@ from scripts.validate_chat_photo_albums import PHOTOS, send as send_album
 from scripts.validate_connection_resume import Peer
 from scripts.validate_direct_conversations import open_chat
 from scripts.validate_message_forward_once import expect, service
+from scripts.validation_media import upload_document
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
@@ -30,6 +31,12 @@ CASES = ("text", "names", "photo", "caption", "fragment", "forward-lost", "comme
          "source-gone", "source-revoked", "target-edited", "target-gone", "target-revoked")
 CASES += ("file-plain", "file-names", "file-caption", "file-forward-lost", "file-comment-lost",
           "file-source-gone", "file-source-revoked", "file-target-edited", "file-target-gone", "file-target-revoked")
+AS_FILE_CASES = ("as-file-png", "as-file-video", "as-file-plain", "as-file-names", "as-file-caption",
+    "as-file-forward-lost", "as-file-comment-lost", "as-file-source-gone", "as-file-source-revoked",
+    "as-file-target-edited", "as-file-target-gone", "as-file-target-revoked")
+CASES += AS_FILE_CASES
+FILE_DOCUMENT = {"kind": "file", "width": 0, "height": 0, "duration_ms": 0}
+EXPLICIT_FIXTURES = ("explicit-file", "photo-as-file", "video-as-file")
 FILE_BYTES = b"Owned original file reference\x00\r\n\xff"
 SOURCES = (
     "client/src/chat/chat_store.h", "client/src/chat/chat_store.cpp",
@@ -37,7 +44,9 @@ SOURCES = (
     "client/src/chat/message_forward_outbox_test.cpp", "client/core/CMakeLists.txt",
     "client/src/transport/control_plane_client.cpp", "scripts/validate_message_forward_outbox.py",
     "scripts/validate_message_forward_once.py", "server/server/app.py", "server/server/protocol.py",
-    "server/server/services/chat.py", "server/server/message_sends.py",
+    "server/server/services/chat.py", "server/server/message_sends.py", "scripts/validation_media.py",
+    "client/src/media/document_media.h", "client/src/transport/document_media_codec.cpp",
+    "scripts/fixtures/story-blue.mp4",
 )
 
 
@@ -69,7 +78,7 @@ def verify(args: argparse.Namespace) -> dict:
         run("core-state")
         fixtures = evidence / "fixtures"
         run("emit", "emit", fixtures)
-        for name in ("text", "photo", "file"):
+        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES):
             path = fixtures / (name + ".json")
             run("current-" + name, "decode", path, "accept")
             if args.legacy_reader:
@@ -78,6 +87,9 @@ def verify(args: argparse.Namespace) -> dict:
                 run("forward343-" + name, "decode", path, "reject", executable=args.forward_reader.resolve())
             if name == "file" and args.previous_scalar_reader:
                 run("scalar350-file", "decode", path, "reject", executable=args.previous_scalar_reader.resolve())
+            if args.previous_file_reader:
+                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES else "accept",
+                    executable=args.previous_file_reader.resolve())
             original = json.loads(path.read_text())
             mutations = {
                 "source-null": ("send_forward_source", None),
@@ -104,6 +116,18 @@ def verify(args: argparse.Namespace) -> dict:
                     "filename-nul": ("filename", "bad\0name"), "mime-nul": ("mime_type", "text/plain\0"),
                     "attachment-nul": ("attachment_id", "bad\0id"),
                     "file-group": ("grouped_id", "media_group_" + "a" * 32)})
+            if name in EXPLICIT_FIXTURES:
+                mutations.update({
+                    "other-kind": ("document_media", {"kind": "regular", "width": 64, "height": 48, "duration_ms": 1000}),
+                    "file-width": ("document_media", {"kind": "file", "width": -1, "height": 48}),
+                    "file-shape": ("document_media", {"kind": "file", "width": 64, "height": 0}),
+                    "file-duration": ("document_media", {"kind": "file", "duration_ms": -1}),
+                    "file-duration-fraction": ("document_media", {"kind": "file", "duration_ms": 0.5}),
+                    "file-width-bool": ("document_media", {"kind": "file", "width": True, "height": 1}),
+                    "file-sticker": ("document_media", {"kind": "file", "sticker": {}}),
+                    "file-group": ("grouped_id", "media_group_" + "a" * 32),
+                    "file-over-limit": ("size_bytes", 64 * 1024 * 1024 + 1),
+                })
             for label, (field, value) in mutations.items():
                 changed = deepcopy(original)
                 row = next(m for room in changed["conversations"] for m in room["messages"]
@@ -117,19 +141,22 @@ def verify(args: argparse.Namespace) -> dict:
 
     for engine in args.storage or ("sqlite", "json"):
         for selected_case in args.case or CASES:
-            ordinary_file = selected_case.startswith("file-")
-            case = selected_case.removeprefix("file-") if ordinary_file else selected_case
+            explicit_file = selected_case in AS_FILE_CASES
+            ordinary_file = selected_case.startswith("file-") or explicit_file
+            case = selected_case.removeprefix("as-file-") if explicit_file else (
+                selected_case.removeprefix("file-") if ordinary_file else selected_case)
             folder = evidence / engine / selected_case
             folder.mkdir(parents=True)
             photo = not ordinary_file and case in {"photo", "caption", "fragment", "source-gone", "target-edited"}
             comment = case in {"photo", "caption", "fragment", "comment-lost"} or (
-                ordinary_file and case in {"plain", "names"})
+                ordinary_file and case in {"plain", "names", "png", "video"})
             lost = case in {"forward-lost", "comment-lost", "source-gone", "source-revoked",
                             "target-edited", "target-gone", "target-revoked"}
             manifest = {"drop_author": case in {"names", "caption", "target-edited"},
                         "drop_captions": case in {"caption", "target-edited"},
                         "with_comment": comment, "expect_rejection": False,
-                        "forward_replayed": False, "comment_replayed": False}
+                        "forward_replayed": False, "comment_replayed": False,
+                        "document_media": FILE_DOCUMENT if explicit_file else None}
             path = folder / "manifest.json"
             cache = folder / "original-cache.json"
             with tempfile.TemporaryDirectory(prefix="owned-scalar-reference-") as temporary:
@@ -144,24 +171,40 @@ def verify(args: argparse.Namespace) -> dict:
                         payload = {"conversation_id": source_id, "text": "Original scalar text"}
                         kind = MessageType.MESSAGE_SEND
                         if photo or ordinary_file:
-                            content = FILE_BYTES if ordinary_file else PHOTOS[0][1]
+                            if explicit_file:
+                                content = ((ROOT / "scripts/fixtures/story-blue.mp4").read_bytes() if case == "video"
+                                           else FILE_BYTES if case == "plain" else PHOTOS[0][1])
+                                filename = "as-file.mp4" if case == "video" else "as-file.bin" if case == "plain" else "as-file.png"
+                                mime = "video/mp4" if case == "video" else "application/octet-stream" if case == "plain" else "image/png"
+                            else:
+                                content = FILE_BYTES if ordinary_file else PHOTOS[0][1]
+                                filename = "owned.bin" if ordinary_file else "owned.png"
+                                mime = "application/octet-stream" if ordinary_file else "image/png"
                             payload = {"conversation_id": source_id, "caption": "Original scalar caption",
-                                "filename": "owned.bin" if ordinary_file else "owned.png",
-                                "mime_type": "application/octet-stream" if ordinary_file else "image/png",
+                                "filename": filename, "mime_type": mime,
                                 "content_b64": base64.b64encode(content).decode("ascii"), "size_bytes": len(content)}
                             kind = MessageType.MESSAGE_SEND_ATTACHMENT
+                        def create_source(peer: Peer, conversation_id: str) -> str:
+                            if explicit_file:
+                                message = upload_document(peer, conversation_id=conversation_id,
+                                    filename=filename, mime_type=mime, contents=content, document=FILE_DOCUMENT,
+                                    caption="Original scalar caption")
+                                assert message["document_media"] == FILE_DOCUMENT
+                            else:
+                                message = expect(peer, kind, {**payload, "conversation_id": conversation_id}, "message_deliver")
+                            return message["message_id"]
+
                         if case == "source-revoked":
                             with Peer(("127.0.0.1", first["port"])) as owner:
                                 owner.login("bob")
                                 source_id = expect(owner, MessageType.CONVERSATION_CREATE, {
                                     "peer_kind": "group", "title": "Owned scalar source",
                                     "participant_user_ids": ["u_alice", "u_bob"]}, "conversation_updated")["conversation_id"]
-                                payload["conversation_id"] = source_id
-                                source_message = expect(owner, kind, payload, "message_deliver")["message_id"]
+                                source_message = create_source(owner, source_id)
                         elif case == "fragment":
                             source_message = send_album(actor, "owned-source-group", conversation_id=source_id)["message_ids"][0]
                         else:
-                            source_message = expect(actor, kind, payload, "message_deliver")["message_id"]
+                            source_message = create_source(actor, source_id)
                         if case == "target-revoked":
                             with Peer(("127.0.0.1", first["port"])) as owner:
                                 owner.login("bob")
@@ -240,12 +283,16 @@ def verify(args: argparse.Namespace) -> dict:
                             recipient.login("bob")
                             fetched = expect(recipient, MessageType.ATTACHMENT_FETCH_REQUEST,
                                 {"attachment_id": copies[0]["attachment_id"]}, "attachment_fetch_response")
-                            assert base64.b64decode(fetched["content_b64"], validate=True) == (
-                                FILE_BYTES if ordinary_file else PHOTOS[0][1])
+                            assert base64.b64decode(fetched["content_b64"], validate=True) == content
                             if ordinary_file:
-                                assert fetched["filename"] == "owned.bin"
-                                assert fetched["mime_type"] == "application/octet-stream"
-                                assert fetched["size_bytes"] == len(FILE_BYTES)
+                                assert fetched["filename"] == filename and fetched["mime_type"] == mime
+                                assert fetched["size_bytes"] == len(content)
+                            if explicit_file:
+                                synced = expect(recipient, MessageType.CONVERSATION_SYNC,
+                                    {"conversation_ids": [target_id]}, "conversation_sync")
+                                delivered = next(message for room in synced["conversations"] for message in room["messages"]
+                                    if message["message_id"] == copies[0]["message_id"])
+                                assert delivered["document_media"] == FILE_DOCUMENT
                 records.append({"storage": engine, "case": selected_case, "passed": True,
                     "request_key": original_key, "service_pid": first["pid"], "sdk_pid": first_pid})
                 (evidence / "completed.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
@@ -264,6 +311,7 @@ def main() -> None:
     parser.add_argument("--legacy-reader", type=Path)
     parser.add_argument("--forward-reader", type=Path)
     parser.add_argument("--previous-scalar-reader", type=Path)
+    parser.add_argument("--previous-file-reader", type=Path)
     parser.add_argument("--storage", action="append", choices=("sqlite", "json"))
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--skip-codec", action="store_true")

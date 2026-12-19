@@ -4640,3 +4640,26 @@ refusal, affected retained regressions and inspected pages. It is currently
 under verification. Structured media, non-PNG grouping, silent/scheduled
 forwarding, further source contexts and whole feature/platform/stage acceptance
 remain open in the ledger.
+
+## Explicit File forwarding references (TASK-352 / REQ-106)
+
+Ungrouped attachments explicitly sent as File reuse the scalar original-source
+reference. The protected intent retains the complete validated File metadata,
+including image or video MIME types, filename and size. The existing 64 MiB
+file limit applies; ordinary inline PNG retains its separate photo limit.
+Malformed or contradictory metadata and other structured media kinds remain
+outside this admission rule. No protocol, public interface or storage schema
+change is required.
+
+Native selection and forward options treat these sources as file cards. Raw
+image MIME does not trigger inline preview downloads. Mixed ordering, one
+original comment, frozen attribution/caption options and original request keys
+continue through the existing retry, removal and restart paths. Python remains
+authoritative for permissions, durable data and final recipient copies.
+
+Acceptance is pending separate actual/candidate Core and native verification,
+strict cache/old-reader checks, real configured PNG/video-as-file fixtures,
+independent recipient bytes/metadata and inspected affected pages. Video bytes
+in a file card do not establish video playback acceptance. Other media kinds,
+non-PNG groups, remaining source contexts, platform delivery and complete
+desktop/service stages remain open.

@@ -69988,7 +69988,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QObject::connect(recipient,&QPushButton::clicked,dialog,[this,valid,draft,submitted,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } const auto options=*draft; page->accept(); forward_messages(submitted.forward_targets,submitted.forward_source,options,submitted.forward_token,submitted.forward_rows); });
         refresh(); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
         if (std::any_of(items.begin(), items.end(), [](const auto& item) {
-                return !item.attachment_id.empty() && item.mime_type == "image/png";
+                return !item.attachment_id.empty() && item.inline_mime() == "image/png";
             })) {
             auto* thumbnails = new QTimer(dialog);
             thumbnails->setInterval(60);
@@ -70017,7 +70017,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     requests.messages.clear();
                     QSet<QString> protected_keys;
                     for (const auto& item : items) {
-                        if (requests.messages.size() < 20 && !item.attachment_id.empty() && item.mime_type == "image/png"
+                        if (requests.messages.size() < 20 && !item.attachment_id.empty() && item.inline_mime() == "image/png"
                                 && visible_ids.contains(qstr(item.message_id))) {
                             requests.messages.push_back(item);
                             protected_keys.insert(qstr(item.attachment_id));
@@ -70065,16 +70065,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (!targets.contains(qstr(row.message_id))) {
                 continue;
             }
+            const bool file_document = telegram_like::client::media::is_sent_as_file(row.document_media)
+                && row.grouped_id.empty()
+                && telegram_like::client::media::valid_document_media_for_mime(*row.document_media, row.mime_type);
             const bool text = !row.text.empty() && row.attachment_id.empty() && row.filename.empty()
-                && row.mime_type.empty() && !row.size_bytes && row.grouped_id.empty();
+                && row.mime_type.empty() && !row.size_bytes && row.grouped_id.empty() && !row.document_media;
             const bool attachment = !row.attachment_id.empty() && row.attachment_id != "pending"
                 && !row.filename.empty() && !row.mime_type.empty()
                 && row.attachment_id.find('\0') == std::string::npos
                 && row.filename.find('\0') == std::string::npos && row.mime_type.find('\0') == std::string::npos
                 && row.size_bytes > 0 && row.size_bytes <= static_cast<long long>(backend::attachment_upload_max_bytes)
-                && (row.mime_type != "image/png" || row.size_bytes <= telegram_like::client::media::photo_max_bytes);
+                && (!row.document_media || file_document)
+                && (row.mime_type != "image/png" || file_document
+                    || row.size_bytes <= telegram_like::client::media::photo_max_bytes);
             if (row.deleted || row.scheduled || row.scheduled_at_ms || row.schedule_repeat_period
-                    || (!text && !attachment) || row.document_media || row.contact_card || row.poll || row.checklist
+                    || (!text && !attachment) || row.contact_card || row.poll || row.checklist
                     || row.call_action || row.pin_action || row.send_forward_source || !row.send_request_id.empty()
                     || (!row.grouped_id.empty() && (row.mime_type != "image/png"
                         || !telegram_like::client::media::valid_media_group_id(row.grouped_id)))

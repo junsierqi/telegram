@@ -217,14 +217,17 @@ bool canonical_forward_photo(const Message& message) {
 }
 
 bool scalar_forward_content(const Message& message) {
+    const bool file_document = media::is_sent_as_file(message.document_media) && message.grouped_id.empty()
+        && media::valid_document_media_for_mime(*message.document_media, message.mime_type);
     const bool text = !message.text.empty() && message.attachment_id.empty() && message.filename.empty()
-        && message.mime_type.empty() && !message.size_bytes;
+        && message.mime_type.empty() && !message.size_bytes && !message.document_media;
     const bool attachment = !message.attachment_id.empty() && message.attachment_id != "pending"
         && !message.filename.empty() && !message.mime_type.empty()
         && message.attachment_id.find('\0') == std::string::npos
         && message.filename.find('\0') == std::string::npos && message.mime_type.find('\0') == std::string::npos
         && message.size_bytes > 0 && message.size_bytes <= static_cast<long long>(backend::attachment_upload_max_bytes)
-        && (message.mime_type != "image/png" || message.size_bytes <= media::photo_max_bytes);
+        && (!message.document_media || file_document)
+        && (message.mime_type != "image/png" || file_document || message.size_bytes <= media::photo_max_bytes);
     const bool formatting = message.formatting.spans.size() <= 256 && message.formatting.blocks.size() <= 256
         && std::all_of(message.formatting.spans.begin(), message.formatting.spans.end(), [](const auto& span) {
             return span.offset >= 0 && span.length > 0 && !span.tags.empty();
@@ -234,7 +237,7 @@ bool scalar_forward_content(const Message& message) {
         });
     return (text || attachment) && formatting && message.created_at_ms > 0
         && !message.scheduled && !message.scheduled_at_ms && !message.schedule_repeat_period
-        && !message.document_media && !message.contact_card && !message.poll && !message.checklist
+        && !message.contact_card && !message.poll && !message.checklist
         && !message.call_action && !message.pin_action;
 }
 
@@ -4127,7 +4130,16 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.checklist = transport::read_checklist(msg_object);
                     if (message.send_forward_source && !find_member(msg_object, "send_album_size")
                             && !find_member(msg_object, "send_album_index")) {
-                        for (const auto* name : {"contact_card", "poll", "checklist", "document_media",
+                        if (const auto* document = find_member(msg_object, "document_media"); document
+                                && !std::holds_alternative<std::nullptr_t>(document->storage)
+                                && (!media::is_sent_as_file(message.document_media)
+                                    || !media::valid_document_media_for_mime(*message.document_media, message.mime_type))) {
+                            if (error) {
+                                *error = "invalid_message_forward_intent";
+                            }
+                            return false;
+                        }
+                        for (const auto* name : {"contact_card", "poll", "checklist",
                                                  "call_action", "pin_action", "business_bot"}) {
                             const auto* value = find_member(msg_object, name);
                             if (value && !std::holds_alternative<std::nullptr_t>(value->storage)) {

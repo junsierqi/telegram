@@ -130,6 +130,17 @@ QJsonArray ids(const std::vector<ObservedForward>& groups) {
     return result;
 }
 
+std::optional<media::DocumentMedia> expected_document(const QJsonObject& operation) {
+    if (!operation.contains("document_media") || operation.value("document_media").isNull()) {
+        return std::nullopt;
+    }
+    const auto fields = operation.value("document_media").toObject();
+    require(fields.value("kind").toString() == "file", "Expected file taxonomy unavailable");
+    return media::DocumentMedia{media::DocumentMediaKind::File,
+        fields.value("width").toInt(), fields.value("height").toInt(),
+        fields.value("duration_ms").toInteger()};
+}
+
 void assert_pending_file_metadata(const chat::ChatStore& store, const QJsonObject& config) {
     for (const auto& value : expected_operations(config)) {
         const auto operation = value.toObject();
@@ -150,8 +161,8 @@ void assert_pending_file_metadata(const chat::ChatStore& store, const QJsonObjec
                     && message.filename == operation.value("filename").toString().toStdString()
                     && message.mime_type == operation.value("mime_type").toString().toStdString()
                     && message.size_bytes == operation.value("size_bytes").toInteger()
-                    && message.send_body_key.empty() && !message.document_media,
-                    "Protected ordinary file metadata became an upload or changed");
+                    && message.send_body_key.empty() && message.document_media == expected_document(operation),
+                    "Protected file metadata became an upload or changed");
                 found = true;
             }
         }
@@ -219,6 +230,30 @@ bool frames_match(const PhotoAlbumForwardSmokeActions& actions, const QJsonArray
     return seen.size() == static_cast<std::size_t>(identifiers.size());
 }
 
+void assert_file_cards(const PhotoAlbumForwardSmokeActions& actions, const QJsonObject& config) {
+    auto* view = actions.host->findChild<BubbleListView*>("chatMessages");
+    require(view && view->model(), "Source file cards unavailable");
+    for (const auto& value : expected_operations(config)) {
+        const auto operation = value.toObject();
+        if (!operation.contains("document_media") || operation.value("document_media").isNull()) {
+            continue;
+        }
+        const auto identifier = operation.value("ids").toArray().first().toString();
+        bool found = false;
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            const auto index = view->model()->index(row, 0);
+            if (index.data(BubbleMessageModel::MessageIdRole).toString() != identifier) {
+                continue;
+            }
+            require(index.data(BubbleMessageModel::AttachmentMimeRole).toString().isEmpty()
+                && index.data(BubbleMessageModel::FilenameRole).toString() == operation.value("filename").toString(),
+                "Explicit File source became inline media");
+            found = true;
+        }
+        require(found, "Explicit File source card missing");
+    }
+}
+
 QAction* action(QMenu* menu, const QString& name) {
     require(menu, "Batch outbox menu unavailable");
     for (auto* item : menu->actions()) {
@@ -267,7 +302,8 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
                 require(copies[offset]->filename == operation.value("filename").toString().toStdString()
                     && copies[offset]->mime_type == operation.value("mime_type").toString().toStdString()
                     && copies[offset]->size_bytes == operation.value("size_bytes").toInteger()
-                    && !copies[offset]->document_media, "Canonical original file metadata changed");
+                    && copies[offset]->document_media == expected_document(operation),
+                    "Canonical original file metadata changed");
             }
         } else {
             const auto group = copies[offset]->grouped_id;
@@ -359,6 +395,7 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             ? config.value("pixel_ids").toArray() : source_groups.last().toArray();
         require(wait_for([&] { return frames_match(actions, visible_source); }),
             "Actual final source group photo pixels unavailable");
+        assert_file_cards(actions, config);
         capture(actions, folder, "album-batch-source.png");
         if (config.value("expect_rejected").toBool()) {
             const auto draft = actions.composer_text();
