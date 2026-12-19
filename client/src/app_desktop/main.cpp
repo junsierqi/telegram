@@ -51992,6 +51992,88 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             };
             actions.newer_draft = [this] { composer_->setText("Newer forward draft"); };
             actions.composer_text = [this] { return composer_->text(); };
+            actions.verify_voice = [this, require](const QJsonObject& config) {
+                require(!args_.ui_preview, "Original voice playback used preview simulation");
+                const auto draft = composer_snapshot();
+                const auto cleanup = qScopeGuard([this] { stop_voice_playback(); });
+                const auto id = config.value("message_id").toString();
+                const auto bytes = QByteArray::fromBase64(config.value("voice_bytes").toString().toLatin1());
+                require(!bytes.isEmpty(), "Owned forwarding voice fixture empty");
+                const auto index_for = [&] {
+                    for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                        const auto index = messages_->model()->index(row, 0);
+                        if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == id) {
+                            return index;
+                        }
+                    }
+                    return QModelIndex();
+                };
+                const auto wait = [require](const std::function<bool()>& predicate, const char* stage) {
+                    QElapsedTimer timer;
+                    timer.start();
+                    while (!predicate() && timer.elapsed() < 30000) {
+                        qApp->processEvents(QEventLoop::AllEvents, 20);
+                        QThread::msleep(5);
+                    }
+                    require(predicate(), stage);
+                };
+                require(index_for().isValid(), "Original forwarding voice row missing");
+                messages_->scrollTo(index_for(), QAbstractItemView::PositionAtCenter);
+                activate_smoke_window();
+                const auto click = [&](qreal progress) {
+                    const auto index = index_for();
+                    require(index.isValid(), "Forwarding voice row retired during playback");
+                    QStyleOptionViewItem option;
+                    option.initFrom(messages_->viewport());
+                    option.rect = messages_->visualRect(index);
+                    const auto* delegate = dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
+                    require(delegate, "Forwarding voice delegate missing");
+                    const auto rect = delegate->attachmentCardRect(option, index);
+                    require(!rect.isEmpty(), "Forwarding voice waveform unavailable");
+                    auto point = rect.center();
+                    point.setX(rect.left() + (progress < 0 ? 24
+                        : 56 + qRound(progress * qMax(1, rect.width() - 56))));
+                    require(messages_->viewport()->rect().contains(point), "Forwarding voice hit outside viewport");
+                    const QPointF global = messages_->viewport()->mapToGlobal(point);
+                    QMouseEvent down(QEvent::MouseButtonPress, QPointF(point), global,
+                        Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent up(QEvent::MouseButtonRelease, QPointF(point), global,
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(messages_->viewport(), &down);
+                    QApplication::sendEvent(messages_->viewport(), &up);
+                };
+                click(-1);
+                wait([&] {
+                    return voice_playback_id_ == id && voice_playback_last_fetch_ok_
+                        && voice_playback_->playing() && voice_playback_->duration() >= 2900
+                        && voice_playback_->position() > 80
+                        && index_for().data(desktop_ui::BubbleMessageModel::VoicePlayingRole).toBool();
+                }, "Original forwarding voice did not decode and advance");
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+                const auto players = voice_playback_->findChildren<QMediaPlayer*>();
+                require(players.size() == 1, "Forwarding voice actual decoder unavailable");
+                const auto* buffer = qobject_cast<const QBuffer*>(players.front()->sourceDevice());
+                require(buffer && buffer->data() == bytes, "Forwarding voice decoder bytes differ from original");
+#else
+                require(false, "Forwarding voice actual decoder capability unavailable");
+#endif
+                const auto phase = config.value("voice_phase").toString();
+                require(save_gui_smoke_capture(messages_, "album-voice-" + phase + "-playing"),
+                    "Forwarding voice playing capture failed");
+                click(-1);
+                wait([&] {
+                    return !voice_playback_->playing()
+                        && !index_for().data(desktop_ui::BubbleMessageModel::VoicePlayingRole).toBool();
+                }, "Forwarding voice native pause failed");
+                click(0.5);
+                wait([&] {
+                    return !voice_playback_->playing()
+                        && std::abs(voice_playback_->position() - voice_playback_->duration() / 2) < 300;
+                }, "Forwarding voice native waveform seek failed");
+                require(save_gui_smoke_capture(messages_, "album-voice-" + phase),
+                    "Forwarding voice seek capture failed");
+                require(composer_snapshot().text == draft.text, "Forwarding voice playback changed newer draft");
+            };
             actions.verify_animation = [this, require](const QJsonObject& config) {
                 const auto wait = [this, require, &config](const std::function<bool()>& predicate, const char* stage) {
                     QElapsedTimer timer;
@@ -70339,7 +70421,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     || (row.document_media
                         && ((row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Regular
                                 && row.mime_type == "video/mp4")
-                            || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Animation)))
+                            || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Animation
+                            || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Voice)))
                 && row.grouped_id.empty()
                 && telegram_like::client::media::valid_document_media_for_mime(*row.document_media, row.mime_type);
             const bool text = !row.text.empty() && row.attachment_id.empty() && row.filename.empty()

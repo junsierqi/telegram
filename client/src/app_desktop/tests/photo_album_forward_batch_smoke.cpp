@@ -138,10 +138,12 @@ std::optional<media::DocumentMedia> expected_document(const QJsonObject& operati
     const auto kind = fields.value("kind").toString();
     const auto mime = operation.value("mime_type").toString();
     require(kind == "file" || (kind == "regular" && mime == "video/mp4")
-            || (kind == "animation" && (mime == "image/gif" || mime == "video/mp4")),
+            || (kind == "animation" && (mime == "image/gif" || mime == "video/mp4"))
+            || (kind == "voice" && mime.startsWith("audio/")),
         "Expected attachment taxonomy unavailable");
     return media::DocumentMedia{kind == "file" ? media::DocumentMediaKind::File
-            : kind == "animation" ? media::DocumentMediaKind::Animation : media::DocumentMediaKind::Regular,
+            : kind == "animation" ? media::DocumentMediaKind::Animation
+            : kind == "voice" ? media::DocumentMediaKind::Voice : media::DocumentMediaKind::Regular,
         fields.value("width").toInt(), fields.value("height").toInt(),
         fields.value("duration_ms").toInteger()};
 }
@@ -349,6 +351,18 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
             }
         }
     }
+    if (config.contains("voice_bytes") && actions.host->isVisible()) {
+        require(static_cast<bool>(actions.verify_voice), "Actual forwarding voice callback unavailable");
+        for (const auto* copy : copies) {
+            if (copy->document_media && copy->document_media->kind == media::DocumentMediaKind::Voice) {
+                auto voice = config;
+                voice.insert("message_id", QString::fromStdString(copy->message_id));
+                voice.insert("voice_phase", "target");
+                actions.verify_voice(voice);
+                break;
+            }
+        }
+    }
     return result;
 }
 
@@ -379,7 +393,8 @@ void assert_pending_author_roles(const PhotoAlbumForwardSmokeActions& actions,
             const auto* item = list->item(index);
             if (item->data(Qt::UserRole).toString() == config.value("destination").toString()) {
                 require(item->data(Qt::AccessibleDescriptionRole).toString()
-                    == (operations.last().toObject().value("animation").toBool() ? QStringLiteral("GIF")
+                    == (operations.last().toObject().value("voice").toBool() ? QStringLiteral("Voice message")
+                        : operations.last().toObject().value("animation").toBool() ? QStringLiteral("GIF")
                         : operations.last().toObject().value("video").toBool() ? QStringLiteral("Video")
                         : operations.last().toObject().value("filename").toString()),
                     "Forwarded attachment sidebar preview was mislabeled");
@@ -450,6 +465,19 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
                     animation.insert("message_id", operation.value("ids").toArray().first().toString());
                     animation.insert("animation_phase", "source");
                     actions.verify_animation(animation);
+                    break;
+                }
+            }
+        }
+        if (config.contains("voice_bytes")) {
+            require(static_cast<bool>(actions.verify_voice), "Actual source voice callback unavailable");
+            for (const auto& value : expected) {
+                const auto operation = value.toObject();
+                if (operation.value("voice").toBool()) {
+                    auto voice = config;
+                    voice.insert("message_id", operation.value("ids").toArray().first().toString());
+                    voice.insert("voice_phase", "source");
+                    actions.verify_voice(voice);
                     break;
                 }
             }

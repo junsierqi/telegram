@@ -25,6 +25,7 @@ from scripts.validate_direct_conversations import open_chat
 from scripts.validate_message_forward_once import expect, service
 from scripts.validation_media import upload_document
 from scripts.validate_business_bot_animation import animation_fixture
+from scripts.validate_template_voice import voice_bytes
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
@@ -41,7 +42,10 @@ VIDEO_CASES = ("video-plain", "video-names", "video-caption", "video-forward-los
 CASES += VIDEO_CASES
 GIF_CASES = tuple(name.replace("video-", "gif-", 1) for name in VIDEO_CASES)
 GIFV_CASES = tuple(name.replace("video-", "gifv-", 1) for name in VIDEO_CASES)
-CASES += GIF_CASES + GIFV_CASES
+VOICE_CASES = tuple(name.replace("video-", "voice-", 1) for name in VIDEO_CASES)
+CASES += GIF_CASES + GIFV_CASES + VOICE_CASES
+VOICE_FIXTURES = ("voice",)
+VOICE_DOCUMENT = {"kind": "voice", "width": 0, "height": 0, "duration_ms": 3000}
 ANIMATION_FIXTURES = ("gif", "gifv")
 ANIMATION_DOCUMENTS = {
     "gif": {"kind": "animation", "width": 16, "height": 8, "duration_ms": 0},
@@ -63,6 +67,7 @@ SOURCES = (
     "scripts/fixtures/business-bot-video.mp4", "scripts/fixtures/business-bot-video.json",
     "scripts/fixtures/business-bot-animation.gif", "scripts/fixtures/business-bot-animation.json",
     "client/src/app_desktop/tests/fixtures/animation_mp4.h", "scripts/validate_business_bot_animation.py",
+    "scripts/validate_template_voice.py",
 )
 
 
@@ -94,7 +99,7 @@ def verify(args: argparse.Namespace) -> dict:
         run("core-state")
         fixtures = evidence / "fixtures"
         run("emit", "emit", fixtures)
-        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES, "video", *ANIMATION_FIXTURES):
+        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES, "video", *ANIMATION_FIXTURES, *VOICE_FIXTURES):
             path = fixtures / (name + ".json")
             run("current-" + name, "decode", path, "accept")
             if args.legacy_reader:
@@ -104,14 +109,17 @@ def verify(args: argparse.Namespace) -> dict:
             if name == "file" and args.previous_scalar_reader:
                 run("scalar350-file", "decode", path, "reject", executable=args.previous_scalar_reader.resolve())
             if args.previous_file_reader:
-                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES or name == "video" else "accept",
+                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES or name == "video" else "accept",
                     executable=args.previous_file_reader.resolve())
             if args.previous_document_reader:
-                run("document352-" + name, "decode", path, "reject" if name == "video" or name in ANIMATION_FIXTURES else "accept",
+                run("document352-" + name, "decode", path, "reject" if name == "video" or name in ANIMATION_FIXTURES + VOICE_FIXTURES else "accept",
                     executable=args.previous_document_reader.resolve())
             if getattr(args, "previous_video_reader", None):
-                run("video353-" + name, "decode", path, "reject" if name in ANIMATION_FIXTURES else "accept",
+                run("video353-" + name, "decode", path, "reject" if name in ANIMATION_FIXTURES + VOICE_FIXTURES else "accept",
                     executable=args.previous_video_reader.resolve())
+            if getattr(args, "previous_animation_reader", None):
+                run("animation356-" + name, "decode", path, "reject" if name in VOICE_FIXTURES else "accept",
+                    executable=args.previous_animation_reader.resolve())
             original = json.loads(path.read_text())
             mutations = {
                 "source-null": ("send_forward_source", None),
@@ -138,9 +146,9 @@ def verify(args: argparse.Namespace) -> dict:
                     "filename-nul": ("filename", "bad\0name"), "mime-nul": ("mime_type", "text/plain\0"),
                     "attachment-nul": ("attachment_id", "bad\0id"),
                     "file-group": ("grouped_id", "media_group_" + "a" * 32)})
-            if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES or name == "video":
+            if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES or name == "video":
                 mutations.update({
-                    "other-kind": ("document_media", {"kind": "voice", "width": 0, "height": 0, "duration_ms": 1000}),
+                    "other-kind": ("document_media", {"kind": "music", "width": 0, "height": 0, "duration_ms": 1000}),
                     "file-width": ("document_media", {"kind": "file", "width": -1, "height": 48}),
                     "file-shape": ("document_media", {"kind": "file", "width": 64, "height": 0}),
                     "file-duration": ("document_media", {"kind": "file", "duration_ms": -1}),
@@ -163,6 +171,15 @@ def verify(args: argparse.Namespace) -> dict:
                     "animation-duration-negative": ("document_media", {"kind": "animation", "duration_ms": -1}),
                     "animation-sticker": ("document_media", {"kind": "animation", "sticker": {}}),
                 })
+            if name in VOICE_FIXTURES:
+                mutations.update({
+                    "voice-wrong-mime": ("mime_type", "video/mp4"),
+                    "voice-png": ("mime_type", "image/png"),
+                    "voice-width": ("document_media", {"kind": "voice", "width": 16, "height": 16}),
+                    "voice-duration-bool": ("document_media", {"kind": "voice", "duration_ms": True}),
+                    "voice-duration-fraction": ("document_media", {"kind": "voice", "duration_ms": 0.5}),
+                    "voice-duration-negative": ("document_media", {"kind": "voice", "duration_ms": -1}),
+                })
             if name == "gif":
                 mutations["regular-gif"] = ("document_media", {"kind": "regular", "width": 16, "height": 8})
             for label, (field, value) in mutations.items():
@@ -182,8 +199,11 @@ def verify(args: argparse.Namespace) -> dict:
         for selected_case in args.case or CASES:
             explicit_file = selected_case in AS_FILE_CASES
             video = selected_case in VIDEO_CASES
+            voice = selected_case in VOICE_CASES
             animation = "gif" if selected_case in GIF_CASES else "gifv" if selected_case in GIFV_CASES else ""
-            if animation:
+            if voice:
+                document = VOICE_DOCUMENT
+            elif animation:
                 document = ANIMATION_DOCUMENTS[animation]
             elif video:
                 document = VIDEO_DOCUMENT
@@ -191,9 +211,11 @@ def verify(args: argparse.Namespace) -> dict:
                 document = FILE_DOCUMENT
             else:
                 document = None
-            ordinary_file = selected_case.startswith("file-") or explicit_file or video or bool(animation)
+            ordinary_file = selected_case.startswith("file-") or explicit_file or video or voice or bool(animation)
             case = selected_case
-            if animation:
+            if voice:
+                case = selected_case.removeprefix("voice-")
+            elif animation:
                 case = selected_case.removeprefix(animation + "-")
             elif video:
                 case = selected_case.removeprefix("video-")
@@ -227,7 +249,11 @@ def verify(args: argparse.Namespace) -> dict:
                         payload = {"conversation_id": source_id, "text": "Original scalar text"}
                         kind = MessageType.MESSAGE_SEND
                         if photo or ordinary_file:
-                            if animation:
+                            if voice:
+                                content = voice_bytes(3000)
+                                filename = "original-voice.wav"
+                                mime = "audio/wav"
+                            elif animation:
                                 content = animation_fixture()[0] if animation == "gifv" else (ROOT / "scripts/fixtures/business-bot-animation.gif").read_bytes()
                                 filename = "ordinary-animation.mp4" if animation == "gifv" else "ordinary-animation.gif"
                                 mime = "video/mp4" if animation == "gifv" else "image/gif"
@@ -249,7 +275,7 @@ def verify(args: argparse.Namespace) -> dict:
                                 "content_b64": base64.b64encode(content).decode("ascii"), "size_bytes": len(content)}
                             kind = MessageType.MESSAGE_SEND_ATTACHMENT
                         def create_source(peer: Peer, conversation_id: str) -> str:
-                            if explicit_file or video or animation:
+                            if explicit_file or video or animation or voice:
                                 message = upload_document(peer, conversation_id=conversation_id,
                                     filename=filename, mime_type=mime, contents=content, document=document,
                                     caption="Original scalar caption")
@@ -378,6 +404,7 @@ def main() -> None:
     parser.add_argument("--previous-file-reader", type=Path)
     parser.add_argument("--previous-document-reader", type=Path)
     parser.add_argument("--previous-video-reader", type=Path)
+    parser.add_argument("--previous-animation-reader", type=Path)
     parser.add_argument("--storage", action="append", choices=("sqlite", "json"))
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--skip-codec", action="store_true")

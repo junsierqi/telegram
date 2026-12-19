@@ -220,7 +220,8 @@ bool scalar_forward_content(const Message& message) {
     const bool reference_document = (media::is_sent_as_file(message.document_media)
             || (message.document_media && ((message.document_media->kind == media::DocumentMediaKind::Regular
                     && message.mime_type == "video/mp4")
-                || message.document_media->kind == media::DocumentMediaKind::Animation)))
+                || message.document_media->kind == media::DocumentMediaKind::Animation
+                || message.document_media->kind == media::DocumentMediaKind::Voice)))
         && message.grouped_id.empty()
         && media::valid_document_media_for_mime(*message.document_media, message.mime_type);
     const bool text = !message.text.empty() && message.attachment_id.empty() && message.filename.empty()
@@ -4141,7 +4142,8 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                                         || (message.document_media
                                             && ((message.document_media->kind == media::DocumentMediaKind::Regular
                                                     && message.mime_type == "video/mp4")
-                                                || message.document_media->kind == media::DocumentMediaKind::Animation)))
+                                                || message.document_media->kind == media::DocumentMediaKind::Animation
+                                                || message.document_media->kind == media::DocumentMediaKind::Voice)))
                                     || !media::valid_document_media_for_mime(*message.document_media, message.mime_type))) {
                             if (error) {
                                 *error = "invalid_message_forward_intent";

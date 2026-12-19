@@ -30,6 +30,7 @@ from scripts.validate_desktop_photo_album_forward import PHOTOS, Peer, open_chat
 from scripts.validate_connection_resume import drop_first_reply
 from scripts.validation_media import upload_document
 from scripts.validate_business_bot_animation import animation_fixture
+from scripts.validate_template_voice import voice_bytes
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
@@ -73,6 +74,11 @@ GIF_CASES = {"gif-" + name: value for name, value in FILE_CASES.items()}
 GIFV_CASES = {"gifv-" + name: value for name, value in FILE_CASES.items()}
 CASES.update(GIF_CASES)
 CASES.update(GIFV_CASES)
+VOICE_CASES = {"voice-" + name: value for name, value in FILE_CASES.items()}
+CASES.update(VOICE_CASES)
+VOICE_DOCUMENT = {"kind": "voice", "width": 0, "height": 0, "duration_ms": 3000}
+VOICE_FILES = tuple((name, "audio/wav", voice_bytes(3000))
+                    for name in ("original-voice.wav", "second-voice.wav"))
 ANIMATION_DOCUMENTS = {
     "gif": {"kind": "animation", "width": 16, "height": 8, "duration_ms": 0},
     "gifv": {"kind": "animation", "width": 64, "height": 48, "duration_ms": 1000},
@@ -218,6 +224,7 @@ def verify(args: argparse.Namespace) -> dict:
         "scripts/fixtures/business-bot-video.json",
         "scripts/fixtures/business-bot-animation.gif", "scripts/fixtures/business-bot-animation.json",
         "client/src/app_desktop/tests/fixtures/animation_mp4.h", "scripts/validate_business_bot_animation.py",
+        "scripts/validate_template_voice.py",
     )
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     inputs = {n: sha(ROOT / n) for n in sources}
@@ -236,8 +243,13 @@ def verify(args: argparse.Namespace) -> dict:
         record_case = case
         explicit_file = case in AS_FILE_CASES
         video_case = case in VIDEO_CASES
+        voice = case in VOICE_CASES
         animation = "gif" if case in GIF_CASES else "gifv" if case in GIFV_CASES else ""
-        if animation:
+        if voice:
+            case = case.removeprefix("voice-")
+            files = VOICE_FILES
+            document = VOICE_DOCUMENT
+        elif animation:
             case = case.removeprefix(animation + "-")
             files = ANIMATION_FILES[animation]
             document = ANIMATION_DOCUMENTS[animation]
@@ -253,7 +265,7 @@ def verify(args: argparse.Namespace) -> dict:
             files = FILES
             document = None
         file_case = case in FILE_CASES
-        decoder = "animation" if animation else "video" if video_case else ""
+        decoder = "voice" if voice else "animation" if animation else "video" if video_case else ""
         scenario = case.removeprefix("mixed-") if case.startswith("mixed-") else case
         if file_case:
             scenario = "text-loss" if case == "file-comment-loss" else case.removeprefix("file-")
@@ -280,6 +292,9 @@ def verify(args: argparse.Namespace) -> dict:
                 "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
                 "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "mixed-last-loss",
                     "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
+            if voice:
+                config.update(voice_bytes=base64.b64encode(files[0][2]).decode("ascii"),
+                    voice_document=document)
             if video_case:
                 config.update(video_file=str(VIDEO_FILE), video_document=VIDEO_DOCUMENT, video_color=[0, 135, 254])
             if animation:
@@ -343,7 +358,7 @@ def verify(args: argparse.Namespace) -> dict:
                         # Ordinary attachment creation has an established two-per-second limit.
                         time.sleep(0.51)
                         filename, mime, content = files[index]
-                        if explicit_file or video_case or animation:
+                        if explicit_file or video_case or animation or voice:
                             payload = upload_document(actor, conversation_id=saved, filename=filename,
                                 mime_type=mime, contents=content, document=document, caption="Original file caption")
                             assert payload["document_media"] == document
@@ -358,7 +373,7 @@ def verify(args: argparse.Namespace) -> dict:
                         source_rows.append({"id": identifier, "group": "", "photo": False, "file": True,
                             "file_index": index, "attachment": True, "filename": filename, "mime_type": mime,
                             "size_bytes": len(content), "text": "Original file caption", "formatting": None,
-                            "document_media": document, "video": video_case, "animation": bool(animation)})
+                            "document_media": document, "video": video_case, "animation": bool(animation), "voice": voice})
                         return identifier
 
                     first_file = source_file() if case in {"file-first-loss", "file-cancel-first"} else ""
@@ -415,7 +430,7 @@ def verify(args: argparse.Namespace) -> dict:
                         partitions[-1].append(row)
                     expected = [{"kind": "group" if len(rows) > 1 else "scalar",
                         "ids": [row["id"] for row in rows], "photo": rows[0]["photo"],
-                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media", "video", "animation")}
+                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media", "video", "animation", "voice")}
                            if rows[0].get("file") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
                     config.update(source=saved, destination=PEER, source_groups=source_groups,

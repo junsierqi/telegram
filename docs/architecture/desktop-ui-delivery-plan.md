@@ -4709,3 +4709,18 @@ Visible message and album-member references take priority when loading previews.
 Scrolling refreshes that priority and protects visible attachment keys within the
 existing 64-entry cache and eight-request bounds, so older selected animations
 can load even when a 100-item source exceeds the preview cache.
+
+## Voice original forwarding (TASK-357 / REQ-111)
+
+Validated ungrouped Voice documents with audio MIME reuse the existing protected
+original scalar reference and 64 MiB attachment limit. Original metadata, bytes,
+options, comment and request identities remain intact through recovery. Python
+continues to own permissions, durable receipts and canonical recipient messages.
+Music, video notes, stickers and grouped structured documents remain separate work.
+
+The native test adapter clicks the existing voice card and waveform, checks real
+decoder bytes, duration, advancing position, pause and seek, and preserves the
+newer draft. It uses the existing owned PCM WAV helper without changing system
+audio or preferences. Playback reads the already-downloaded buffer; this does not
+implement network streaming or establish support for every audio codec. Separate
+actual/candidate verification and inspected pages are required before acceptance.
