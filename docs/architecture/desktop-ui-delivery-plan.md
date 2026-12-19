@@ -4591,3 +4591,29 @@ send/group/comment checks. Internal pending source binding does not accept
 hidden-author presentation: native mixed selection, pending previews and
 dispatch remain the next consumer work. Broader media, scheduling, platforms
 and complete desktop/service stages remain open.
+
+## Native scalar/group reference integration (TASK-350 / REQ-104)
+
+The shared native forwarding flow can represent an eligible text/static PNG
+selection as ordered scalar and group operations. Selected source members stay
+in canonical order; groups of two through ten use their original group route,
+and a selected singleton uses the scalar reference route. One original text
+comment gates all references. Every intent is protected before transport, with
+separate Pending, Confirmed and Removed progress and original-key recovery.
+
+Accepted account-domain continuation owns the work after a view closes.
+Individual outbox Retry resumes its original intent; shared comment Retry
+resumes its surviving failed dependents. Confirmed or removed operations do
+not acquire replacement keys. Newer unrelated composer input is retained.
+
+Pending scalar source author previews use the existing provenance fields;
+legacy empty preview fields remain readable. The bubble role applies the
+frozen hide-author policy before displaying these internal reference fields.
+Final provenance and current copy data come from the authenticated service.
+Options reuse the common preview with explicit singleton display and bounded
+visible photo loading, keeping the existing global thumbnail cache limit.
+
+The implementation is under current actual/candidate runtime and page
+verification. This section alone does not accept mixed forwarding, remaining
+media/source contexts, scheduling, full-page/system/package/platform work or
+complete desktop/service stages.

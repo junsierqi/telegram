@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <unordered_set>
+#include <variant>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -65,22 +66,49 @@ chat::ChatStore disk(const PhotoAlbumForwardSmokeActions& actions) {
     return store;
 }
 
-std::vector<chat::PendingPhotoAlbumForward> pending_groups(const chat::ChatStore& store) {
-    std::vector<chat::PendingPhotoAlbumForward> result;
+struct ObservedForward {
+    std::variant<chat::PendingMessageForward, chat::PendingPhotoAlbumForward> intent;
+    std::string request_id;
+    std::string conversation_id;
+    std::vector<chat::PendingPhotoAlbumForwardPart> parts;
+    std::optional<chat::PhotoAlbumForwardCommentReference> comment;
+    bool scalar = false;
+    bool operator==(const ObservedForward&) const = default;
+};
+
+std::vector<ObservedForward> pending_operations(const chat::ChatStore& store) {
+    std::vector<ObservedForward> result;
     std::unordered_set<std::string> seen;
     for (const auto& peer : store.conversation_view()) {
         for (const auto& message : peer.messages) {
-            if (message.send_forward_source && seen.insert(message.send_request_id).second) {
-                const auto intent = store.pending_photo_album_forward(peer.conversation_id, message.message_id);
-                require(intent.has_value(), "Batch contains an incomplete pending group");
-                result.push_back(*intent);
+            if (!message.send_forward_source || !seen.insert(message.send_request_id).second) {
+                continue;
+            }
+            if (const auto scalar = store.pending_message_forward(peer.conversation_id, message.message_id)) {
+                result.push_back({*scalar, scalar->request_id, scalar->conversation_id,
+                    {{scalar->local_message_id, scalar->source_message_id}}, scalar->comment, true});
+            } else {
+                const auto group = store.pending_photo_album_forward(peer.conversation_id, message.message_id);
+                require(group.has_value(), "Batch contains an incomplete reference operation");
+                result.push_back({*group, group->request_id, group->conversation_id, group->parts, group->comment, false});
             }
         }
     }
     return result;
 }
 
-QJsonArray ids(const std::vector<chat::PendingPhotoAlbumForward>& groups) {
+QJsonArray expected_operations(const QJsonObject& config) {
+    if (config.contains("expected_operations")) {
+        return config.value("expected_operations").toArray();
+    }
+    QJsonArray result;
+    for (const auto& group : config.value("source_groups").toArray()) {
+        result.push_back(QJsonObject{{"kind", "group"}, {"ids", group.toArray()}, {"photo", true}});
+    }
+    return result;
+}
+
+QJsonArray ids(const std::vector<ObservedForward>& groups) {
     QJsonArray result;
     for (const auto& group : groups) {
         result.push_back(QString::fromStdString(group.request_id));
@@ -88,7 +116,7 @@ QJsonArray ids(const std::vector<chat::PendingPhotoAlbumForward>& groups) {
     return result;
 }
 
-QJsonArray original_groups(const std::vector<chat::PendingPhotoAlbumForward>& groups) {
+QJsonArray original_groups(const std::vector<ObservedForward>& groups) {
     QJsonArray result;
     for (const auto& group : groups) {
         QJsonArray sources;
@@ -96,7 +124,7 @@ QJsonArray original_groups(const std::vector<chat::PendingPhotoAlbumForward>& gr
             sources.push_back(QString::fromStdString(part.source_message_id));
         }
         result.push_back(QJsonObject{{"request_id", QString::fromStdString(group.request_id)},
-            {"source_ids", sources}});
+            {"source_ids", sources}, {"scalar", group.scalar}});
     }
     return result;
 }
@@ -108,6 +136,22 @@ bool frames_match(const PhotoAlbumForwardSmokeActions& actions, const QJsonArray
     }
     std::unordered_set<std::string> seen;
     for (int row = 0; row < view->model()->rowCount(); ++row) {
+        const auto index = view->model()->index(row, 0);
+        const auto scalar_id = index.data(BubbleMessageModel::MessageIdRole).toString();
+        const auto scalar_position = std::find(identifiers.begin(), identifiers.end(), QJsonValue(scalar_id));
+        if (scalar_position != identifiers.end() && index.data(BubbleMessageModel::PhotoGroupRole).toList().empty()) {
+            const auto frame = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
+            if (frame.isNull()) {
+                return false;
+            }
+            const auto image = frame.toImage();
+            const auto expected = (scalar_position - identifiers.begin()) % 2 == 0
+                ? QColor(220, 40, 60) : QColor(20, 100, 210);
+            if (image.pixelColor(image.width() / 2, image.height() / 2) != expected) {
+                return false;
+            }
+            seen.insert(scalar_id.toStdString());
+        }
         const auto members = view->model()->index(row, 0).data(BubbleMessageModel::PhotoGroupRole).toList();
         for (const auto& value : members) {
             const auto item = value.toMap();
@@ -144,38 +188,72 @@ QAction* action(QMenu* menu, const QString& name) {
 
 QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJsonObject& config) {
     QJsonArray result;
-    std::size_t group_count = 0;
+    std::vector<const chat::Message*> copies;
     for (const auto& peer : actions.store().conversation_view()) {
         if (peer.conversation_id != config.value("destination").toString().toStdString()) {
             continue;
         }
-        std::string group;
-        std::unordered_set<std::string> groups;
         bool comment_seen = false;
         for (const auto& message : peer.messages) {
             if (!message.deleted && message.text == "Original forward comment" && message.sender_user_id == "u_alice") {
                 comment_seen = true;
+                continue;
             }
-            if (!message.deleted && !message.grouped_id.empty() && !message.send_forward_source
-                    && message.sender_user_id == "u_alice" && message.mime_type == "image/png") {
-                require(comment_seen, "Canonical batch group precedes its original comment");
-                if (message.grouped_id != group) {
-                    require(groups.insert(message.grouped_id).second, "Canonical batch group order interleaved");
-                    group = message.grouped_id;
-                }
+            if (comment_seen && !message.deleted && !message.send_forward_source && message.sender_user_id == "u_alice") {
+                copies.push_back(&message);
                 result.push_back(QString::fromStdString(message.message_id));
             }
         }
-        group_count = groups.size();
     }
-    const bool removed = config.value("record_case").toString().startsWith("cancel-");
-    require(group_count == static_cast<std::size_t>(config.value("source_groups").toArray().size()) - (removed ? 1 : 0),
-        "Distinct source groups lost their canonical boundaries");
+    auto expected = expected_operations(config);
+    const auto scenario = config.value("scenario").toString(config.value("record_case").toString());
+    if (scenario == "cancel-first") {
+        expected.removeFirst();
+    } else if (scenario == "cancel-last") {
+        expected.removeLast();
+    }
+    std::size_t offset = 0;
+    std::unordered_set<std::string> groups;
+    for (const auto& value : expected) {
+        const auto operation = value.toObject();
+        const auto count = static_cast<std::size_t>(operation.value("ids").toArray().size());
+        require(offset + count <= copies.size(), "Canonical reference copies missing");
+        if (operation.value("kind").toString() == "scalar") {
+            require(count == 1 && copies[offset]->grouped_id.empty(), "Scalar reference became a group");
+        } else {
+            const auto group = copies[offset]->grouped_id;
+            require(!group.empty() && groups.insert(group).second, "Distinct original groups were merged");
+            for (std::size_t index = 0; index != count; ++index) {
+                require(copies[offset + index]->grouped_id == group, "Canonical group boundary was split/interleaved");
+            }
+        }
+        offset += count;
+    }
+    require(offset == copies.size(), "Unexpected canonical forward copies");
     if (!result.empty()) {
         require(actions.store().last_message_id(config.value("destination").toString().toStdString())
-            == result.last().toString().toStdString(), "Batch last-message fact differs from canonical order");
+            == result.last().toString().toStdString(), "Reference last-message fact differs from canonical order");
     }
     return result;
+}
+
+void assert_pending_author_roles(const PhotoAlbumForwardSmokeActions& actions,
+        const QJsonObject& config, bool require_scalar) {
+    auto* view = actions.host->findChild<BubbleListView*>("chatMessages");
+    require(view && view->model(), "Pending reference model unavailable");
+    bool observed = false;
+    for (int index = 0; index != view->model()->rowCount(); ++index) {
+        const auto row = view->model()->index(index, 0);
+        const auto local = row.data(BubbleMessageModel::MessageIdRole).toString().toStdString();
+        if (const auto intent = actions.store().pending_message_forward(
+                config.value("destination").toString().toStdString(), local)) {
+            const auto author = row.data(BubbleMessageModel::ForwardedFromRole).toString();
+            require(intent->options.drop_author ? author.isEmpty() : !author.isEmpty(),
+                "Pending scalar author role did not honor frozen forwarding policy");
+            observed = true;
+        }
+    }
+    require(!require_scalar || observed, "Expected actual pending scalar author role missing");
 }
 
 void write(const QDir& folder, const QString& phase, const QJsonObject& proof) {
@@ -197,9 +275,10 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
     const QDir folder(actions.evidence);
     const auto config = QJsonDocument::fromJson(read(folder.filePath("album-forward-input.json"))).object();
     const auto phase = config.value("phase").toString();
-    const auto scenario = config.value("record_case").toString();
+    const auto scenario = config.value("scenario").toString(config.value("record_case").toString());
     const auto source_groups = config.value("source_groups").toArray();
-    require(source_groups.size() >= 2, "Batch source fixture needs separate original groups");
+    const auto expected = expected_operations(config);
+    require(!expected.empty(), "Reference fixture needs original operations");
     if (phase == "first") {
         actions.sign_in();
     } else {
@@ -223,7 +302,7 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             } catch (const std::exception& error) {
                 refused = std::string(error.what()).find("Actual album recipient chooser unavailable") != std::string::npos;
             }
-            require(refused && pending_groups(actions.store()).empty() && actions.composer_text() == draft,
+            require(refused && pending_operations(actions.store()).empty() && actions.composer_text() == draft,
                 "Unsupported batch selection was admitted or changed input");
             write(folder, phase, {{"rejected_before_transport", true}});
             return;
@@ -248,23 +327,24 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
 #else
             throw std::runtime_error("Owned batch cache refusal requires Windows");
 #endif
-            require(pending_groups(actions.store()).empty() && read(actions.cache_path()) == before
+            require(pending_operations(actions.store()).empty() && read(actions.cache_path()) == before
                 && actions.draft_kept(), "Batch cache refusal partially admitted work or lost draft");
             write(folder, phase, {{"cache_refused", true}});
             return;
         }
         actions.send(config);
-        auto original = pending_groups(actions.store());
+        auto original = pending_operations(actions.store());
         if (scenario != "modal-retry") {
-            require(original.size() == static_cast<std::size_t>(source_groups.size()),
+            require(original.size() == static_cast<std::size_t>(expected.size()),
                 "Complete batch was not admitted before dispatch");
-            require(pending_groups(disk(actions)) == original, "Protected batch omitted an original group");
+            require(pending_operations(disk(actions)) == original, "Protected batch omitted an original group");
             for (std::size_t index = 0; index != original.size(); ++index) {
                 QJsonArray sources;
                 for (const auto& part : original[index].parts) {
                     sources.push_back(QString::fromStdString(part.source_message_id));
                 }
-                require(sources == source_groups[static_cast<qsizetype>(index)].toArray()
+                require(sources == expected[static_cast<qsizetype>(index)].toObject().value("ids").toArray()
+                    && original[index].scalar == (expected[static_cast<qsizetype>(index)].toObject().value("kind").toString() == "scalar")
                     && original[index].comment == original.front().comment,
                     "Batch source order or single original comment changed");
             }
@@ -272,6 +352,16 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
         actions.select_peer(config.value("destination").toString().toStdString());
         actions.newer_draft();
         const bool cancel = scenario == "cancel-first" || scenario == "cancel-last";
+        if (config.value("capture_pending").toBool()) {
+            assert_pending_author_roles(actions, config, true);
+            capture(actions, folder, "album-batch-pending-initial.png");
+            if (!cancel) {
+                QFile release(folder.filePath("album-batch-comment-release"));
+                require(release.open(QIODevice::WriteOnly) && release.write("release") == 7,
+                    "Owned pending preview comment gate could not be released");
+            }
+        }
+
         QString removed;
         if (cancel) {
             const auto index = scenario == "cancel-first" ? 0U : original.size() - 1;
@@ -290,10 +380,10 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             require(actions.host->close() && !actions.host->isVisible(), "Batch initiating window did not close");
         }
         require(wait_for([&] {
-            return closed ? pending_groups(actions.store()).empty() : actions.idle();
+            return closed ? pending_operations(actions.store()).empty() : actions.idle();
         }), "Batch account-domain sequence did not finish");
-        if (cancel || closed || scenario == "modal-retry") {
-            require(pending_groups(actions.store()).empty() && pending_groups(disk(actions)).empty(),
+        if (cancel || closed || scenario == "modal-retry" || config.value("first_only").toBool()) {
+            require(pending_operations(actions.store()).empty() && pending_operations(disk(actions)).empty(),
                 "Resolved batch remained pending");
             require(!closed || !actions.host->isVisible(), "Batch completion reopened closed presentation");
             require(actions.composer_text() == "Newer forward draft", "Resolved batch replaced newer input");
@@ -308,8 +398,9 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
                 {"closed_owner", closed}, {"same_process_modal_retry", scenario == "modal-retry"}});
             return;
         }
-        const auto pending = pending_groups(actions.store());
-        require(!pending.empty() && pending_groups(disk(actions)) == pending,
+        const auto pending = pending_operations(actions.store());
+        assert_pending_author_roles(actions, config, false);
+        require(!pending.empty() && pending_operations(disk(actions)) == pending,
             "Unknown batch outcome lost original pending groups");
         for (const auto& group : pending) {
             require(std::find(original.begin(), original.end(), group) != original.end(),
@@ -323,35 +414,45 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
         return;
     }
-    const auto originals = pending_groups(actions.store());
+    const auto originals = pending_operations(actions.store());
     require(ids(originals) == config.value("pending_requests").toArray(), "Fresh GUI changed pending batch keys");
     for (const auto& original : originals) {
         auto* menu = actions.open_menu(original.parts.front().local_message_id);
-        auto* retry = action(menu, "retryPhotoAlbumForwardAction");
+        auto* retry = action(menu, original.scalar ? "retryMessageForwardAction" : "retryPhotoAlbumForwardAction");
         require(retry->isEnabled(), "Original batch member Retry unavailable");
         actions.newer_draft();
         retry->trigger();
         retry->trigger();
         menu->close();
         require(wait_for([&] {
-            return actions.idle() && !actions.store().pending_photo_album_forward(
-                original.conversation_id, original.parts.front().local_message_id);
+            return actions.idle() && !actions.store().pending_photo_album_forward(original.conversation_id, original.parts.front().local_message_id)
+                && !actions.store().pending_message_forward(original.conversation_id, original.parts.front().local_message_id);
         }), "Original batch member did not finish retry");
     }
-    require(pending_groups(actions.store()).empty() && pending_groups(disk(actions)).empty(),
+    require(pending_operations(actions.store()).empty() && pending_operations(disk(actions)).empty(),
         "Restored batch left original pending groups");
     require(actions.composer_text() == "Newer forward draft", "Restored batch replaced newer input");
     const auto canonical = canonical_ids(actions, config);
     require(canonical.size() == config.value("count").toInt(), "Restored batch canonical count changed");
     QJsonArray visible;
-    const auto count = source_groups.last().toArray().size();
-    for (auto index = canonical.size() - count; index != canonical.size(); ++index) {
-        visible.push_back(canonical[index]);
+    qsizetype offset = 0;
+    for (const auto& value : expected) {
+        const auto operation = value.toObject();
+        const auto count = operation.value("ids").toArray().size();
+        if (operation.value("photo").toBool()) {
+            visible = {};
+            for (qsizetype index = 0; index != count; ++index) {
+                visible.push_back(canonical[offset + index]);
+            }
+        }
+        offset += count;
     }
-    require(wait_for([&] { return frames_match(actions, visible); }), "Restored final group original pixels changed");
+    require(visible.empty() || wait_for([&] { return frames_match(actions, visible); }),
+        "Restored final original photo pixels changed");
     capture(actions, folder, "album-batch-restored.png");
     write(folder, phase, {{"retried_requests", ids(originals)}, {"message_ids", canonical},
-        {"original_group_retry", true}, {"canonical_pixels_verified", true},
+        {"original_group_retry", true}, {"canonical_pixels_verified", !visible.empty()},
+        {"no_photo_preview", visible.empty()},
         {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
 }
 } // namespace telegram_like::client::app_desktop

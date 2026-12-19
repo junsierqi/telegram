@@ -257,7 +257,10 @@ bool message_forward_metadata(const Message& message) {
         && !message.media_unread && !message.mention_status
         && message.forwarded_from_conversation_id == source->conversation_id
         && message.forwarded_from_message_id == source->message_id
-        && message.forwarded_from_sender_user_id.empty() && message.forwarded_from_name.empty()
+        && message.forwarded_from_sender_user_id.size() <= 128
+        && message.forwarded_from_sender_user_id.find('\0') == std::string::npos
+        && message.forwarded_from_name.find('\0') == std::string::npos
+        && (message.forwarded_from_name.empty() || message.forwarded_from_sender_user_id.empty())
         && (!source->options.drop_media_captions || message.attachment_id.empty()
             || (message.text.empty() && message.formatting.empty()))
         && (source->comment ? (source->confirmed_comment_message_id.empty()
@@ -2005,8 +2008,10 @@ std::optional<PendingMessageForward> ChatStore::add_pending_message_forward_impl
     // reject this pending operation. Presentation must use the intent options.
     message.forwarded_from_conversation_id = intent.source_conversation_id;
     message.forwarded_from_message_id = intent.source_message_id;
-    message.forwarded_from_sender_user_id.clear();
-    message.forwarded_from_name.clear();
+    message.forwarded_from_sender_user_id = source.forwarded_from_name.empty()
+        ? (source.forwarded_from_sender_user_id.empty() ? source.sender_user_id : source.forwarded_from_sender_user_id)
+        : std::string();
+    message.forwarded_from_name = source.forwarded_from_name;
     message.reaction_summary.clear();
     message.pinned = false;
     message.silent = false;

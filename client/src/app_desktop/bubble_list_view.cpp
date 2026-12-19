@@ -1274,7 +1274,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             return QString::fromStdString(other.text);
         }
         case ForwardedFromRole: {
-            if (m.deleted) return QString();
+            if (m.deleted || (m.send_forward_source && m.send_forward_source->options.drop_author)) return QString();
             if (!m.forwarded_from_name.empty()) return QString::fromStdString(m.forwarded_from_name);
             if (m.forwarded_from_message_id.empty()) return QString();
             const auto id = QString::fromStdString(m.forwarded_from_sender_user_id.empty()

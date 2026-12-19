@@ -106,6 +106,8 @@ void verify_state() {
             const auto original = store.add_pending_message_forward(source, "msg_source_0", target, flags);
             require(original && chat::valid_pending_message_forward(*original), "Original scalar reference refused");
             const auto local = original->local_message_id;
+            require(row(store, target, local)->forwarded_from_sender_user_id == "u_bob",
+                "Pending scalar source author preview was not retained");
             require(!store.pending_text_send(target, local) && !store.pending_attachment_send(target, local)
                 && !store.pending_photo_album_forward(target, local), "Scalar reference became an ordinary send/group");
             const auto initial = snapshot(store);
@@ -118,6 +120,8 @@ void verify_state() {
             require(restored.load_from_stream(input, &load_error), load_error.c_str());
             const auto retry = restored.retry_pending_message_forward(target, local);
             require(retry && *retry == *original, "Retry changed original scalar references/options/key");
+            require(row(restored, target, local)->forwarded_from_sender_user_id == "u_bob",
+                "Pending scalar reload lost original source author preview");
             restored.apply_message_deleted(source, "msg_source_0");
             require(restored.pending_message_forward(target, local) == original, "Source deletion rewrote original intent");
             auto receipt = acknowledgement(*original, photo);

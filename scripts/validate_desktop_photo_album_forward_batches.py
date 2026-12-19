@@ -1,15 +1,18 @@
-"""Verify native multiple original photo groups against owned durable services.
+"""Verify native original scalar/group references against owned durable services.
 
-Generated PNGs, exact fixture upload keys, indexed committed-reply loss and an
-owned comment-response gate are explicit fixtures. Native controls, protected
-Core snapshots, current Python authority and recipient bytes perform the work.
+Source PNG/text fixtures, exact indexed committed reply loss, held original
+comment and cache failure are explicit. Actual controls, protected Core state,
+SDK, Python authorization and independent recipient bytes produce outcomes.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
+from copy import deepcopy
 import hashlib
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -17,34 +20,138 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.validate_desktop_photo_album_forward import PHOTOS, Peer, open_chat, send_album, service
+from scripts.validate_desktop_photo_album_forward import PHOTOS, Peer, open_chat, send_album
+from scripts.validate_connection_resume import drop_first_reply
 from server.server.app import ServerApplication
+from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
 
 PEER = "conv_alice_bob"
 CASES = {
-    "normal": ([2, 2], 0),
-    "large": ([10, 10], 2),
-    "three": ([2, 2, 2], 1),
-    "max-selection": ([10] * 10, 0),
-    "stash": ([2, 2], 1),
-    "first-loss": ([2, 2], 0),
-    "text-loss": ([2, 2], 0),
-    "source-gone": ([2, 2], 0),
-    "cancel-first": ([2, 2], 0),
-    "cancel-last": ([2, 2], 0),
-    "closed": ([2, 2], 0),
-    "modal-retry": ([2, 2], 2),
-    "cache": ([2, 2], 0),
-    "mixed": ([2, 2], 0),
-    "singleton": ([2, 2], 0),
-    "over-limit": ([10] * 10 + [2], 0),
+    "normal": ([2, 2], 0), "large": ([10, 10], 2), "three": ([2, 2, 2], 1),
+    "max-selection": ([10] * 10, 0), "stash": ([2, 2], 1), "first-loss": ([2, 2], 0),
+    "text-loss": ([2, 2], 0), "source-gone": ([2, 2], 0), "cancel-first": ([2, 2], 0),
+    "cancel-last": ([2, 2], 0), "closed": ([2, 2], 0), "modal-retry": ([2, 2], 2),
+    "cache": ([2, 2], 0), "mixed": ([2, 2], 0), "singleton": ([2, 2], 0),
+    "over-limit": ([10] * 10 + [2], 0), "unsupported": ([2, 2], 0),
+    "mixed-first-loss": ([2, 2], 0), "mixed-last-loss": ([2, 2], 2),
+    "mixed-group-loss": ([2, 2], 1), "mixed-text-loss": ([2, 2], 0),
+    "mixed-stash": ([2, 2], 2), "mixed-closed": ([2, 2], 0),
+    "mixed-cancel-first": ([2, 2], 0), "mixed-cancel-last": ([2, 2], 1),
+    "mixed-modal-retry": ([2, 2], 2), "mixed-cache": ([2, 2], 0),
+    "fragment-loss": ([2, 2], 1), "scalar-text": ([2, 2], 0),
+    "scalar-photo": ([2, 2], 2), "scalar-photo-loss": ([2, 2], 0),
+    "max-mixed": ([10] * 9 + [8], 0),
 }
+
+
+def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ...],
+          drop_index: int, hold_comment_until: str) -> None:
+    try:
+        app = ServerApplication(db_file=database)
+        original = app.dispatch
+        observed = {"requests": [], "groups": [], "scalars": [], "text": [],
+                    "text_options": [], "new_uploads": 0}
+
+        def dispatch(message: dict, **options) -> dict:
+            kind = message.get("type")
+            payload = message.get("payload", {})
+            keyed_text = kind in {"message_send", "message_send_formatted"} and payload.get("request_id")
+            scalar = kind in {"message_forward", "message_forward_with_options"}
+            group = kind == "photo_album_forward_request"
+            if keyed_text or scalar or group:
+                observed["requests"].append([kind, payload.get("request_id")])
+            if keyed_text:
+                observed["text_options"].append({name: payload.get(name)
+                    for name in ("request_id", "clear_draft", "formatting")})
+            if kind in {"photo_album_upload_init_request", "attachment_upload_init_once_request"}:
+                if payload.get("request_id") not in source_keys:
+                    observed["new_uploads"] += 1
+            response = original(message, **options)
+            if keyed_text or scalar or group:
+                record = {"request": deepcopy(payload), "response": deepcopy(response)}
+                observed["text" if keyed_text else "scalars" if scalar else "groups"].append(record)
+            return response
+
+        app.dispatch = dispatch
+        with ThreadedControlPlaneServer(("127.0.0.1", port), app) as server:
+            responses = 0
+
+            def reply_fault(frame: dict) -> bool:
+                nonlocal responses
+                payload = frame.get("payload", {})
+                if not payload.get("request_id") or frame.get("correlation_id", "").startswith("push_"):
+                    return False
+                comment = frame.get("type") == "message_deliver" and not payload.get("source_conversation_id")
+                if hold_comment_until and comment:
+                    deadline = time.monotonic() + 15
+                    while not Path(hold_comment_until).exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    assert Path(hold_comment_until).exists(), "Owned original comment gate was not released"
+                matches = (fault == "text" and comment) or (
+                    fault == "group" and frame.get("type") == "photo_album_forward_response") or (
+                    fault == "scalar" and frame.get("type") == "message_deliver" and bool(payload.get("source_conversation_id")))
+                if not matches:
+                    return False
+                index = responses
+                responses += 1
+                return index == (0 if fault == "text" else drop_index)
+
+            dropped = drop_first_reply(server, reply_fault, "request_id") if fault or hold_comment_until else []
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            pipe.send(("ready", server.server_address[1], os.getpid()))
+            try:
+                assert pipe.recv() == "stop"
+            finally:
+                server.shutdown()
+                worker.join(5)
+                assert not worker.is_alive()
+        pipe.send(("stopped", {**observed, "dropped": dropped}))
+    finally:
+        pipe.close()
+
+
+@contextmanager
+def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[str, ...] = (),
+            drop_index: int = 0, hold_comment_until: str = ""):
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe()
+    process = context.Process(target=serve, args=(child, str(database), port, fault, source_keys,
+                                                drop_index, hold_comment_until))
+    process.start()
+    child.close()
+    state = {}
+    try:
+        assert parent.poll(15), "Owned native reference service did not start"
+        kind, actual_port, pid = parent.recv()
+        assert kind == "ready" and pid == process.pid
+        state.update(port=actual_port, pid=pid)
+        yield state
+    finally:
+        if process.is_alive():
+            parent.send("stop")
+        # Drain the potentially large receipts before joining the owned child.
+        received = parent.poll(10)
+        reply = parent.recv() if received else None
+        process.join(10)
+        if process.is_alive():
+            process.terminate()  # Only the exact service child created above.
+            process.join(5)
+            raise AssertionError("Owned native reference service did not stop")
+        assert process.exitcode == 0 and reply is not None
+        kind, result = reply
+        assert kind == "stopped"
+        state["result"] = result
+        if "evidence" in state:
+            Path(state["evidence"]).write_text(json.dumps(result, indent=2), encoding="utf-8")
+        parent.close()
 
 
 def verify(args: argparse.Namespace) -> dict:
@@ -54,15 +161,15 @@ def verify(args: argparse.Namespace) -> dict:
     assert binary.is_file() and qt_bin.is_dir()
     evidence.mkdir(parents=True, exist_ok=False)
     sources = (
-        "client/src/app_desktop/main.cpp", "client/src/chat/chat_store.h", "client/src/chat/chat_store.cpp",
+        "client/src/app_desktop/main.cpp", "client/src/app_desktop/bubble_list_view.cpp",
+        "client/src/chat/chat_store.h", "client/src/chat/chat_store.cpp",
         "client/src/accounts/account_session.cpp", "client/src/transport/control_plane_client.cpp",
-        "client/src/app_desktop/tests/photo_album_forward_batch_smoke.h",
         "client/src/app_desktop/tests/photo_album_forward_batch_smoke.cpp",
-        "scripts/validate_desktop_photo_album_forward.py", "scripts/validate_desktop_photo_album_forward_batches.py",
-        "server/server/services/chat.py", "server/server/app.py",
+        "scripts/validate_desktop_photo_album_forward_batches.py", "server/server/app.py",
+        "server/server/services/chat.py",
     )
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-    source_hashes = {name: sha(ROOT / name) for name in sources}
+    inputs = {n: sha(ROOT / n) for n in sources}
     digest = sha(binary)
     environment = os.environ.copy()
     environment.update(QT_QPA_PLATFORM=args.platform, QT_SCALE_FACTOR="1", PYTHONIOENCODING="utf-8")
@@ -73,179 +180,233 @@ def verify(args: argparse.Namespace) -> dict:
     for case, (counts, options) in CASES.items():
         if args.case and case not in args.case:
             continue
-        destination = evidence / case
-        destination.mkdir()
-        rejected = case in {"mixed", "singleton", "over-limit"}
-        first_only = rejected or case in {"cache", "cancel-first", "cancel-last", "closed", "modal-retry"}
-        fault = "" if first_only and case != "modal-retry" else "text" if case == "text-loss" else "group"
-        drop_index = 0 if case == "first-loss" else len(counts) - 1
-        fixture_keys = tuple(f"native-forward-source-{index}" for index in range(len(counts)))
-        with tempfile.TemporaryDirectory(prefix="owned-native-forward-groups-") as temporary:
-            directory = Path(temporary).resolve()
-            ui = directory / "ui"
+        folder = evidence / case
+        folder.mkdir()
+        scenario = case.removeprefix("mixed-") if case.startswith("mixed-") else case
+        rejected = case in {"unsupported", "over-limit"}
+        first_only = rejected or case in {"mixed", "singleton", "scalar-text", "scalar-photo", "max-mixed"} or scenario in {
+            "cache", "cancel-first", "cancel-last", "closed", "modal-retry"}
+        scalar_loss = case in {"mixed-first-loss", "mixed-last-loss", "mixed-modal-retry", "fragment-loss", "scalar-photo-loss"}
+        fault = "scalar" if scalar_loss else "text" if scenario == "text-loss" else "" if first_only and scenario != "modal-retry" else "group"
+        seed_keys = tuple("native-forward-source-" + str(index) for index in range(len(counts)))
+        with tempfile.TemporaryDirectory(prefix="owned-native-original-references-") as temporary:
+            root = Path(temporary).resolve()
+            ui = root / "ui"
             preferences = ui / "Telegram-like"
             preferences.mkdir(parents=True)
             (preferences / "app_desktop_workflow_test.ini").write_text(
-                "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic") + "\n",
-                encoding="utf-8")
-            database = directory / "service.sqlite"
-            config = {"record_case": case, "case": "batch-retry" if case == "modal-retry" else case,
-                      "count": sum(counts), "options": options, "comment": "Original forward comment",
-                      "entry": "batch" if case == "modal-retry" else "stash" if case == "stash" else "ordinary",
-                      "independent_source": False, "expect_rejected": rejected}
+                "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic") + "\n", encoding="utf-8")
+            database = root / "service.sqlite"
+            config = {"record_case": case, "scenario": scenario,
+                "case": "batch-retry" if scenario == "modal-retry" else case,
+                "options": options, "comment": "Original forward comment",
+                "entry": "batch" if scenario == "modal-retry" else "stash" if scenario == "stash" else "ordinary",
+                "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
+                "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "mixed-last-loss"}}
             versions = []
+            originals = []
 
             def launch(phase: str, port: int) -> dict:
                 (ui / "album-forward-input.json").write_text(json.dumps({**config, "phase": phase}), encoding="utf-8")
                 command = [str(binary), "--ui-photo-album-forward-smoke", "--host", "127.0.0.1", "--port", str(port),
-                           "--user", "alice", "--password", "alice_pw", "--device", "owned-native-forward-groups",
-                           "--cache-file", str(ui / "owned-forward-group-cache"), "--smoke-save-dir", str(ui)]
-                with (destination / f"{phase}.log").open("w", encoding="utf-8") as log:
-                    result = subprocess.run(command, cwd=ROOT, env=environment, stdout=log,
-                                            stderr=subprocess.STDOUT, timeout=120)
-                for path in ui.glob("album-*"):
-                    if path.is_file():
-                        shutil.copy2(path, destination / path.name)
-                assert result.returncode == 0, f"Native multiple forward {case}/{phase} failed; see {destination}"
+                    "--user", "alice", "--password", "alice_pw", "--device", "owned-native-original-references",
+                    "--cache-file", str(ui / "owned-forward-group-cache"), "--smoke-save-dir", str(ui)]
+                with (folder / (phase + ".log")).open("w", encoding="utf-8") as log:
+                    result = subprocess.run(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+                for artifact in ui.glob("album-*"):
+                    if artifact.is_file():
+                        shutil.copy2(artifact, folder / artifact.name)
+                assert result.returncode == 0, f"Native original references {case}/{phase} failed; see {folder}"
                 version = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)",
-                                    (destination / f"{phase}.log").read_text(encoding="utf-8"))
+                    (folder / (phase + ".log")).read_text(encoding="utf-8"))
                 assert version and version[1] == version[2] == "6.11.3"
                 versions.append({"compile": version[1], "runtime": version[2]})
-                return json.loads((ui / f"album-batch-{phase}.json").read_text(encoding="utf-8"))
+                return json.loads((ui / ("album-batch-" + phase + ".json")).read_text())
 
-            gate = str(ui / "album-batch-comment-release") if case.startswith("cancel-") else ""
-            with service(database, fault=fault, source_keys=fixture_keys, drop_group_index=drop_index,
-                         hold_comment_until=gate) as first:
-                first["evidence"] = destination / "first-service.json"
+            drop_index = 0 if scalar_loss or case == "first-loss" else len(counts) - 1
+            gate = str(ui / "album-batch-comment-release") if scenario.startswith("cancel-") or config["capture_pending"] else ""
+            with service(database, fault=fault, source_keys=seed_keys, drop_index=drop_index, hold_comment_until=gate) as first:
+                first["evidence"] = folder / "first-service.json"
                 with Peer(("127.0.0.1", first["port"])) as actor:
                     actor.login("alice")
                     saved = open_chat(actor, actor.actor)["conversation_id"]
-                    source_groups = []
-                    for key, count in zip(fixture_keys, counts):
-                        uploaded = send_album(actor, key, [PHOTOS[index % 2] for index in range(count)],
-                                              conversation_id=saved)
-                        source_groups.append(uploaded["message_ids"])
-                    ordered = [identifier for group in source_groups for identifier in group]
-                    config.update(source=saved, destination=PEER, source_groups=source_groups,
-                                  ordered_ids=ordered, ids=list(reversed(ordered)), pixel_ids=source_groups[-1])
-                    if case == "mixed":
+                    source_rows = []
+
+                    def source_note() -> str:
                         time.sleep(0.21)
-                        text = actor.request(MessageType.MESSAGE_SEND,
-                                             {"conversation_id": saved, "text": "Owned mixed source note"})
-                        assert text["type"] == "message_deliver", text
-                        config.update(ids=[*source_groups[0], text["payload"]["message_id"]],
-                                      ordered_ids=[*source_groups[0], text["payload"]["message_id"]],
-                                      pixel_ids=source_groups[0])
-                    elif case == "singleton":
-                        selected = [*source_groups[0], source_groups[1][0]]
-                        config.update(ids=list(reversed(selected)), ordered_ids=selected)
+                        result = actor.request(MessageType.MESSAGE_SEND, {"conversation_id": saved, "text": "Owned mixed source note"})
+                        assert result["type"] == "message_deliver", result
+                        identifier = result["payload"]["message_id"]
+                        source_rows.append({"id": identifier, "group": "", "photo": False,
+                            "text": "Owned mixed source note", "formatting": None})
+                        return identifier
+
+                    first_note = source_note() if case in {"mixed-first-loss", "mixed-cancel-first"} else ""
+                    source_groups = []
+                    for key, count in zip(seed_keys, counts):
+                        time.sleep(0.21)
+                        result = send_album(actor, key, [PHOTOS[index % 2] for index in range(count)], conversation_id=saved)
+                        source_groups.append(result["message_ids"])
+                        for index, identifier in enumerate(result["message_ids"]):
+                            source_rows.append({"id": identifier, "group": result["messages"][index]["grouped_id"],
+                                "photo": True, "photo_index": index % 2, "text": PHOTOS[index % 2][2],
+                                "formatting": PHOTOS[index % 2][3]})
+                    selected = [identifier for group in source_groups for identifier in group]
+                    if case == "mixed":
+                        selected = [*source_groups[0], source_note()]
+                    elif case in {"singleton", "fragment-loss", "scalar-photo", "scalar-photo-loss"}:
+                        selected = [source_groups[-1][0]] if case.startswith("scalar-") else [*source_groups[0], source_groups[1][0]]
+                    elif case == "scalar-text":
+                        selected = [source_note()]
+                    elif case.startswith("mixed-"):
+                        selected = [first_note, *selected] if first_note else [*selected, source_note()]
+                    elif case == "max-mixed":
+                        selected.extend((source_note(), source_note()))
+                    elif case == "unsupported":
+                        time.sleep(0.21)
+                        result = actor.request(MessageType.MESSAGE_SEND_ATTACHMENT, {"conversation_id": saved,
+                            "caption": "Unsupported mixed document", "filename": "owned.txt", "mime_type": "text/plain",
+                            "content_b64": base64.b64encode(b"x").decode("ascii"), "size_bytes": 1})
+                        assert result["type"] == "message_deliver", result
+                        identifier = result["payload"]["message_id"]
+                        source_rows.append({"id": identifier, "group": "", "photo": False, "unsupported": True,
+                            "text": "Unsupported mixed document", "formatting": None})
+                        selected = [*source_groups[0], identifier]
+                    wanted = set(selected)
+                    selected_rows = [row for row in source_rows if row["id"] in wanted]
+                    partitions = []
+                    for row in selected_rows:
+                        if not partitions or not row["group"] or partitions[-1][-1]["group"] != row["group"]:
+                            partitions.append([])
+                        partitions[-1].append(row)
+                    expected = [{"kind": "group" if len(rows) > 1 else "scalar",
+                        "ids": [row["id"] for row in rows], "photo": rows[0]["photo"]} for rows in partitions]
+                    pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
+                    config.update(source=saved, destination=PEER, source_groups=source_groups,
+                        ordered_ids=[row["id"] for row in selected_rows], ids=list(reversed(selected)),
+                        count=len(selected), expected_operations=expected, pixel_ids=pixels)
                 sent = launch("first", first["port"])
             observed = first["result"]
-            assert observed["scalar"] == observed["new_uploads"] == 0
+            assert observed["new_uploads"] == 0
+            traced_keys = {}
+            for record in observed["groups"] + observed["scalars"]:
+                payload = record["request"]
+                source_ids = payload.get("source_message_ids", [payload.get("source_message_id")])
+                assert source_ids in [operation["ids"] for operation in expected]
+                assert payload["source_conversation_id"] == saved and payload["target_conversation_id"] == PEER
+                assert payload.get("drop_author", False) == (options > 0)
+                assert payload.get("drop_media_captions", False) == (options == 2)
+                identity = tuple(source_ids)
+                assert identity not in traced_keys or traced_keys[identity] == payload["request_id"]
+                traced_keys[identity] = payload["request_id"]
             for text_options in observed["text_options"]:
-                assert text_options["formatting"] == {
-                    "spans": [{"offset": 0, "length": 8, "tags": "**"}], "blocks": []}
+                assert text_options["formatting"] == {"spans": [{"offset": 0, "length": 8, "tags": "**"}], "blocks": []}
                 assert text_options["clear_draft"] == (False if config["entry"] in {"stash", "batch"} else None)
-            if rejected or case == "cache":
-                assert not observed["requests"] and not observed["groups"] and not observed["text"]
+            if rejected or scenario == "cache":
+                assert not observed["requests"] and not observed["groups"] and not observed["scalars"] and not observed["text"]
                 assert sent["rejected_before_transport"] if rejected else sent["cache_refused"]
                 records.append({"case": case, "passed": True, "no_forward_rpc": True})
-            elif first_only:
-                expected = [group for group in observed["groups"] if not group["replayed"]]
-                if case.startswith("cancel-"):
-                    assert len(expected) == 1
-                    assert all(request != sent["removed_request"] for _, request in observed["requests"])
-                    assert expected[0]["source_message_ids"] == source_groups[1 if case == "cancel-first" else 0]
-                else:
-                    assert len(expected) == len(source_groups)
-                if case == "modal-retry":
-                    assert len(observed["groups"]) == len(source_groups) + 1
-                    assert observed["groups"][-1]["replayed"]
-                    assert observed["groups"][-1]["request_id"] == observed["groups"][-2]["request_id"]
-                assert len(observed["text"]) == 1 and sent["resolved"]
-                records.append({"case": case, "passed": True, "group_count": len(source_groups), **sent})
             else:
-                originals = sent["original_groups"]
-                assert len(originals) == len(source_groups) and sent["protected_complete_admission"]
-                assert [row["source_ids"] for row in originals] == source_groups
-                keys = [row["request_id"] for row in originals]
-                assert len(set(keys)) == len(keys) and sent["comment_key"] not in keys
-                config["pending_requests"] = sent["pending_requests"]
-                assert config["pending_requests"] and set(config["pending_requests"]) <= set(keys)
-                state = ServerApplication(db_file=str(database))
-                receipts = {key: state.state.message_send_receipts.get(("u_alice", key)) for key in keys}
-                assert sum(bool(value) for value in receipts.values()) == len({row["request_id"] for row in observed["groups"]})
-                assert observed["dropped"] == ([sent["comment_key"]] if fault == "text" else [keys[drop_index]])
-                with service(database, first["port"], source_keys=fixture_keys) as restored:
-                    restored["evidence"] = destination / "restore-service.json"
-                    if case == "source-gone":
-                        assert all(receipts.values())
-                        with Peer(("127.0.0.1", restored["port"])) as actor:
-                            actor.login("alice")
-                            for identifier in ordered:
-                                time.sleep(0.21)
-                                deleted = actor.request(MessageType.MESSAGE_DELETE,
-                                    {"conversation_id": saved, "message_id": identifier})
-                                assert deleted["type"] == "message_deleted", deleted
-                    recovered = launch("restore", restored["port"])
-                assert recovered["retried_requests"] == config["pending_requests"]
-                assert restored["result"]["scalar"] == restored["result"]["new_uploads"] == 0
-                assert [row["request_id"] for row in restored["result"]["groups"]] == config["pending_requests"]
-                assert len(restored["result"]["text"]) == (1 if fault == "text" else 0)
-                assert first["pid"] != restored["pid"] and sent["client_pid"] != recovered["client_pid"]
-                records.append({"case": case, "passed": True, "group_count": len(source_groups),
-                                "original_keys": keys, "retry_keys": config["pending_requests"],
-                                "client_pids": [sent["client_pid"], recovered["client_pid"]],
-                                "service_pids": [first["pid"], restored["pid"]], "message_ids": recovered["message_ids"]})
-
-            # Inspect independent recipient bytes and real group boundaries after
-            # every successful transfer, not the sending view or pending previews.
-            if not rejected and case != "cache":
-                with service(database, source_keys=fixture_keys) as final:
+                expected_final = expected[1:] if scenario == "cancel-first" else expected[:-1] if scenario == "cancel-last" else expected
+                if first_only:
+                    assert sent["resolved"] and len(observed["text"]) == 1
+                    assert len(observed["groups"]) == sum(row["kind"] == "group" for row in expected_final) + (
+                        1 if scenario == "modal-retry" and fault == "group" else 0)
+                    assert len(observed["scalars"]) == sum(row["kind"] == "scalar" for row in expected_final) + (
+                        1 if scenario == "modal-retry" and fault == "scalar" else 0)
+                    if scenario.startswith("cancel-"):
+                        assert all(key != sent["removed_request"] for _, key in observed["requests"])
+                    canonical = sent["message_ids"]
+                    records.append({"case": case, "passed": True, **sent})
+                else:
+                    originals = sent["original_groups"]
+                    assert len(originals) == len(expected) and sent["protected_complete_admission"]
+                    assert [row["source_ids"] for row in originals] == [row["ids"] for row in expected]
+                    keys = [row["request_id"] for row in originals]
+                    assert len(set(keys)) == len(keys) and sent["comment_key"] not in keys
+                    config["pending_requests"] = sent["pending_requests"]
+                    assert config["pending_requests"] and set(config["pending_requests"]) <= set(keys)
+                    actual = observed["scalars"] if fault == "scalar" else observed["groups"]
+                    expected_drop = sent["comment_key"] if fault == "text" else actual[drop_index]["request"]["request_id"]
+                    assert observed["dropped"] == [expected_drop]
+                    with service(database, first["port"], source_keys=seed_keys) as restored:
+                        restored["evidence"] = folder / "restore-service.json"
+                        if scenario == "source-gone":
+                            with Peer(("127.0.0.1", restored["port"])) as actor:
+                                actor.login("alice")
+                                for row in selected_rows:
+                                    time.sleep(0.21)
+                                    result = actor.request(MessageType.MESSAGE_DELETE,
+                                        {"conversation_id": saved, "message_id": row["id"]})
+                                    assert result["type"] == "message_deleted", result
+                        recovered = launch("restore", restored["port"])
+                    assert recovered["retried_requests"] == config["pending_requests"]
+                    assert restored["result"]["new_uploads"] == 0
+                    assert [key for kind, key in restored["result"]["requests"]
+                        if kind in {"message_forward", "message_forward_with_options", "photo_album_forward_request"}] == config["pending_requests"]
+                    assert len(restored["result"]["text"]) == (1 if fault == "text" else 0)
+                    assert first["pid"] != restored["pid"] and sent["client_pid"] != recovered["client_pid"]
+                    canonical = recovered["message_ids"]
+                    records.append({"case": case, "passed": True, "original_keys": keys,
+                        "retry_keys": config["pending_requests"], "client_pids": [sent["client_pid"], recovered["client_pid"]],
+                        "service_pids": [first["pid"], restored["pid"]], "message_ids": canonical})
+                # Independent recipient order/content/bytes and durable receipt
+                # identity, not a sender-side display transformation.
+                with service(database, source_keys=seed_keys) as final:
                     with Peer(("127.0.0.1", final["port"])) as recipient:
                         recipient.login("bob")
-                        synced = recipient.request(MessageType.CONVERSATION_SYNC, {"conversation_ids": [PEER]})
-                        assert synced["type"] == "conversation_sync", synced
-                        messages = synced["payload"]["conversations"][0]["messages"]
+                        response = recipient.request(MessageType.CONVERSATION_SYNC, {"conversation_ids": [PEER]})
+                        assert response["type"] == "conversation_sync", response
+                        messages = response["payload"]["conversations"][0]["messages"]
                         comments = [message for message in messages if message["text"] == "Original forward comment"]
                         assert len(comments) == 1 and comments[0]["formatting"] == {
                             "spans": [{"offset": 0, "length": 8, "tags": "**"}], "blocks": []}
-                        photos = [message for message in messages if message.get("grouped_id")]
-                        expected_groups = source_groups[1:] if case == "cancel-first" else source_groups[:-1] if case == "cancel-last" else source_groups
-                        expected_count = sum(map(len, expected_groups))
-                        assert len(photos) == expected_count
-                        assert len({message["grouped_id"] for message in photos}) == len(expected_groups)
-                        assert messages.index(comments[0]) < messages.index(photos[0])
-                        offset = 0
+                        comment_position = messages.index(comments[0])
+                        copies = [message for message in messages[comment_position + 1:] if message["sender_user_id"] == "u_alice"]
+                        assert [message["message_id"] for message in copies] == canonical
+                        expected_rows = [row for operation in expected_final for row in selected_rows if row["id"] in operation["ids"]]
+                        assert len(copies) == len(expected_rows)
                         seen_groups = set()
-                        for expected in expected_groups:
-                            members = photos[offset:offset + len(expected)]
-                            group_ids = {member["grouped_id"] for member in members}
-                            assert len(group_ids) == 1 and not group_ids & seen_groups
-                            seen_groups.update(group_ids)
-                            for index, member in enumerate(members):
-                                assert member["text"] == ("" if options == 2 else PHOTOS[index % 2][2])
-                                if options:
-                                    assert not any(member.get(name) for name in (
-                                        "forwarded_from_conversation_id", "forwarded_from_message_id",
-                                        "forwarded_from_sender_user_id", "forwarded_from_name"))
-                                else:
-                                    assert member["forwarded_from_message_id"] == expected[index]
-                                fetched = recipient.request(MessageType.ATTACHMENT_FETCH_REQUEST,
-                                    {"attachment_id": member["attachment_id"]})
+                        offset = 0
+                        for operation in expected_final:
+                            count = len(operation["ids"])
+                            members = copies[offset:offset + count]
+                            group_ids = {member.get("grouped_id", "") for member in members}
+                            if operation["kind"] == "group":
+                                assert len(group_ids) == 1 and "" not in group_ids and not group_ids & seen_groups
+                                seen_groups.update(group_ids)
+                            else:
+                                assert group_ids == {""}
+                            offset += count
+                        for message, source_row in zip(copies, expected_rows):
+                            assert message["text"] == ("" if options == 2 and source_row["photo"] else source_row["text"])
+                            formatting = source_row["formatting"]
+                            if formatting and not (formatting["spans"] or formatting["blocks"]):
+                                formatting = None
+                            assert message.get("formatting") == (None if options == 2 and source_row["photo"] else formatting)
+                            if options:
+                                assert not any(message.get(name) for name in ("forwarded_from_conversation_id",
+                                    "forwarded_from_message_id", "forwarded_from_sender_user_id", "forwarded_from_name"))
+                            else:
+                                assert message["forwarded_from_message_id"] == source_row["id"]
+                            if source_row["photo"]:
+                                fetched = recipient.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": message["attachment_id"]})
                                 assert fetched["type"] == "attachment_fetch_response", fetched
-                                assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == PHOTOS[index % 2][1]
-                            offset += len(expected)
-                records[-1].update(recipient_original_bytes_and_group_order=True, newer_input_preserved=True)
+                                assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == PHOTOS[source_row["photo_index"]][1]
+                if originals:
+                    state = ServerApplication(db_file=str(database))
+                    for original, operation in zip(originals, expected):
+                        receipt = state.state.message_send_receipts[("u_alice", original["request_id"])]
+                        assert len(receipt.message_ids) == len(operation["ids"]) if operation["kind"] == "group" else bool(receipt.message_id) and not receipt.message_ids
+                records[-1].update(recipient_original_bytes_and_order=True, newer_input_preserved=True)
             records[-1]["qt_versions"] = versions
             (evidence / "completed.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
-            print("[ok] native multiple original groups", case, sum(counts), flush=True)
-    assert source_hashes == {name: sha(ROOT / name) for name in sources}
-    assert sha(binary) == digest
-    return {"passed": True, "cases": records, "source_sha256": source_hashes, "binary_sha256": digest,
-            "validation_type": "real-product-path native/Core/SDK/authenticated durable Python/recipient bytes",
-            "fixtures": "Generated PNGs, exact seed keys, indexed reply loss and owned held-comment gate",
-            "whole_stage_accepted": False, "other_platforms_accepted": False}
+            print("[ok] native original scalar/group references", case, config["count"], flush=True)
+    assert inputs == {n: sha(ROOT / n) for n in sources} and sha(binary) == digest
+    return {"passed": True, "cases": records, "source_sha256": inputs, "binary_sha256": digest,
+        "validation_type": "real-product-path native/Core/SDK/authenticated durable Python/recipient order/bytes",
+        "fixtures": "Owned PNG/text, indexed committed reply loss, held original comment and owned cache failure",
+        "whole_stage_accepted": False, "other_platforms_accepted": False}
 
 
 def main() -> None:
