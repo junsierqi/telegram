@@ -52227,16 +52227,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(input.open(QIODevice::ReadOnly), "Owned forwarding video fixture unavailable");
                 const auto bytes = input.readAll();
                 require(!bytes.isEmpty(), "Owned forwarding video fixture empty");
-                QModelIndex video_index;
-                for (int row = 0; row < messages_->model()->rowCount(); ++row) {
-                    const auto index = messages_->model()->index(row, 0);
-                    if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()
-                            == config.value("message_id").toString()) {
-                        video_index = index;
-                        break;
+                const auto index_for = [&] {
+                    for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                        const auto index = messages_->model()->index(row, 0);
+                        if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()
+                                == config.value("message_id").toString()) {
+                            return index;
+                        }
                     }
-                }
+                    return QModelIndex();
+                };
+                const auto video_index = index_for();
                 require(video_index.isValid(), "Original forwarding video row missing");
+                const bool round = config.value("video_note").toBool();
+                require(video_index.data(desktop_ui::BubbleMessageModel::VideoNoteDocumentRole).toBool() == round,
+                    "Forwarding video document presentation changed");
                 messages_->scrollTo(video_index, QAbstractItemView::PositionAtCenter);
                 qApp->processEvents();
                 QStyleOptionViewItem option;
@@ -52244,8 +52249,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 option.rect = messages_->visualRect(video_index);
                 const auto* delegate = dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
                 require(delegate && delegate->attachmentCardRect(option, video_index).isEmpty(),
-                    "Regular forwarding video became a file card");
-                const auto hit = delegate->photoRect(option, video_index).center();
+                    "Forwarding video became a file card");
+                const auto rectangle = delegate->photoRect(option, video_index);
+                require(!round || std::abs(rectangle.width() - rectangle.height()) <= 1,
+                    "Forwarding VideoNote did not retain square media geometry");
+                const auto hit = rectangle.center();
                 require(messages_->viewport()->rect().contains(hit), "Forwarding video hit outside viewport");
                 QMouseEvent down(QEvent::MouseButtonPress, QPointF(hit),
                     QPointF(messages_->viewport()->mapToGlobal(hit)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
@@ -52288,6 +52296,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "Original forwarding video frame capture failed");
                 viewer->close();
                 qApp->processEvents();
+                if (round) {
+                    wait([&] {
+                        const auto index = index_for();
+                        return index.isValid()
+                            && !index.data(desktop_ui::BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull();
+                    });
+                    const auto phase = config.value("video_phase").toString();
+                    desktop_ui::verify_hidden_media_text(messages_, index_for(), QDir(qstr(args_.smoke_save_dir)),
+                        "album-round-" + phase + "-body");
+                    require(save_gui_smoke_capture(messages_, "album-round-" + phase + "-inline"),
+                        "Forwarding circular VideoNote capture failed");
+                }
                 require(composer_snapshot().text == draft.text, "Original forwarding video changed newer input");
             };
             actions.open_source = [this, require](const QJsonObject& config) {
@@ -70423,6 +70443,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                 && row.mime_type == "video/mp4")
                             || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Animation
                             || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Voice
+                            || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::VideoNote
                             || telegram_like::client::media::is_music(row.document_media, row.mime_type))))
                 && row.grouped_id.empty()
                 && telegram_like::client::media::valid_document_media_for_mime(*row.document_media, row.mime_type);

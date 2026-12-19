@@ -294,6 +294,8 @@ void verify_business_bot_edits(const BusinessBotsSmokeActions& actions, const QJ
     await("edit-sdk-checked");
 }
 
+} // namespace
+
 void verify_hidden_media_text(QListView* view, const QModelIndex& target, const QDir& directory,
                              const QString& probe_name) {
     class EmptyMediaText final : public QIdentityProxyModel {
@@ -354,6 +356,8 @@ void verify_hidden_media_text(QListView* view, const QModelIndex& target, const 
     require(same_size && same_pixels && text_preserved && widths_match,
         "Hidden media raw text changes native geometry or pixels");
 }
+
+namespace {
 
 void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
     const QDir directory(actions.evidence);

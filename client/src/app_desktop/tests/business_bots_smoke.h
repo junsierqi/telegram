@@ -5,7 +5,10 @@
 #include <functional>
 
 class QDialog;
+class QDir;
 class QImage;
+class QListView;
+class QModelIndex;
 class QWidget;
 
 namespace telegram_like::client::app_desktop {
@@ -40,5 +43,7 @@ struct BusinessBotsSmokeActions {
 };
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions);
+void verify_hidden_media_text(QListView* view, const QModelIndex& target, const QDir& directory,
+                             const QString& probe_name);
 
 } // namespace telegram_like::client::app_desktop

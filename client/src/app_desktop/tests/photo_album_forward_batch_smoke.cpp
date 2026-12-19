@@ -139,12 +139,14 @@ std::optional<media::DocumentMedia> expected_document(const QJsonObject& operati
     const auto mime = operation.value("mime_type").toString();
     require(kind == "file" || (kind == "regular" && mime == "video/mp4")
             || (kind == "animation" && (mime == "image/gif" || mime == "video/mp4"))
+            || (kind == "video_note" && mime == "video/mp4")
             || ((kind == "voice" || kind == "music" || kind == "regular") && mime.startsWith("audio/")),
         "Expected attachment taxonomy unavailable");
     return media::DocumentMedia{kind == "file" ? media::DocumentMediaKind::File
             : kind == "animation" ? media::DocumentMediaKind::Animation
             : kind == "voice" ? media::DocumentMediaKind::Voice
-            : kind == "music" ? media::DocumentMediaKind::Music : media::DocumentMediaKind::Regular,
+            : kind == "music" ? media::DocumentMediaKind::Music
+            : kind == "video_note" ? media::DocumentMediaKind::VideoNote : media::DocumentMediaKind::Regular,
         fields.value("width").toInt(), fields.value("height").toInt(),
         fields.value("duration_ms").toInteger()};
 }
@@ -330,7 +332,8 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
     if (config.contains("video_file") && actions.host->isVisible()) {
         require(static_cast<bool>(actions.verify_video), "Actual forwarding video callback unavailable");
         for (const auto* copy : copies) {
-            if (copy->document_media && copy->document_media->kind == media::DocumentMediaKind::Regular
+            if (copy->document_media && (copy->document_media->kind == media::DocumentMediaKind::Regular
+                    || copy->document_media->kind == media::DocumentMediaKind::VideoNote)
                     && copy->mime_type == "video/mp4") {
                 auto video = config;
                 video.insert("message_id", QString::fromStdString(copy->message_id));
@@ -395,7 +398,8 @@ void assert_pending_author_roles(const PhotoAlbumForwardSmokeActions& actions,
             const auto* item = list->item(index);
             if (item->data(Qt::UserRole).toString() == config.value("destination").toString()) {
                 require(item->data(Qt::AccessibleDescriptionRole).toString()
-                    == (operations.last().toObject().value("voice").toBool() ? QStringLiteral("Voice message")
+                    == (operations.last().toObject().value("video_note").toBool() ? QStringLiteral("Video message")
+                        : operations.last().toObject().value("voice").toBool() ? QStringLiteral("Voice message")
                         : operations.last().toObject().value("animation").toBool() ? QStringLiteral("GIF")
                         : operations.last().toObject().value("video").toBool() ? QStringLiteral("Video")
                         : operations.last().toObject().value("filename").toString()),

@@ -4740,3 +4740,24 @@ are checked independently from real recipient bytes and recovery. This does not
 add a player or network streaming, or accept every audio codec. Both source
 roots, affected retained workflows and light/dark/Windows pages still require
 separate verification before this bounded item can be accepted.
+
+## VideoNote original forwarding (TASK-359 / REQ-113)
+
+Validated ungrouped VideoNote MP4 documents reuse protected original scalar
+references and the existing 64 MiB attachment cap. The shared document helper
+retains square dimensions, MIME and duration validation. Original kind, metadata,
+bytes, options, comment and request keys remain authoritative through recovery;
+Python owns permissions, durable receipts and canonical recipient copies.
+
+The existing video test callback opens actual source and forwarded originals and
+checks decoder bytes, dimensions, duration, advancing frame position and pause.
+The timeline retains its VideoNote role and circular media projection. The
+existing private hidden-media-text helper is shared with its original deletion
+tests, comparing actual delegate geometry and pixels against empty display text
+at three widths while preserving the raw model text. Canonical decoded previews
+and body proofs are captured without deleting API, Core or database raw text.
+
+This is bounded original forwarding and basic existing-viewer verification.
+It does not accept full inline round-video controls, remaining player behavior,
+other media/grouping/source contexts or complete platform/stage delivery. Separate
+current/candidate builds, affected helper callers and inspected pages are required.

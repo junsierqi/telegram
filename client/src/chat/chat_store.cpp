@@ -222,6 +222,7 @@ bool scalar_forward_content(const Message& message) {
                     && message.mime_type == "video/mp4")
                 || message.document_media->kind == media::DocumentMediaKind::Animation
                 || message.document_media->kind == media::DocumentMediaKind::Voice
+                || message.document_media->kind == media::DocumentMediaKind::VideoNote
                 || media::is_music(message.document_media, message.mime_type))))
         && message.grouped_id.empty()
         && media::valid_document_media_for_mime(*message.document_media, message.mime_type);
@@ -4145,6 +4146,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                                                     && message.mime_type == "video/mp4")
                                                 || message.document_media->kind == media::DocumentMediaKind::Animation
                                                 || message.document_media->kind == media::DocumentMediaKind::Voice
+                                                || message.document_media->kind == media::DocumentMediaKind::VideoNote
                                                 || media::is_music(message.document_media, message.mime_type))))
                                     || !media::valid_document_media_for_mime(*message.document_media, message.mime_type))) {
                             if (error) {
