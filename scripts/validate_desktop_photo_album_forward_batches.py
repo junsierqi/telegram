@@ -50,6 +50,20 @@ CASES = {
     "max-mixed": ([10] * 9 + [8], 0),
 }
 
+FILES = (("owned.txt", "text/plain", b"Original file reference\r\n\x00"),
+         ("owned.bin", "application/octet-stream", b"\x00\xffOwned binary reference\x10"))
+FILE_CASES = {
+    "file": ([2, 2], 0), "files": ([], 0), "file-names": ([2, 2], 1),
+    "file-caption": ([2, 2], 2), "file-loss": ([2, 2], 0),
+    "file-comment-loss": ([2, 2], 2), "file-mixed": ([2, 2], 0),
+    "file-first-loss": ([2, 2], 0), "file-last-loss": ([2, 2], 2),
+    "file-modal-retry": ([2, 2], 2), "file-cache": ([2, 2], 0),
+    "file-cancel-first": ([2, 2], 0), "file-cancel-last": ([2, 2], 1),
+    "file-closed": ([2, 2], 0), "file-source-gone": ([2, 2], 0),
+    "file-max": ([10] * 9 + [8], 0), "file-max-only": ([], 0),
+}
+CASES.update(FILE_CASES)
+
 
 def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ...],
           drop_index: int, hold_comment_until: str) -> None:
@@ -182,11 +196,16 @@ def verify(args: argparse.Namespace) -> dict:
             continue
         folder = evidence / case
         folder.mkdir()
+        file_case = case in FILE_CASES
         scenario = case.removeprefix("mixed-") if case.startswith("mixed-") else case
+        if file_case:
+            scenario = "text-loss" if case == "file-comment-loss" else case.removeprefix("file-")
         rejected = case in {"unsupported", "over-limit"}
-        first_only = rejected or case in {"mixed", "singleton", "scalar-text", "scalar-photo", "max-mixed"} or scenario in {
+        first_only = rejected or case in {"mixed", "singleton", "scalar-text", "scalar-photo", "max-mixed",
+            "file", "files", "file-names", "file-caption", "file-mixed", "file-max", "file-max-only"} or scenario in {
             "cache", "cancel-first", "cancel-last", "closed", "modal-retry"}
-        scalar_loss = case in {"mixed-first-loss", "mixed-last-loss", "mixed-modal-retry", "fragment-loss", "scalar-photo-loss"}
+        scalar_loss = case in {"mixed-first-loss", "mixed-last-loss", "mixed-modal-retry", "fragment-loss", "scalar-photo-loss",
+            "file-loss", "file-first-loss", "file-last-loss", "file-modal-retry", "file-source-gone"}
         fault = "scalar" if scalar_loss else "text" if scenario == "text-loss" else "" if first_only and scenario != "modal-retry" else "group"
         seed_keys = tuple("native-forward-source-" + str(index) for index in range(len(counts)))
         with tempfile.TemporaryDirectory(prefix="owned-native-original-references-") as temporary:
@@ -202,7 +221,8 @@ def verify(args: argparse.Namespace) -> dict:
                 "options": options, "comment": "Original forward comment",
                 "entry": "batch" if scenario == "modal-retry" else "stash" if scenario == "stash" else "ordinary",
                 "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
-                "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "mixed-last-loss"}}
+                "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "mixed-last-loss",
+                    "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
             versions = []
             originals = []
 
@@ -241,6 +261,22 @@ def verify(args: argparse.Namespace) -> dict:
                             "text": "Owned mixed source note", "formatting": None})
                         return identifier
 
+                    def source_file(index: int = 0) -> str:
+                        # Ordinary attachment creation has an established two-per-second limit.
+                        time.sleep(0.51)
+                        filename, mime, content = FILES[index]
+                        response = actor.request(MessageType.MESSAGE_SEND_ATTACHMENT, {
+                            "conversation_id": saved, "caption": "Original file caption", "filename": filename,
+                            "mime_type": mime, "content_b64": base64.b64encode(content).decode("ascii"),
+                            "size_bytes": len(content)})
+                        assert response["type"] == "message_deliver", response
+                        identifier = response["payload"]["message_id"]
+                        source_rows.append({"id": identifier, "group": "", "photo": False, "file": True,
+                            "file_index": index, "attachment": True, "filename": filename, "mime_type": mime,
+                            "size_bytes": len(content), "text": "Original file caption", "formatting": None})
+                        return identifier
+
+                    first_file = source_file() if case in {"file-first-loss", "file-cancel-first"} else ""
                     first_note = source_note() if case in {"mixed-first-loss", "mixed-cancel-first"} else ""
                     source_groups = []
                     for key, count in zip(seed_keys, counts):
@@ -252,7 +288,18 @@ def verify(args: argparse.Namespace) -> dict:
                                 "photo": True, "photo_index": index % 2, "text": PHOTOS[index % 2][2],
                                 "formatting": PHOTOS[index % 2][3]})
                     selected = [identifier for group in source_groups for identifier in group]
-                    if case == "mixed":
+                    if file_case:
+                        if case == "file-max-only":
+                            selected = [source_file(index % len(FILES)) for index in range(100)]
+                        elif case == "files":
+                            selected = [source_file(), source_file(1)]
+                        elif case == "file-max":
+                            selected.extend((source_file(), source_file(1)))
+                        elif case in {"file", "file-names", "file-caption", "file-loss", "file-comment-loss"}:
+                            selected = [source_file()]
+                        else:
+                            selected = [first_file, *selected] if first_file else [*selected, source_file()]
+                    elif case == "mixed":
                         selected = [*source_groups[0], source_note()]
                     elif case in {"singleton", "fragment-loss", "scalar-photo", "scalar-photo-loss"}:
                         selected = [source_groups[-1][0]] if case.startswith("scalar-") else [*source_groups[0], source_groups[1][0]]
@@ -263,14 +310,16 @@ def verify(args: argparse.Namespace) -> dict:
                     elif case == "max-mixed":
                         selected.extend((source_note(), source_note()))
                     elif case == "unsupported":
+                        response = actor.request(MessageType.CONTACT_ADD, {
+                            "target_user_id": "u_bob", "display_name": "Owned source contact"})
+                        assert response["type"] == "contact_list_response", response
                         time.sleep(0.21)
-                        result = actor.request(MessageType.MESSAGE_SEND_ATTACHMENT, {"conversation_id": saved,
-                            "caption": "Unsupported mixed document", "filename": "owned.txt", "mime_type": "text/plain",
-                            "content_b64": base64.b64encode(b"x").decode("ascii"), "size_bytes": 1})
+                        result = actor.request(MessageType.MESSAGE_SEND_CONTACT, {
+                            "conversation_id": saved, "target_user_id": "u_bob"})
                         assert result["type"] == "message_deliver", result
                         identifier = result["payload"]["message_id"]
                         source_rows.append({"id": identifier, "group": "", "photo": False, "unsupported": True,
-                            "text": "Unsupported mixed document", "formatting": None})
+                            "text": result["payload"]["text"], "formatting": None})
                         selected = [*source_groups[0], identifier]
                     wanted = set(selected)
                     selected_rows = [row for row in source_rows if row["id"] in wanted]
@@ -280,7 +329,9 @@ def verify(args: argparse.Namespace) -> dict:
                             partitions.append([])
                         partitions[-1].append(row)
                     expected = [{"kind": "group" if len(rows) > 1 else "scalar",
-                        "ids": [row["id"] for row in rows], "photo": rows[0]["photo"]} for rows in partitions]
+                        "ids": [row["id"] for row in rows], "photo": rows[0]["photo"],
+                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes")}
+                           if rows[0].get("file") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
                     config.update(source=saved, destination=PEER, source_groups=source_groups,
                         ordered_ids=[row["id"] for row in selected_rows], ids=list(reversed(selected)),
@@ -379,20 +430,27 @@ def verify(args: argparse.Namespace) -> dict:
                                 assert group_ids == {""}
                             offset += count
                         for message, source_row in zip(copies, expected_rows):
-                            assert message["text"] == ("" if options == 2 and source_row["photo"] else source_row["text"])
+                            hide_caption = options == 2 and source_row.get("attachment", source_row["photo"])
+                            assert message["text"] == ("" if hide_caption else source_row["text"])
                             formatting = source_row["formatting"]
                             if formatting and not (formatting["spans"] or formatting["blocks"]):
                                 formatting = None
-                            assert message.get("formatting") == (None if options == 2 and source_row["photo"] else formatting)
+                            assert message.get("formatting") == (None if hide_caption else formatting)
                             if options:
                                 assert not any(message.get(name) for name in ("forwarded_from_conversation_id",
                                     "forwarded_from_message_id", "forwarded_from_sender_user_id", "forwarded_from_name"))
                             else:
                                 assert message["forwarded_from_message_id"] == source_row["id"]
-                            if source_row["photo"]:
+                            if source_row["photo"] or source_row.get("file"):
                                 fetched = recipient.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": message["attachment_id"]})
                                 assert fetched["type"] == "attachment_fetch_response", fetched
-                                assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == PHOTOS[source_row["photo_index"]][1]
+                                expected_bytes = (FILES[source_row["file_index"]][2] if source_row.get("file")
+                                                  else PHOTOS[source_row["photo_index"]][1])
+                                assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == expected_bytes
+                                if source_row.get("file"):
+                                    for name in ("filename", "mime_type", "size_bytes"):
+                                        assert message[name] == source_row[name]
+                                        assert fetched["payload"][name] == source_row[name]
                 if originals:
                     state = ServerApplication(db_file=str(database))
                     for original, operation in zip(originals, expected):

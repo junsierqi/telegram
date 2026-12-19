@@ -219,9 +219,12 @@ bool canonical_forward_photo(const Message& message) {
 bool scalar_forward_content(const Message& message) {
     const bool text = !message.text.empty() && message.attachment_id.empty() && message.filename.empty()
         && message.mime_type.empty() && !message.size_bytes;
-    const bool photo = !message.attachment_id.empty() && message.attachment_id != "pending"
-        && !message.filename.empty() && message.mime_type == "image/png"
-        && message.size_bytes > 0 && message.size_bytes <= media::photo_max_bytes;
+    const bool attachment = !message.attachment_id.empty() && message.attachment_id != "pending"
+        && !message.filename.empty() && !message.mime_type.empty()
+        && message.attachment_id.find('\0') == std::string::npos
+        && message.filename.find('\0') == std::string::npos && message.mime_type.find('\0') == std::string::npos
+        && message.size_bytes > 0 && message.size_bytes <= static_cast<long long>(backend::attachment_upload_max_bytes)
+        && (message.mime_type != "image/png" || message.size_bytes <= media::photo_max_bytes);
     const bool formatting = message.formatting.spans.size() <= 256 && message.formatting.blocks.size() <= 256
         && std::all_of(message.formatting.spans.begin(), message.formatting.spans.end(), [](const auto& span) {
             return span.offset >= 0 && span.length > 0 && !span.tags.empty();
@@ -229,7 +232,7 @@ bool scalar_forward_content(const Message& message) {
         && std::all_of(message.formatting.blocks.begin(), message.formatting.blocks.end(), [](const auto& block) {
             return block.position >= 0 && block.length >= 0 && block.quote_id >= 0 && !block.tag.empty();
         });
-    return (text || photo) && formatting && message.created_at_ms > 0
+    return (text || attachment) && formatting && message.created_at_ms > 0
         && !message.scheduled && !message.scheduled_at_ms && !message.schedule_repeat_period
         && !message.document_media && !message.contact_card && !message.poll && !message.checklist
         && !message.call_action && !message.pin_action;

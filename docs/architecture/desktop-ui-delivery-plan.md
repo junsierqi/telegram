@@ -4617,3 +4617,26 @@ The implementation is under current actual/candidate runtime and page
 verification. This section alone does not accept mixed forwarding, remaining
 media/source contexts, scheduling, full-page/system/package/platform work or
 complete desktop/service stages.
+
+## Ordinary file forwarding references (TASK-351 / REQ-105)
+
+Ordinary ungrouped attachments without structured media use the existing
+original scalar reference operation. File metadata stays in the protected
+pending message; source bytes are forwarded by reference through the existing
+authenticated service and are never uploaded again. The established 64 MiB
+attachment limit applies, while static PNG retains its existing photo limit.
+Grouped references remain PNG-only with their original selected boundaries.
+
+Files can share the existing ordered native selection with text and photo
+groups, one original formatted comment and the same request identities across
+Retry, Remove, partial failures and restarts. Existing option rendering and
+file bubbles supply the preview; hidden attribution and captions follow the
+frozen operation options. Current service permissions and canonical target
+data remain authoritative.
+
+This extension requires separate actual/candidate Core and native runtime
+verification, original recipient file bytes and metadata, strict old-reader
+refusal, affected retained regressions and inspected pages. It is currently
+under verification. Structured media, non-PNG grouping, silent/scheduled
+forwarding, further source contexts and whole feature/platform/stage acceptance
+remain open in the ledger.

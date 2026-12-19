@@ -65173,9 +65173,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (historyLast!=conversation.messages.rend()) {
                 const auto& last = *historyLast;
                 const QString sender = sender_names_.value(qstr(last.sender_user_id),qstr(last.sender_user_id));
-                const QString text = last.text.empty()
-                    ? (last.attachment_id.empty() ? QStringLiteral("Message") : QStringLiteral("Photo"))
-                    : qstr(last.text);
+                QString text = qstr(last.text);
+                if (text.isEmpty()) {
+                    text = last.attachment_id.empty() ? QStringLiteral("Message")
+                        : last.inline_mime().starts_with("image/") ? QStringLiteral("Photo")
+                        : last.filename.empty() ? QStringLiteral("Attachment") : qstr(last.filename);
+                }
                 const bool service_text=is_sample_message_prefix(last.text,"[system]");
                 const auto clean_text = last.pin_action ? pin_service_text_for(conversation, last).text
                     : last.formatting.has_spoilers() ? QStringLiteral("Spoiler")
@@ -70064,13 +70067,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             const bool text = !row.text.empty() && row.attachment_id.empty() && row.filename.empty()
                 && row.mime_type.empty() && !row.size_bytes && row.grouped_id.empty();
-            const bool photo = !row.attachment_id.empty() && row.attachment_id != "pending"
-                && !row.filename.empty() && row.mime_type == "image/png" && row.size_bytes > 0
-                && row.size_bytes <= 8 * 1024 * 1024;
+            const bool attachment = !row.attachment_id.empty() && row.attachment_id != "pending"
+                && !row.filename.empty() && !row.mime_type.empty()
+                && row.attachment_id.find('\0') == std::string::npos
+                && row.filename.find('\0') == std::string::npos && row.mime_type.find('\0') == std::string::npos
+                && row.size_bytes > 0 && row.size_bytes <= static_cast<long long>(backend::attachment_upload_max_bytes)
+                && (row.mime_type != "image/png" || row.size_bytes <= telegram_like::client::media::photo_max_bytes);
             if (row.deleted || row.scheduled || row.scheduled_at_ms || row.schedule_repeat_period
-                    || (!text && !photo) || row.document_media || row.contact_card || row.poll || row.checklist
+                    || (!text && !attachment) || row.document_media || row.contact_card || row.poll || row.checklist
                     || row.call_action || row.pin_action || row.send_forward_source || !row.send_request_id.empty()
-                    || (!row.grouped_id.empty() && !telegram_like::client::media::valid_media_group_id(row.grouped_id))
+                    || (!row.grouped_id.empty() && (row.mime_type != "image/png"
+                        || !telegram_like::client::media::valid_media_group_id(row.grouped_id)))
                     || row.delivery_state == "pending" || row.delivery_state == "failed") {
                 return {};
             }

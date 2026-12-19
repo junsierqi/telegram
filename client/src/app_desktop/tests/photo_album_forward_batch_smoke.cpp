@@ -14,6 +14,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QListWidget>
 #include <QMenu>
 #include <QPixmap>
 #include <QThread>
@@ -38,11 +39,24 @@ void require(bool condition, const char* message) {
     }
 }
 
-bool wait_for(const std::function<bool()>& predicate) {
-    QElapsedTimer timer;
-    timer.start();
-    while (!predicate() && timer.elapsed() < 30000) {
+bool wait_for(const std::function<bool()>& predicate,
+        const std::function<std::size_t()>& remaining = {}) {
+    QElapsedTimer idle;
+    QElapsedTimer total;
+    idle.start();
+    total.start();
+    auto previous = remaining ? remaining() : 0;
+    auto sampled_at = qint64(0);
+    while (!predicate() && idle.elapsed() < 30000 && total.elapsed() < (remaining ? 90000 : 30000)) {
         qApp->processEvents(QEventLoop::AllEvents, 20);
+        if (remaining && total.elapsed() - sampled_at >= 250) {
+            const auto current = remaining();
+            if (current < previous) {
+                idle.restart();
+            }
+            previous = current;
+            sampled_at = total.elapsed();
+        }
         QThread::msleep(5);
     }
     return predicate();
@@ -114,6 +128,35 @@ QJsonArray ids(const std::vector<ObservedForward>& groups) {
         result.push_back(QString::fromStdString(group.request_id));
     }
     return result;
+}
+
+void assert_pending_file_metadata(const chat::ChatStore& store, const QJsonObject& config) {
+    for (const auto& value : expected_operations(config)) {
+        const auto operation = value.toObject();
+        if (!operation.value("file").toBool()) {
+            continue;
+        }
+        const auto source = operation.value("ids").toArray().first().toString().toStdString();
+        bool found = false;
+        for (const auto& peer : store.conversation_view()) {
+            if (peer.conversation_id != config.value("destination").toString().toStdString()) {
+                continue;
+            }
+            for (const auto& message : peer.messages) {
+                if (!message.send_forward_source || message.send_forward_source->message_id != source) {
+                    continue;
+                }
+                require(store.pending_message_forward(peer.conversation_id, message.message_id).has_value()
+                    && message.filename == operation.value("filename").toString().toStdString()
+                    && message.mime_type == operation.value("mime_type").toString().toStdString()
+                    && message.size_bytes == operation.value("size_bytes").toInteger()
+                    && message.send_body_key.empty() && !message.document_media,
+                    "Protected ordinary file metadata became an upload or changed");
+                found = true;
+            }
+        }
+        require(found, "Protected original file reference missing");
+    }
 }
 
 QJsonArray original_groups(const std::vector<ObservedForward>& groups) {
@@ -220,6 +263,12 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
         require(offset + count <= copies.size(), "Canonical reference copies missing");
         if (operation.value("kind").toString() == "scalar") {
             require(count == 1 && copies[offset]->grouped_id.empty(), "Scalar reference became a group");
+            if (operation.value("file").toBool()) {
+                require(copies[offset]->filename == operation.value("filename").toString().toStdString()
+                    && copies[offset]->mime_type == operation.value("mime_type").toString().toStdString()
+                    && copies[offset]->size_bytes == operation.value("size_bytes").toInteger()
+                    && !copies[offset]->document_media, "Canonical original file metadata changed");
+            }
         } else {
             const auto group = copies[offset]->grouped_id;
             require(!group.empty() && groups.insert(group).second, "Distinct original groups were merged");
@@ -254,6 +303,23 @@ void assert_pending_author_roles(const PhotoAlbumForwardSmokeActions& actions,
         }
     }
     require(!require_scalar || observed, "Expected actual pending scalar author role missing");
+    const auto operations = expected_operations(config);
+    if (config.value("options").toInt() == 2 && !operations.empty()
+            && operations.last().toObject().value("file").toBool()) {
+        auto* list = actions.host->findChild<QListWidget*>("chatList");
+        require(list, "Actual file conversation list unavailable");
+        bool found = false;
+        for (int index = 0; index != list->count(); ++index) {
+            const auto* item = list->item(index);
+            if (item->data(Qt::UserRole).toString() == config.value("destination").toString()) {
+                require(item->data(Qt::AccessibleDescriptionRole).toString()
+                    == operations.last().toObject().value("filename").toString(),
+                    "Ordinary file sidebar preview was mislabeled");
+                found = true;
+            }
+        }
+        require(found, "Actual file destination sidebar row missing");
+    }
 }
 
 void write(const QDir& folder, const QString& phase, const QJsonObject& proof) {
@@ -338,6 +404,8 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             require(original.size() == static_cast<std::size_t>(expected.size()),
                 "Complete batch was not admitted before dispatch");
             require(pending_operations(disk(actions)) == original, "Protected batch omitted an original group");
+            assert_pending_file_metadata(actions.store(), config);
+            assert_pending_file_metadata(disk(actions), config);
             for (std::size_t index = 0; index != original.size(); ++index) {
                 QJsonArray sources;
                 for (const auto& part : original[index].parts) {
@@ -381,7 +449,8 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
         }
         require(wait_for([&] {
             return closed ? pending_operations(actions.store()).empty() : actions.idle();
-        }), "Batch account-domain sequence did not finish");
+        }, [&] { return pending_operations(actions.store()).size(); }),
+            "Batch account-domain sequence did not finish");
         if (cancel || closed || scenario == "modal-retry" || config.value("first_only").toBool()) {
             require(pending_operations(actions.store()).empty() && pending_operations(disk(actions)).empty(),
                 "Resolved batch remained pending");

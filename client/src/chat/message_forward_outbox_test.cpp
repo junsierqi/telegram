@@ -48,7 +48,9 @@ std::string snapshot(const chat::ChatStore& store) {
     return output.str();
 }
 
-chat::ChatStore source_store(bool photo = false) {
+enum class SourceContent { Text, Photo, File };
+
+chat::ChatStore source_store(SourceContent content = SourceContent::Text) {
     auto store = owned_store();
     for (int index = 0; index != 2; ++index) {
         backend::MessageResult message;
@@ -59,19 +61,22 @@ chat::ChatStore source_store(bool photo = false) {
         message.text = "Original source text";
         message.created_at_ms = 1000 + index;
         message.formatting.spans.push_back({0, 8, "**"});
-        if (photo) {
+        if (content != SourceContent::Text) {
             message.attachment_id = "fixture-photo-" + std::to_string(index);
-            message.filename = "owned.png";
-            message.mime_type = "image/png";
+            message.filename = content == SourceContent::Photo ? "owned.png" : "owned.txt";
+            message.mime_type = content == SourceContent::Photo ? "image/png" : "text/plain";
             message.size_bytes = 3;
-            message.grouped_id = "media_group_" + std::string(32, 'a');
+            if (content == SourceContent::Photo) {
+                message.grouped_id = "media_group_" + std::string(32, 'a');
+            }
         }
         store.apply_sent_message(source, message);
     }
     return store;
 }
 
-backend::MessageResult acknowledgement(const chat::PendingMessageForward& intent, bool photo = false) {
+backend::MessageResult acknowledgement(
+        const chat::PendingMessageForward& intent, SourceContent content = SourceContent::Text) {
     backend::MessageResult result;
     result.ok = true;
     result.message_id = "msg_forwarded";
@@ -85,10 +90,10 @@ backend::MessageResult acknowledgement(const chat::PendingMessageForward& intent
         result.forwarded_from_conversation_id = intent.source_conversation_id;
         result.forwarded_from_sender_user_id = "u_bob";
     }
-    if (photo) {
+    if (content != SourceContent::Text) {
         result.attachment_id = "forwarded-photo";
-        result.filename = "owned.png";
-        result.mime_type = "image/png";
+        result.filename = content == SourceContent::Photo ? "owned.png" : "owned.txt";
+        result.mime_type = content == SourceContent::Photo ? "image/png" : "text/plain";
         result.size_bytes = 3;
         if (intent.options.drop_media_captions) {
             result.text.clear();
@@ -99,10 +104,10 @@ backend::MessageResult acknowledgement(const chat::PendingMessageForward& intent
 
 void verify_state() {
     int executions = 0;
-    for (const bool photo : {false, true}) {
+    for (const auto content : {SourceContent::Text, SourceContent::Photo, SourceContent::File}) {
         for (const auto flags : {backend::MessageForwardOptions{}, backend::MessageForwardOptions{true, false},
                 backend::MessageForwardOptions{true, true}}) {
-            auto store = source_store(photo);
+            auto store = source_store(content);
             const auto original = store.add_pending_message_forward(source, "msg_source_0", target, flags);
             require(original && chat::valid_pending_message_forward(*original), "Original scalar reference refused");
             const auto local = original->local_message_id;
@@ -111,7 +116,7 @@ void verify_state() {
             require(!store.pending_text_send(target, local) && !store.pending_attachment_send(target, local)
                 && !store.pending_photo_album_forward(target, local), "Scalar reference became an ordinary send/group");
             const auto initial = snapshot(store);
-            store.resolve_pending_message(target, local, acknowledgement(*original, photo));
+            store.resolve_pending_message(target, local, acknowledgement(*original, content));
             require(snapshot(store) == initial, "Generic settlement bypassed original scalar intent");
             require(store.fail_pending_message_forward(*original, "Owned loss"), "Scalar failure refused");
             auto restored = owned_store();
@@ -124,7 +129,7 @@ void verify_state() {
                 "Pending scalar reload lost original source author preview");
             restored.apply_message_deleted(source, "msg_source_0");
             require(restored.pending_message_forward(target, local) == original, "Source deletion rewrote original intent");
-            auto receipt = acknowledgement(*original, photo);
+            auto receipt = acknowledgement(*original, content);
             const auto retained = snapshot(restored);
             const std::vector<std::function<void(backend::MessageResult&)>> invalid{
                 [](auto& value) { value.request_id = "foreign"; },
@@ -152,16 +157,16 @@ void verify_state() {
                 && row(restored, target, receipt.message_id)->text == "Newer canonical edit",
                 "Scalar receipt overwrote current facts or retained placeholder");
             require(!restored.resolve_pending_message_forward(*original, receipt), "Late scalar receipt applied twice");
-            auto removed = source_store(photo);
+            auto removed = source_store(content);
             const auto pending = removed.add_pending_message_forward(source, "msg_source_0", target, flags);
             removed.apply_message_deleted(target, pending->local_message_id);
             require(!removed.pending_message_forward(target, pending->local_message_id)
-                && !removed.resolve_pending_message_forward(*pending, acknowledgement(*pending, photo)),
+                && !removed.resolve_pending_message_forward(*pending, acknowledgement(*pending, content)),
                 "Removed scalar reference was resurrected");
             ++executions;
         }
     }
-    auto store = source_store(true);
+    auto store = source_store(SourceContent::Photo);
     const auto local = store.add_pending_text_send(target, "One original comment");
     const auto comment = store.pending_text_send(target, local);
     require(comment.has_value(), "Original comment missing");
@@ -182,13 +187,13 @@ void verify_state() {
     store.resolve_pending_message(target, local, ack);
     require(store.message_forward_ready(*second) && store.photo_album_forward_ready(*group)
         && !store.pending_text_send(target, local), "Shared comment confirmation did not ready both operations");
-    require(store.resolve_pending_message_forward(*second, acknowledgement(*second, true)), "Ready scalar did not settle");
+    require(store.resolve_pending_message_forward(*second, acknowledgement(*second, SourceContent::Photo)), "Ready scalar did not settle");
     auto empty = owned_store();
     chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {*row(store, source, "msg_source_0")}};
     require(empty.add_pending_message_forward(preview, target).has_value()
         && std::none_of(empty.conversation_view().begin(), empty.conversation_view().end(),
             [](const auto& peer) { return peer.conversation_id == source; }), "Snapshot imported canonical source history");
-    auto stale = source_store(true);
+    auto stale = source_store(SourceContent::Photo);
     stale.apply_message_deleted(source, "msg_source_0");
     const auto before_stale = snapshot(stale);
     require(!stale.add_pending_message_forward(preview, target) && snapshot(stale) == before_stale,
@@ -208,7 +213,7 @@ void verify_state() {
         && alias.retry_pending_message_forward(target, pending->local_message_id).has_value()
         && !pending_store.retry_pending_message_forward(target, pending->local_message_id),
         "Shared scalar retry applied twice");
-    auto cancelled = source_store(true);
+    auto cancelled = source_store(SourceContent::Photo);
     const auto original_text = cancelled.add_pending_text_send(target, "One cancel comment");
     const auto original_comment = cancelled.pending_text_send(target, original_text);
     const auto one = cancelled.add_pending_message_forward(source, "msg_source_0", target, {}, original_comment);
@@ -218,16 +223,58 @@ void verify_state() {
     require(cancelled.pending_text_send(target, original_text).has_value(), "One scalar removed shared comment");
     cancelled.apply_message_deleted(target, original_text);
     require(!cancelled.pending_message_forward(target, two->local_message_id), "Comment Remove left scalar dependent");
-    std::cout << "[ok] " << executions << " scalar text/PNG/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
+    const auto files = source_store(SourceContent::File);
+    const auto file = *row(files, source, "msg_source_0");
+    const std::vector<std::function<void(chat::Message&)>> invalid_files{
+        [](auto& value) { value.attachment_id = "pending"; },
+        [](auto& value) { value.attachment_id.push_back('\0'); },
+        [](auto& value) { value.filename.clear(); },
+        [](auto& value) { value.filename.push_back('\0'); },
+        [](auto& value) { value.mime_type.clear(); },
+        [](auto& value) { value.mime_type.push_back('\0'); },
+        [](auto& value) { value.size_bytes = 0; },
+        [](auto& value) { value.size_bytes = backend::attachment_upload_max_bytes + 1; },
+        [](auto& value) { value.grouped_id = "media_group_" + std::string(32, 'a'); },
+    };
+    for (const auto& change : invalid_files) {
+        auto invalid = file;
+        change(invalid);
+        auto empty = owned_store();
+        const auto before = snapshot(empty);
+        const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {invalid}};
+        require(!empty.add_pending_message_forward(preview, target) && snapshot(empty) == before,
+            "Malformed ordinary file reference partially admitted");
+    }
+    for (const auto mime : {"text/plain", "application/octet-stream", "application/pdf"}) {
+        auto boundary = file;
+        boundary.mime_type = mime;
+        boundary.size_bytes = backend::attachment_upload_max_bytes;
+        auto empty = owned_store();
+        const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {boundary}};
+        const auto intent = empty.add_pending_message_forward(preview, target);
+        require(intent.has_value(), "Established ordinary file metadata size limit changed");
+        auto receipt = acknowledgement(*intent, SourceContent::File);
+        receipt.mime_type = mime;
+        receipt.size_bytes = boundary.size_bytes;
+        const auto before = snapshot(empty);
+        auto malformed = receipt;
+        malformed.size_bytes = backend::attachment_upload_max_bytes + 1;
+        require(!empty.resolve_pending_message_forward(*intent, malformed) && snapshot(empty) == before,
+            "Oversized ordinary file receipt published");
+        require(empty.resolve_pending_message_forward(*intent, receipt), "Ordinary file receipt refused");
+    }
+    std::cout << "[ok] " << executions << " scalar text/PNG/file/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
 }
 
 void emit_fixtures(const char* directory) {
     const std::filesystem::path root(directory);
     require(std::filesystem::create_directories(root), "Owned scalar fixture directory already exists");
-    for (const bool photo : {false, true}) {
-        auto store = source_store(photo);
-        const auto pending = store.add_pending_message_forward(source, "msg_source_0", target, {true, photo});
-        require(pending && store.save_to_file((root / (photo ? "photo.json" : "text.json")).string()),
+    for (const auto content : {SourceContent::Text, SourceContent::Photo, SourceContent::File}) {
+        auto store = source_store(content);
+        const auto pending = store.add_pending_message_forward(source, "msg_source_0", target, {true, content != SourceContent::Text});
+        const auto name = content == SourceContent::Text ? "text.json"
+            : content == SourceContent::Photo ? "photo.json" : "file.json";
+        require(pending && store.save_to_file((root / name).string()),
             "Scalar fixture emission failed");
     }
 }

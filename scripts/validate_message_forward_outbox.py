@@ -28,6 +28,9 @@ from server.server.protocol import MessageType
 
 CASES = ("text", "names", "photo", "caption", "fragment", "forward-lost", "comment-lost",
          "source-gone", "source-revoked", "target-edited", "target-gone", "target-revoked")
+CASES += ("file-plain", "file-names", "file-caption", "file-forward-lost", "file-comment-lost",
+          "file-source-gone", "file-source-revoked", "file-target-edited", "file-target-gone", "file-target-revoked")
+FILE_BYTES = b"Owned original file reference\x00\r\n\xff"
 SOURCES = (
     "client/src/chat/chat_store.h", "client/src/chat/chat_store.cpp",
     "client/src/accounts/account_session.h", "client/src/accounts/account_session.cpp",
@@ -66,13 +69,15 @@ def verify(args: argparse.Namespace) -> dict:
         run("core-state")
         fixtures = evidence / "fixtures"
         run("emit", "emit", fixtures)
-        for name in ("text", "photo"):
+        for name in ("text", "photo", "file"):
             path = fixtures / (name + ".json")
             run("current-" + name, "decode", path, "accept")
             if args.legacy_reader:
                 run("older-" + name, path, "reject", executable=args.legacy_reader.resolve())
             if args.forward_reader:
                 run("forward343-" + name, "decode", path, "reject", executable=args.forward_reader.resolve())
+            if name == "file" and args.previous_scalar_reader:
+                run("scalar350-file", "decode", path, "reject", executable=args.previous_scalar_reader.resolve())
             original = json.loads(path.read_text())
             mutations = {
                 "source-null": ("send_forward_source", None),
@@ -92,6 +97,13 @@ def verify(args: argparse.Namespace) -> dict:
                 "unsupported-document": ("document_media", {"kind": "bad"}),
                 "invalid-format": ("formatting", {"spans": [{"offset": -1, "length": 2, "tags": "**"}], "blocks": []}),
             }
+            if name == "file":
+                mutations.update({"size-over-limit": ("size_bytes", 64 * 1024 * 1024 + 1),
+                    "filename-empty": ("filename", ""), "mime-empty": ("mime_type", ""),
+                    "attachment-pending": ("attachment_id", "pending"),
+                    "filename-nul": ("filename", "bad\0name"), "mime-nul": ("mime_type", "text/plain\0"),
+                    "attachment-nul": ("attachment_id", "bad\0id"),
+                    "file-group": ("grouped_id", "media_group_" + "a" * 32)})
             for label, (field, value) in mutations.items():
                 changed = deepcopy(original)
                 row = next(m for room in changed["conversations"] for m in room["messages"]
@@ -104,11 +116,14 @@ def verify(args: argparse.Namespace) -> dict:
                 assert path.read_bytes() == before
 
     for engine in args.storage or ("sqlite", "json"):
-        for case in args.case or CASES:
-            folder = evidence / engine / case
+        for selected_case in args.case or CASES:
+            ordinary_file = selected_case.startswith("file-")
+            case = selected_case.removeprefix("file-") if ordinary_file else selected_case
+            folder = evidence / engine / selected_case
             folder.mkdir(parents=True)
-            photo = case in {"photo", "caption", "fragment", "source-gone", "target-edited"}
-            comment = case in {"photo", "caption", "fragment", "comment-lost"}
+            photo = not ordinary_file and case in {"photo", "caption", "fragment", "source-gone", "target-edited"}
+            comment = case in {"photo", "caption", "fragment", "comment-lost"} or (
+                ordinary_file and case in {"plain", "names"})
             lost = case in {"forward-lost", "comment-lost", "source-gone", "source-revoked",
                             "target-edited", "target-gone", "target-revoked"}
             manifest = {"drop_author": case in {"names", "caption", "target-edited"},
@@ -126,25 +141,26 @@ def verify(args: argparse.Namespace) -> dict:
                         actor.login("alice")
                         source_id = open_chat(actor, actor.actor)["conversation_id"]
                         target_id = "conv_alice_bob"
+                        payload = {"conversation_id": source_id, "text": "Original scalar text"}
+                        kind = MessageType.MESSAGE_SEND
+                        if photo or ordinary_file:
+                            content = FILE_BYTES if ordinary_file else PHOTOS[0][1]
+                            payload = {"conversation_id": source_id, "caption": "Original scalar caption",
+                                "filename": "owned.bin" if ordinary_file else "owned.png",
+                                "mime_type": "application/octet-stream" if ordinary_file else "image/png",
+                                "content_b64": base64.b64encode(content).decode("ascii"), "size_bytes": len(content)}
+                            kind = MessageType.MESSAGE_SEND_ATTACHMENT
                         if case == "source-revoked":
                             with Peer(("127.0.0.1", first["port"])) as owner:
                                 owner.login("bob")
                                 source_id = expect(owner, MessageType.CONVERSATION_CREATE, {
                                     "peer_kind": "group", "title": "Owned scalar source",
                                     "participant_user_ids": ["u_alice", "u_bob"]}, "conversation_updated")["conversation_id"]
-                                source_message = expect(owner, MessageType.MESSAGE_SEND, {
-                                    "conversation_id": source_id, "text": "Original scalar text"}, "message_deliver")["message_id"]
+                                payload["conversation_id"] = source_id
+                                source_message = expect(owner, kind, payload, "message_deliver")["message_id"]
                         elif case == "fragment":
                             source_message = send_album(actor, "owned-source-group", conversation_id=source_id)["message_ids"][0]
                         else:
-                            payload = {"conversation_id": source_id, "text": "Original scalar text"}
-                            kind = MessageType.MESSAGE_SEND
-                            if photo:
-                                payload = {"conversation_id": source_id, "caption": "Original scalar caption",
-                                    "filename": "owned.png", "mime_type": "image/png",
-                                    "content_b64": base64.b64encode(PHOTOS[0][1]).decode("ascii"),
-                                    "size_bytes": len(PHOTOS[0][1])}
-                                kind = MessageType.MESSAGE_SEND_ATTACHMENT
                             source_message = expect(actor, kind, payload, "message_deliver")["message_id"]
                         if case == "target-revoked":
                             with Peer(("127.0.0.1", first["port"])) as owner:
@@ -155,7 +171,7 @@ def verify(args: argparse.Namespace) -> dict:
                     manifest.update(source=source_id, source_message=source_message, target=target_id)
                     path.write_text(json.dumps(manifest), encoding="utf-8")
                     mode = "comment-drop" if case == "comment-lost" else "forward-drop" if lost else "normal"
-                    first_pid = run(engine + "/" + case + "/first", "sdk", first["port"], mode, cache, path)
+                    first_pid = run(engine + "/" + selected_case + "/first", "sdk", first["port"], mode, cache, path)
                 state = ServerApplication(**storage)
                 original_cache = json.loads(cache.read_text())
                 pending = [m for room in original_cache["conversations"] for m in room["messages"]
@@ -193,7 +209,7 @@ def verify(args: argparse.Namespace) -> dict:
                         manifest.update(expect_rejection=case in {"target-gone", "target-revoked"},
                             forward_replayed=case != "comment-lost", comment_replayed=case == "comment-lost")
                         path.write_text(json.dumps(manifest), encoding="utf-8")
-                        second_pid = run(engine + "/" + case + "/resume", "sdk", restored["port"], "resume", cache, path)
+                        second_pid = run(engine + "/" + selected_case + "/resume", "sdk", restored["port"], "resume", cache, path)
                     assert first_pid != second_pid and first["pid"] != restored["pid"]
                     assert len(restored["observed"]["requests"]) == 1
                     assert restored["observed"]["requests"][0]["request_id"] == original_key
@@ -218,17 +234,22 @@ def verify(args: argparse.Namespace) -> dict:
                 if comment:
                     comments = [m for m in destination.messages if m["text"] == "One original scalar comment"]
                     assert len(comments) == 1
-                if photo and not manifest["expect_rejection"]:
+                if (photo or ordinary_file) and not manifest["expect_rejection"]:
                     with service(storage) as recipient_service:
                         with Peer(("127.0.0.1", recipient_service["port"])) as recipient:
                             recipient.login("bob")
                             fetched = expect(recipient, MessageType.ATTACHMENT_FETCH_REQUEST,
                                 {"attachment_id": copies[0]["attachment_id"]}, "attachment_fetch_response")
-                            assert base64.b64decode(fetched["content_b64"], validate=True) == PHOTOS[0][1]
-                records.append({"storage": engine, "case": case, "passed": True,
+                            assert base64.b64decode(fetched["content_b64"], validate=True) == (
+                                FILE_BYTES if ordinary_file else PHOTOS[0][1])
+                            if ordinary_file:
+                                assert fetched["filename"] == "owned.bin"
+                                assert fetched["mime_type"] == "application/octet-stream"
+                                assert fetched["size_bytes"] == len(FILE_BYTES)
+                records.append({"storage": engine, "case": selected_case, "passed": True,
                     "request_key": original_key, "service_pid": first["pid"], "sdk_pid": first_pid})
                 (evidence / "completed.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
-                print("[ok] portable scalar reference", engine, case, flush=True)
+                print("[ok] portable scalar reference", engine, selected_case, flush=True)
     assert digest == sha(binary) and inputs == {n: sha(ROOT / n) for n in SOURCES}
     return {"passed": True, "cases": records, "binary_sha256": digest, "source_sha256": inputs,
         "validation_type": "real-product-path portable Core/accepted account/SDK/authenticated durable Python",
@@ -242,6 +263,7 @@ def main() -> None:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--legacy-reader", type=Path)
     parser.add_argument("--forward-reader", type=Path)
+    parser.add_argument("--previous-scalar-reader", type=Path)
     parser.add_argument("--storage", action="append", choices=("sqlite", "json"))
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--skip-codec", action="store_true")
