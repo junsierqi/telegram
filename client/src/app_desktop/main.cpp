@@ -52074,6 +52074,72 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "Forwarding audio seek capture failed");
                 require(composer_snapshot().text == draft.text, "Forwarding audio playback changed newer draft");
             };
+            actions.verify_sticker = [this, require](const QJsonObject& config) {
+                const auto draft = composer_snapshot();
+                const auto identifier = config.value("message_id").toString();
+                const auto document = config.value("sticker_document").toObject();
+                const auto attributes = document.value("sticker").toObject();
+                const auto index_for = [&] {
+                    for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                        const auto index = messages_->model()->index(row, 0);
+                        if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == identifier) {
+                            return index;
+                        }
+                    }
+                    return QModelIndex();
+                };
+                const auto frame = [&] {
+                    return index_for().data(desktop_ui::BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage()
+                        .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                };
+                const auto wait = [require](const std::function<bool()>& predicate, const char* stage) {
+                    QElapsedTimer timer;
+                    timer.start();
+                    while (!predicate() && timer.elapsed() < 30000) {
+                        qApp->processEvents(QEventLoop::AllEvents, 20);
+                        QThread::msleep(5);
+                    }
+                    require(predicate(), stage);
+                };
+                require(index_for().isValid(), "Original forwarding sticker row missing");
+                messages_->scrollTo(index_for(), QAbstractItemView::PositionAtCenter);
+                activate_smoke_window();
+                sync_inline_stickers();
+                wait([&] {
+                    const auto index = index_for();
+                    return index.isValid()
+                        && index.data(desktop_ui::BubbleMessageModel::StickerDocumentRole).toBool()
+                        && index.data(desktop_ui::BubbleMessageModel::StickerLoadedRole).toBool()
+                        && !index.data(desktop_ui::BubbleMessageModel::StickerErrorRole).toBool()
+                        && !index.data(desktop_ui::BubbleMessageModel::AnimatedDocumentRole).toBool()
+                        && !index.data(desktop_ui::BubbleMessageModel::VideoNoteDocumentRole).toBool()
+                        && index.data(desktop_ui::BubbleMessageModel::StickerAltRole).toString()
+                            == attributes.value("alt").toString()
+                        && index.data(desktop_ui::BubbleMessageModel::StickerSetIdRole).toString()
+                            == attributes.value("set_id").toString()
+                        && desktop_ui::sticker_frame_matches(frame(), attributes,
+                            config.value("webm_reference").toString());
+                }, "Original forwarding sticker canonical transparent frame unavailable");
+                if (attributes.value("format").toString() != "webp") {
+                    const auto first = frame();
+                    wait([&] { return frame() != first; }, "Original forwarding sticker did not change frames");
+                }
+                QStyleOptionViewItem option;
+                option.widget = messages_;
+                option.rect = messages_->visualRect(index_for());
+                const auto* delegate = dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
+                require(delegate && delegate->attachmentCardRect(option, index_for()).isEmpty(),
+                    "Forwarding sticker became a File card");
+                const auto phase = config.value("sticker_phase").toString();
+                const QDir directory(qstr(args_.smoke_save_dir));
+                require(frame().save(directory.filePath("album-sticker-" + phase + "-decoded.png")),
+                    "Forwarding sticker decoded frame capture failed");
+                desktop_ui::verify_hidden_media_text(messages_, index_for(), directory,
+                    "album-sticker-" + phase + "-body");
+                require(save_gui_smoke_capture(messages_, "album-sticker-" + phase),
+                    "Forwarding sticker timeline capture failed");
+                require(composer_snapshot().text == draft.text, "Forwarding sticker changed newer input");
+            };
             actions.verify_animation = [this, require](const QJsonObject& config) {
                 const auto wait = [this, require, &config](const std::function<bool()>& predicate, const char* stage) {
                     QElapsedTimer timer;
@@ -70444,9 +70510,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Animation
                             || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Voice
                             || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::VideoNote
+                            || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Sticker
                             || telegram_like::client::media::is_music(row.document_media, row.mime_type))))
                 && row.grouped_id.empty()
-                && telegram_like::client::media::valid_document_media_for_mime(*row.document_media, row.mime_type);
+                && telegram_like::client::media::valid_document_media_for_mime(*row.document_media, row.mime_type)
+                && (!telegram_like::client::media::is_sticker(row.document_media, row.mime_type)
+                    || row.size_bytes <= telegram_like::client::media::maximum_sticker_bytes);
             const bool text = !row.text.empty() && row.attachment_id.empty() && row.filename.empty()
                 && row.mime_type.empty() && !row.size_bytes && row.grouped_id.empty() && !row.document_media;
             const bool attachment = !row.attachment_id.empty() && row.attachment_id != "pending"

@@ -32,6 +32,7 @@ from scripts.validation_media import upload_document
 from scripts.validate_business_bot_animation import animation_fixture
 from scripts.validate_template_voice import voice_bytes
 from scripts.validate_business_bot_video_note import video_note_fixture
+from scripts.validate_business_bot_sticker import sticker_fixture
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
@@ -83,6 +84,14 @@ CASES.update(MUSIC_CASES)
 CASES.update(REGULAR_AUDIO_CASES)
 VIDEO_NOTE_CASES = {"round-" + name: value for name, value in FILE_CASES.items()}
 CASES.update(VIDEO_NOTE_CASES)
+STICKER_CASES = {"sticker-" + format: {"sticker-" + format + "-" + name: value
+    for name, value in FILE_CASES.items()} for format in ("webp", "tgs", "webm")}
+for cases in STICKER_CASES.values():
+    CASES.update(cases)
+STICKER_DOCUMENTS = {kind: sticker_fixture(kind.removeprefix("sticker-"))[1] for kind in STICKER_CASES}
+STICKER_FILES = {kind: tuple((name + "-" + kind + "." + kind.removeprefix("sticker-"),
+    sticker_fixture(kind.removeprefix("sticker-"))[2], sticker_fixture(kind.removeprefix("sticker-"))[0])
+    for name in ("original", "second")) for kind in STICKER_CASES}
 VIDEO_NOTE_FILE = ROOT / "scripts/fixtures/round-video.mp4"
 VIDEO_NOTE_DOCUMENT = {"kind": "video_note", "width": 64, "height": 64, "duration_ms": 1000}
 VIDEO_NOTE_FILES = tuple((name, "video/mp4", video_note_fixture()[0])
@@ -241,7 +250,12 @@ def verify(args: argparse.Namespace) -> dict:
         "client/src/app_desktop/tests/fixtures/animation_mp4.h", "scripts/validate_business_bot_animation.py",
         "scripts/validate_template_voice.py",
         "scripts/fixtures/round-video.mp4", "scripts/fixtures/round-video.json",
-        "scripts/validate_business_bot_video_note.py",
+        "scripts/validate_business_bot_video_note.py", "scripts/validate_business_bot_sticker.py",
+        "scripts/validate_sticker_library.py", "client/src/media/sticker_document.h",
+        "client/src/media/sticker_limits.h", "client/src/animation/tests/fixtures/square.webp",
+        "client/src/animation/tests/fixtures/moving_square.tgs",
+        "client/src/animation/tests/fixtures/transparent.webm",
+        "client/src/animation/tests/fixtures/transparent_reference.bgra",
         "client/src/app_desktop/tests/business_bots_smoke.h",
         "client/src/app_desktop/tests/business_bots_smoke.cpp",
     )
@@ -264,9 +278,14 @@ def verify(args: argparse.Namespace) -> dict:
         video_case = case in VIDEO_CASES
         voice = case in VOICE_CASES
         video_note = case in VIDEO_NOTE_CASES
+        sticker = next((kind for kind, cases in STICKER_CASES.items() if case in cases), "")
         music = "music" if case in MUSIC_CASES else "regular-audio" if case in REGULAR_AUDIO_CASES else ""
         animation = "gif" if case in GIF_CASES else "gifv" if case in GIFV_CASES else ""
-        if video_note:
+        if sticker:
+            case = case.removeprefix(sticker + "-")
+            files = STICKER_FILES[sticker]
+            document = STICKER_DOCUMENTS[sticker]
+        elif video_note:
             case = case.removeprefix("round-")
             files = VIDEO_NOTE_FILES
             document = VIDEO_NOTE_DOCUMENT
@@ -294,7 +313,7 @@ def verify(args: argparse.Namespace) -> dict:
             files = FILES
             document = None
         file_case = case in FILE_CASES
-        decoder = "audio" if voice or music else "animation" if animation else "video" if video_case or video_note else ""
+        decoder = "sticker" if sticker else "audio" if voice or music else "animation" if animation else "video" if video_case or video_note else ""
         scenario = case.removeprefix("mixed-") if case.startswith("mixed-") else case
         if file_case:
             scenario = "text-loss" if case == "file-comment-loss" else case.removeprefix("file-")
@@ -321,6 +340,10 @@ def verify(args: argparse.Namespace) -> dict:
                 "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
                 "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "mixed-last-loss",
                     "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
+            if sticker:
+                alt = document["sticker"]["alt"]
+                config.update(sticker_document=document, sticker_summary=alt + " Sticker" if alt else "Sticker",
+                    webm_reference=str(ROOT / "client/src/animation/tests/fixtures/transparent_reference.bgra"))
             if voice or music:
                 config.update(audio_bytes=base64.b64encode(files[0][2]).decode("ascii"),
                     audio_document=document)
@@ -343,7 +366,7 @@ def verify(args: argparse.Namespace) -> dict:
                 for artifact in ui.glob("album-*"):
                     if artifact.is_file():
                         shutil.copy2(artifact, folder / artifact.name)
-                    elif video_note and artifact.is_dir() and artifact.name.startswith("album-round-"):
+                    elif (video_note or sticker) and artifact.is_dir() and artifact.name.startswith(("album-round-", "album-sticker-")):
                         shutil.copytree(artifact, folder / artifact.name, dirs_exist_ok=True)
                 assert result.returncode == 0, f"Native original references {case}/{phase} failed; see {folder}"
                 version = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)",
@@ -356,6 +379,11 @@ def verify(args: argparse.Namespace) -> dict:
                         assert (folder / ("album-" + decoder + "-source.png")).is_file(), "Actual source decoder frame missing"
                         if animation:
                             assert (folder / "album-animation-source-inline.png").is_file(), "Actual inline source decoder frame missing"
+                        if sticker:
+                            body = json.loads((folder / "album-sticker-source-body/proof.json").read_text())
+                            assert body["raw_text"] and all(body[name] for name in (
+                                "raw_text_preserved", "same_size", "same_pixels", "widths_match"))
+                            assert (folder / "album-sticker-source-decoded.png").is_file()
                         if video_note:
                             assert (folder / "album-round-source-inline.png").is_file(), "Actual circular source frame missing"
                             body = json.loads((folder / "album-round-source-body/proof.json").read_text())
@@ -371,6 +399,10 @@ def verify(args: argparse.Namespace) -> dict:
                         assert (folder / ("album-" + decoder + "-target.png")).is_file(), "Actual confirmed-copy decoder frame missing"
                         if animation:
                             assert (folder / "album-animation-target-inline.png").is_file(), "Actual inline confirmed-copy decoder frame missing"
+                        if sticker:
+                            body = json.loads((folder / "album-sticker-target-body/proof.json").read_text())
+                            assert all(body[name] for name in ("raw_text_preserved", "same_size", "same_pixels", "widths_match"))
+                            assert (folder / "album-sticker-target-decoded.png").is_file()
                         if video_note:
                             assert (folder / "album-round-target-inline.png").is_file(), "Actual circular target frame missing"
                             body = json.loads((folder / "album-round-target-body/proof.json").read_text())
@@ -399,7 +431,7 @@ def verify(args: argparse.Namespace) -> dict:
                         # Ordinary attachment creation has an established two-per-second limit.
                         time.sleep(0.51)
                         filename, mime, content = files[index]
-                        if explicit_file or video_case or video_note or animation or voice or music:
+                        if explicit_file or video_case or video_note or animation or voice or music or sticker:
                             payload = upload_document(actor, conversation_id=saved, filename=filename,
                                 mime_type=mime, contents=content, document=document, caption="Original file caption")
                             assert payload["document_media"] == document
@@ -414,7 +446,7 @@ def verify(args: argparse.Namespace) -> dict:
                         source_rows.append({"id": identifier, "group": "", "photo": False, "file": True,
                             "file_index": index, "attachment": True, "filename": filename, "mime_type": mime,
                             "size_bytes": len(content), "text": "Original file caption", "formatting": None,
-                            "document_media": document, "video": bool(video_case or video_note), "video_note": video_note, "animation": bool(animation), "voice": voice, "audio": bool(voice or music)})
+                            "document_media": document, "video": bool(video_case or video_note), "video_note": video_note, "sticker": bool(sticker), "animation": bool(animation), "voice": voice, "audio": bool(voice or music)})
                         return identifier
 
                     first_file = source_file() if case in {"file-first-loss", "file-cancel-first"} else ""
@@ -471,7 +503,7 @@ def verify(args: argparse.Namespace) -> dict:
                         partitions[-1].append(row)
                     expected = [{"kind": "group" if len(rows) > 1 else "scalar",
                         "ids": [row["id"] for row in rows], "photo": rows[0]["photo"],
-                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media", "video", "video_note", "animation", "voice", "audio")}
+                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media", "video", "video_note", "sticker", "animation", "voice", "audio")}
                            if rows[0].get("file") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
                     config.update(source=saved, destination=PEER, source_groups=source_groups,

@@ -27,6 +27,7 @@ from scripts.validation_media import upload_document
 from scripts.validate_business_bot_animation import animation_fixture
 from scripts.validate_template_voice import voice_bytes
 from scripts.validate_business_bot_video_note import video_note_fixture
+from scripts.validate_business_bot_sticker import sticker_fixture
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
@@ -48,6 +49,12 @@ MUSIC_CASES = tuple(name.replace("video-", "music-", 1) for name in VIDEO_CASES)
 REGULAR_AUDIO_CASES = tuple(name.replace("video-", "regular-audio-", 1) for name in VIDEO_CASES)
 VIDEO_NOTE_CASES = tuple(name.replace("video-", "video-note-", 1) for name in VIDEO_CASES)
 CASES += GIF_CASES + GIFV_CASES + VOICE_CASES + MUSIC_CASES + REGULAR_AUDIO_CASES + VIDEO_NOTE_CASES
+STICKER_FIXTURES = tuple("sticker-" + name for name in ("webp", "tgs", "webm"))
+STICKER_CASES = {name: tuple(case.replace("video-", name + "-", 1) for case in VIDEO_CASES)
+                 for name in STICKER_FIXTURES}
+STICKER_DOCUMENTS = {name: sticker_fixture(name.removeprefix("sticker-"))[1]
+                     for name in STICKER_FIXTURES}
+CASES += tuple(case for cases in STICKER_CASES.values() for case in cases)
 VIDEO_NOTE_FIXTURES = ("video-note",)
 VIDEO_NOTE_DOCUMENT = {"kind": "video_note", "width": 64, "height": 64, "duration_ms": 1000}
 MUSIC_FIXTURES = ("music", "regular-audio")
@@ -78,7 +85,11 @@ SOURCES = (
     "client/src/app_desktop/tests/fixtures/animation_mp4.h", "scripts/validate_business_bot_animation.py",
     "scripts/validate_template_voice.py",
     "scripts/fixtures/round-video.mp4", "scripts/fixtures/round-video.json",
-    "scripts/validate_business_bot_video_note.py",
+    "scripts/validate_business_bot_video_note.py", "scripts/validate_business_bot_sticker.py",
+    "scripts/validate_sticker_library.py", "client/src/media/sticker_document.h",
+    "client/src/media/sticker_limits.h", "client/src/animation/tests/fixtures/square.webp",
+    "client/src/animation/tests/fixtures/moving_square.tgs",
+    "client/src/animation/tests/fixtures/transparent.webm",
 )
 
 
@@ -110,7 +121,7 @@ def verify(args: argparse.Namespace) -> dict:
         run("core-state")
         fixtures = evidence / "fixtures"
         run("emit", "emit", fixtures)
-        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES, "video", *ANIMATION_FIXTURES, *VOICE_FIXTURES, *MUSIC_FIXTURES, *VIDEO_NOTE_FIXTURES):
+        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES, "video", *ANIMATION_FIXTURES, *VOICE_FIXTURES, *MUSIC_FIXTURES, *VIDEO_NOTE_FIXTURES, *STICKER_FIXTURES):
             path = fixtures / (name + ".json")
             run("current-" + name, "decode", path, "accept")
             if args.legacy_reader:
@@ -120,23 +131,27 @@ def verify(args: argparse.Namespace) -> dict:
             if name == "file" and args.previous_scalar_reader:
                 run("scalar350-file", "decode", path, "reject", executable=args.previous_scalar_reader.resolve())
             if args.previous_file_reader:
-                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES or name == "video" else "accept",
+                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES or name == "video" else "accept",
                     executable=args.previous_file_reader.resolve())
             if args.previous_document_reader:
-                run("document352-" + name, "decode", path, "reject" if name == "video" or name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES else "accept",
+                run("document352-" + name, "decode", path, "reject" if name == "video" or name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES else "accept",
                     executable=args.previous_document_reader.resolve())
             if getattr(args, "previous_video_reader", None):
-                run("video353-" + name, "decode", path, "reject" if name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES else "accept",
+                run("video353-" + name, "decode", path, "reject" if name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES else "accept",
                     executable=args.previous_video_reader.resolve())
             if getattr(args, "previous_animation_reader", None):
-                run("animation356-" + name, "decode", path, "reject" if name in VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES else "accept",
+                run("animation356-" + name, "decode", path, "reject" if name in VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES else "accept",
                     executable=args.previous_animation_reader.resolve())
             if getattr(args, "previous_voice_reader", None):
-                run("voice357-" + name, "decode", path, "reject" if name in MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES else "accept",
+                run("voice357-" + name, "decode", path, "reject" if name in MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES else "accept",
                     executable=args.previous_voice_reader.resolve())
             if getattr(args, "previous_music_reader", None):
-                run("music358-" + name, "decode", path, "reject" if name in VIDEO_NOTE_FIXTURES else "accept",
+                run("music358-" + name, "decode", path, "reject" if name in VIDEO_NOTE_FIXTURES + STICKER_FIXTURES else "accept",
                     executable=args.previous_music_reader.resolve())
+            if getattr(args, "previous_video_note_reader", None):
+                run("video-note359-" + name, "decode", path,
+                    "reject" if name in STICKER_FIXTURES else "accept",
+                    executable=args.previous_video_note_reader.resolve())
             original = json.loads(path.read_text())
             mutations = {
                 "source-null": ("send_forward_source", None),
@@ -163,11 +178,10 @@ def verify(args: argparse.Namespace) -> dict:
                     "filename-nul": ("filename", "bad\0name"), "mime-nul": ("mime_type", "text/plain\0"),
                     "attachment-nul": ("attachment_id", "bad\0id"),
                     "file-group": ("grouped_id", "media_group_" + "a" * 32)})
-            if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES or name == "video":
+            if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES or name == "video":
                 mutations.update({
-                    "other-kind": ("document_media", {"kind": "sticker", "width": 64, "height": 64, "duration_ms": 1000,
-                        "sticker": {"format": "webp", "set_kind": "regular", "alt": "", "set_id": "",
-                                    "premium": False, "text_color": False}}),
+                    "other-kind": ("document_media", {"kind": "regular", "width": 64,
+                        "height": 64, "duration_ms": 1000}),
                     "file-width": ("document_media", {"kind": "file", "width": -1, "height": 48}),
                     "file-shape": ("document_media", {"kind": "file", "width": 64, "height": 0}),
                     "file-duration": ("document_media", {"kind": "file", "duration_ms": -1}),
@@ -209,6 +223,18 @@ def verify(args: argparse.Namespace) -> dict:
                 })
             if name == "music":
                 mutations["music-width"] = ("document_media", {"kind": "music", "width": 16, "height": 16})
+            if name in STICKER_FIXTURES:
+                mutations.update({
+                    "sticker-over-limit": ("size_bytes", 2 * 1024 * 1024 + 1),
+                    "sticker-wrong-mime": ("mime_type", "application/octet-stream"),
+                    "sticker-missing-attributes": ("document_media", {"kind": "sticker", "width": 64, "height": 64}),
+                })
+                for field, value in (("format", "unknown"), ("set_kind", "unknown"),
+                                     ("premium", 1), ("text_color", True), ("alt", None), ("set_id", None)):
+                    changed_document = deepcopy(next(m["document_media"] for room in original["conversations"]
+                        for m in room["messages"] if m.get("send_forward_source")))
+                    changed_document["sticker"][field] = value
+                    mutations["sticker-" + field] = ("document_media", changed_document)
             if name in VIDEO_NOTE_FIXTURES:
                 mutations.update({
                     "round-wrong-mime": ("mime_type", "video/webm"),
@@ -226,7 +252,7 @@ def verify(args: argparse.Namespace) -> dict:
                            if m.get("send_forward_source"))
                 row[field] = value
                 if label == "other-kind":
-                    row["mime_type"] = "image/webp"
+                    row["mime_type"] = "application/pdf"
                 path = fixtures / (name + "-" + label + ".json")
                 path.write_text(json.dumps(changed), encoding="utf-8")
                 before = path.read_bytes()
@@ -239,9 +265,12 @@ def verify(args: argparse.Namespace) -> dict:
             video = selected_case in VIDEO_CASES
             voice = selected_case in VOICE_CASES
             video_note = selected_case in VIDEO_NOTE_CASES
+            sticker = next((name for name, cases in STICKER_CASES.items() if selected_case in cases), "")
             music = "music" if selected_case in MUSIC_CASES else "regular-audio" if selected_case in REGULAR_AUDIO_CASES else ""
             animation = "gif" if selected_case in GIF_CASES else "gifv" if selected_case in GIFV_CASES else ""
-            if video_note:
+            if sticker:
+                document = STICKER_DOCUMENTS[sticker]
+            elif video_note:
                 document = VIDEO_NOTE_DOCUMENT
             elif music:
                 document = MUSIC_DOCUMENTS[music]
@@ -255,9 +284,11 @@ def verify(args: argparse.Namespace) -> dict:
                 document = FILE_DOCUMENT
             else:
                 document = None
-            ordinary_file = selected_case.startswith("file-") or explicit_file or video or video_note or voice or bool(music) or bool(animation)
+            ordinary_file = selected_case.startswith("file-") or explicit_file or video or video_note or voice or bool(music) or bool(animation) or bool(sticker)
             case = selected_case
-            if video_note:
+            if sticker:
+                case = selected_case.removeprefix(sticker + "-")
+            elif video_note:
                 case = selected_case.removeprefix("video-note-")
             elif music:
                 case = selected_case.removeprefix(music + "-")
@@ -297,7 +328,10 @@ def verify(args: argparse.Namespace) -> dict:
                         payload = {"conversation_id": source_id, "text": "Original scalar text"}
                         kind = MessageType.MESSAGE_SEND
                         if photo or ordinary_file:
-                            if video_note:
+                            if sticker:
+                                content, _, mime = sticker_fixture(sticker.removeprefix("sticker-"))
+                                filename = "original-" + sticker + "." + sticker.removeprefix("sticker-")
+                            elif video_note:
                                 content = video_note_fixture()[0]
                                 filename = "original-round.mp4"
                                 mime = "video/mp4"
@@ -331,7 +365,7 @@ def verify(args: argparse.Namespace) -> dict:
                                 "content_b64": base64.b64encode(content).decode("ascii"), "size_bytes": len(content)}
                             kind = MessageType.MESSAGE_SEND_ATTACHMENT
                         def create_source(peer: Peer, conversation_id: str) -> str:
-                            if explicit_file or video or video_note or animation or voice or music:
+                            if explicit_file or video or video_note or animation or voice or music or sticker:
                                 message = upload_document(peer, conversation_id=conversation_id,
                                     filename=filename, mime_type=mime, contents=content, document=document,
                                     caption="Original scalar caption")
@@ -463,6 +497,7 @@ def main() -> None:
     parser.add_argument("--previous-animation-reader", type=Path)
     parser.add_argument("--previous-voice-reader", type=Path)
     parser.add_argument("--previous-music-reader", type=Path)
+    parser.add_argument("--previous-video-note-reader", type=Path)
     parser.add_argument("--storage", action="append", choices=("sqlite", "json"))
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--skip-codec", action="store_true")

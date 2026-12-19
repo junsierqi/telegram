@@ -357,6 +357,49 @@ void verify_hidden_media_text(QListView* view, const QModelIndex& target, const 
         "Hidden media raw text changes native geometry or pixels");
 }
 
+bool sticker_frame_matches(const QImage& image, const QJsonObject& document,
+                           const QString& webm_reference) {
+    if (image.size() != QSize(64, 64) || qAlpha(image.pixel(0, 0)) != 0) {
+        return false;
+    }
+    bool pixels = false;
+    if (document.value("format").toString() == "webp") {
+        const auto pixel = image.pixel(10, 10);
+        pixels = qAlpha(pixel) == 255 && qRed(pixel) == 230 && qGreen(pixel) == 40 && qBlue(pixel) == 80;
+    } else if (document.value("format").toString() == "tgs") {
+        int opaque_red = 0;
+        bool valid = true;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const auto pixel = image.pixel(x, y);
+                if (qAlpha(pixel)) {
+                    valid = valid && qGreen(pixel) == 0 && qBlue(pixel) == 0 && qRed(pixel) == qAlpha(pixel);
+                    opaque_red += qAlpha(pixel) == 255;
+                }
+            }
+        }
+        pixels = valid && opaque_red >= 100 && opaque_red <= 144;
+    } else {
+        QFile reference(webm_reference);
+        require(reference.open(QIODevice::ReadOnly), "Frozen WebM reference missing");
+        const auto bytes = reference.readAll();
+        for (int frame = 0; frame < 4; ++frame) {
+            bool matches = bytes.size() == 4 * 64 * 64 * 4;
+            for (int y = 0; matches && y < 64; ++y) {
+                for (int x = 0; matches && x < 64; ++x) {
+                    const auto offset = (frame * 64 * 64 + y * 64 + x) * 4;
+                    const auto pixel = image.pixel(x, y);
+                    const auto channel = [&](int part) { return static_cast<unsigned char>(bytes[offset + part]); };
+                    matches = qAlpha(pixel) == channel(3) && qAbs(qRed(pixel) - channel(2)) <= 2
+                        && qAbs(qGreen(pixel) - channel(1)) <= 2 && qAbs(qBlue(pixel) - channel(0)) <= 2;
+                }
+            }
+            pixels = pixels || matches;
+        }
+    }
+    return pixels;
+}
+
 namespace {
 
 void verify_business_bot_deletion_events(const BusinessBotsSmokeActions& actions, const QJsonObject& parameters) {
@@ -772,41 +815,8 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
                     || index.data(BubbleMessageModel::StickerSetIdRole).toString() != document.value("set_id").toString()) {
                     return false;
                 }
-                bool pixels = false;
-                if (document.value("format").toString() == "webp") {
-                    const auto pixel = image.pixel(10, 10);
-                    pixels = qAlpha(pixel) == 255 && qRed(pixel) == 230 && qGreen(pixel) == 40 && qBlue(pixel) == 80;
-                } else if (document.value("format").toString() == "tgs") {
-                    int opaque_red = 0;
-                    bool valid = true;
-                    for (int y = 0; y < image.height(); ++y) {
-                        for (int x = 0; x < image.width(); ++x) {
-                            const auto pixel = image.pixel(x, y);
-                            if (qAlpha(pixel)) {
-                                valid = valid && qGreen(pixel) == 0 && qBlue(pixel) == 0 && qRed(pixel) == qAlpha(pixel);
-                                opaque_red += qAlpha(pixel) == 255;
-                            }
-                        }
-                    }
-                    pixels = valid && opaque_red >= 100 && opaque_red <= 144;
-                } else {
-                    QFile reference(parameters.value("webm_reference").toString());
-                    require(reference.open(QIODevice::ReadOnly), "Frozen WebM reference missing");
-                    const auto bytes = reference.readAll();
-                    for (int frame = 0; frame < 4; ++frame) {
-                        bool matches = bytes.size() == 4 * 64 * 64 * 4;
-                        for (int y = 0; matches && y < 64; ++y) {
-                            for (int x = 0; matches && x < 64; ++x) {
-                                const auto offset = (frame * 64 * 64 + y * 64 + x) * 4;
-                                const auto pixel = image.pixel(x, y);
-                                const auto channel = [&](int part) { return static_cast<unsigned char>(bytes[offset + part]); };
-                                matches = qAlpha(pixel) == channel(3) && qAbs(qRed(pixel) - channel(2)) <= 2
-                                    && qAbs(qGreen(pixel) - channel(1)) <= 2 && qAbs(qBlue(pixel) - channel(0)) <= 2;
-                            }
-                        }
-                        pixels = pixels || matches;
-                    }
-                }
+                const bool pixels = sticker_frame_matches(image, document,
+                    parameters.value("webm_reference").toString());
                 const auto rectangle = view->visualRect(index);
                 const bool visible = !rectangle.isEmpty() && view->viewport()->rect().intersects(rectangle);
                 if (!pixels || !visible) {

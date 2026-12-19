@@ -223,9 +223,12 @@ bool scalar_forward_content(const Message& message) {
                 || message.document_media->kind == media::DocumentMediaKind::Animation
                 || message.document_media->kind == media::DocumentMediaKind::Voice
                 || message.document_media->kind == media::DocumentMediaKind::VideoNote
+                || message.document_media->kind == media::DocumentMediaKind::Sticker
                 || media::is_music(message.document_media, message.mime_type))))
         && message.grouped_id.empty()
-        && media::valid_document_media_for_mime(*message.document_media, message.mime_type);
+        && media::valid_document_media_for_mime(*message.document_media, message.mime_type)
+        && (!media::is_sticker(message.document_media, message.mime_type)
+            || message.size_bytes <= media::maximum_sticker_bytes);
     const bool text = !message.text.empty() && message.attachment_id.empty() && message.filename.empty()
         && message.mime_type.empty() && !message.size_bytes && !message.document_media;
     const bool attachment = !message.attachment_id.empty() && message.attachment_id != "pending"
@@ -4147,6 +4150,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                                                 || message.document_media->kind == media::DocumentMediaKind::Animation
                                                 || message.document_media->kind == media::DocumentMediaKind::Voice
                                                 || message.document_media->kind == media::DocumentMediaKind::VideoNote
+                                                || message.document_media->kind == media::DocumentMediaKind::Sticker
                                                 || media::is_music(message.document_media, message.mime_type))))
                                     || !media::valid_document_media_for_mime(*message.document_media, message.mime_type))) {
                             if (error) {

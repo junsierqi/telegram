@@ -4761,3 +4761,23 @@ This is bounded original forwarding and basic existing-viewer verification.
 It does not accept full inline round-video controls, remaining player behavior,
 other media/grouping/source contexts or complete platform/stage delivery. Separate
 current/candidate builds, affected helper callers and inspected pages are required.
+
+## Ordinary Sticker original forwarding (TASK-360 / REQ-114)
+
+Validated ungrouped Sticker WebP, TGS and WebM originals reuse protected scalar
+references with complete nested sticker attributes, original bytes, options,
+comment and request identities. Existing shared MIME/dimension checks and the
+2 MiB sticker decoder bound apply. Python retains canonical permissions,
+durable receipts and recipient copies. Raw text remains in the API, Core and
+storage while the timeline uses the existing hidden-body presentation.
+
+The private forwarding adapter uses existing StickerPlayback and the canonical
+transparent-pixel predicate shared with the original sticker smoke caller.
+Animated fixtures require actual changing inline frames. The existing body
+helper compares delegate size/pixels at three widths against empty display text.
+No product player, protocol, service API, schema or queue is added.
+
+Both source roots, strict nested metadata/cache/older-reader boundaries, affected
+original helper callers and inspected light/dark/Windows frames require separate
+verification. This does not accept grouped structured media, all Premium or
+custom-emoji effects, complete controls/pages/platforms or either full stage.

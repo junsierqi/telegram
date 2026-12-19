@@ -137,6 +137,25 @@ std::optional<media::DocumentMedia> expected_document(const QJsonObject& operati
     const auto fields = operation.value("document_media").toObject();
     const auto kind = fields.value("kind").toString();
     const auto mime = operation.value("mime_type").toString();
+    if (kind == "sticker") {
+        const auto attributes = fields.value("sticker").toObject();
+        const auto format = attributes.value("format").toString();
+        const auto set_kind = attributes.value("set_kind").toString();
+        require(format == "webp" || format == "tgs" || format == "webm", "Unknown expected sticker format");
+        require(set_kind == "regular" || set_kind == "masks" || set_kind == "custom_emoji",
+            "Unknown expected sticker set kind");
+        const media::DocumentMedia document{media::DocumentMediaKind::Sticker,
+            fields.value("width").toInt(), fields.value("height").toInt(), fields.value("duration_ms").toInteger(),
+            media::StickerDocument{format == "webp" ? media::StickerFormat::Webp
+                    : format == "tgs" ? media::StickerFormat::Tgs : media::StickerFormat::Webm,
+                set_kind == "regular" ? media::StickerSetKind::Regular
+                    : set_kind == "masks" ? media::StickerSetKind::Masks : media::StickerSetKind::CustomEmoji,
+                attributes.value("alt").toString().toStdString(), attributes.value("set_id").toString().toStdString(),
+                attributes.value("premium").toBool(), attributes.value("text_color").toBool()}};
+        require(media::valid_document_media_for_mime(document, mime.toStdString()),
+            "Invalid expected sticker document");
+        return document;
+    }
     require(kind == "file" || (kind == "regular" && mime == "video/mp4")
             || (kind == "animation" && (mime == "image/gif" || mime == "video/mp4"))
             || (kind == "video_note" && mime == "video/mp4")
@@ -343,6 +362,18 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
             }
         }
     }
+    if (config.contains("sticker_document") && actions.host->isVisible()) {
+        require(static_cast<bool>(actions.verify_sticker), "Actual forwarding sticker callback unavailable");
+        for (const auto* copy : copies) {
+            if (media::is_sticker(copy->document_media, copy->mime_type)) {
+                auto sticker = config;
+                sticker.insert("message_id", QString::fromStdString(copy->message_id));
+                sticker.insert("sticker_phase", "target");
+                actions.verify_sticker(sticker);
+                break;
+            }
+        }
+    }
     if (config.contains("animation_bytes") && actions.host->isVisible()) {
         require(static_cast<bool>(actions.verify_animation), "Actual forwarding animation callback unavailable");
         for (const auto* copy : copies) {
@@ -398,7 +429,8 @@ void assert_pending_author_roles(const PhotoAlbumForwardSmokeActions& actions,
             const auto* item = list->item(index);
             if (item->data(Qt::UserRole).toString() == config.value("destination").toString()) {
                 require(item->data(Qt::AccessibleDescriptionRole).toString()
-                    == (operations.last().toObject().value("video_note").toBool() ? QStringLiteral("Video message")
+                    == (operations.last().toObject().value("sticker").toBool() ? config.value("sticker_summary").toString()
+                        : operations.last().toObject().value("video_note").toBool() ? QStringLiteral("Video message")
                         : operations.last().toObject().value("voice").toBool() ? QStringLiteral("Voice message")
                         : operations.last().toObject().value("animation").toBool() ? QStringLiteral("GIF")
                         : operations.last().toObject().value("video").toBool() ? QStringLiteral("Video")
@@ -458,6 +490,19 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
                     video.insert("message_id", operation.value("ids").toArray().first().toString());
                     video.insert("video_phase", "source");
                     actions.verify_video(video);
+                    break;
+                }
+            }
+        }
+        if (config.contains("sticker_document")) {
+            require(static_cast<bool>(actions.verify_sticker), "Actual source sticker callback unavailable");
+            for (const auto& value : expected) {
+                const auto operation = value.toObject();
+                if (operation.value("sticker").toBool()) {
+                    auto sticker = config;
+                    sticker.insert("message_id", operation.value("ids").toArray().first().toString());
+                    sticker.insert("sticker_phase", "source");
+                    actions.verify_sticker(sticker);
                     break;
                 }
             }

@@ -7,6 +7,7 @@
 class QDialog;
 class QDir;
 class QImage;
+class QJsonObject;
 class QListView;
 class QModelIndex;
 class QWidget;
@@ -43,6 +44,8 @@ struct BusinessBotsSmokeActions {
 };
 
 void verify_business_bots(const BusinessBotsSmokeActions& actions);
+bool sticker_frame_matches(const QImage& image, const QJsonObject& document,
+                           const QString& webm_reference);
 void verify_hidden_media_text(QListView* view, const QModelIndex& target, const QDir& directory,
                              const QString& probe_name);
 
