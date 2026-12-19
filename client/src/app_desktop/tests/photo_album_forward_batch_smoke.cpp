@@ -139,11 +139,12 @@ std::optional<media::DocumentMedia> expected_document(const QJsonObject& operati
     const auto mime = operation.value("mime_type").toString();
     require(kind == "file" || (kind == "regular" && mime == "video/mp4")
             || (kind == "animation" && (mime == "image/gif" || mime == "video/mp4"))
-            || (kind == "voice" && mime.startsWith("audio/")),
+            || ((kind == "voice" || kind == "music" || kind == "regular") && mime.startsWith("audio/")),
         "Expected attachment taxonomy unavailable");
     return media::DocumentMedia{kind == "file" ? media::DocumentMediaKind::File
             : kind == "animation" ? media::DocumentMediaKind::Animation
-            : kind == "voice" ? media::DocumentMediaKind::Voice : media::DocumentMediaKind::Regular,
+            : kind == "voice" ? media::DocumentMediaKind::Voice
+            : kind == "music" ? media::DocumentMediaKind::Music : media::DocumentMediaKind::Regular,
         fields.value("width").toInt(), fields.value("height").toInt(),
         fields.value("duration_ms").toInteger()};
 }
@@ -351,14 +352,15 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
             }
         }
     }
-    if (config.contains("voice_bytes") && actions.host->isVisible()) {
-        require(static_cast<bool>(actions.verify_voice), "Actual forwarding voice callback unavailable");
+    if (config.contains("audio_bytes") && actions.host->isVisible()) {
+        require(static_cast<bool>(actions.verify_audio), "Actual forwarding audio callback unavailable");
         for (const auto* copy : copies) {
-            if (copy->document_media && copy->document_media->kind == media::DocumentMediaKind::Voice) {
-                auto voice = config;
-                voice.insert("message_id", QString::fromStdString(copy->message_id));
-                voice.insert("voice_phase", "target");
-                actions.verify_voice(voice);
+            if (copy->document_media && (copy->document_media->kind == media::DocumentMediaKind::Voice
+                    || media::is_music(copy->document_media, copy->mime_type))) {
+                auto audio = config;
+                audio.insert("message_id", QString::fromStdString(copy->message_id));
+                audio.insert("audio_phase", "target");
+                actions.verify_audio(audio);
                 break;
             }
         }
@@ -469,15 +471,15 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
                 }
             }
         }
-        if (config.contains("voice_bytes")) {
-            require(static_cast<bool>(actions.verify_voice), "Actual source voice callback unavailable");
+        if (config.contains("audio_bytes")) {
+            require(static_cast<bool>(actions.verify_audio), "Actual source audio callback unavailable");
             for (const auto& value : expected) {
                 const auto operation = value.toObject();
-                if (operation.value("voice").toBool()) {
-                    auto voice = config;
-                    voice.insert("message_id", operation.value("ids").toArray().first().toString());
-                    voice.insert("voice_phase", "source");
-                    actions.verify_voice(voice);
+                if (operation.value("audio").toBool()) {
+                    auto audio = config;
+                    audio.insert("message_id", operation.value("ids").toArray().first().toString());
+                    audio.insert("audio_phase", "source");
+                    actions.verify_audio(audio);
                     break;
                 }
             }

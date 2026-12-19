@@ -76,6 +76,14 @@ CASES.update(GIF_CASES)
 CASES.update(GIFV_CASES)
 VOICE_CASES = {"voice-" + name: value for name, value in FILE_CASES.items()}
 CASES.update(VOICE_CASES)
+MUSIC_CASES = {"music-" + name: value for name, value in FILE_CASES.items()}
+REGULAR_AUDIO_CASES = {"regular-audio-" + name: value for name, value in FILE_CASES.items()}
+CASES.update(MUSIC_CASES)
+CASES.update(REGULAR_AUDIO_CASES)
+MUSIC_DOCUMENTS = {name: {"kind": "music" if name == "music" else "regular",
+    "width": 0, "height": 0, "duration_ms": 3000} for name in ("music", "regular-audio")}
+MUSIC_FILES = {kind: tuple((name + "-" + kind + ".wav", "audio/wav", voice_bytes(3000))
+    for name in ("original", "second")) for kind in MUSIC_DOCUMENTS}
 VOICE_DOCUMENT = {"kind": "voice", "width": 0, "height": 0, "duration_ms": 3000}
 VOICE_FILES = tuple((name, "audio/wav", voice_bytes(3000))
                     for name in ("original-voice.wav", "second-voice.wav"))
@@ -244,8 +252,13 @@ def verify(args: argparse.Namespace) -> dict:
         explicit_file = case in AS_FILE_CASES
         video_case = case in VIDEO_CASES
         voice = case in VOICE_CASES
+        music = "music" if case in MUSIC_CASES else "regular-audio" if case in REGULAR_AUDIO_CASES else ""
         animation = "gif" if case in GIF_CASES else "gifv" if case in GIFV_CASES else ""
-        if voice:
+        if music:
+            case = case.removeprefix(music + "-")
+            files = MUSIC_FILES[music]
+            document = MUSIC_DOCUMENTS[music]
+        elif voice:
             case = case.removeprefix("voice-")
             files = VOICE_FILES
             document = VOICE_DOCUMENT
@@ -265,7 +278,7 @@ def verify(args: argparse.Namespace) -> dict:
             files = FILES
             document = None
         file_case = case in FILE_CASES
-        decoder = "voice" if voice else "animation" if animation else "video" if video_case else ""
+        decoder = "audio" if voice or music else "animation" if animation else "video" if video_case else ""
         scenario = case.removeprefix("mixed-") if case.startswith("mixed-") else case
         if file_case:
             scenario = "text-loss" if case == "file-comment-loss" else case.removeprefix("file-")
@@ -292,9 +305,9 @@ def verify(args: argparse.Namespace) -> dict:
                 "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
                 "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "mixed-last-loss",
                     "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
-            if voice:
-                config.update(voice_bytes=base64.b64encode(files[0][2]).decode("ascii"),
-                    voice_document=document)
+            if voice or music:
+                config.update(audio_bytes=base64.b64encode(files[0][2]).decode("ascii"),
+                    audio_document=document)
             if video_case:
                 config.update(video_file=str(VIDEO_FILE), video_document=VIDEO_DOCUMENT, video_color=[0, 135, 254])
             if animation:
@@ -358,7 +371,7 @@ def verify(args: argparse.Namespace) -> dict:
                         # Ordinary attachment creation has an established two-per-second limit.
                         time.sleep(0.51)
                         filename, mime, content = files[index]
-                        if explicit_file or video_case or animation or voice:
+                        if explicit_file or video_case or animation or voice or music:
                             payload = upload_document(actor, conversation_id=saved, filename=filename,
                                 mime_type=mime, contents=content, document=document, caption="Original file caption")
                             assert payload["document_media"] == document
@@ -373,7 +386,7 @@ def verify(args: argparse.Namespace) -> dict:
                         source_rows.append({"id": identifier, "group": "", "photo": False, "file": True,
                             "file_index": index, "attachment": True, "filename": filename, "mime_type": mime,
                             "size_bytes": len(content), "text": "Original file caption", "formatting": None,
-                            "document_media": document, "video": video_case, "animation": bool(animation), "voice": voice})
+                            "document_media": document, "video": video_case, "animation": bool(animation), "voice": voice, "audio": bool(voice or music)})
                         return identifier
 
                     first_file = source_file() if case in {"file-first-loss", "file-cancel-first"} else ""
@@ -430,7 +443,7 @@ def verify(args: argparse.Namespace) -> dict:
                         partitions[-1].append(row)
                     expected = [{"kind": "group" if len(rows) > 1 else "scalar",
                         "ids": [row["id"] for row in rows], "photo": rows[0]["photo"],
-                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media", "video", "animation", "voice")}
+                        **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media", "video", "animation", "voice", "audio")}
                            if rows[0].get("file") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
                     config.update(source=saved, destination=PEER, source_groups=source_groups,

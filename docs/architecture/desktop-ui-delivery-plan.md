@@ -4724,3 +4724,19 @@ newer draft. It uses the existing owned PCM WAV helper without changing system
 audio or preferences. Playback reads the already-downloaded buffer; this does not
 implement network streaming or establish support for every audio codec. Separate
 actual/candidate verification and inspected pages are required before acceptance.
+
+## Music original forwarding (TASK-358 / REQ-112)
+
+Validated ungrouped Music and Regular audio documents reuse the existing
+`is_music` classification, protected scalar references and 64 MiB attachment cap.
+Their explicit metadata remains unchanged. Voice, File, ordinary video and
+Animation retain their existing classification and presentation. Python remains
+authoritative for original permissions, durable receipts and recipient copies.
+
+The existing private native audio test callback covers Voice and both music
+branches through the same actual player and waveform controls. Owned PCM bytes,
+decoded duration, advancing position, pause, seek and newer draft preservation
+are checked independently from real recipient bytes and recovery. This does not
+add a player or network streaming, or accept every audio codec. Both source
+roots, affected retained workflows and light/dark/Windows pages still require
+separate verification before this bounded item can be accepted.
