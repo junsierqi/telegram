@@ -142,9 +142,12 @@ VIDEO_FILES = (("original-video.mp4", "video/mp4", VIDEO_FILE.read_bytes()),
 
 def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ...],
           drop_index: int, hold_comment_until: str, redacted_contact: bool = False,
-          clock_file: str = "") -> None:
+          clock_file: str = "", checklist_fixture: bool = False) -> None:
     try:
         app = ServerApplication(db_file=database, clock=owned_clock(clock_file))
+        if checklist_fixture:
+            app.state.account_features["u_alice"] = {"premium": True}
+            app.state.save_runtime_state()
         if redacted_contact:
             seed_redacted_contact(app)
         original = app.dispatch
@@ -220,11 +223,12 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
 @contextmanager
 def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[str, ...] = (),
             drop_index: int = 0, hold_comment_until: str = "", redacted_contact: bool = False,
-            clock_file: str = ""):
+            clock_file: str = "", checklist_fixture: bool = False):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=serve, args=(child, str(database), port, fault, source_keys,
-                                                drop_index, hold_comment_until, redacted_contact, clock_file))
+                                                drop_index, hold_comment_until, redacted_contact, clock_file,
+                                                checklist_fixture))
     process.start()
     child.close()
     state = {}
@@ -307,8 +311,12 @@ def verify(args: argparse.Namespace) -> dict:
         configuration = getattr(args, "poll_configuration", None)
         assert not configuration or poll, "Configured poll selection needs a poll case"
         option_photos = getattr(args, "poll_option_photos", False)
+        question_photo = getattr(args, "poll_question_photo", False)
+        feedback_photo = getattr(args, "poll_feedback_photo", False)
         assert not option_photos or poll, "Option-photo originals need a poll case"
         quiz = quiz or configuration == "quiz-revote" or (not option_photos and configuration == "combined")
+        assert not question_photo or poll, "Question photos need a poll case"
+        assert not feedback_photo or quiz, "Feedback photos need a quiz case"
         expire_on_loss = getattr(args, "expire_poll_on_loss", False)
         assert not expire_on_loss or configuration in {"timed", "hidden", "combined", "open-combined"}
         open_answers = bool(configuration and configuration.startswith("open-"))
@@ -397,6 +405,8 @@ def verify(args: argparse.Namespace) -> dict:
                 config["poll_configuration"] = configuration or ""
                 config["poll_expired"] = False
                 config["poll_option_photos"] = option_photos
+                config["poll_question_photo"] = question_photo
+                config["poll_feedback_photo"] = feedback_photo
                 if option_photos:
                     config["poll_option_photo_colors"] = [[220, 40, 60],
                         [20, 100, 210] if poll.endswith("multiple") else []]
@@ -473,7 +483,7 @@ def verify(args: argparse.Namespace) -> dict:
             gate = str(ui / "album-batch-comment-release") if scenario.startswith("cancel-") or config["capture_pending"] else ""
             with service(database, fault=fault, source_keys=seed_keys, drop_index=drop_index,
                          hold_comment_until=gate, redacted_contact=contact == "redacted-contact",
-                         clock_file=str(clock_file)) as first:
+                         clock_file=str(clock_file), checklist_fixture=(case == "unsupported")) as first:
                 first["evidence"] = folder / "first-service.json"
                 with Peer(("127.0.0.1", first["port"])) as actor:
                     actor.login("alice")
@@ -520,19 +530,29 @@ def verify(args: argparse.Namespace) -> dict:
                                 payload["settings"] = {"revoting": False,
                                     "correct_options": [0, 1] if multiple else [1],
                                     "explanation": "Original answer feedback"}
-                            if configuration or option_photos:
+                            if question_photo:
+                                payload["photo_b64"] = base64.b64encode(PHOTOS[0][1]).decode("ascii")
+                                payload.setdefault("settings", {})
+                            if configuration or option_photos or feedback_photo:
                                 payload["settings"] = poll_configuration(configuration, multiple,
-                                    int(time.time() * 1000) + (0 if expire_on_loss else 3_600_000), option_photos, quiz)
+                                    int(time.time() * 1000) + (0 if expire_on_loss else 3_600_000), option_photos, quiz,
+                                    feedback_photo)
                             if (quiz and not quiz_creator) or open_answers:
                                 with Peer(("127.0.0.1", first["port"])) as creator:
                                     creator.login("bob")
                                     created = expect(creator, MessageType.POLL_CREATE_CONFIGURED_REQUEST,
                                         payload, "poll_updated")
+                                feedback_id = created["poll"]["explanation_photo_id"]
+                                question_media = {name: created[name] for name in
+                                    ("attachment_id", "filename", "mime_type", "size_bytes")}
                                 response = actor.request(MessageType.POLL_GET_REQUEST, {
                                     "conversation_id": saved, "message_id": created["message_id"]})
                             else:
-                                response = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST if quiz or configuration or option_photos
+                                response = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST if quiz or configuration or option_photos or question_photo
                                     else MessageType.POLL_CREATE_REQUEST, payload)
+                                feedback_id = response.get("payload", {}).get("poll", {}).get("explanation_photo_id", "")
+                                question_media = {name: response.get("payload", {}).get(name, 0 if name == "size_bytes" else "")
+                                    for name in ("attachment_id", "filename", "mime_type", "size_bytes")}
                             assert response["type"] == "poll_updated", response.get("payload", {}).get("code")
                             payload = response["payload"]
                             assert [option["text"] for option in payload["poll"]["options"]] == ["A", "B"]
@@ -542,7 +562,9 @@ def verify(args: argparse.Namespace) -> dict:
                                 if open_answers:
                                     assert payload["poll"]["can_add_option"] is True
                             source_rows.append({"id": payload["message_id"], "group": "", "photo": False,
-                                "poll": True, "poll_data": payload["poll"], "text": question, "formatting": None})
+                                "poll": True, "poll_data": payload["poll"], "text": question, "formatting": None,
+                                "feedback_photo_id": feedback_id,
+                                **question_media})
                             return payload["message_id"]
                         if contact:
                             time.sleep(0.21)
@@ -620,15 +642,13 @@ def verify(args: argparse.Namespace) -> dict:
                         selected.extend((source_note(), source_note()))
                     elif case == "unsupported":
                         time.sleep(0.21)
-                        result = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
-                            "conversation_id": saved, "question": "Unsupported protected poll",
-                            "options": ["A", "B"], "multiple_choice": False,
-                            "photo_b64": base64.b64encode(PHOTOS[0][1]).decode("ascii"),
-                            "settings": {"public_votes": True}})
-                        assert result["type"] == "poll_updated", result.get("payload", {}).get("code")
+                        result = actor.request(MessageType.CHECKLIST_CREATE_REQUEST, {
+                            "conversation_id": saved, "title": "Unsupported protected checklist",
+                            "tasks": ["Build", "Test"], "allow_add": False, "allow_mark": True})
+                        assert result["type"] == "checklist_updated", result.get("payload", {}).get("code")
                         identifier = result["payload"]["message_id"]
                         source_rows.append({"id": identifier, "group": "", "photo": False, "unsupported": True,
-                            "text": "Unsupported protected poll", "formatting": None})
+                            "text": result["payload"]["text"], "formatting": None})
                         selected = [*source_groups[0], identifier]
                     wanted = set(selected)
                     selected_rows = [row for row in source_rows if row["id"] in wanted]
@@ -643,7 +663,8 @@ def verify(args: argparse.Namespace) -> dict:
                            if rows[0].get("file") else {}),
                         **({"contact": True, "contact_card": rows[0]["contact_card"]}
                            if rows[0].get("contact") else {}),
-                        **({"poll": True, "poll_data": rows[0]["poll_data"], "poll_question": rows[0]["text"]}
+                        **({"poll": True, "poll_data": rows[0]["poll_data"], "poll_question": rows[0]["text"],
+                            **{name: rows[0][name] for name in ("attachment_id", "filename", "mime_type", "size_bytes", "feedback_photo_id")}}
                            if rows[0].get("poll") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
                     config.update(source=saved, destination=destination, source_groups=source_groups,
@@ -792,7 +813,24 @@ def verify(args: argparse.Namespace) -> dict:
                                 assert [option["text"] for option in message["poll"]["options"]] == expected_options
                                 assert message["poll"]["can_close"] is False
                                 assert message["poll"]["can_add_option"] is False
-                                assert not message.get("attachment_id")
+                                for field in ("attachment_id", "filename", "mime_type", "size_bytes"):
+                                    assert message[field] == source_row[field], field
+                                for photo_id, photo_bytes in (
+                                    (source_row["attachment_id"], PHOTOS[0][1]),
+                                    (source_row["feedback_photo_id"], PHOTOS[1][1]),
+                                ):
+                                    if not photo_id:
+                                        continue
+                                    fetched = recipient.request(MessageType.ATTACHMENT_FETCH_REQUEST,
+                                        {"attachment_id": photo_id})
+                                    hidden_feedback = (photo_id == source_row["feedback_photo_id"]
+                                        and not message["poll"]["explanation_photo_id"])
+                                    if hidden_feedback:
+                                        assert fetched["type"] == "error"
+                                        assert fetched["payload"]["code"] == "attachment_access_denied"
+                                    else:
+                                        assert fetched["type"] == "attachment_fetch_response"
+                                        assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == photo_bytes
                             if source_row.get("contact"):
                                 assert message["contact_card"] == source_row["contact_card"]
                                 assert not message.get("attachment_id")
@@ -847,6 +885,8 @@ def main() -> None:
     parser.add_argument("--case", action="append", choices=tuple(CASES))
     parser.add_argument("--poll-configuration", choices=POLL_CONFIGURATIONS)
     parser.add_argument("--poll-option-photos", action="store_true")
+    parser.add_argument("--poll-question-photo", action="store_true")
+    parser.add_argument("--poll-feedback-photo", action="store_true")
     parser.add_argument("--expire-poll-on-loss", action="store_true")
     parser.add_argument("--append-poll-on-loss", action="store_true")
     args = parser.parse_args()

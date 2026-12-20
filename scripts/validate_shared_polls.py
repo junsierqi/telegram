@@ -362,8 +362,11 @@ def verify(kind: str, directory: Path) -> None:
     print(f"[ok] {kind}: real shared forwards, votes, authority, viewer pushes, atomic rollback, expiry and reload")
 
 
-def verify_option_photos(kind: str, directory: Path, quiz: bool = False) -> None:
+def verify_option_photos(kind: str, directory: Path, quiz: bool = False,
+                         question_photo: bool = False, feedback_photo: bool = False) -> None:
+    assert not feedback_photo or quiz
     prefix = "quiz-option-photos." if quiz else "option-photos."
+    prefix = ("question-" if question_photo else "") + ("feedback-" if feedback_photo else "") + prefix
     storage = {"state_file" if kind == "json" else "db_file": str(directory / (prefix + kind))}
     app = ServerApplication(**storage)
     copies = []
@@ -385,22 +388,41 @@ def verify_option_photos(kind: str, directory: Path, quiz: bool = False) -> None
             if quiz:
                 settings.update(revoting=False, correct_options=answers,
                                 explanation="Original answer feedback")
+            if feedback_photo:
+                settings["explanation_photo_b64"] = SECOND_OPTION_PHOTO
             created = expect(alice, MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
                 "conversation_id": chat, "question": "Shared option photos " + name,
                 "options": ["Photo A", "Option B"], "multiple_choice": multiple,
                 "settings": settings,
+                "photo_b64": POLL_PHOTO if question_photo else "",
             }, "poll_updated")
             original = created["message_id"]
             photo_ids = created["poll"]["option_photo_ids"]
             assert photo_ids[0] and bool(photo_ids[1]) == multiple
             assert not multiple or photo_ids[0] != photo_ids[1]
-            copied = forward(bob, chat, original, own, "shared-option-photo-" + name)
+            feedback_id = created["poll"]["explanation_photo_id"]
+            if feedback_photo:
+                assert feedback_id
+                error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": feedback_id},
+                      "attachment_access_denied")
+            if question_photo or feedback_photo:
+                copied = expect(bob, MessageType.MESSAGE_FORWARD, {
+                    "source_conversation_id": chat, "source_message_id": original,
+                    "target_conversation_id": own, "request_id": "shared-option-photo-" + name,
+                    "drop_author": True, "drop_media_captions": True,
+                }, "message_deliver")
+            else:
+                copied = forward(bob, chat, original, own, "shared-option-photo-" + name)
+            assert copied["text"] == "Shared option photos " + name
+            for field in ("attachment_id", "filename", "mime_type", "size_bytes"):
+                assert copied[field] == created[field], field
             copy_id = copied["message_id"]
             assert copied["poll"]["option_photo_ids"] == photo_ids
             assert copied["poll"]["can_close"] is False and copied["poll"]["can_add_option"] is False
             assert copied["poll"]["quiz"] == quiz
             if quiz:
                 assert copied["poll"]["correct_options"] == [] and copied["poll"]["explanation"] == ""
+                assert copied["poll"]["explanation_photo_id"] == ""
             order = get_poll(bob, own, copy_id)["option_order"]
             if opened:
                 added = expect(bob, MessageType.POLL_ADD_OPTION_REQUEST, {
@@ -415,20 +437,23 @@ def verify_option_photos(kind: str, directory: Path, quiz: bool = False) -> None
             if quiz:
                 assert voted["correct_options"] == answers and voted["explanation"] == "Original answer feedback"
                 assert voted["option_photo_ids"] == photo_ids
+                assert voted["explanation_photo_id"] == feedback_id
             assert get_poll(alice, chat, original)["total_voters"] == 1
             expect(alice, MessageType.MESSAGE_DELETE, {
                 "conversation_id": chat, "message_id": original,
             }, "message_deleted")
-            for identifier, photo in zip(photo_ids, photos):
+            media = list(zip(photo_ids, photos)) + [
+                (created["attachment_id"], POLL_PHOTO), (feedback_id, SECOND_OPTION_PHOTO)]
+            for identifier, photo in media:
                 if identifier:
                     assert expect(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {
                         "attachment_id": identifier,
                     }, "attachment_fetch_response")["content_b64"] == photo
-            copies.append((copy_id, photo_ids, photos, picks, opened))
+            copies.append((copy_id, photo_ids, media, picks, opened, feedback_id))
     restored = ServerApplication(**storage)
     with local_server(restored) as endpoint, Peer(endpoint) as bob:
         login(bob, "bob", "option-photo-reload")
-        for copy_id, photo_ids, photos, picks, opened in copies:
+        for copy_id, photo_ids, media, picks, opened, feedback_id in copies:
             poll = get_poll(bob, own, copy_id)
             assert poll["option_photo_ids"] == photo_ids + ([""] if opened else [])
             assert poll["my_choices"] == picks and poll["can_close"] is False
@@ -436,13 +461,14 @@ def verify_option_photos(kind: str, directory: Path, quiz: bool = False) -> None
             assert poll["quiz"] == quiz
             if quiz:
                 assert poll["correct_options"] == picks and poll["explanation"] == "Original answer feedback"
-            for identifier, photo in zip(photo_ids, photos):
+                assert poll["explanation_photo_id"] == feedback_id
+            for identifier, photo in media:
                 if identifier:
                     assert expect(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {
                         "attachment_id": identifier,
                     }, "attachment_fetch_response")["content_b64"] == photo
     label = "quiz" if quiz else "nonquiz"
-    print(f"[ok] {kind}: {len(copies)} {label} option-photo original/copy/vote/source-delete/reload paths")
+    print(f"[ok] {kind}: {len(copies)} {label} option-photo paths question={question_photo} feedback={feedback_photo}")
 
 
 def main() -> int:
@@ -451,6 +477,10 @@ def main() -> int:
             verify(kind, Path(directory))
             verify_option_photos(kind, Path(directory))
             verify_option_photos(kind, Path(directory), quiz=True)
+            verify_option_photos(kind, Path(directory), question_photo=True)
+            verify_option_photos(kind, Path(directory), quiz=True, question_photo=True)
+            verify_option_photos(kind, Path(directory), quiz=True, feedback_photo=True)
+            verify_option_photos(kind, Path(directory), quiz=True, question_photo=True, feedback_photo=True)
     return 0
 
 

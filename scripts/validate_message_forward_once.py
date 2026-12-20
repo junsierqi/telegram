@@ -72,7 +72,8 @@ POLL_CONFIGURATIONS = (
 
 
 def poll_configuration(name: str | None, multiple: bool, now_ms: int,
-                       option_photos: bool = False, quiz: bool = False) -> dict:
+                       option_photos: bool = False, quiz: bool = False,
+                       feedback_photo: bool = False) -> dict:
     """Owned settings; answer truth is independent of the viewer's choices."""
     settings = {
         "description": {"description": "Original configured description"},
@@ -95,7 +96,7 @@ def poll_configuration(name: str | None, multiple: bool, now_ms: int,
                           "close_at_ms": now_ms + 90_000, "hide_results": True},
     }
     result = settings[name] if name is not None else {}
-    if option_photos:
+    if option_photos or feedback_photo:
         assert not quiz or not result.get("open_answers"), "Quizzes cannot add open answers"
         if quiz:
             result.setdefault("revoting", False)
@@ -104,8 +105,12 @@ def poll_configuration(name: str | None, multiple: bool, now_ms: int,
         else:
             result.pop("correct_options", None)
             result.pop("explanation", None)
-        result["option_photos_b64"] = [base64.b64encode(PHOTOS[0][1]).decode("ascii"),
-                                     base64.b64encode(PHOTOS[1][1]).decode("ascii") if multiple else ""]
+        if option_photos:
+            result["option_photos_b64"] = [base64.b64encode(PHOTOS[0][1]).decode("ascii"),
+                                         base64.b64encode(PHOTOS[1][1]).decode("ascii") if multiple else ""]
+        if feedback_photo:
+            assert quiz, "Feedback photos need a quiz"
+            result["explanation_photo_b64"] = base64.b64encode(PHOTOS[1][1]).decode("ascii")
     return result
 
 

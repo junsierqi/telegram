@@ -52193,6 +52193,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const bool public_votes = expected_poll.value("public_votes").toBool();
                 const bool open_answers = expected_poll.value("open_answers").toBool();
                 const bool option_photos = config.value("poll_option_photos").toBool();
+                const bool question_photo = config.value("poll_question_photo").toBool();
+                const auto feedback_photo_id = config.value("poll_feedback_photo_id").toString();
                 const auto photo_colors = config.value("poll_option_photo_colors").toArray();
                 const bool configured = !config.value("poll_configuration").toString().isEmpty();
                 const bool expired = config.value("poll_expired").toBool();
@@ -52249,6 +52251,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && widget->height() >= std::max(1, hint.height())
                         && QRegion(widget->rect()).subtracted(widget->visibleRegion()).isEmpty();
                 };
+                const auto reveal = [](QWidget* widget) {
+                    for (auto* parent = widget ? widget->parentWidget() : nullptr; parent; parent = parent->parentWidget()) {
+                        if (auto* scroll = qobject_cast<QScrollArea*>(parent)) {
+                            scroll->ensureWidgetVisible(widget);
+                            return;
+                        }
+                    }
+                };
                 const auto voter_control = [active_choice](const QWidget* page, int index) -> QPushButton* {
                     const auto* current = active_choice(page, index);
                     auto* row = current ? current->parentWidget() : nullptr;
@@ -52294,8 +52304,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         for (auto* button : group->buttons()) {
                             const int index = group->id(button);
                             const auto color = index < photo_colors.size() ? photo_colors[index].toArray() : QJsonArray();
-                            const auto* photo = button->parentWidget()->findChild<QLabel*>(
+                            auto* photo = button->parentWidget()->findChild<QLabel*>(
                                 "pollChoicePhoto" + QString::number(index), Qt::FindDirectChildrenOnly);
+                            if (photo && !color.isEmpty()) {
+                                reveal(photo);
+                            }
                             if (color.isEmpty() ? photo != nullptr
                                 : !photo || !fully_visible(photo) || !photo_matches(photo->pixmap(), color)) {
                                 return false;
@@ -52304,6 +52317,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         return true;
                     }, "Actual poll option thumbnails changed canonical choices or pixels");
                 };
+                const auto wait_feedback_photo = [&](const QWidget* results, const QString& expected) {
+                    wait([&] {
+                        const auto* poll = current_poll();
+                        auto* photo = results->findChild<QLabel*>("pollResultsExplanationPhoto");
+                        if (photo && !expected.isEmpty()) {
+                            reveal(photo);
+                        }
+                        return poll && qstr(poll->explanation_photo_id) == expected && photo
+                            && (expected.isEmpty() ? !photo->isVisible()
+                                : fully_visible(photo) && photo_matches(photo->pixmap(), QJsonArray{20, 100, 210}));
+                    }, "Actual quiz feedback photo differed from authorized canonical disclosure or pixels");
+                };
+                if (question_photo) {
+                    wait([&] {
+                        return photo_matches(index_for().data(desktop_ui::BubbleMessageModel::ThumbnailRole)
+                            .value<QPixmap>(), QJsonArray{220, 40, 60});
+                    }, "Actual poll timeline lost its canonical question photo pixels");
+                }
                 if (option_photos) {
                     wait([&] {
                         const auto choices = index_for().data(desktop_ui::BubbleMessageModel::PollBodyRole)
@@ -52323,6 +52354,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         }
                         return true;
                     }, "Actual poll timeline did not load original option photo pixels");
+                }
+                if (option_photos || question_photo) {
                     QStyleOptionViewItem photo_style;
                     photo_style.widget = messages_->viewport();
                     photo_style.rect = QRect(0, 0, messages_->viewport()->width(), 1);
@@ -52334,7 +52367,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         QPainter painter(&painted);
                         photo_delegate->paint(&painter, photo_style, index_for());
                     }
-                    for (const auto& value : photo_colors) {
+                    auto painted_colors = photo_colors;
+                    if (question_photo) {
+                        painted_colors.push_back(QJsonArray{220, 40, 60});
+                    }
+                    for (const auto& value : painted_colors) {
                         const auto color = value.toArray();
                         if (color.isEmpty()) {
                             continue;
@@ -52346,7 +52383,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                 found = painted.pixelColor(x, y) == expected;
                             }
                         }
-                        require(found, "Actual poll delegate did not paint original option photo pixels");
+                        require(found, "Actual poll delegate did not paint original question/option photo pixels");
                     }
                 }
                 const auto body = index_for().data(desktop_ui::BubbleMessageModel::PollBodyRole).toMap();
@@ -52374,16 +52411,28 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     QPointF(messages_->viewport()->mapToGlobal(area.center())), Qt::LeftButton,
                     Qt::NoButton, Qt::NoModifier);
                 QApplication::sendEvent(messages_->viewport(), &click);
-                wait([this, active_choice, fully_visible] {
+                wait([this, active_choice, fully_visible, reveal] {
                     const auto* page = first_top_level("pollResultsModal");
                     const auto* first = page ? active_choice(page, 0) : nullptr;
-                    const auto* second = page ? active_choice(page, 1) : nullptr;
+                    auto* second = page ? active_choice(page, 1) : nullptr;
+                    reveal(second);
                     return first && second && first->isVisible() && second->isVisible()
                         && fully_visible(first)
                         && fully_visible(second);
                 }, "Actual forwarded poll choices did not become visible");
                 auto* page = first_top_level("pollResultsModal");
                 wait_result_photos(page);
+                if (question_photo) {
+                    wait([&] {
+                        auto* photo = page->findChild<QLabel*>("pollResultsPhoto");
+                        reveal(photo);
+                        return photo && fully_visible(photo)
+                            && photo_matches(photo->pixmap(), QJsonArray{220, 40, 60});
+                    }, "Actual poll results lost its canonical question photo pixels");
+                    require(save_gui_smoke_capture(page, "album-poll-" + phase + "-question"),
+                        "Actual poll question photo capture failed");
+                    reveal(active_choice(page, 1));
+                }
                 auto* end = page->findChild<QPushButton*>("pollEnd");
                 auto* first = active_choice(page, 0);
                 auto* second = active_choice(page, 1);
@@ -52401,6 +52450,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     ? (multiple ? std::vector<int>{0, 1} : std::vector<int>{1}) : initial_answers;
                 const auto expected_feedback = expired && quiz
                     ? QString("Original answer feedback") : expected_poll.value("explanation").toString();
+                wait_feedback_photo(page, expired && quiz ? feedback_photo_id
+                    : expected_poll.value("explanation_photo_id").toString());
                 require(current_poll()->correct_options == expected_answers && feedback
                     && feedback->text() == expected_feedback
                     && feedback->isVisible() == !expected_feedback.isEmpty(),
@@ -52533,12 +52584,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     const int chosen = open_answers && current_poll()->options.size() == 3 ? 2 : 1;
                     second = active_choice(page, chosen);
                     require(first && second, "Actual poll choices unavailable after source append");
+                    reveal(second);
                     first->click();
                     second->click();
                     require(first->isChecked() == multiple && second->isChecked(),
                         "Actual single/multiple poll choice controls behave incorrectly");
                     auto* vote = page->findChild<QPushButton*>("pollVote");
-                    require(vote && vote->isEnabled(), "Actual forwarded poll vote unavailable");
+                    reveal(vote);
+                    require(vote && vote->isEnabled() && fully_visible(vote), "Actual forwarded poll vote unavailable");
+                    require(save_gui_smoke_capture(page, "album-poll-target-ready"),
+                        "Actual poll voting control capture failed");
                     vote->click();
                     const std::vector<int> wanted = multiple ? std::vector<int>{0, chosen} : std::vector<int>{chosen};
                     const auto answers = quiz ? wanted : std::vector<int>{};
@@ -52548,6 +52603,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         const auto* current_first = active_choice(page, 0);
                         const auto* current_second = active_choice(page, chosen);
                         const auto* current_feedback = page->findChild<QLabel*>("pollResultsExplanation");
+                        reveal(active_choice(page, chosen));
                         return poll && poll->total_voters == (hidden ? 0 : 1) && poll->my_choices == wanted
                             && poll->can_close == false && (!open_answers || poll->can_add_option == false)
                             && status && status->text() == status_title(1)
@@ -52578,18 +52634,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     if (public_votes && !hidden) {
                         wait([&] {
-                            const auto* button = voter_control(page, chosen);
+                            auto* button = voter_control(page, chosen);
+                            reveal(button);
                             return button && button->isVisible()
                                 && button->height() >= QFontMetrics(button->font()).height() + 7
                                 && fully_visible(button);
                         }, "Voted public voter control clipped its label or remained hidden");
                     }
                     wait_result_photos(page);
+                    wait_feedback_photo(page, quiz ? feedback_photo_id : QString());
                     require(save_gui_smoke_capture(page, "album-poll-target-voted"),
                         "Forwarded poll vote capture failed");
                     if (configured && revoting) {
                         auto* current_first = active_choice(page, 0);
                         auto* current_second = active_choice(page, chosen);
+                        reveal(current_second);
                         require(current_first && current_second && current_first->isEnabled()
                             && current_second->isEnabled(), "Configured revote choices unavailable");
                         if (multiple) {
@@ -52598,12 +52657,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             current_first->click();
                         }
                         auto* again = page->findChild<QPushButton*>("pollVote");
-                        require(again && again->isEnabled(), "Configured revote action unavailable");
+                        reveal(again);
+                        require(again && again->isEnabled() && fully_visible(again), "Configured revote action unavailable");
                         again->click();
                         wait([&] {
                             const auto* poll = current_poll();
                             const auto* current_first = active_choice(page, 0);
                             const auto* current_second = active_choice(page, chosen);
+                            reveal(active_choice(page, chosen));
                             return poll && poll->my_choices == std::vector<int>{0}
                                 && poll->correct_options == answers
                                 && poll->total_voters == (hidden ? 0 : 1)
@@ -71123,8 +71184,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 && row.attachment_id.empty() && row.filename.empty() && row.mime_type.empty()
                 && !row.size_bytes && !row.document_media && row.grouped_id.empty() && !row.poll;
             const bool poll = row.poll && backend::valid_forward_poll(*row.poll, row.text)
-                && row.attachment_id.empty() && row.filename.empty() && row.mime_type.empty()
-                && !row.size_bytes && !row.document_media && row.grouped_id.empty() && !row.contact_card;
+                && (text || (attachment && row.mime_type == "image/png" && row.attachment_id.size() <= 128))
+                && !row.document_media && row.grouped_id.empty() && !row.contact_card;
             if (row.deleted || row.scheduled || row.scheduled_at_ms || row.schedule_repeat_period
                     || (row.contact_card ? !contact : row.poll ? !poll : (!text && !attachment)) || row.checklist
                     || row.call_action || row.pin_action || row.send_forward_source || !row.send_request_id.empty()

@@ -191,6 +191,10 @@ void assert_poll_metadata(const chat::Message& message, const QJsonObject& opera
     const auto options = expected.value("options").toArray();
     require(backend::valid_forward_poll(*message.poll, message.text)
         && message.text == operation.value("poll_question").toString().toStdString()
+        && message.attachment_id == operation.value("attachment_id").toString().toStdString()
+        && message.filename == operation.value("filename").toString().toStdString()
+        && message.mime_type == operation.value("mime_type").toString().toStdString()
+        && message.size_bytes == operation.value("size_bytes").toInteger()
         && message.poll->multiple_choice == expected.value("multiple_choice").toBool()
         && message.poll->quiz == expected.value("quiz").toBool()
         && message.poll->revoting == expected.value("revoting").toBool(true)
@@ -229,10 +233,12 @@ void assert_poll_metadata(const chat::Message& message, const QJsonObject& opera
     }
     if (!known_answers.empty()) {
         require(message.poll->correct_options == known_answers
-            && message.poll->explanation == expected.value("explanation").toString().toStdString(),
+            && message.poll->explanation == expected.value("explanation").toString().toStdString()
+            && message.poll->explanation_photo_id == expected.value("explanation_photo_id").toString().toStdString(),
             "Original known quiz feedback changed");
     } else if (!message.poll->closed && (!message.poll->my_choices || message.poll->my_choices->empty())) {
-        require(message.poll->correct_options.empty() && message.poll->explanation.empty(),
+        require(message.poll->correct_options.empty() && message.poll->explanation.empty()
+            && message.poll->explanation_photo_id.empty(),
             "Unanswered noncreator quiz disclosed hidden feedback");
     }
 }
@@ -450,6 +456,7 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
                 poll.insert("poll_source_message", operation.value("ids").toArray().first());
                 poll.insert("poll_question", operation.value("poll_question"));
                 poll.insert("poll_data", operation.value("poll_data"));
+                poll.insert("poll_feedback_photo_id", operation.value("feedback_photo_id"));
                 actions.verify_poll(poll);
                 break;
             }
@@ -599,6 +606,7 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
                     poll.insert("poll_phase", "source");
                     poll.insert("poll_question", operation.value("poll_question"));
                     poll.insert("poll_data", operation.value("poll_data"));
+                    poll.insert("poll_feedback_photo_id", operation.value("feedback_photo_id"));
                     actions.verify_poll(poll);
                     break;
                 }

@@ -251,8 +251,8 @@ bool scalar_forward_content(const Message& message) {
         && message.attachment_id.empty() && message.filename.empty() && message.mime_type.empty()
         && !message.size_bytes && !message.document_media && message.grouped_id.empty() && !message.poll;
     const bool poll = message.poll && backend::valid_forward_poll(*message.poll, message.text)
-        && message.attachment_id.empty() && message.filename.empty() && message.mime_type.empty()
-        && !message.size_bytes && !message.document_media && message.grouped_id.empty() && !message.contact_card;
+        && (text || (attachment && message.mime_type == "image/png" && message.attachment_id.size() <= 128))
+        && !message.document_media && message.grouped_id.empty() && !message.contact_card;
     return (message.contact_card ? contact : message.poll ? poll : (text || attachment))
         && formatting && message.created_at_ms > 0
         && !message.scheduled && !message.scheduled_at_ms && !message.schedule_repeat_period
@@ -288,7 +288,7 @@ bool message_forward_metadata(const Message& message) {
         && message.forwarded_from_sender_user_id.find('\0') == std::string::npos
         && message.forwarded_from_name.find('\0') == std::string::npos
         && (message.forwarded_from_name.empty() || message.forwarded_from_sender_user_id.empty())
-        && (!source->options.drop_media_captions || message.attachment_id.empty()
+        && (!source->options.drop_media_captions || message.poll || message.attachment_id.empty()
             || (message.text.empty() && message.formatting.empty()))
         && (source->comment ? (source->confirmed_comment_message_id.empty()
                 || (!source->confirmed_comment_message_id.starts_with("local_")
@@ -2055,7 +2055,7 @@ std::optional<PendingMessageForward> ChatStore::add_pending_message_forward_impl
         message.poll->can_close = false;
         message.poll->can_add_option = false;
     }
-    if (options.drop_media_captions && !message.attachment_id.empty()) {
+    if (options.drop_media_captions && !message.poll && !message.attachment_id.empty()) {
         message.text.clear();
         message.formatting = {};
     }
@@ -2205,7 +2205,7 @@ bool ChatStore::resolve_pending_message_forward(const PendingMessageForward& int
             || (!intent.options.drop_author && !full_reference && (result.forwarded_from_name.empty()
                 || !result.forwarded_from_message_id.empty() || !result.forwarded_from_conversation_id.empty()
                 || !result.forwarded_from_sender_user_id.empty()))
-            || (intent.options.drop_media_captions && !result.replayed && !result.attachment_id.empty()
+            || (intent.options.drop_media_captions && !result.replayed && !result.poll && !result.attachment_id.empty()
                 && (!result.text.empty() || !result.formatting.empty()))) {
         return false;
     }
@@ -2220,7 +2220,9 @@ bool ChatStore::resolve_pending_message_forward(const PendingMessageForward& int
                 && (row->text != result.text || !equal_formatting(row->formatting, result.formatting)))) {
         return false;
     }
-    if (row->poll && (!backend::valid_forward_poll_progress(*row->poll, *result.poll)
+    if (row->poll && (row->attachment_id != result.attachment_id || row->filename != result.filename
+            || row->mime_type != result.mime_type || row->size_bytes != result.size_bytes
+            || !backend::valid_forward_poll_progress(*row->poll, *result.poll)
             || result.poll->revision < row->poll->revision || (row->poll->closed && !result.poll->closed)
             || result.poll->can_close.value_or(false) || result.poll->can_add_option.value_or(false))) {
         return false;

@@ -14,7 +14,9 @@ namespace telegram_like::client::backend {
             || poll.description.size() > 4096 || poll.close_at_ms < 0 || poll.close_at_ms > 9007199254740991LL
             || (poll.results_hidden && (!poll.close_at_ms || poll.closed || poll.total_voters != 0))
             || (poll.open_answers && (!poll.public_votes || poll.quiz))
-            || (!poll.shuffle_options && !poll.option_order.empty()) || !poll.explanation_photo_id.empty()
+            || (!poll.shuffle_options && !poll.option_order.empty())
+            || poll.explanation_photo_id.size() > 128
+            || poll.explanation_photo_id.find('\0') != std::string::npos
             || (poll.closed && poll.can_close.value_or(false))
             || (poll.can_add_option.value_or(false)
                 && (!poll.open_answers || poll.closed || poll.options.size() >= 12))) {
@@ -56,10 +58,10 @@ namespace telegram_like::client::backend {
     }
     if (poll.quiz) {
         if (poll.explanation.size() > 800 || !valid_choices(poll.correct_options)
-                || (poll.correct_options.empty() && !poll.explanation.empty())) {
+                || (poll.correct_options.empty() && (!poll.explanation.empty() || !poll.explanation_photo_id.empty()))) {
             return false;
         }
-    } else if (!poll.correct_options.empty() || !poll.explanation.empty()) {
+    } else if (!poll.correct_options.empty() || !poll.explanation.empty() || !poll.explanation_photo_id.empty()) {
         return false;
     }
     return true;
@@ -69,6 +71,7 @@ namespace telegram_like::client::backend {
     // Feedback already visible to this viewer is immutable; an answer/close may reveal previously hidden feedback.
     const bool feedback = !expected.correct_options.empty()
         ? expected.correct_options == current.correct_options && expected.explanation == current.explanation
+            && expected.explanation_photo_id == current.explanation_photo_id
         : current.correct_options.empty() || current.closed || (current.my_choices && !current.my_choices->empty());
     const bool results = expected.results_hidden == current.results_hidden
         || (expected.results_hidden && !current.results_hidden && current.closed);

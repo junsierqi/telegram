@@ -250,7 +250,7 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
     app = ServerApplication()
     structured = mode.startswith("checklist")
     poll = mode.startswith("poll")
-    basic = mode in ("basic", "checklist", "poll", "poll-media", "poll-option-photo", "poll-quiz-option-photo")
+    basic = mode in ("basic", "checklist", "poll", "poll-media", "poll-option-photo", "poll-quiz-option-photo", "poll-quiz-media")
     physical_drop = mode in ("drop", "checklist-drop", "poll-drop")
     if structured:
         app.state.account_features["u_alice"] = {"premium": True}
@@ -276,18 +276,20 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
                     with Peer(address) as bob:
                         bob.login("bob")
                         settings = {}
-                        if mode in {"poll-option-photo", "poll-quiz-option-photo"}:
+                        if mode in {"poll-option-photo", "poll-quiz-option-photo", "poll-quiz-media"}:
                             settings["option_photos_b64"] = [
                                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII=", ""]
-                        if mode == "poll-quiz-option-photo":
+                        if mode in {"poll-quiz-option-photo", "poll-quiz-media"}:
                             settings.update(revoting=False, correct_options=[1],
                                             explanation="Original answer feedback")
+                        if mode == "poll-quiz-media":
+                            settings["explanation_photo_b64"] = settings["option_photos_b64"][0]
                         source = expect(bob, MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
                             "conversation_id": "conv_alice_bob", "question": "SDK shared poll",
                             "options": ["A", "B"], "multiple_choice": False,
                             "settings": settings,
                             "photo_b64": ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII="
-                                          if mode == "poll-media" else ""),
+                                          if mode in {"poll-media", "poll-quiz-media"} else ""),
                         }, "poll_updated")
                 else:
                     source = expect(alice, MessageType.MESSAGE_SEND_ATTACHMENT, {
@@ -399,7 +401,7 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
 
                 server.RequestHandlerClass = Handler
             command = [str(binary.resolve()), str(address[1]), "conv_alice_bob", source["message_id"], own,
-                       mode, "caption" if mode in ("caption", "edited-caption", "poll-media") else "names"]
+                       mode, "caption" if mode in ("caption", "edited-caption", "poll-media", "poll-quiz-media") else "names"]
             result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
             (evidence / ("sdk-" + mode + ".log")).write_text(result.stdout + result.stderr)
             assert not result.returncode, result.stdout + result.stderr
@@ -433,7 +435,7 @@ def main() -> None:
                          "flags", "replay", "provenance", "caption", "edited-caption", "drop",
                          "checklist", "checklist-malformed", "checklist-flags", "checklist-completion",
                          "checklist-edited", "checklist-drop", "poll", "poll-media", "poll-option-photo",
-                         "poll-quiz-option-photo", "poll-flags",
+                         "poll-quiz-option-photo", "poll-quiz-media", "poll-flags",
                          "poll-counts", "poll-choices", "poll-capability", "poll-edited", "poll-drop"):
                 verify_sdk(args.binary, mode, evidence)
 

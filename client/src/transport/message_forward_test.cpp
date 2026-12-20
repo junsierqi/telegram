@@ -96,7 +96,8 @@ int main(int argc, char** argv) {
         const bool checklist = mode.starts_with("checklist");
         const bool poll = mode.starts_with("poll");
         const bool initial_success = mode == "basic" || mode == "checklist" || mode == "poll"
-            || mode == "poll-media" || mode == "poll-option-photo" || mode == "poll-quiz-option-photo";
+            || mode == "poll-media" || mode == "poll-option-photo" || mode == "poll-quiz-option-photo"
+            || mode == "poll-quiz-media";
         const backend::MessageForwardOptions options{true, std::string(argv[6]) == "caption"};
         const auto first = api->forward_message_with_options(argv[2], argv[3], argv[4], options);
         if (initial_success) {
@@ -138,8 +139,23 @@ int main(int argc, char** argv) {
             } else {
                 require(data.revision == 1 && data.total_voters == 0, "Poll forwarding reset or invented votes");
             }
-            if (mode == "poll-media") {
+            if (mode == "poll-media" || mode == "poll-quiz-media") {
                 require(!second.attachment_id.empty(), "Poll forwarding lost question media");
+                if (mode == "poll-quiz-media") {
+                    const auto original = api->get_poll(argv[2], argv[3]);
+                    require(original.ok && original.poll && data.quiz && data.correct_options.empty()
+                        && data.explanation.empty() && data.explanation_photo_id.empty()
+                        && data.options[0].photo_attachment_id == original.poll->options[0].photo_attachment_id
+                        && !data.options[0].photo_attachment_id.empty(),
+                        "Typed combined quiz media changed references or disclosed hidden feedback");
+                    const auto voted = api->vote_poll(argv[4], second.message_id, {1});
+                    require(voted.ok && voted.poll && voted.poll->correct_options == std::vector<int>{1}
+                        && voted.poll->explanation == "Original answer feedback"
+                        && !voted.poll->explanation_photo_id.empty(),
+                        "Typed quiz media answer did not reveal canonical feedback");
+                    const auto feedback = api->fetch_attachment(voted.poll->explanation_photo_id);
+                    require(feedback.ok && !feedback.content.empty(), "Typed quiz feedback photo unavailable after answer");
+                }
             } else if (mode == "poll-option-photo" || mode == "poll-quiz-option-photo") {
                 const auto original = api->get_poll(argv[2], argv[3]);
                 require(original.ok && original.poll && !data.options[0].photo_attachment_id.empty()

@@ -340,8 +340,12 @@ def verify(args: argparse.Namespace) -> dict:
             configuration = getattr(args, "poll_configuration", None)
             assert not configuration or poll, "Configured poll selection needs a poll case"
             option_photos = getattr(args, "poll_option_photos", False)
+            question_photo = getattr(args, "poll_question_photo", False)
+            feedback_photo = getattr(args, "poll_feedback_photo", False)
             assert not option_photos or poll, "Option-photo originals need a poll case"
             quiz = quiz or configuration == "quiz-revote" or (not option_photos and configuration == "combined")
+            assert not question_photo or poll, "Question photos need a poll case"
+            assert not feedback_photo or quiz, "Feedback photos need a quiz case"
             contact = next((name for name, cases in CONTACT_CASES.items() if selected_case in cases), "")
             if selected_case.startswith("raw-vcard-bad-contact-"):
                 contact = "raw-vcard"
@@ -458,13 +462,18 @@ def verify(args: argparse.Namespace) -> dict:
                             if poll:
                                 multiple = poll.endswith("multiple")
                                 settings = poll_configuration(configuration, multiple,
-                                    int(time.time() * 1000) + 3_600_000, option_photos, quiz) if configuration or option_photos else (
+                                    int(time.time() * 1000) + 3_600_000, option_photos, quiz,
+                                    feedback_photo) if configuration or option_photos or feedback_photo else (
                                     {"revoting": False, "correct_options": [0, 1] if multiple else [1],
                                      "explanation": "Original answer feedback"} if quiz else {})
-                                message = expect(peer, MessageType.POLL_CREATE_CONFIGURED_REQUEST if settings else MessageType.POLL_CREATE_REQUEST, {
+                                message = expect(peer, MessageType.POLL_CREATE_CONFIGURED_REQUEST if settings or question_photo else MessageType.POLL_CREATE_REQUEST, {
                                     "conversation_id": conversation_id, "question": "Original scalar poll",
                                     "options": ["A", "B"], "multiple_choice": multiple,
-                                    **({"settings": settings} if settings else {})}, "poll_updated")
+                                    **({"photo_b64": base64.b64encode(PHOTOS[0][1]).decode("ascii")} if question_photo else {}),
+                                    **({"settings": settings} if settings or question_photo else {})}, "poll_updated")
+                                manifest["question_media"] = {name: message[name] for name in
+                                    ("attachment_id", "filename", "mime_type", "size_bytes")}
+                                manifest["feedback_photo_id"] = message["poll"]["explanation_photo_id"]
                                 manifest["poll"] = message["poll"]
                                 if peer.actor != actor.actor:
                                     manifest["poll"] = expect(actor, MessageType.POLL_GET_REQUEST, {
@@ -651,10 +660,13 @@ def verify(args: argparse.Namespace) -> dict:
                     else:
                         assert copies[0]["text"] == "Original scalar poll"
                         assert copies[0]["poll_id"] == original_poll_id
+                        assert copies[0].get("attachment_id", "") == manifest["question_media"]["attachment_id"]
                     if not manifest["expect_rejection"]:
                         cached = json.loads(cache.read_text())
                         settled = next(m for room in cached["conversations"] for m in room["messages"]
                                        if room["conversation_id"] == target_id and m["message_id"] == copies[0]["message_id"])
+                        for field, value in manifest["question_media"].items():
+                            assert settled[field] == value, field
                         assert settled["poll"]["can_close"] is False
                         assert settled["poll"]["can_add_option"] is False
                         assert settled["poll"]["multiple_choice"] == poll.endswith("multiple")
@@ -683,6 +695,8 @@ def verify(args: argparse.Namespace) -> dict:
                                 "voted-replay", "closed-replay", "hidden-replay", "hidden-closed"}
                             assert settled["poll"].get("correct_options", []) == (expected_answers if knows_feedback else [])
                             assert settled["poll"]["explanation"] == ("Original answer feedback" if knows_feedback else "")
+                            assert settled["poll"].get("explanation_photo_id", "") == (
+                                manifest["feedback_photo_id"] if knows_feedback else "")
                             if case == "hidden-closed":
                                 assert settled["poll"]["closed"] and settled["poll"]["total_voters"] == 0
                             elif case == "hidden-replay":
@@ -693,6 +707,12 @@ def verify(args: argparse.Namespace) -> dict:
                         with service(storage) as recipient_service:
                             with Peer(("127.0.0.1", recipient_service["port"])) as recipient:
                                 recipient.login("bob")
+                                synced = expect(recipient, MessageType.CONVERSATION_SYNC,
+                                    {"conversation_ids": [target_id]}, "conversation_sync")
+                                wire = next(message for room in synced["conversations"] for message in room["messages"]
+                                    if message["message_id"] == copies[0]["message_id"])
+                                for field, value in manifest["question_media"].items():
+                                    assert wire.get(field, 0 if field == "size_bytes" else "") == value, field
                                 delivered = expect(recipient, MessageType.POLL_GET_REQUEST, {
                                     "conversation_id": target_id, "message_id": copies[0]["message_id"]}, "poll_updated")["poll"]
                                 assert delivered["can_close"] is False
@@ -712,10 +732,27 @@ def verify(args: argparse.Namespace) -> dict:
                                     assert voted["my_choices"] == [2] and shared["revision"] == voted["revision"]
                                     assert voted["options"] == shared["options"]
                                     assert voted["can_add_option"] is False
+                                recipient_knows = False
                                 if quiz:
                                     recipient_knows = (state.state.poll_records[original_poll_id].creator_user_id == "u_bob"
                                                        or case in {"closed-replay", "hidden-closed"})
                                     assert delivered["correct_options"] == (expected_answers if recipient_knows else [])
+                                    assert delivered["explanation_photo_id"] == (
+                                        manifest["feedback_photo_id"] if recipient_knows else "")
+                                for photo_id, photo_bytes in (
+                                    (manifest["question_media"]["attachment_id"], PHOTOS[0][1]),
+                                    (manifest["feedback_photo_id"], PHOTOS[1][1]),
+                                ):
+                                    if not photo_id:
+                                        continue
+                                    response = recipient.request(MessageType.ATTACHMENT_FETCH_REQUEST,
+                                        {"attachment_id": photo_id})
+                                    if photo_id == manifest["feedback_photo_id"] and not recipient_knows:
+                                        assert response["type"] == "error"
+                                        assert response["payload"]["code"] == "attachment_access_denied"
+                                    else:
+                                        assert response["type"] == "attachment_fetch_response"
+                                        assert base64.b64decode(response["payload"]["content_b64"], validate=True) == photo_bytes
                             if quiz and not settled["poll"]["revoting"] and case in {"hidden-replay", "voted-replay"}:
                                 with Peer(("127.0.0.1", recipient_service["port"])) as actor:
                                     actor.login("alice")
@@ -774,6 +811,8 @@ def main() -> None:
     parser.add_argument("--skip-codec", action="store_true")
     parser.add_argument("--poll-configuration", choices=POLL_CONFIGURATIONS)
     parser.add_argument("--poll-option-photos", action="store_true")
+    parser.add_argument("--poll-question-photo", action="store_true")
+    parser.add_argument("--poll-feedback-photo", action="store_true")
     parser.add_argument("--append-poll-on-loss", action="store_true")
     args = parser.parse_args()
     report = verify(args)

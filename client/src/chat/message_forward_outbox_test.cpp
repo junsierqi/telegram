@@ -680,7 +680,7 @@ void verify_state() {
                 },
                 [](auto& poll) { poll.can_close = true; },
                 [](auto& poll) { poll.can_add_option = true; },
-                [](auto& poll) { poll.explanation_photo_id = "deferred-feedback-photo"; },
+                [](auto& poll) { poll.explanation_photo_id.assign(129, 'f'); },
             };
             for (const auto& change : changes) {
                 auto invalid = receipt;
@@ -724,6 +724,133 @@ void verify_state() {
                 closed.poll->options[1].vote_count = 0;
                 require(ended.resolve_pending_message_forward(*ended_pending, closed),
                     "Closed photo quiz could not reveal canonical feedback");
+            }
+        }
+    }
+    for (const auto content : {SourceContent::PollSingle, SourceContent::PollMultiple,
+            SourceContent::QuizSingle, SourceContent::QuizMultiple}) {
+        for (const bool question_photo : {false, true}) {
+            for (const bool known_feedback : {false, true}) {
+                const bool quiz = content == SourceContent::QuizSingle || content == SourceContent::QuizMultiple;
+                auto original = *row(source_store(content), source, "msg_source_0");
+                original.formatting.spans.push_back({0, 8, "**"});
+                if (question_photo) {
+                    original.attachment_id.assign(128, 'q');
+                    original.filename = "question.png";
+                    original.mime_type = "image/png";
+                    original.size_bytes = 70;
+                }
+                if (quiz) {
+                    original.poll->options[0].photo_attachment_id = "option-photo";
+                    if (known_feedback) {
+                        original.poll->explanation_photo_id.assign(128, 'f');
+                    } else {
+                        original.poll->correct_options.clear();
+                        original.poll->explanation.clear();
+                        original.poll->can_close = false;
+                    }
+                }
+                const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {original}};
+                for (const bool drop_caption : {false, true}) {
+                    auto media = owned_store();
+                    const auto pending = media.add_pending_message_forward(preview, target, {true, drop_caption});
+                    require(pending.has_value(), "Canonical poll question/feedback media original refused");
+                    const auto* local = row(media, target, pending->local_message_id);
+                    require(local && local->text == original.text
+                        && local->formatting.spans.size() == original.formatting.spans.size()
+                        && local->attachment_id == original.attachment_id,
+                        "Media caption flag erased structured poll question/formatting/media");
+                    const auto retained = snapshot(media);
+                    auto receipt = acknowledgement(*pending, content);
+                    receipt.formatting = original.formatting;
+                    receipt.attachment_id = original.attachment_id;
+                    receipt.filename = original.filename;
+                    receipt.mime_type = original.mime_type;
+                    receipt.size_bytes = original.size_bytes;
+                    receipt.poll->options[0].photo_attachment_id = original.poll->options[0].photo_attachment_id;
+                    if (quiz) {
+                        receipt.poll->explanation_photo_id.assign(128, 'f');
+                        if (!known_feedback) {
+                            require(!media.resolve_pending_message_forward(*pending, receipt) && snapshot(media) == retained,
+                                "Unanswered quiz disclosed feedback photo");
+                            receipt.poll->my_choices = std::vector<int>{1};
+                            receipt.poll->total_voters = 1;
+                            receipt.poll->options[1].vote_count = 1;
+                            receipt.poll->revision = 2;
+                        }
+                    }
+                    std::vector<std::function<void(backend::MessageResult&)>> changes{
+                        [](auto& value) { value.attachment_id = "different-question-photo"; },
+                        [](auto& value) { value.filename = "different.png"; },
+                        [](auto& value) { value.mime_type = "image/jpeg"; },
+                        [](auto& value) { ++value.size_bytes; },
+                        [](auto& value) { value.text.clear(); },
+                        [](auto& value) { value.formatting = {}; },
+                        [](auto& value) { value.poll->explanation_photo_id.assign(129, 'f'); },
+                        [](auto& value) { value.poll->explanation_photo_id = std::string("bad\0id", 6); },
+                        [](auto& value) { value.poll->can_close = true; },
+                    };
+                    if (question_photo) {
+                        changes.push_back([](auto& value) { value.attachment_id.clear(); });
+                    }
+                    for (const auto& change : changes) {
+                        auto bad = receipt;
+                        change(bad);
+                        require(!media.resolve_pending_message_forward(*pending, bad) && snapshot(media) == retained,
+                            "Changed poll question media/formatting or malformed feedback consumed intent");
+                    }
+                    if (quiz && known_feedback) {
+                        for (const auto& changed : {std::string(), std::string("replacement-feedback")}) {
+                            auto bad = receipt;
+                            bad.poll->explanation_photo_id = changed;
+                            require(!media.resolve_pending_message_forward(*pending, bad) && snapshot(media) == retained,
+                                "Known feedback photo was removed/replaced");
+                        }
+                    }
+                    auto restored = owned_store();
+                    std::istringstream input(retained);
+                    require(restored.load_from_stream(input)
+                        && restored.resolve_pending_message_forward(*pending, receipt),
+                        "Canonical poll question/feedback media cache recovery failed");
+                    const auto* settled = row(restored, target, receipt.message_id);
+                    require(settled && settled->text == original.text && settled->attachment_id == original.attachment_id
+                        && settled->poll->explanation_photo_id == receipt.poll->explanation_photo_id,
+                        "Canonical question or feedback media changed on publication");
+                    if (quiz && !known_feedback) {
+                        auto ended = owned_store();
+                        const auto ended_pending = ended.add_pending_message_forward(preview, target, {true, drop_caption});
+                        require(ended_pending.has_value(), "Hidden feedback closure fixture refused");
+                        auto closed = receipt;
+                        closed.request_id = ended_pending->request_id;
+                        closed.poll->closed = true;
+                        closed.poll->my_choices = std::vector<int>{};
+                        closed.poll->total_voters = 0;
+                        closed.poll->options[1].vote_count = 0;
+                        require(ended.resolve_pending_message_forward(*ended_pending, closed),
+                            "Canonical closed quiz could not reveal feedback photo");
+                    }
+                }
+                if (question_photo) {
+                    const std::vector<std::function<void(chat::Message&)>> changes{
+                        [](auto& value) { value.attachment_id = "pending"; },
+                        [](auto& value) { value.attachment_id.assign(129, 'q'); },
+                        [](auto& value) { value.attachment_id.push_back('\0'); },
+                        [](auto& value) { value.filename.clear(); },
+                        [](auto& value) { value.mime_type = "application/pdf"; },
+                        [](auto& value) { value.size_bytes = 0; },
+                        [](auto& value) { value.size_bytes = media::photo_max_bytes + 1; },
+                        [](auto& value) { value.document_media = media::DocumentMedia{}; },
+                        [](auto& value) { value.grouped_id = "media_group_" + std::string(32, 'a'); },
+                    };
+                    for (const auto& change : changes) {
+                        auto invalid = preview;
+                        change(invalid.messages[0]);
+                        auto refused = owned_store();
+                        const auto before = snapshot(refused);
+                        require(!refused.add_pending_message_forward(invalid, target) && snapshot(refused) == before,
+                            "Malformed or unsupported poll question media admitted");
+                    }
+                }
             }
         }
     }
@@ -921,7 +1048,7 @@ void verify_state() {
         [](auto& value) { value.poll->options[0].photo_attachment_id = std::string("bad\0photo", 9); },
         [](auto& value) {
             value.poll->quiz = true;
-            value.poll->explanation_photo_id = "deferred-feedback-photo";
+            value.poll->explanation_photo_id = "answerless-feedback-photo";
         },
         [](auto& value) { value.poll->options.resize(1); },
         [](auto& value) { value.poll->options.resize(13, value.poll->options.front()); },
