@@ -4,6 +4,7 @@
 #include "app_desktop/desktop_local_passcode.h"
 #include "chat/chat_store.h"
 #include "backend/contact_card.h"
+#include "backend/plain_poll.h"
 
 #include <QAction>
 #include <QApplication>
@@ -181,10 +182,29 @@ std::optional<backend::ContactCard> expected_contact(const QJsonObject& operatio
         fields.value("vcard").toString().toStdString()};
 }
 
+void assert_poll_metadata(const chat::Message& message, const QJsonObject& operation) {
+    require(message.poll.has_value() == operation.value("poll").toBool(), "Original poll presence changed");
+    if (!message.poll) {
+        return;
+    }
+    const auto expected = operation.value("poll_data").toObject();
+    const auto options = expected.value("options").toArray();
+    require(backend::valid_plain_poll(*message.poll, message.text)
+        && message.text == operation.value("poll_question").toString().toStdString()
+        && message.poll->multiple_choice == expected.value("multiple_choice").toBool()
+        && message.poll->options.size() == static_cast<std::size_t>(options.size())
+        && message.poll->can_close == false, "Protected poll definition or copy authority changed");
+    for (std::size_t index = 0; index != message.poll->options.size(); ++index) {
+        require(message.poll->options[index].text == options[static_cast<int>(index)].toObject()
+            .value("text").toString().toStdString(), "Original poll option changed");
+    }
+}
+
 void assert_pending_file_metadata(const chat::ChatStore& store, const QJsonObject& config) {
     for (const auto& value : expected_operations(config)) {
         const auto operation = value.toObject();
-        if (!operation.value("file").toBool() && !operation.value("contact").toBool()) {
+        if (!operation.value("file").toBool() && !operation.value("contact").toBool()
+                && !operation.value("poll").toBool()) {
             continue;
         }
         const auto source = operation.value("ids").toArray().first().toString().toStdString();
@@ -199,6 +219,7 @@ void assert_pending_file_metadata(const chat::ChatStore& store, const QJsonObjec
                 }
                 require(backend::equal_contact_card(message.contact_card, expected_contact(operation)),
                     "Protected contact metadata changed");
+                assert_poll_metadata(message, operation);
                 require(store.pending_message_forward(peer.conversation_id, message.message_id).has_value()
                     && message.filename == operation.value("filename").toString().toStdString()
                     && message.mime_type == operation.value("mime_type").toString().toStdString()
@@ -342,6 +363,7 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
             require(count == 1 && copies[offset]->grouped_id.empty(), "Scalar reference became a group");
             require(backend::equal_contact_card(copies[offset]->contact_card, expected_contact(operation)),
                 "Canonical contact fields changed");
+            assert_poll_metadata(*copies[offset], operation);
             if (operation.value("file").toBool()) {
                 require(copies[offset]->filename == operation.value("filename").toString().toStdString()
                     && copies[offset]->mime_type == operation.value("mime_type").toString().toStdString()
@@ -377,6 +399,24 @@ QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJs
                 actions.verify_contact(contact);
                 break;
             }
+        }
+    }
+    if (config.contains("poll_form") && actions.host->isVisible()) {
+        require(static_cast<bool>(actions.verify_poll), "Actual poll action callback unavailable");
+        std::size_t position = 0;
+        for (const auto& value : expected) {
+            const auto operation = value.toObject();
+            if (operation.value("poll").toBool()) {
+                auto poll = config;
+                poll.insert("message_id", QString::fromStdString(copies[position]->message_id));
+                poll.insert("poll_phase", "target");
+                poll.insert("poll_source_message", operation.value("ids").toArray().first());
+                poll.insert("poll_question", operation.value("poll_question"));
+                poll.insert("poll_data", operation.value("poll_data"));
+                actions.verify_poll(poll);
+                break;
+            }
+            position += static_cast<std::size_t>(operation.value("ids").toArray().size());
         }
     }
     if (config.contains("video_file") && actions.host->isVisible()) {
@@ -512,6 +552,21 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
         require(wait_for([&] { return frames_match(actions, visible_source); }),
             "Actual final source group photo pixels unavailable");
         assert_file_cards(actions, config);
+        if (config.contains("poll_form")) {
+            require(static_cast<bool>(actions.verify_poll), "Actual source poll callback unavailable");
+            for (const auto& value : expected) {
+                const auto operation = value.toObject();
+                if (operation.value("poll").toBool()) {
+                    auto poll = config;
+                    poll.insert("message_id", operation.value("ids").toArray().first());
+                    poll.insert("poll_phase", "source");
+                    poll.insert("poll_question", operation.value("poll_question"));
+                    poll.insert("poll_data", operation.value("poll_data"));
+                    actions.verify_poll(poll);
+                    break;
+                }
+            }
+        }
         if (config.contains("contact_form")) {
             require(static_cast<bool>(actions.verify_contact), "Source contact action callback unavailable");
             for (const auto& value : expected) {

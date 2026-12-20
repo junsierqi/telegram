@@ -3,6 +3,7 @@
 
 #include "contacts/vcard.h"
 #include "backend/contact_card.h"
+#include "backend/plain_poll.h"
 #include "app_desktop/tests/media_summary_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/tests/conversation_calls_smoke.h"
@@ -52177,6 +52178,133 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 require(composer_snapshot().text == draft.text, "Contact action consumed newer composer input");
             };
+            actions.verify_poll = [this, require](const QJsonObject& config) {
+                require(!args_.ui_preview, "Poll forwarding used preview simulation");
+                const auto identifier = config.value("message_id").toString();
+                const auto phase = config.value("poll_phase").toString();
+                const auto draft = composer_snapshot();
+                const auto selected = store_.selected_conversation_id();
+                const bool multiple = config.value("poll_data").toObject().value("multiple_choice").toBool();
+                const auto index_for = [&] {
+                    for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                        const auto index = messages_->model()->index(row, 0);
+                        if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == identifier) {
+                            return index;
+                        }
+                    }
+                    return QModelIndex();
+                };
+                const auto current_poll = [&]() -> const backend::PollSnapshot* {
+                    const auto* peer = store_.selected_conversation();
+                    if (peer) {
+                        for (const auto& message : peer->messages) {
+                            if (qstr(message.message_id) == identifier && message.poll && !message.deleted) {
+                                return &*message.poll;
+                            }
+                        }
+                    }
+                    return nullptr;
+                };
+                const auto wait = [require](const std::function<bool()>& predicate, const char* message) {
+                    QElapsedTimer timer;
+                    timer.start();
+                    while (!predicate() && timer.elapsed() < 30000) {
+                        qApp->processEvents(QEventLoop::AllEvents, 20);
+                        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                        QThread::msleep(5);
+                    }
+                    require(predicate(), message);
+                };
+                require(index_for().isValid() && index_for().data(desktop_ui::BubbleMessageModel::PollMessageRole).toBool(),
+                    "Actual forwarded poll row unavailable");
+                const auto body = index_for().data(desktop_ui::BubbleMessageModel::PollBodyRole).toMap();
+                const auto options = body.value("options").toList();
+                require(body.value("question").toString() == config.value("poll_question").toString()
+                    && options.size() == 2 && options[0].toMap().value("text").toString() == "A"
+                    && options[1].toMap().value("text").toString() == "B"
+                    && current_poll() && current_poll()->multiple_choice == multiple,
+                    "Actual poll timeline changed original question/options");
+                messages_->scrollTo(index_for(), QAbstractItemView::PositionAtCenter);
+                require(save_gui_smoke_capture(messages_, "album-poll-" + phase), "Poll timeline capture failed");
+                activate_smoke_window();
+                qApp->processEvents();
+                auto* delegate = dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
+                require(delegate, "Poll forwarding delegate unavailable");
+                QStyleOptionViewItem style;
+                style.initFrom(messages_);
+                style.rect = messages_->visualRect(index_for());
+                const auto area = delegate->contactCardRect(style, index_for());
+                require(!area.isEmpty() && messages_->viewport()->rect().contains(area.center()),
+                    "Actual poll card has no visible click target");
+                QMouseEvent click(QEvent::MouseButtonRelease, QPointF(area.center()),
+                    QPointF(messages_->viewport()->mapToGlobal(area.center())), Qt::LeftButton,
+                    Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(messages_->viewport(), &click);
+                wait([this] {
+                    const auto* page = first_top_level("pollResultsModal");
+                    const auto* first = page ? page->findChild<QAbstractButton*>("pollChoice0") : nullptr;
+                    const auto* second = page ? page->findChild<QAbstractButton*>("pollChoice1") : nullptr;
+                    return first && second && first->isVisible() && second->isVisible()
+                        && first->visibleRegion().contains(first->rect())
+                        && second->visibleRegion().contains(second->rect());
+                }, "Actual forwarded poll choices did not become visible");
+                auto* page = first_top_level("pollResultsModal");
+                auto* end = page->findChild<QPushButton*>("pollEnd");
+                auto* first = page->findChild<QAbstractButton*>("pollChoice0");
+                auto* second = page->findChild<QAbstractButton*>("pollChoice1");
+                require(end && first && second && end->isVisible() == (phase == "source")
+                    && first->text().startsWith("A  ") && second->text().startsWith("B  "),
+                    "Actual poll controls changed definitions or promoted forwarded authority");
+                require(save_gui_smoke_capture(page, "album-poll-" + phase + "-results"),
+                    "Actual poll results capture failed");
+                if (phase == "target") {
+                    first->click();
+                    second->click();
+                    require(first->isChecked() == multiple && second->isChecked(),
+                        "Actual single/multiple poll choice controls behave incorrectly");
+                    auto* vote = page->findChild<QPushButton*>("pollVote");
+                    require(vote && vote->isEnabled(), "Actual forwarded poll vote unavailable");
+                    vote->click();
+                    const std::vector<int> wanted = multiple ? std::vector<int>{0, 1} : std::vector<int>{1};
+                    wait([&] {
+                        const auto* poll = current_poll();
+                        const auto* status = page->findChild<QLabel*>("pollResultsStatus");
+                        const auto* current_first = page->findChild<QAbstractButton*>("pollChoice0");
+                        const auto* current_second = page->findChild<QAbstractButton*>("pollChoice1");
+                        return poll && poll->total_voters == 1 && poll->my_choices == wanted
+                            && poll->can_close == false && status && status->text() == "1 voter"
+                            && current_first && current_second
+                            && current_first->text() == (multiple ? "A  ·  1" : "A  ·  0")
+                            && current_second->text() == "B  ·  1"
+                            && current_first->visibleRegion().contains(current_first->rect())
+                            && current_second->visibleRegion().contains(current_second->rect());
+                    }, "Actual forwarded poll vote did not settle through Core/service");
+                    const auto original = client_->get_poll(config.value("source").toString().toStdString(),
+                        config.value("poll_source_message").toString().toStdString());
+                    require(!end->isVisible(), "Forwarded poll acquired the original creator's close control");
+                    if (config.value("scenario").toString() == "source-gone") {
+                        require(!original.ok, "Deleted poll source unexpectedly remained readable");
+                    } else {
+                        require(original.ok && original.poll && original.poll->my_choices == wanted
+                            && original.poll->total_voters == 1 && original.poll->options[1].vote_count == 1
+                            && original.poll->options[0].vote_count == (multiple ? 1 : 0)
+                            && original.poll->can_close == true,
+                            "Forwarded poll vote became an independent poll or changed creator authority");
+                    }
+                    require(save_gui_smoke_capture(page, "album-poll-target-voted"),
+                        "Forwarded poll vote capture failed");
+                }
+                QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                QApplication::sendEvent(page, &escape);
+                wait([this] { return first_top_level("pollResultsModal") == nullptr; },
+                    "Actual poll results did not close");
+                require(store_.selected_conversation_id() == selected && composer_snapshot().text == draft.text,
+                    "Poll results consumed newer composer input or changed the selected peer");
+                if (phase == "target") {
+                    require(save_gui_smoke_capture(messages_, "album-poll-target-voted-timeline"),
+                        "Voted poll timeline capture failed");
+                }
+            };
             actions.verify_sticker = [this, require](const QJsonObject& config) {
                 const auto draft = composer_snapshot();
                 const auto identifier = config.value("message_id").toString();
@@ -70631,9 +70759,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     || row.size_bytes <= telegram_like::client::media::photo_max_bytes);
             const bool contact = row.contact_card && backend::valid_message_contact_card(*row.contact_card)
                 && row.attachment_id.empty() && row.filename.empty() && row.mime_type.empty()
-                && !row.size_bytes && !row.document_media && row.grouped_id.empty();
+                && !row.size_bytes && !row.document_media && row.grouped_id.empty() && !row.poll;
+            const bool poll = row.poll && backend::valid_plain_poll(*row.poll, row.text)
+                && row.attachment_id.empty() && row.filename.empty() && row.mime_type.empty()
+                && !row.size_bytes && !row.document_media && row.grouped_id.empty() && !row.contact_card;
             if (row.deleted || row.scheduled || row.scheduled_at_ms || row.schedule_repeat_period
-                    || (row.contact_card ? !contact : (!text && !attachment)) || row.poll || row.checklist
+                    || (row.contact_card ? !contact : row.poll ? !poll : (!text && !attachment)) || row.checklist
                     || row.call_action || row.pin_action || row.send_forward_source || !row.send_request_id.empty()
                     || (!row.grouped_id.empty() && (row.mime_type != "image/png"
                         || !telegram_like::client::media::valid_media_group_id(row.grouped_id)))

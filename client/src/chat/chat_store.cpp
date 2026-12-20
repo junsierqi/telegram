@@ -1,4 +1,5 @@
 #include "chat/chat_store.h"
+#include "backend/plain_poll.h"
 #include "media/media_group.h"
 
 #include "transport/contact_card_codec.h"
@@ -248,10 +249,14 @@ bool scalar_forward_content(const Message& message) {
         });
     const bool contact = message.contact_card && backend::valid_message_contact_card(*message.contact_card)
         && message.attachment_id.empty() && message.filename.empty() && message.mime_type.empty()
-        && !message.size_bytes && !message.document_media && message.grouped_id.empty();
-    return (message.contact_card ? contact : (text || attachment)) && formatting && message.created_at_ms > 0
+        && !message.size_bytes && !message.document_media && message.grouped_id.empty() && !message.poll;
+    const bool poll = message.poll && backend::valid_plain_poll(*message.poll, message.text)
+        && message.attachment_id.empty() && message.filename.empty() && message.mime_type.empty()
+        && !message.size_bytes && !message.document_media && message.grouped_id.empty() && !message.contact_card;
+    return (message.contact_card ? contact : message.poll ? poll : (text || attachment))
+        && formatting && message.created_at_ms > 0
         && !message.scheduled && !message.scheduled_at_ms && !message.schedule_repeat_period
-        && !message.poll && !message.checklist
+        && !message.checklist
         && !message.call_action && !message.pin_action;
 }
 
@@ -269,6 +274,7 @@ bool canonical_forward_message(const Message& message) {
 bool message_forward_metadata(const Message& message) {
     const auto& source = message.send_forward_source;
     return source && source->options.valid() && scalar_forward_content(message)
+        && (!message.poll || !message.poll->can_close.value_or(false))
         && !message.send_album_size && !message.send_album_index && message.grouped_id.empty()
         && !message.edited && !message.pinned && !message.silent && !message.business_bot
         && message.reply_to_message_id.empty() && message.story_reply_to_id.empty()
@@ -2044,6 +2050,9 @@ std::optional<PendingMessageForward> ChatStore::add_pending_message_forward_impl
     message.send_media_clear_draft.reset();
     message.send_forward_source = PendingPhotoAlbumForwardSource{intent.source_conversation_id,
         intent.source_message_id, options, intent.comment, {}};
+    if (message.poll) {
+        message.poll->can_close = false;
+    }
     if (options.drop_media_captions && !message.attachment_id.empty()) {
         message.text.clear();
         message.formatting = {};
@@ -2204,7 +2213,14 @@ bool ChatStore::resolve_pending_message_forward(const PendingMessageForward& int
     }
     const auto* row = find_message(account_data().conversations, intent.conversation_id, intent.local_message_id);
     if (!backend::equal_contact_card(row->contact_card, result.contact_card)
-            || (row->contact_card && (row->text != result.text || !equal_formatting(row->formatting, result.formatting)))) {
+            || row->poll.has_value() != result.poll.has_value()
+            || ((row->contact_card || row->poll)
+                && (row->text != result.text || !equal_formatting(row->formatting, result.formatting)))) {
+        return false;
+    }
+    if (row->poll && (!backend::same_plain_poll_definition(*row->poll, *result.poll)
+            || result.poll->revision < row->poll->revision || (row->poll->closed && !result.poll->closed)
+            || result.poll->can_close.value_or(false))) {
         return false;
     }
     return publish_send_receipt(intent.conversation_id, intent.request_id, {result.message_id}, {result},
@@ -4165,13 +4181,14 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                             }
                             return false;
                         }
-                        if (!transport::valid_optional_contact_card(msg_object)) {
+                        if (!transport::valid_optional_contact_card(msg_object)
+                                || !transport::valid_optional_poll(msg_object)) {
                             if (error) {
                                 *error = "invalid_message_forward_intent";
                             }
                             return false;
                         }
-                        for (const auto* name : {"poll", "checklist",
+                        for (const auto* name : {"checklist",
                                                  "call_action", "pin_action", "business_bot"}) {
                             const auto* value = find_member(msg_object, name);
                             if (value && !std::holds_alternative<std::nullptr_t>(value->storage)) {

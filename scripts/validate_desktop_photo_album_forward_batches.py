@@ -97,6 +97,10 @@ for cases in CONTACT_CASES.values():
 CONTACT_CASES["redacted-contact"] = {"redacted-contact-" + name: FILE_CASES[name]
     for name in ("file", "file-loss", "file-mixed")}
 CASES.update(CONTACT_CASES["redacted-contact"])
+POLL_CASES = {kind: {kind + "-" + name: value for name, value in FILE_CASES.items()}
+              for kind in ("poll-single", "poll-multiple")}
+for cases in POLL_CASES.values():
+    CASES.update(cases)
 STICKER_DOCUMENTS = {kind: sticker_fixture(kind.removeprefix("sticker-"))[1] for kind in STICKER_CASES}
 STICKER_FILES = {kind: tuple((name + "-" + kind + "." + kind.removeprefix("sticker-"),
     sticker_fixture(kind.removeprefix("sticker-"))[2], sticker_fixture(kind.removeprefix("sticker-"))[0])
@@ -250,6 +254,8 @@ def verify(args: argparse.Namespace) -> dict:
     assert binary.is_file() and qt_bin.is_dir()
     evidence.mkdir(parents=True, exist_ok=False)
     sources = (
+        "client/src/backend/plain_poll.h", "client/src/transport/poll_codec.h",
+        "server/server/services/polls.py", "server/server/poll_records.py",
         "client/src/backend/contact_card.h", "client/src/transport/contact_card_codec.h",
         "scripts/validate_contact_vcard.py",
         "scripts/validate_message_forward_once.py",
@@ -289,6 +295,7 @@ def verify(args: argparse.Namespace) -> dict:
         folder = evidence / case
         folder.mkdir()
         record_case = case
+        poll = next((kind for kind, cases in POLL_CASES.items() if case in cases), "")
         contact = next((kind for kind, cases in CONTACT_CASES.items() if case in cases), "")
         explicit_file = case in AS_FILE_CASES
         video_case = case in VIDEO_CASES
@@ -297,7 +304,11 @@ def verify(args: argparse.Namespace) -> dict:
         sticker = next((kind for kind, cases in STICKER_CASES.items() if case in cases), "")
         music = "music" if case in MUSIC_CASES else "regular-audio" if case in REGULAR_AUDIO_CASES else ""
         animation = "gif" if case in GIF_CASES else "gifv" if case in GIFV_CASES else ""
-        if contact:
+        if poll:
+            case = case.removeprefix(poll + "-")
+            files = FILES
+            document = None
+        elif contact:
             case = case.removeprefix(contact + "-")
             files = FILES
             document = None
@@ -360,6 +371,8 @@ def verify(args: argparse.Namespace) -> dict:
                 "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
                 "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "mixed-last-loss",
                     "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
+            if poll:
+                config["poll_form"] = poll
             if sticker:
                 alt = document["sticker"]["alt"]
                 config.update(sticker_document=document, sticker_summary=alt + " Sticker" if alt else "Sticker",
@@ -462,6 +475,18 @@ def verify(args: argparse.Namespace) -> dict:
                         return identifier
 
                     def source_file(index: int = 0) -> str:
+                        if poll:
+                            time.sleep(0.21)
+                            question = "Original poll " + str(index + 1)
+                            response = actor.request(MessageType.POLL_CREATE_REQUEST, {
+                                "conversation_id": saved, "question": question, "options": ["A", "B"],
+                                "multiple_choice": poll == "poll-multiple"})
+                            assert response["type"] == "poll_updated", response.get("payload", {}).get("code")
+                            payload = response["payload"]
+                            assert [option["text"] for option in payload["poll"]["options"]] == ["A", "B"]
+                            source_rows.append({"id": payload["message_id"], "group": "", "photo": False,
+                                "poll": True, "poll_data": payload["poll"], "text": question, "formatting": None})
+                            return payload["message_id"]
                         if contact:
                             time.sleep(0.21)
                             subject = LEGACY_CONTACT_USER_ID if contact == "redacted-contact" else "u_bob"
@@ -521,8 +546,8 @@ def verify(args: argparse.Namespace) -> dict:
                             selected.extend((source_file(), source_file(1)))
                         elif case in {"file", "file-names", "file-caption", "file-loss", "file-comment-loss"}:
                             selected = [source_file()]
-                            if contact and options == 2:
-                                # Caption controls belong to selected media; contact labels remain intact.
+                            if (contact or poll) and options == 2:
+                                # Caption controls belong to selected media; structured bodies remain intact.
                                 selected = [*source_groups[0], *selected]
                         else:
                             selected = [first_file, *selected] if first_file else [*selected, source_file()]
@@ -538,9 +563,10 @@ def verify(args: argparse.Namespace) -> dict:
                         selected.extend((source_note(), source_note()))
                     elif case == "unsupported":
                         time.sleep(0.21)
-                        result = actor.request(MessageType.POLL_CREATE_REQUEST, {
+                        result = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
                             "conversation_id": saved, "question": "Unsupported protected poll",
-                            "options": ["A", "B"], "anonymous": True, "multiple_choice": False})
+                            "options": ["A", "B"], "multiple_choice": False,
+                            "settings": {"description": "Configured poll reliable forwarding remains pending"}})
                         assert result["type"] == "poll_updated", result.get("payload", {}).get("code")
                         identifier = result["payload"]["message_id"]
                         source_rows.append({"id": identifier, "group": "", "photo": False, "unsupported": True,
@@ -558,7 +584,9 @@ def verify(args: argparse.Namespace) -> dict:
                         **({name: rows[0][name] for name in ("file", "filename", "mime_type", "size_bytes", "document_media", "video", "video_note", "sticker", "animation", "voice", "audio")}
                            if rows[0].get("file") else {}),
                         **({"contact": True, "contact_card": rows[0]["contact_card"]}
-                           if rows[0].get("contact") else {})} for rows in partitions]
+                           if rows[0].get("contact") else {}),
+                        **({"poll": True, "poll_data": rows[0]["poll_data"], "poll_question": rows[0]["text"]}
+                           if rows[0].get("poll") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
                     config.update(source=saved, destination=destination, source_groups=source_groups,
                         ordered_ids=[row["id"] for row in selected_rows], ids=list(reversed(selected)),
@@ -658,6 +686,11 @@ def verify(args: argparse.Namespace) -> dict:
                                 assert group_ids == {""}
                             offset += count
                         for message, source_row in zip(copies, expected_rows):
+                            if source_row.get("poll"):
+                                assert message["poll"]["multiple_choice"] == source_row["poll_data"]["multiple_choice"]
+                                assert [option["text"] for option in message["poll"]["options"]] == ["A", "B"]
+                                assert message["poll"]["can_close"] is False
+                                assert not message.get("attachment_id")
                             if source_row.get("contact"):
                                 assert message["contact_card"] == source_row["contact_card"]
                                 assert not message.get("attachment_id")

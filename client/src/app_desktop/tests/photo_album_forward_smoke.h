@@ -34,6 +34,7 @@ struct PhotoAlbumForwardSmokeActions {
     std::function<QMenu*(const std::string&)> open_menu;
     std::function<void(const QJsonObject&)> verify_sticker;
     std::function<void(const QJsonObject&)> verify_contact;
+    std::function<void(const QJsonObject&)> verify_poll;
     std::function<void(const QJsonObject&)> verify_video;
     std::function<void(const QJsonObject&)> verify_animation;
     std::function<void(const QJsonObject&)> verify_audio;

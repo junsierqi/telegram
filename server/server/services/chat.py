@@ -4017,7 +4017,9 @@ class ChatService:
             if message.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
             reject_pin_action_mutation(message)
-            if message.get("contact_card") or call_message_payload(message.get("call_action")) is not None:
+            if (message.get("contact_card")
+                    or poll_record_for_message(message, self._state.poll_records) is not None
+                    or call_message_payload(message.get("call_action")) is not None):
                 raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
             if not new_text.strip():
                 raise ServiceError(ErrorCode.EMPTY_MESSAGE)

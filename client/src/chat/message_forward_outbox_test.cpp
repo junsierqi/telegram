@@ -1,8 +1,10 @@
 #include "accounts/account_session.h"
+#include "backend/plain_poll.h"
 #include "media/photo_item.h"
 #include "transport/control_plane_client.h"
 #include "transport/document_media_codec.h"
 #include "transport/contact_card_codec.h"
+#include "transport/poll_codec.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -55,8 +57,23 @@ std::string snapshot(const chat::ChatStore& store) {
 
 enum class SourceContent {
     Text, Photo, File, ExplicitFile, PhotoAsFile, VideoAsFile, Video, Gif, Gifv, Voice, Music, RegularAudio,
-    VideoNote, StickerWebp, StickerTgs, StickerWebm, Contact, ContactVcard, RawVcard, ContactRedacted
+    VideoNote, StickerWebp, StickerTgs, StickerWebm, Contact, ContactVcard, RawVcard, ContactRedacted,
+    PollSingle, PollMultiple
 };
+
+bool poll_content(SourceContent content) {
+    return content == SourceContent::PollSingle || content == SourceContent::PollMultiple;
+}
+
+backend::PollSnapshot poll_metadata(SourceContent content, bool forwarded = false) {
+    backend::PollSnapshot result;
+    result.options = {{"A", 0, {}}, {"B", 0, {}}};
+    result.multiple_choice = content == SourceContent::PollMultiple;
+    result.revision = 1;
+    result.my_choices = std::vector<int>{};
+    result.can_close = !forwarded;
+    return result;
+}
 
 bool contact_content(SourceContent content) {
     return content == SourceContent::Contact || content == SourceContent::ContactVcard
@@ -132,6 +149,9 @@ chat::ChatStore source_store(SourceContent content = SourceContent::Text) {
         if (contact_content(content)) {
             message.contact_card = contact_metadata(content);
             message.formatting = {};
+        } else if (poll_content(content)) {
+            message.poll = poll_metadata(content);
+            message.formatting = {};
         } else if (content != SourceContent::Text) {
             message.attachment_id = "fixture-photo-" + std::to_string(index);
             attachment_metadata(message, content);
@@ -161,6 +181,8 @@ backend::MessageResult acknowledgement(
     }
     if (contact_content(content)) {
         result.contact_card = contact_metadata(content);
+    } else if (poll_content(content)) {
+        result.poll = poll_metadata(content, true);
     } else if (content != SourceContent::Text) {
         result.attachment_id = "forwarded-photo";
         attachment_metadata(result, content);
@@ -179,7 +201,7 @@ void verify_state() {
             SourceContent::Music, SourceContent::RegularAudio, SourceContent::VideoNote,
             SourceContent::StickerWebp, SourceContent::StickerTgs, SourceContent::StickerWebm,
             SourceContent::Contact, SourceContent::ContactVcard, SourceContent::RawVcard,
-            SourceContent::ContactRedacted}) {
+            SourceContent::ContactRedacted, SourceContent::PollSingle, SourceContent::PollMultiple}) {
         for (const auto flags : {backend::MessageForwardOptions{}, backend::MessageForwardOptions{true, false},
                 backend::MessageForwardOptions{true, true}}) {
             auto store = source_store(content);
@@ -188,6 +210,11 @@ void verify_state() {
             const auto local = original->local_message_id;
             require(row(store, target, local)->forwarded_from_sender_user_id == "u_bob",
                 "Pending scalar source author preview was not retained");
+            if (poll_content(content)) {
+                require(row(store, target, local)->poll && row(store, target, local)->poll->can_close == false
+                    && row(store, source, "msg_source_0")->poll->can_close == true,
+                    "Pending poll copy retained creator authority or changed its source");
+            }
             require(!store.pending_text_send(target, local) && !store.pending_attachment_send(target, local)
                 && !store.pending_photo_album_forward(target, local), "Scalar reference became an ordinary send/group");
             const auto initial = snapshot(store);
@@ -228,14 +255,14 @@ void verify_state() {
             foreign.source_message_id = "foreign-source";
             require(!restored.resolve_pending_message_forward(foreign, receipt), "Replaced scalar intent accepted");
             restored.apply_sent_message(target, receipt);
-            if (!contact_content(content)) {
+            if (!contact_content(content) && !poll_content(content)) {
                 restored.apply_message_edited(target, receipt.message_id, "Newer canonical edit");
             }
             receipt.replayed = true;
             require(restored.resolve_pending_message_forward(*original, receipt)
                 && !row(restored, target, local)
                 && row(restored, target, receipt.message_id)->text
-                    == (contact_content(content) ? "Original source text" : "Newer canonical edit"),
+                    == (contact_content(content) || poll_content(content) ? "Original source text" : "Newer canonical edit"),
                 "Scalar receipt overwrote current facts or retained placeholder");
             require(!restored.resolve_pending_message_forward(*original, receipt), "Late scalar receipt applied twice");
             auto removed = source_store(content);
@@ -507,7 +534,104 @@ void verify_state() {
         require(contacts.resolve_pending_message_forward(*pending, acknowledgement(*pending, content)),
             "Unchanged contact receipt did not recover");
     }
-    std::cout << "[ok] " << executions << " scalar text/PNG/file/explicit-File/video/Animation/Voice/Music/VideoNote/Sticker/Contact/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
+    for (const auto content : {SourceContent::PollSingle, SourceContent::PollMultiple}) {
+        auto polls = source_store(content);
+        const auto pending = polls.add_pending_message_forward(source, "msg_source_0", target, {});
+        require(pending.has_value(), "Canonical plain poll source refused");
+        const auto retained = snapshot(polls);
+        const std::vector<std::function<void(backend::MessageResult&)>> changes{
+            [](auto& value) { value.poll.reset(); },
+            [](auto& value) { value.poll->options[0].text = "Changed definition"; },
+            [](auto& value) { value.poll->multiple_choice = !value.poll->multiple_choice; },
+            [](auto& value) { value.poll->can_close = true; },
+            [](auto& value) { value.poll->revision = 0; },
+            [](auto& value) { value.poll->options[0].vote_count = -1; },
+            [](auto& value) { value.poll->my_choices = std::vector<int>{0, 0}; },
+            [](auto& value) { value.poll->description = "Configured poll"; },
+            [](auto& value) { value.text = "Changed question"; },
+            [](auto& value) { value.attachment_id = "unexpected"; },
+        };
+        for (const auto& change : changes) {
+            auto invalid = acknowledgement(*pending, content);
+            change(invalid);
+            require(!polls.resolve_pending_message_forward(*pending, invalid) && snapshot(polls) == retained,
+                "Changed poll definition/authority consumed the original intent");
+        }
+        auto advanced = acknowledgement(*pending, content);
+        advanced.poll->revision = 3;
+        advanced.poll->closed = true;
+        advanced.poll->total_voters = 1;
+        advanced.poll->options[1].vote_count = 1;
+        advanced.poll->my_choices = std::vector<int>{1};
+        require(polls.resolve_pending_message_forward(*pending, advanced)
+            && row(polls, target, advanced.message_id)->poll->closed
+            && row(polls, target, advanced.message_id)->poll->total_voters == 1,
+            "Canonical shared poll progress was frozen at the captured snapshot");
+        auto closed_source = source_store(content);
+        auto closed_message = acknowledgement(*pending, content);
+        closed_message.conversation_id = source;
+        closed_message.message_id = "msg_closed_source";
+        closed_message.sender_user_id = "u_bob";
+        closed_message.poll->closed = true;
+        closed_source.apply_sent_message(source, closed_message);
+        const auto closed_pending = closed_source.add_pending_message_forward(source, closed_message.message_id, target, {});
+        require(closed_pending.has_value(), "Closed ordinary poll could not be forwarded");
+        auto reopened = acknowledgement(*closed_pending, content);
+        require(!closed_source.resolve_pending_message_forward(*closed_pending, reopened),
+            "Closed poll replay reopened the captured poll");
+    }
+    const auto plain_source = *row(source_store(SourceContent::PollSingle), source, "msg_source_0");
+    const std::vector<std::function<void(chat::Message&)>> unsupported_polls{
+        [](auto& value) { value.poll->description = "Configured description"; },
+        [](auto& value) { value.poll->revoting = false; },
+        [](auto& value) { value.poll->close_at_ms = 1000; },
+        [](auto& value) { value.poll->results_hidden = true; },
+        [](auto& value) { value.poll->quiz = true; },
+        [](auto& value) { value.poll->correct_options = {0}; },
+        [](auto& value) { value.poll->explanation = "Feedback"; },
+        [](auto& value) { value.poll->public_votes = true; },
+        [](auto& value) { value.poll->open_answers = true; },
+        [](auto& value) { value.poll->shuffle_options = true; },
+        [](auto& value) { value.poll->option_order = {1, 0}; },
+        [](auto& value) { value.poll->explanation_photo_id = "photo"; },
+        [](auto& value) { value.poll->options[0].photo_attachment_id = "photo"; },
+        [](auto& value) { value.poll->options.resize(1); },
+        [](auto& value) { value.poll->options.resize(13, value.poll->options.front()); },
+        [](auto& value) { value.poll->options[0].text.assign(401, 'x'); },
+        [](auto& value) { value.text.clear(); },
+        [](auto& value) { value.poll->total_voters = -1; },
+        [](auto& value) { value.contact_card = contact_metadata(SourceContent::Contact); },
+    };
+    for (const auto& change : unsupported_polls) {
+        auto invalid = plain_source;
+        change(invalid);
+        auto empty = owned_store();
+        const auto before = snapshot(empty);
+        const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {invalid}};
+        require(!empty.add_pending_message_forward(preview, target) && snapshot(empty) == before,
+            "Unsupported poll shape fell back to an ordinary text forward");
+    }
+    auto historical_poll = plain_source;
+    historical_poll.text.assign(1100, 'x');
+    historical_poll.formatting.spans.push_back({0, 6, "**"});
+    auto historical_store = owned_store();
+    const chat::MessageForwardSourceSnapshot historical_preview{scope, "u_alice", source, {historical_poll}};
+    const auto historical_pending = historical_store.add_pending_message_forward(historical_preview, target);
+    require(historical_pending.has_value(), "Creation length rejected a historical canonical poll question");
+    auto historical_receipt = acknowledgement(*historical_pending, SourceContent::PollSingle);
+    historical_receipt.text = historical_poll.text;
+    historical_receipt.formatting = historical_poll.formatting;
+    require(historical_store.resolve_pending_message_forward(*historical_pending, historical_receipt)
+        && row(historical_store, target, historical_receipt.message_id)->text == historical_poll.text,
+        "Historical poll question or formatting did not survive canonical settlement");
+    auto ordinary_text = source_store();
+    const auto text_pending = ordinary_text.add_pending_message_forward(source, "msg_source_0", target, {});
+    auto injected_poll = acknowledgement(*text_pending);
+    injected_poll.poll = poll_metadata(SourceContent::PollSingle, true);
+    require(!ordinary_text.resolve_pending_message_forward(*text_pending, injected_poll)
+        && ordinary_text.pending_message_forward(target, text_pending->local_message_id) == text_pending,
+        "Ordinary text receipt introduced an unrelated poll");
+    std::cout << "[ok] " << executions << " scalar text/PNG/file/explicit-File/video/Animation/Voice/Music/VideoNote/Sticker/Contact/Poll/options lifecycles, original-key restart, strict receipts, mixed shared comment and independent source snapshot\n";
 }
 
 void emit_fixtures(const char* directory) {
@@ -519,7 +643,7 @@ void emit_fixtures(const char* directory) {
             SourceContent::Music, SourceContent::RegularAudio, SourceContent::VideoNote,
             SourceContent::StickerWebp, SourceContent::StickerTgs, SourceContent::StickerWebm,
             SourceContent::Contact, SourceContent::ContactVcard, SourceContent::RawVcard,
-            SourceContent::ContactRedacted}) {
+            SourceContent::ContactRedacted, SourceContent::PollSingle, SourceContent::PollMultiple}) {
         auto store = source_store(content);
         const auto pending = store.add_pending_message_forward(source, "msg_source_0", target, {true, content != SourceContent::Text});
         const auto name = content == SourceContent::Text ? "text.json"
@@ -539,7 +663,9 @@ void emit_fixtures(const char* directory) {
             : content == SourceContent::Contact ? "contact.json"
             : content == SourceContent::ContactVcard ? "contact-vcard.json"
             : content == SourceContent::RawVcard ? "raw-vcard.json"
-            : content == SourceContent::ContactRedacted ? "redacted-contact.json" : "video.json";
+            : content == SourceContent::ContactRedacted ? "redacted-contact.json"
+            : content == SourceContent::PollSingle ? "poll-single.json"
+            : content == SourceContent::PollMultiple ? "poll-multiple.json" : "video.json";
         require(pending && store.save_to_file((root / name).string()),
             "Scalar fixture emission failed");
     }
@@ -562,6 +688,7 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
     };
     const auto expected_document = telegram_like::client::transport::read_document_media(fields);
     const auto expected_contact = telegram_like::client::transport::read_contact_card(fields);
+    const auto expected_poll = telegram_like::client::transport::read_poll(fields);
     auto client = std::dynamic_pointer_cast<telegram_like::client::transport::ControlPlaneClient>(backend::make_backend());
     require(client && client->connect("127.0.0.1", static_cast<unsigned short>(port)), "Owned scalar connect failed");
     const auto auth = client->login("alice", "alice_pw", "portable-scalar-reference");
@@ -609,6 +736,10 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
             "Protected original File metadata differs from configured source");
         require(backend::equal_contact_card(row(view, intent->conversation_id, intent->local_message_id)->contact_card,
             expected_contact), "Protected original contact fields differ from configured source");
+        const auto& pending_poll = row(view, intent->conversation_id, intent->local_message_id)->poll;
+        require(pending_poll.has_value() == expected_poll.has_value()
+            && (!pending_poll || (backend::same_plain_poll_definition(*pending_poll, *expected_poll)
+                && pending_poll->can_close == false)), "Protected poll definition or copy authority changed");
     }
     // Only the accepted account owner survives the presentation view.
     const auto comment = owner->store().pending_message_forward_comment(*intent);
@@ -645,6 +776,9 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
     if (receipt.ok) {
         require(receipt.document_media == expected_document, "Canonical File presentation metadata changed");
         require(backend::equal_contact_card(receipt.contact_card, expected_contact), "Canonical contact fields changed");
+        require(receipt.poll.has_value() == expected_poll.has_value()
+            && (!receipt.poll || (backend::same_plain_poll_definition(*receipt.poll, *expected_poll)
+                && receipt.poll->can_close == false)), "Canonical poll definition or copy authority changed");
         const auto sync = client->conversation_sync();
         require(sync.ok, "Current scalar destination sync failed");
         owner->store().apply_sync(sync);

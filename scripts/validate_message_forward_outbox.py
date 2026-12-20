@@ -63,6 +63,10 @@ CONTACT_CASES = {name: tuple(case.replace("video-", name + "-", 1).replace("targ
 CONTACT_CASES["redacted-contact"] = ("redacted-contact-plain", "redacted-contact-forward-lost")
 CASES += tuple(case for cases in CONTACT_CASES.values() for case in cases)
 CASES += ("raw-vcard-bad-contact-user", "raw-vcard-bad-contact-handle")
+POLL_FIXTURES = ("poll-single", "poll-multiple")
+POLL_CASES = {name: tuple(case.replace("video-", name + "-", 1).replace("target-edited", "target-edit-denied")
+    for case in VIDEO_CASES) + (name + "-voted-replay", name + "-closed-replay") for name in POLL_FIXTURES}
+CASES += tuple(case for cases in POLL_CASES.values() for case in cases)
 VIDEO_NOTE_FIXTURES = ("video-note",)
 VIDEO_NOTE_DOCUMENT = {"kind": "video_note", "width": 64, "height": 64, "duration_ms": 1000}
 MUSIC_FIXTURES = ("music", "regular-audio")
@@ -80,6 +84,8 @@ FILE_DOCUMENT = {"kind": "file", "width": 0, "height": 0, "duration_ms": 0}
 EXPLICIT_FIXTURES = ("explicit-file", "photo-as-file", "video-as-file")
 FILE_BYTES = b"Owned original file reference\x00\r\n\xff"
 SOURCES = (
+    "client/src/backend/plain_poll.h", "client/src/transport/poll_codec.h",
+    "server/server/services/polls.py", "server/server/poll_records.py",
     "client/src/backend/contact_card.h", "client/src/transport/contact_card_codec.h",
     "scripts/validate_contact_vcard.py", "client/src/chat/chat_store.h", "client/src/chat/chat_store.cpp",
     "client/src/accounts/account_session.h", "client/src/accounts/account_session.cpp",
@@ -130,7 +136,7 @@ def verify(args: argparse.Namespace) -> dict:
         run("core-state")
         fixtures = evidence / "fixtures"
         run("emit", "emit", fixtures)
-        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES, "video", *ANIMATION_FIXTURES, *VOICE_FIXTURES, *MUSIC_FIXTURES, *VIDEO_NOTE_FIXTURES, *STICKER_FIXTURES, *CONTACT_FIXTURES):
+        for name in ("text", "photo", "file", *EXPLICIT_FIXTURES, "video", *ANIMATION_FIXTURES, *VOICE_FIXTURES, *MUSIC_FIXTURES, *VIDEO_NOTE_FIXTURES, *STICKER_FIXTURES, *CONTACT_FIXTURES, *POLL_FIXTURES):
             path = fixtures / (name + ".json")
             run("current-" + name, "decode", path, "accept")
             if args.legacy_reader:
@@ -140,27 +146,30 @@ def verify(args: argparse.Namespace) -> dict:
             if name == "file" and args.previous_scalar_reader:
                 run("scalar350-file", "decode", path, "reject", executable=args.previous_scalar_reader.resolve())
             if args.previous_file_reader:
-                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES or name == "video" else "accept",
+                run("file351-" + name, "decode", path, "reject" if name in EXPLICIT_FIXTURES + ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES + POLL_FIXTURES or name == "video" else "accept",
                     executable=args.previous_file_reader.resolve())
             if args.previous_document_reader:
-                run("document352-" + name, "decode", path, "reject" if name == "video" or name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
+                run("document352-" + name, "decode", path, "reject" if name == "video" or name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES + POLL_FIXTURES else "accept",
                     executable=args.previous_document_reader.resolve())
             if getattr(args, "previous_video_reader", None):
-                run("video353-" + name, "decode", path, "reject" if name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
+                run("video353-" + name, "decode", path, "reject" if name in ANIMATION_FIXTURES + VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES + POLL_FIXTURES else "accept",
                     executable=args.previous_video_reader.resolve())
             if getattr(args, "previous_animation_reader", None):
-                run("animation356-" + name, "decode", path, "reject" if name in VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
+                run("animation356-" + name, "decode", path, "reject" if name in VOICE_FIXTURES + MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES + POLL_FIXTURES else "accept",
                     executable=args.previous_animation_reader.resolve())
             if getattr(args, "previous_voice_reader", None):
-                run("voice357-" + name, "decode", path, "reject" if name in MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
+                run("voice357-" + name, "decode", path, "reject" if name in MUSIC_FIXTURES + VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES + POLL_FIXTURES else "accept",
                     executable=args.previous_voice_reader.resolve())
             if getattr(args, "previous_music_reader", None):
-                run("music358-" + name, "decode", path, "reject" if name in VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
+                run("music358-" + name, "decode", path, "reject" if name in VIDEO_NOTE_FIXTURES + STICKER_FIXTURES + CONTACT_FIXTURES + POLL_FIXTURES else "accept",
                     executable=args.previous_music_reader.resolve())
             if getattr(args, "previous_video_note_reader", None):
                 run("video-note359-" + name, "decode", path,
-                    "reject" if name in STICKER_FIXTURES + CONTACT_FIXTURES else "accept",
+                    "reject" if name in STICKER_FIXTURES + CONTACT_FIXTURES + POLL_FIXTURES else "accept",
                     executable=args.previous_video_note_reader.resolve())
+            if args.previous_contact_reader:
+                run("contact361-" + name, "decode", path, "reject" if name in POLL_FIXTURES else "accept",
+                    executable=args.previous_contact_reader.resolve())
             original = json.loads(path.read_text())
             mutations = {
                 "source-null": ("send_forward_source", None),
@@ -217,6 +226,29 @@ def verify(args: argparse.Namespace) -> dict:
                     "file-group": ("grouped_id", "media_group_" + "a" * 32),
                     "file-over-limit": ("size_bytes", 64 * 1024 * 1024 + 1),
                 })
+            if name in POLL_FIXTURES:
+                poll = next(m["poll"] for room in original["conversations"]
+                            for m in room["messages"] if m.get("send_forward_source"))
+                # An inactive valid order is ignored by the established codec, not malformed.
+                inactive_order = deepcopy(original)
+                inactive_row = next(m for room in inactive_order["conversations"] for m in room["messages"]
+                                    if m.get("send_forward_source"))
+                inactive_row["poll"]["option_order"] = [1, 0]
+                inactive_path = fixtures / (name + "-inactive-order.json")
+                inactive_path.write_text(json.dumps(inactive_order), encoding="utf-8")
+                run(name + "-inactive-order", "decode", inactive_path, "accept")
+                for field, value in (("options", False), ("multiple_choice", "false"), ("closed", 1),
+                                     ("revision", True), ("total_voters", False), ("can_close", "false"),
+                                     ("my_choices", [0, 0]), ("option_order", [0, 0]),
+                                     ("description", "Configured description"), ("can_close", True)):
+                    changed_poll = deepcopy(poll)
+                    changed_poll[field] = value
+                    mutations["poll-" + field + "-" + str(type(value).__name__)] = ("poll", changed_poll)
+                for field, value in (("text", False), ("text", "x" * 401), ("vote_count", True),
+                                     ("vote_count", -1)):
+                    changed_poll = deepcopy(poll)
+                    changed_poll["options"][0][field] = value
+                    mutations["poll-option-" + field + "-" + str(type(value).__name__)] = ("poll", changed_poll)
             if name == "video":
                 mutations.update({"video-wrong-mime": ("mime_type", "video/webm"),
                     "video-regular-png": ("mime_type", "image/png")})
@@ -287,6 +319,7 @@ def verify(args: argparse.Namespace) -> dict:
 
     for engine in args.storage or ("sqlite", "json"):
         for selected_case in args.case or CASES:
+            poll = next((name for name, cases in POLL_CASES.items() if selected_case in cases), "")
             contact = next((name for name, cases in CONTACT_CASES.items() if selected_case in cases), "")
             if selected_case.startswith("raw-vcard-bad-contact-"):
                 contact = "raw-vcard"
@@ -315,7 +348,9 @@ def verify(args: argparse.Namespace) -> dict:
                 document = None
             ordinary_file = selected_case.startswith("file-") or explicit_file or video or video_note or voice or bool(music) or bool(animation) or bool(sticker)
             case = selected_case
-            if contact:
+            if poll:
+                case = selected_case.removeprefix(poll + "-")
+            elif contact:
                 case = selected_case.removeprefix(contact + "-")
             elif sticker:
                 case = selected_case.removeprefix(sticker + "-")
@@ -335,11 +370,12 @@ def verify(args: argparse.Namespace) -> dict:
                 case = selected_case.removeprefix("file-")
             folder = evidence / engine / selected_case
             folder.mkdir(parents=True)
-            photo = not contact and not ordinary_file and case in {"photo", "caption", "fragment", "source-gone", "target-edited"}
+            photo = not poll and not contact and not ordinary_file and case in {"photo", "caption", "fragment", "source-gone", "target-edited"}
             comment = case in {"photo", "caption", "fragment", "comment-lost"} or (
-                (ordinary_file or bool(contact)) and case in {"plain", "names", "png", "video"})
+                (ordinary_file or bool(contact) or bool(poll)) and case in {"plain", "names", "png", "video"})
             lost = case in {"forward-lost", "comment-lost", "source-gone", "source-revoked",
-                            "target-edited", "target-edit-denied", "target-gone", "target-revoked"} or case.startswith("bad-contact-")
+                            "target-edited", "target-edit-denied", "target-gone", "target-revoked",
+                            "voted-replay", "closed-replay"} or case.startswith("bad-contact-")
             manifest = {"drop_author": case in {"names", "caption", "target-edited"},
                         "drop_captions": case in {"caption", "target-edited"},
                         "with_comment": comment, "expect_rejection": False,
@@ -397,7 +433,12 @@ def verify(args: argparse.Namespace) -> dict:
                                 "content_b64": base64.b64encode(content).decode("ascii"), "size_bytes": len(content)}
                             kind = MessageType.MESSAGE_SEND_ATTACHMENT
                         def create_source(peer: Peer, conversation_id: str) -> str:
-                            if contact:
+                            if poll:
+                                message = expect(peer, MessageType.POLL_CREATE_REQUEST, {
+                                    "conversation_id": conversation_id, "question": "Original scalar poll",
+                                    "options": ["A", "B"], "multiple_choice": poll == "poll-multiple"}, "poll_updated")
+                                manifest["poll"] = message["poll"]
+                            elif contact:
                                 raw = contact == "raw-vcard"
                                 redacted = contact == "redacted-contact"
                                 subject = LEGACY_CONTACT_USER_ID if redacted else "u_alice" if peer.actor == "u_bob" else "u_bob"
@@ -445,6 +486,7 @@ def verify(args: argparse.Namespace) -> dict:
                             "comment-drop" if case == "comment-lost" else "forward-drop" if lost else "normal")
                     first_pid = run(engine + "/" + selected_case + "/first", "sdk", first["port"], mode, cache, path)
                 state = ServerApplication(**storage)
+                original_poll_id = state.state.conversations[source_id].messages[-1].get("poll_id") if poll else ""
                 original_cache = json.loads(cache.read_text())
                 pending = [m for room in original_cache["conversations"] for m in room["messages"]
                            if m.get("send_forward_source") and not m.get("send_album_size")]
@@ -480,11 +522,24 @@ def verify(args: argparse.Namespace) -> dict:
                                     "message_id": target_message, "text": "Current scalar target edit"}, "message_edited")
                             elif case == "target-edit-denied":
                                 response = actor.request(MessageType.MESSAGE_EDIT, {"conversation_id": target_id,
-                                    "message_id": target_message, "text": "Forbidden contact edit"})
+                                    "message_id": target_message, "text": "Forbidden structured edit"})
                                 assert response["type"] == "error" and response["payload"]["code"] == "message_edit_denied"
+                                if poll:
+                                    for conversation, identifier in ((source_id, source_message), (target_id, target_message)):
+                                        response = actor.request(MessageType.MESSAGE_EDIT_FORMATTED, {
+                                            "conversation_id": conversation, "message_id": identifier,
+                                            "text": "Forbidden formatted poll edit", "formatting": {
+                                                "spans": [{"offset": 0, "length": 9, "tags": "**"}], "blocks": []}})
+                                        assert response["type"] == "error" and response["payload"]["code"] == "message_edit_denied"
                             elif case == "target-gone":
                                 expect(actor, MessageType.MESSAGE_DELETE, {"conversation_id": target_id,
                                     "message_id": target_message}, "message_deleted")
+                            elif case in {"voted-replay", "closed-replay"}:
+                                expect(actor, MessageType.POLL_VOTE_REQUEST, {"conversation_id": target_id,
+                                    "message_id": target_message, "option_indices": [1]}, "poll_updated")
+                                if case == "closed-replay":
+                                    expect(actor, MessageType.POLL_CLOSE_REQUEST, {"conversation_id": source_id,
+                                        "message_id": source_message}, "poll_updated")
                         manifest.update(expect_rejection=case in {"target-gone", "target-revoked"},
                             forward_replayed=case != "comment-lost", comment_replayed=case == "comment-lost")
                         path.write_text(json.dumps(manifest), encoding="utf-8")
@@ -525,6 +580,42 @@ def verify(args: argparse.Namespace) -> dict:
                                 delivered = next(message for room in synced["conversations"] for message in room["messages"]
                                                  if message["message_id"] == copies[0]["message_id"])
                                 assert delivered["contact_card"] == manifest["contact_card"]
+                if poll:
+                    if case == "target-gone":
+                        assert copies[0]["deleted"] and copies[0]["text"] == ""
+                        with service(storage) as deleted_service:
+                            with Peer(("127.0.0.1", deleted_service["port"])) as recipient:
+                                recipient.login("bob")
+                                synced = expect(recipient, MessageType.CONVERSATION_SYNC,
+                                    {"conversation_ids": [target_id]}, "conversation_sync")
+                                tombstone = next(m for room in synced["conversations"] for m in room["messages"]
+                                                 if m["message_id"] == copies[0]["message_id"])
+                                assert tombstone["deleted"] and tombstone["text"] == "" and tombstone.get("poll") is None
+                                response = recipient.request(MessageType.POLL_GET_REQUEST, {
+                                    "conversation_id": target_id, "message_id": copies[0]["message_id"]})
+                                assert response["type"] == "error" and response["payload"]["code"] == "unknown_message"
+                    else:
+                        assert copies[0]["text"] == "Original scalar poll"
+                        assert copies[0]["poll_id"] == original_poll_id
+                    if not manifest["expect_rejection"]:
+                        cached = json.loads(cache.read_text())
+                        settled = next(m for room in cached["conversations"] for m in room["messages"]
+                                       if room["conversation_id"] == target_id and m["message_id"] == copies[0]["message_id"])
+                        assert settled["poll"]["can_close"] is False
+                        assert settled["poll"]["multiple_choice"] == (poll == "poll-multiple")
+                        assert [option["text"] for option in settled["poll"]["options"]] == ["A", "B"]
+                        if case in {"voted-replay", "closed-replay"}:
+                            assert settled["poll"]["total_voters"] == 1
+                            assert settled["poll"]["options"][1]["vote_count"] == 1
+                            assert settled["poll"]["closed"] == (case == "closed-replay")
+                        with service(storage) as recipient_service:
+                            with Peer(("127.0.0.1", recipient_service["port"])) as recipient:
+                                recipient.login("bob")
+                                delivered = expect(recipient, MessageType.POLL_GET_REQUEST, {
+                                    "conversation_id": target_id, "message_id": copies[0]["message_id"]}, "poll_updated")["poll"]
+                                assert delivered["can_close"] is False
+                                assert [option["text"] for option in delivered["options"]] == ["A", "B"]
+                                assert delivered["total_voters"] == settled["poll"]["total_voters"]
                 if comment:
                     comments = [m for m in destination.messages if m["text"] == "One original scalar comment"]
                     assert len(comments) == 1
@@ -569,6 +660,7 @@ def main() -> None:
     parser.add_argument("--previous-voice-reader", type=Path)
     parser.add_argument("--previous-music-reader", type=Path)
     parser.add_argument("--previous-video-note-reader", type=Path)
+    parser.add_argument("--previous-contact-reader", type=Path)
     parser.add_argument("--storage", action="append", choices=("sqlite", "json"))
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--skip-codec", action="store_true")

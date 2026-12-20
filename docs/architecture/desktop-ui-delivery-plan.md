@@ -4812,3 +4812,37 @@ reconstructed. Raw contact creation still requires explicit vCard data through
 its existing creator validation. Exact receipt comparison rejects loss of an
 expected rich/raw vCard. Deleting a target clears its text and contact metadata;
 the failed original outbox intent retains its own snapshot and request identity.
+# Ordinary poll original references (TASK-362 / REQ-116)
+
+The protected scalar reference path admits ungrouped text-only single-choice and
+multiple-choice polls with default settings. It keeps the original question and
+option definitions, author/caption options, comment ordering and request keys.
+Python retains the shared canonical poll record, votes, creator permissions and
+durable forwarding receipt. Forwarding creates a message reference to that poll.
+
+The shared Qt-free helper bounds the canonical default-setting shape. Its option
+byte ceilings cover existing service UTF-16 creation limits without duplicating
+the creation grammar. Existing canonical questions retain historical edits and
+formatting. Python rejects future plain/formatted edits of canonical polls,
+matching the pinned reference's immutable poll policy. Configured, quiz, public,
+open-answer, shuffled, timed and media
+polls remain outside this protected outbox slice; their existing SDK/service APIs
+remain available. Other structured content remains separately tracked.
+
+Pending copies clear close authority. Protected cache loading validates raw poll
+types before the established decoder. Settlement checks poll presence, question,
+option definitions and copy authority while accepting newer canonical vote,
+choice, revision and closed state. A closed captured poll cannot be reopened by a
+replay. Existing operation identity, ownership, comment and newer-draft rules apply.
+
+The desktop reuses the existing poll timeline and results window. Runtime
+verification opens the actual card, selects single/multiple choices and votes
+through existing visible controls, then checks current option counts, the source's
+shared state and distinct creator authority. Deferred widget deletion and queued
+show must settle before capture. Current and isolated candidate builds and affected service/UI
+checks are required; earlier complete scalar regression remains explicitly
+historical evidence. Evidence is tracked under
+`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-362/`.
+
+This slice does not complete full poll-page parity, platform/system/package
+acceptance or either desktop/Python stage. Android/iOS and Wallet remain later stages.
