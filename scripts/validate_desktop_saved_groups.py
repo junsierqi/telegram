@@ -218,6 +218,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 "options": ["Build", "Test"], "multiple_choice": False, "settings": {},
             }, "poll_updated")
     checklist_attempts = []
+    checklist_recipient_attempts = []
     checklist_failed_save = threading.Event()
     if args.checklists:
         source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
@@ -305,8 +306,11 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                                 "source_id": poll["message_id"], "conversation_id": manifest["conversation_id"],
                                 "destination": source_group["source_conversation_id"]}
         if args.checklists:
-            copied = scenario.forward(carol, source_group["source_conversation_id"], checklist["message_id"],
-                                      manifest["conversation_id"])
+            copied = scenario.expect(carol, MessageType.MESSAGE_FORWARD, {
+                "source_conversation_id": source_group["source_conversation_id"],
+                "source_message_id": checklist["message_id"],
+                "target_conversation_id": manifest["conversation_id"], "drop_author": True,
+            }, "message_deliver")
             assert copied["checklist"]["revision"] == 1 and len(copied["checklist"]["tasks"]) == 2
             source_group["message_ids"].append(copied["message_id"])
             manifest["checklist"] = {"group_id": source_group["group_id"], "message_id": copied["message_id"],
@@ -533,6 +537,9 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         update_checklist = app.chat_service.checklist
 
         def observed_checklist(conversation_id, message_id, actor, **options):
+            if (actor == carol.actor and options.get("mutate")
+                    and (conversation_id != own or message_id != manifest["checklist"]["message_id"])):
+                checklist_recipient_attempts.append({"conversation_id": conversation_id, "message_id": message_id})
             if (conversation_id != own or message_id != manifest["checklist"]["message_id"]
                     or actor != carol.actor or not options.get("mutate")):
                 return update_checklist(conversation_id, message_id, actor, **options)
@@ -1492,6 +1499,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         config = manifest["checklist"]
         assert checklist_failed_save.is_set() and len(checklist_attempts) == 3, checklist_attempts
         assert checklist_attempts[0] == checklist_attempts[1]
+        assert not checklist_recipient_attempts, checklist_recipient_attempts
         copied = next(message for message in app.state.conversations[own].messages
                       if message["message_id"] == config["message_id"])
         assert copied["checklist"]["revision"] == 3 and len(copied["checklist"]["tasks"]) == 3
@@ -1503,9 +1511,10 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         assert source["checklist"] == original_checklist
         copies = [message for message in app.state.conversations[config["destination"]].messages
                   if message.get("checklist") and message["message_id"] != config["source_id"]]
-        assert len(copies) == 1 and copies[0]["checklist"]["revision"] == 2
+        assert len(copies) == 1 and copies[0]["checklist"]["revision"] == 1
         assert len(copies[0]["checklist"]["tasks"]) == 3
-        assert not copies[0]["checklist"]["tasks"][0].get("done_at_ms")
+        assert copies[0]["checklist"]["tasks"] == copied["checklist"]["tasks"]
+        assert copies[0].get("forwarded_from_sender_user_id") or copies[0].get("forwarded_from_name")
         storage = {"state_file" if args.storage == "json" else "db_file":
                    str(evidence / ("state.json" if args.storage == "json" else "state.sqlite3"))}
         reloaded = ServerApplication(**storage)
@@ -1515,6 +1524,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         (evidence / "saved-checklist-service.json").write_text(json.dumps({
             "failed_save_rolled_back": True, "saved_mark_and_add": True, "native_recipient_copy": True,
             "independent_task_state": True, "source_original_unchanged": True, "durable_reload": True,
+            "attributed_recipient_read_only": True, "no_recipient_mutation_requests": True,
             "ordinary_history_window": 50,
         }, indent=2) + "\n", encoding="utf-8")
     if args.media:

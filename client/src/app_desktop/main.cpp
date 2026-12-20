@@ -68635,6 +68635,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto provider = client_;
         const auto generation = session_generation_;
         const bool owner = message->sender_user_id == actor;
+        const auto read_only = [current_message] {
+            const auto* current = current_message();
+            return !current || !current->forwarded_from_conversation_id.empty()
+                || !current->forwarded_from_message_id.empty() || !current->forwarded_from_sender_user_id.empty()
+                || !current->forwarded_from_name.empty();
+        };
         const auto sheet = native_settings_sheet("Checklist", "checklistTasksModal", 470);
         const auto page = QPointer<QDialog>(sheet.dialog);
         const auto valid = [this, page, provider, generation, actor, current_message] {
@@ -68670,7 +68676,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         sheet.body->addWidget(entry);
         struct ChecklistViewState { int revision = 0; bool busy = true; };
         const auto state = std::make_shared<ChecklistViewState>();
-        const auto paint = [tasks, entry, status, state, owner](const backend::ChecklistSnapshot& data) {
+        const auto paint = [tasks, entry, status, state, owner, read_only](const backend::ChecklistSnapshot& data) {
             state->revision = data.revision;
             const QSignalBlocker blocker(tasks);
             tasks->clear();
@@ -68679,11 +68685,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* row = new QListWidgetItem(qstr(task.text), tasks);
                 row->setData(Qt::UserRole, task.id);
                 row->setCheckState(task.done_at_ms > 0 ? Qt::Checked : Qt::Unchecked);
-                if (!owner && !data.allow_mark) row->setFlags(row->flags() & ~Qt::ItemIsUserCheckable);
+                if (read_only() || (!owner && !data.allow_mark)) row->setFlags(row->flags() & ~Qt::ItemIsUserCheckable);
                 completed += task.done_at_ms > 0;
             }
             status->setText(QString("%1 of %2 complete").arg(completed).arg(data.tasks.size()));
-            entry->setVisible((owner || data.allow_add) && data.tasks.size() < 30);
+            entry->setVisible(!read_only() && (owner || data.allow_add) && data.tasks.size() < 30);
         };
         const auto complete = [this, page, valid, current_message, conversation, status, tasks, entry, state, paint, captured](const auto& result) {
             if (!valid()) { if (page) page->reject(); return; }
@@ -68705,8 +68711,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (!result.ok || !result.error_message.empty())
                 status->setText(qstr(result.error_message.empty() ? "The checklist could not be updated." : result.error_message));
         };
-        const auto submit = [this, page, valid, state, tasks, entry, new_task, conversation, target, complete](backend::ChecklistUpdate update) {
-            if (!valid() || state->busy) return;
+        const auto submit = [this, page, valid, state, tasks, entry, new_task, conversation, target, complete, read_only](backend::ChecklistUpdate update) {
+            if (!valid() || state->busy || read_only()) return;
             state->busy = true;
             tasks->setEnabled(false);
             entry->setEnabled(false);

@@ -201,13 +201,14 @@ def verify_checklist(storage: dict) -> None:
         assert current["replayed"] and current["checklist"] == edited
         before = len(app.state.conversations[own].messages)
         receipts = dict(app.state.message_send_receipts)
-        retry = request(source, original["message_id"], own, "checklist-save-retry")
+        retry = request(source, original["message_id"], own, "checklist-save-retry", drop_author=True)
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned checklist copy failure")):
             denied(alice, retry, "unknown")
         assert len(app.state.conversations[own].messages) == before
         assert app.state.message_send_receipts == receipts
         recovered = expect(alice, MessageType.MESSAGE_FORWARD, retry, "message_deliver")
         assert len(recovered["checklist"]["tasks"]) == 3 and recovered["checklist"]["revision"] == 1
+        assert not any(recovered[name] for name in PUBLIC_ORIGIN)
         # Independent committed copies share neither mutable tasks nor revision.
         expect(alice, MessageType.CHECKLIST_UPDATE_REQUEST, {
             "conversation_id": own, "message_id": recovered["message_id"],

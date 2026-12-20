@@ -1041,15 +1041,29 @@ void verify_saved_checklist(const SavedGroupsSmokeActions& actions, const QJsonO
         tasks = page ? page->findChild<QListWidget*>("liveChecklistTasks") : nullptr;
         return tasks && tasks->isEnabled() && tasks->count() == 3;
     }, "Forwarded recipient checklist did not open its three tasks");
-    tasks->item(0)->setCheckState(Qt::Unchecked);
-    wait([&] { return tasks->isEnabled() && tasks->item(0)->checkState() == Qt::Unchecked; });
+    require(tasks->item(0)->checkState() == Qt::Checked && tasks->item(1)->checkState() == Qt::Checked,
+            "Attributed checklist lost copied completion data");
+    for (int index = 0; index < tasks->count(); ++index) {
+        require(!(tasks->item(index)->flags() & Qt::ItemIsUserCheckable),
+                "Attributed forwarded checklist retained task mutation controls");
+    }
+    auto* recipient_entry = page->findChild<QLineEdit*>("newChecklistTask");
+    auto* recipient_append = page->findChild<QAbstractButton*>("appendChecklistTask");
+    require(recipient_entry && recipient_append && !recipient_entry->isVisible() && !recipient_append->isVisible(),
+            "Attributed forwarded checklist retained append controls");
+    require(QMetaObject::invokeMethod(tasks, "itemChanged", Qt::DirectConnection,
+        Q_ARG(QListWidgetItem*, tasks->item(0))), "Checklist submit guard probe was not invoked");
+    recipient_entry->setText("Must remain read only");
+    recipient_append->click();
+    require(tasks->item(0)->checkState() == Qt::Checked && tasks->count() == 3,
+            "Attributed checklist submit changed visible task data");
     require(capture(page, QDir(actions.evidence).filePath("saved-checklist-recipient.png")), "Checklist recipient frame failed");
     page->close();
     QFile proof(QDir(actions.evidence).filePath("saved-checklist-native.json"));
     require(proof.open(QIODevice::WriteOnly), "Saved checklist proof unavailable");
     proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_tasks_loaded", true},
         {"failed_save_restored", true}, {"mark_and_add", true}, {"group_retired", true},
-        {"native_recipient_copy", true}, {"ordinary_checklist_edited", true}}).toJson());
+        {"native_recipient_copy", true}, {"attributed_recipient_read_only", true}}).toJson());
 }
 
 void click_poll_card(BubbleListView* view, const QString& id) {

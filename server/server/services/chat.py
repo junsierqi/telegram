@@ -1833,6 +1833,11 @@ class ChatService:
                     or (done is None and task_id != 0)
                     or (done is not None and (type(done) is not bool or task_id < 1 or new_task))):
                 raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            if any(message.get(name) for name in (
+                    "forwarded_from_conversation_id", "forwarded_from_message_id",
+                    "forwarded_from_sender_user_id", "forwarded_from_name")):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
+                                   "Forwarded checklists cannot be changed.")
             if revision != data["revision"]:
                 raise ServiceError(ErrorCode.CHECKLIST_CONFLICT)
             author = actor == message["sender_user_id"]
