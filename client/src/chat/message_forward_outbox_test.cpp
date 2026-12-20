@@ -1,5 +1,5 @@
 #include "accounts/account_session.h"
-#include "backend/plain_poll.h"
+#include "backend/poll_forward.h"
 #include "media/photo_item.h"
 #include "transport/control_plane_client.h"
 #include "transport/document_media_codec.h"
@@ -58,20 +58,27 @@ std::string snapshot(const chat::ChatStore& store) {
 enum class SourceContent {
     Text, Photo, File, ExplicitFile, PhotoAsFile, VideoAsFile, Video, Gif, Gifv, Voice, Music, RegularAudio,
     VideoNote, StickerWebp, StickerTgs, StickerWebm, Contact, ContactVcard, RawVcard, ContactRedacted,
-    PollSingle, PollMultiple
+    PollSingle, PollMultiple, QuizSingle, QuizMultiple
 };
 
 bool poll_content(SourceContent content) {
-    return content == SourceContent::PollSingle || content == SourceContent::PollMultiple;
+    return content == SourceContent::PollSingle || content == SourceContent::PollMultiple
+        || content == SourceContent::QuizSingle || content == SourceContent::QuizMultiple;
 }
 
 backend::PollSnapshot poll_metadata(SourceContent content, bool forwarded = false) {
     backend::PollSnapshot result;
     result.options = {{"A", 0, {}}, {"B", 0, {}}};
-    result.multiple_choice = content == SourceContent::PollMultiple;
+    result.multiple_choice = content == SourceContent::PollMultiple || content == SourceContent::QuizMultiple;
     result.revision = 1;
     result.my_choices = std::vector<int>{};
     result.can_close = !forwarded;
+    if (content == SourceContent::QuizSingle || content == SourceContent::QuizMultiple) {
+        result.quiz = true;
+        result.revoting = false;
+        result.correct_options = result.multiple_choice ? std::vector<int>{0, 1} : std::vector<int>{1};
+        result.explanation = "Original answer feedback";
+    }
     return result;
 }
 
@@ -201,7 +208,8 @@ void verify_state() {
             SourceContent::Music, SourceContent::RegularAudio, SourceContent::VideoNote,
             SourceContent::StickerWebp, SourceContent::StickerTgs, SourceContent::StickerWebm,
             SourceContent::Contact, SourceContent::ContactVcard, SourceContent::RawVcard,
-            SourceContent::ContactRedacted, SourceContent::PollSingle, SourceContent::PollMultiple}) {
+            SourceContent::ContactRedacted, SourceContent::PollSingle, SourceContent::PollMultiple,
+            SourceContent::QuizSingle, SourceContent::QuizMultiple}) {
         for (const auto flags : {backend::MessageForwardOptions{}, backend::MessageForwardOptions{true, false},
                 backend::MessageForwardOptions{true, true}}) {
             auto store = source_store(content);
@@ -580,6 +588,61 @@ void verify_state() {
         require(!closed_source.resolve_pending_message_forward(*closed_pending, reopened),
             "Closed poll replay reopened the captured poll");
     }
+    for (const auto content : {SourceContent::QuizSingle, SourceContent::QuizMultiple}) {
+        auto quizzes = source_store(content);
+        const auto pending = quizzes.add_pending_message_forward(source, "msg_source_0", target, {});
+        require(pending.has_value(), "Canonical quiz original refused");
+        const auto before = snapshot(quizzes);
+        const std::vector<std::function<void(backend::MessageResult&)>> changes{
+            [](auto& value) { value.poll->correct_options = {0}; },
+            [](auto& value) { value.poll->explanation = "Changed feedback"; },
+            [](auto& value) {
+                value.poll->correct_options.clear();
+                value.poll->explanation.clear();
+            },
+            [](auto& value) { value.poll->revoting = true; },
+            [](auto& value) {
+                value.poll->quiz = false;
+                value.poll->correct_options.clear();
+                value.poll->explanation.clear();
+            },
+        };
+        for (const auto& change : changes) {
+            auto receipt = acknowledgement(*pending, content);
+            change(receipt);
+            require(!quizzes.resolve_pending_message_forward(*pending, receipt) && snapshot(quizzes) == before,
+                "Changed quiz policy or known feedback consumed the original intent");
+        }
+        require(quizzes.resolve_pending_message_forward(*pending, acknowledgement(*pending, content)),
+            "Unchanged quiz feedback could not settle");
+        auto hidden = *row(source_store(content), source, "msg_source_0");
+        hidden.poll->correct_options.clear();
+        hidden.poll->explanation.clear();
+        hidden.poll->can_close = false;
+        const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {hidden}};
+        auto voter = owned_store();
+        const auto hidden_pending = voter.add_pending_message_forward(preview, target);
+        require(hidden_pending.has_value(), "Noncreator hidden quiz snapshot refused");
+        auto revealed = acknowledgement(*hidden_pending, content);
+        const auto hidden_before = snapshot(voter);
+        require(!voter.resolve_pending_message_forward(*hidden_pending, revealed) && snapshot(voter) == hidden_before,
+            "An unanswered open quiz disclosed hidden feedback in its receipt");
+        revealed.poll->my_choices = std::vector<int>{1};
+        revealed.poll->total_voters = 1;
+        revealed.poll->options[1].vote_count = 1;
+        revealed.poll->revision = 2;
+        require(voter.resolve_pending_message_forward(*hidden_pending, revealed)
+            && row(voter, target, revealed.message_id)->poll->explanation == "Original answer feedback",
+            "Answered canonical quiz could not reveal its feedback");
+        auto ended = owned_store();
+        const auto ended_pending = ended.add_pending_message_forward(preview, target);
+        require(ended_pending.has_value(), "Hidden quiz close fixture admission failed");
+        auto closed = acknowledgement(*ended_pending, content);
+        closed.poll->closed = true;
+        closed.poll->revision = 2;
+        require(ended.resolve_pending_message_forward(*ended_pending, closed),
+            "Closed canonical quiz could not reveal its feedback");
+    }
     const auto plain_source = *row(source_store(SourceContent::PollSingle), source, "msg_source_0");
     const std::vector<std::function<void(chat::Message&)>> unsupported_polls{
         [](auto& value) { value.poll->description = "Configured description"; },
@@ -643,7 +706,8 @@ void emit_fixtures(const char* directory) {
             SourceContent::Music, SourceContent::RegularAudio, SourceContent::VideoNote,
             SourceContent::StickerWebp, SourceContent::StickerTgs, SourceContent::StickerWebm,
             SourceContent::Contact, SourceContent::ContactVcard, SourceContent::RawVcard,
-            SourceContent::ContactRedacted, SourceContent::PollSingle, SourceContent::PollMultiple}) {
+            SourceContent::ContactRedacted, SourceContent::PollSingle, SourceContent::PollMultiple,
+            SourceContent::QuizSingle, SourceContent::QuizMultiple}) {
         auto store = source_store(content);
         const auto pending = store.add_pending_message_forward(source, "msg_source_0", target, {true, content != SourceContent::Text});
         const auto name = content == SourceContent::Text ? "text.json"
@@ -665,7 +729,9 @@ void emit_fixtures(const char* directory) {
             : content == SourceContent::RawVcard ? "raw-vcard.json"
             : content == SourceContent::ContactRedacted ? "redacted-contact.json"
             : content == SourceContent::PollSingle ? "poll-single.json"
-            : content == SourceContent::PollMultiple ? "poll-multiple.json" : "video.json";
+            : content == SourceContent::PollMultiple ? "poll-multiple.json"
+            : content == SourceContent::QuizSingle ? "quiz-single.json"
+            : content == SourceContent::QuizMultiple ? "quiz-multiple.json" : "video.json";
         require(pending && store.save_to_file((root / name).string()),
             "Scalar fixture emission failed");
     }
@@ -738,7 +804,7 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
             expected_contact), "Protected original contact fields differ from configured source");
         const auto& pending_poll = row(view, intent->conversation_id, intent->local_message_id)->poll;
         require(pending_poll.has_value() == expected_poll.has_value()
-            && (!pending_poll || (backend::same_plain_poll_definition(*pending_poll, *expected_poll)
+            && (!pending_poll || (backend::same_forward_poll_definition(*expected_poll, *pending_poll)
                 && pending_poll->can_close == false)), "Protected poll definition or copy authority changed");
     }
     // Only the accepted account owner survives the presentation view.
@@ -777,7 +843,7 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
         require(receipt.document_media == expected_document, "Canonical File presentation metadata changed");
         require(backend::equal_contact_card(receipt.contact_card, expected_contact), "Canonical contact fields changed");
         require(receipt.poll.has_value() == expected_poll.has_value()
-            && (!receipt.poll || (backend::same_plain_poll_definition(*receipt.poll, *expected_poll)
+            && (!receipt.poll || (backend::same_forward_poll_definition(*expected_poll, *receipt.poll)
                 && receipt.poll->can_close == false)), "Canonical poll definition or copy authority changed");
         const auto sync = client->conversation_sync();
         require(sync.ok, "Current scalar destination sync failed");

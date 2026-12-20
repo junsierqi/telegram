@@ -4,7 +4,7 @@
 #include "app_desktop/desktop_local_passcode.h"
 #include "chat/chat_store.h"
 #include "backend/contact_card.h"
-#include "backend/plain_poll.h"
+#include "backend/poll_forward.h"
 
 #include <QAction>
 #include <QApplication>
@@ -189,14 +189,28 @@ void assert_poll_metadata(const chat::Message& message, const QJsonObject& opera
     }
     const auto expected = operation.value("poll_data").toObject();
     const auto options = expected.value("options").toArray();
-    require(backend::valid_plain_poll(*message.poll, message.text)
+    require(backend::valid_forward_poll(*message.poll, message.text)
         && message.text == operation.value("poll_question").toString().toStdString()
         && message.poll->multiple_choice == expected.value("multiple_choice").toBool()
+        && message.poll->quiz == expected.value("quiz").toBool()
+        && message.poll->revoting == expected.value("revoting").toBool(true)
         && message.poll->options.size() == static_cast<std::size_t>(options.size())
         && message.poll->can_close == false, "Protected poll definition or copy authority changed");
     for (std::size_t index = 0; index != message.poll->options.size(); ++index) {
         require(message.poll->options[index].text == options[static_cast<int>(index)].toObject()
             .value("text").toString().toStdString(), "Original poll option changed");
+    }
+    std::vector<int> known_answers;
+    for (const auto& answer : expected.value("correct_options").toArray()) {
+        known_answers.push_back(answer.toInt());
+    }
+    if (!known_answers.empty()) {
+        require(message.poll->correct_options == known_answers
+            && message.poll->explanation == expected.value("explanation").toString().toStdString(),
+            "Original known quiz feedback changed");
+    } else if (!message.poll->closed && (!message.poll->my_choices || message.poll->my_choices->empty())) {
+        require(message.poll->correct_options.empty() && message.poll->explanation.empty(),
+            "Unanswered noncreator quiz disclosed hidden feedback");
     }
 }
 

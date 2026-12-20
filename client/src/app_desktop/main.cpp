@@ -3,7 +3,7 @@
 
 #include "contacts/vcard.h"
 #include "backend/contact_card.h"
-#include "backend/plain_poll.h"
+#include "backend/poll_forward.h"
 #include "app_desktop/tests/media_summary_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/tests/conversation_calls_smoke.h"
@@ -52184,7 +52184,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto phase = config.value("poll_phase").toString();
                 const auto draft = composer_snapshot();
                 const auto selected = store_.selected_conversation_id();
-                const bool multiple = config.value("poll_data").toObject().value("multiple_choice").toBool();
+                const auto expected_poll = config.value("poll_data").toObject();
+                const bool multiple = expected_poll.value("multiple_choice").toBool();
+                const bool quiz = expected_poll.value("quiz").toBool();
+                const bool source_can_close = expected_poll.value("can_close").toBool();
+                std::vector<int> initial_answers;
+                for (const auto& answer : expected_poll.value("correct_options").toArray()) {
+                    initial_answers.push_back(answer.toInt());
+                }
+                const auto choice_title = [](int index, int count, const std::vector<int>& answers) {
+                    auto text = (index ? QString("B") : QString("A")) + "  ·  " + QString::number(count);
+                    if (std::find(answers.begin(), answers.end(), index) != answers.end()) {
+                        text += "  ·  Correct answer";
+                    }
+                    return text;
+                };
                 const auto index_for = [&] {
                     for (int row = 0; row < messages_->model()->rowCount(); ++row) {
                         const auto index = messages_->model()->index(row, 0);
@@ -52222,7 +52236,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(body.value("question").toString() == config.value("poll_question").toString()
                     && options.size() == 2 && options[0].toMap().value("text").toString() == "A"
                     && options[1].toMap().value("text").toString() == "B"
-                    && current_poll() && current_poll()->multiple_choice == multiple,
+                    && current_poll() && current_poll()->multiple_choice == multiple && current_poll()->quiz == quiz,
                     "Actual poll timeline changed original question/options");
                 messages_->scrollTo(index_for(), QAbstractItemView::PositionAtCenter);
                 require(save_gui_smoke_capture(messages_, "album-poll-" + phase), "Poll timeline capture failed");
@@ -52252,9 +52266,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* end = page->findChild<QPushButton*>("pollEnd");
                 auto* first = page->findChild<QAbstractButton*>("pollChoice0");
                 auto* second = page->findChild<QAbstractButton*>("pollChoice1");
-                require(end && first && second && end->isVisible() == (phase == "source")
+                auto* feedback = page->findChild<QLabel*>("pollResultsExplanation");
+                require(end && first && second && end->isVisible() == (phase == "source" && source_can_close)
                     && first->text().startsWith("A  ") && second->text().startsWith("B  "),
                     "Actual poll controls changed definitions or promoted forwarded authority");
+                require(current_poll()->correct_options == initial_answers && feedback
+                    && feedback->text() == expected_poll.value("explanation").toString()
+                    && feedback->isVisible() == !expected_poll.value("explanation").toString().isEmpty(),
+                    "Actual quiz disclosed or changed feedback before its viewer answered");
                 require(save_gui_smoke_capture(page, "album-poll-" + phase + "-results"),
                     "Actual poll results capture failed");
                 if (phase == "target") {
@@ -52266,16 +52285,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(vote && vote->isEnabled(), "Actual forwarded poll vote unavailable");
                     vote->click();
                     const std::vector<int> wanted = multiple ? std::vector<int>{0, 1} : std::vector<int>{1};
+                    const auto answers = quiz ? wanted : std::vector<int>{};
                     wait([&] {
                         const auto* poll = current_poll();
                         const auto* status = page->findChild<QLabel*>("pollResultsStatus");
                         const auto* current_first = page->findChild<QAbstractButton*>("pollChoice0");
                         const auto* current_second = page->findChild<QAbstractButton*>("pollChoice1");
+                        const auto* current_feedback = page->findChild<QLabel*>("pollResultsExplanation");
                         return poll && poll->total_voters == 1 && poll->my_choices == wanted
                             && poll->can_close == false && status && status->text() == "1 voter"
                             && current_first && current_second
-                            && current_first->text() == (multiple ? "A  ·  1" : "A  ·  0")
-                            && current_second->text() == "B  ·  1"
+                            && current_first->text() == choice_title(0, multiple ? 1 : 0, answers)
+                            && current_second->text() == choice_title(1, 1, answers)
+                            && poll->correct_options == answers && current_feedback
+                            && current_feedback->text() == (quiz ? "Original answer feedback" : "")
+                            && current_feedback->isVisible() == quiz
+                            && (!quiz || (!vote->isEnabled() && !current_first->isEnabled() && !current_second->isEnabled()))
                             && current_first->visibleRegion().contains(current_first->rect())
                             && current_second->visibleRegion().contains(current_second->rect());
                     }, "Actual forwarded poll vote did not settle through Core/service");
@@ -52288,7 +52313,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         require(original.ok && original.poll && original.poll->my_choices == wanted
                             && original.poll->total_voters == 1 && original.poll->options[1].vote_count == 1
                             && original.poll->options[0].vote_count == (multiple ? 1 : 0)
-                            && original.poll->can_close == true,
+                            && original.poll->can_close == source_can_close
+                            && original.poll->correct_options == answers
+                            && original.poll->explanation == (quiz ? "Original answer feedback" : ""),
                             "Forwarded poll vote became an independent poll or changed creator authority");
                     }
                     require(save_gui_smoke_capture(page, "album-poll-target-voted"),
@@ -70760,7 +70787,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const bool contact = row.contact_card && backend::valid_message_contact_card(*row.contact_card)
                 && row.attachment_id.empty() && row.filename.empty() && row.mime_type.empty()
                 && !row.size_bytes && !row.document_media && row.grouped_id.empty() && !row.poll;
-            const bool poll = row.poll && backend::valid_plain_poll(*row.poll, row.text)
+            const bool poll = row.poll && backend::valid_forward_poll(*row.poll, row.text)
                 && row.attachment_id.empty() && row.filename.empty() && row.mime_type.empty()
                 && !row.size_bytes && !row.document_media && row.grouped_id.empty() && !row.contact_card;
             if (row.deleted || row.scheduled || row.scheduled_at_ms || row.schedule_repeat_period

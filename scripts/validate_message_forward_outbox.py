@@ -63,9 +63,11 @@ CONTACT_CASES = {name: tuple(case.replace("video-", name + "-", 1).replace("targ
 CONTACT_CASES["redacted-contact"] = ("redacted-contact-plain", "redacted-contact-forward-lost")
 CASES += tuple(case for cases in CONTACT_CASES.values() for case in cases)
 CASES += ("raw-vcard-bad-contact-user", "raw-vcard-bad-contact-handle")
-POLL_FIXTURES = ("poll-single", "poll-multiple")
+POLL_FIXTURES = ("poll-single", "poll-multiple", "quiz-single", "quiz-multiple")
 POLL_CASES = {name: tuple(case.replace("video-", name + "-", 1).replace("target-edited", "target-edit-denied")
     for case in VIDEO_CASES) + (name + "-voted-replay", name + "-closed-replay") for name in POLL_FIXTURES}
+for quiz in ("quiz-single", "quiz-multiple"):
+    POLL_CASES[quiz] += (quiz + "-hidden", quiz + "-hidden-replay", quiz + "-hidden-closed")
 CASES += tuple(case for cases in POLL_CASES.values() for case in cases)
 VIDEO_NOTE_FIXTURES = ("video-note",)
 VIDEO_NOTE_DOCUMENT = {"kind": "video_note", "width": 64, "height": 64, "duration_ms": 1000}
@@ -84,7 +86,7 @@ FILE_DOCUMENT = {"kind": "file", "width": 0, "height": 0, "duration_ms": 0}
 EXPLICIT_FIXTURES = ("explicit-file", "photo-as-file", "video-as-file")
 FILE_BYTES = b"Owned original file reference\x00\r\n\xff"
 SOURCES = (
-    "client/src/backend/plain_poll.h", "client/src/transport/poll_codec.h",
+    "client/src/backend/poll_forward.h", "client/src/transport/poll_codec.h",
     "server/server/services/polls.py", "server/server/poll_records.py",
     "client/src/backend/contact_card.h", "client/src/transport/contact_card_codec.h",
     "scripts/validate_contact_vcard.py", "client/src/chat/chat_store.h", "client/src/chat/chat_store.cpp",
@@ -170,6 +172,9 @@ def verify(args: argparse.Namespace) -> dict:
             if args.previous_contact_reader:
                 run("contact361-" + name, "decode", path, "reject" if name in POLL_FIXTURES else "accept",
                     executable=args.previous_contact_reader.resolve())
+            if args.previous_poll_reader:
+                run("poll362-" + name, "decode", path, "reject" if name.startswith("quiz-") else "accept",
+                    executable=args.previous_poll_reader.resolve())
             original = json.loads(path.read_text())
             mutations = {
                 "source-null": ("send_forward_source", None),
@@ -249,6 +254,13 @@ def verify(args: argparse.Namespace) -> dict:
                     changed_poll = deepcopy(poll)
                     changed_poll["options"][0][field] = value
                     mutations["poll-option-" + field + "-" + str(type(value).__name__)] = ("poll", changed_poll)
+                if name.startswith("quiz-"):
+                    for field, value in (("quiz", False), ("revoting", True), ("correct_options", [0, 0]),
+                                         ("correct_options", [2]), ("correct_options", []),
+                                         ("explanation", False), ("explanation", "x" * 801)):
+                        changed_poll = deepcopy(poll)
+                        changed_poll[field] = value
+                        mutations["quiz-" + field + "-" + str(value)[:24]] = ("poll", changed_poll)
             if name == "video":
                 mutations.update({"video-wrong-mime": ("mime_type", "video/webm"),
                     "video-regular-png": ("mime_type", "image/png")})
@@ -320,6 +332,7 @@ def verify(args: argparse.Namespace) -> dict:
     for engine in args.storage or ("sqlite", "json"):
         for selected_case in args.case or CASES:
             poll = next((name for name, cases in POLL_CASES.items() if selected_case in cases), "")
+            quiz = poll.startswith("quiz-")
             contact = next((name for name, cases in CONTACT_CASES.items() if selected_case in cases), "")
             if selected_case.startswith("raw-vcard-bad-contact-"):
                 contact = "raw-vcard"
@@ -375,7 +388,7 @@ def verify(args: argparse.Namespace) -> dict:
                 (ordinary_file or bool(contact) or bool(poll)) and case in {"plain", "names", "png", "video"})
             lost = case in {"forward-lost", "comment-lost", "source-gone", "source-revoked",
                             "target-edited", "target-edit-denied", "target-gone", "target-revoked",
-                            "voted-replay", "closed-replay"} or case.startswith("bad-contact-")
+                            "voted-replay", "closed-replay", "hidden-replay", "hidden-closed"} or case.startswith("bad-contact-")
             manifest = {"drop_author": case in {"names", "caption", "target-edited"},
                         "drop_captions": case in {"caption", "target-edited"},
                         "with_comment": comment, "expect_rejection": False,
@@ -434,10 +447,17 @@ def verify(args: argparse.Namespace) -> dict:
                             kind = MessageType.MESSAGE_SEND_ATTACHMENT
                         def create_source(peer: Peer, conversation_id: str) -> str:
                             if poll:
-                                message = expect(peer, MessageType.POLL_CREATE_REQUEST, {
+                                multiple = poll.endswith("multiple")
+                                message = expect(peer, MessageType.POLL_CREATE_CONFIGURED_REQUEST if quiz else MessageType.POLL_CREATE_REQUEST, {
                                     "conversation_id": conversation_id, "question": "Original scalar poll",
-                                    "options": ["A", "B"], "multiple_choice": poll == "poll-multiple"}, "poll_updated")
+                                    "options": ["A", "B"], "multiple_choice": multiple,
+                                    **({"settings": {"revoting": False, "correct_options": [0, 1] if multiple else [1],
+                                        "explanation": "Original answer feedback"}} if quiz else {})}, "poll_updated")
                                 manifest["poll"] = message["poll"]
+                                if quiz and peer.actor != actor.actor:
+                                    manifest["poll"] = expect(actor, MessageType.POLL_GET_REQUEST, {
+                                        "conversation_id": conversation_id, "message_id": message["message_id"]},
+                                        "poll_updated")["poll"]
                             elif contact:
                                 raw = contact == "raw-vcard"
                                 redacted = contact == "redacted-contact"
@@ -463,7 +483,18 @@ def verify(args: argparse.Namespace) -> dict:
                                 message = expect(peer, kind, {**payload, "conversation_id": conversation_id}, "message_deliver")
                             return message["message_id"]
 
-                        if case == "source-revoked":
+                        if quiz and case.startswith("hidden"):
+                            source_id = "conv_alice_bob"
+                            target_id = expect(actor, MessageType.CONVERSATION_CREATE, {
+                                "peer_kind": "group", "title": "Owned hidden quiz target",
+                                "participant_user_ids": ["u_alice", "u_bob"]}, "conversation_updated")["conversation_id"]
+                            with Peer(("127.0.0.1", first["port"])) as creator:
+                                creator.login("bob")
+                                source_message = create_source(creator, source_id)
+                            manifest["poll"] = expect(actor, MessageType.POLL_GET_REQUEST, {
+                                "conversation_id": source_id, "message_id": source_message}, "poll_updated")["poll"]
+                            assert manifest["poll"]["correct_options"] == [] and not manifest["poll"]["explanation"]
+                        elif case == "source-revoked":
                             with Peer(("127.0.0.1", first["port"])) as owner:
                                 owner.login("bob")
                                 source_id = expect(owner, MessageType.CONVERSATION_CREATE, {
@@ -534,12 +565,18 @@ def verify(args: argparse.Namespace) -> dict:
                             elif case == "target-gone":
                                 expect(actor, MessageType.MESSAGE_DELETE, {"conversation_id": target_id,
                                     "message_id": target_message}, "message_deleted")
-                            elif case in {"voted-replay", "closed-replay"}:
-                                expect(actor, MessageType.POLL_VOTE_REQUEST, {"conversation_id": target_id,
-                                    "message_id": target_message, "option_indices": [1]}, "poll_updated")
+                            elif case in {"voted-replay", "closed-replay", "hidden-replay", "hidden-closed"}:
+                                if case != "hidden-closed":
+                                    expect(actor, MessageType.POLL_VOTE_REQUEST, {"conversation_id": target_id,
+                                        "message_id": target_message, "option_indices": [1]}, "poll_updated")
                                 if case == "closed-replay":
                                     expect(actor, MessageType.POLL_CLOSE_REQUEST, {"conversation_id": source_id,
                                         "message_id": source_message}, "poll_updated")
+                                elif case == "hidden-closed":
+                                    with Peer(("127.0.0.1", restored["port"])) as creator:
+                                        creator.login("bob")
+                                        expect(creator, MessageType.POLL_CLOSE_REQUEST, {"conversation_id": source_id,
+                                            "message_id": source_message}, "poll_updated")
                         manifest.update(expect_rejection=case in {"target-gone", "target-revoked"},
                             forward_replayed=case != "comment-lost", comment_replayed=case == "comment-lost")
                         path.write_text(json.dumps(manifest), encoding="utf-8")
@@ -602,12 +639,23 @@ def verify(args: argparse.Namespace) -> dict:
                         settled = next(m for room in cached["conversations"] for m in room["messages"]
                                        if room["conversation_id"] == target_id and m["message_id"] == copies[0]["message_id"])
                         assert settled["poll"]["can_close"] is False
-                        assert settled["poll"]["multiple_choice"] == (poll == "poll-multiple")
+                        assert settled["poll"]["multiple_choice"] == poll.endswith("multiple")
                         assert [option["text"] for option in settled["poll"]["options"]] == ["A", "B"]
                         if case in {"voted-replay", "closed-replay"}:
                             assert settled["poll"]["total_voters"] == 1
                             assert settled["poll"]["options"][1]["vote_count"] == 1
                             assert settled["poll"]["closed"] == (case == "closed-replay")
+                        if quiz:
+                            expected_answers = [0, 1] if poll.endswith("multiple") else [1]
+                            assert settled["poll"]["quiz"] and settled["poll"]["revoting"] is False
+                            knows_feedback = bool(manifest["poll"]["correct_options"]) or case in {
+                                "voted-replay", "closed-replay", "hidden-replay", "hidden-closed"}
+                            assert settled["poll"].get("correct_options", []) == (expected_answers if knows_feedback else [])
+                            assert settled["poll"]["explanation"] == ("Original answer feedback" if knows_feedback else "")
+                            if case == "hidden-closed":
+                                assert settled["poll"]["closed"] and settled["poll"]["total_voters"] == 0
+                            elif case == "hidden-replay":
+                                assert settled["poll"]["my_choices"] == [1] and settled["poll"]["total_voters"] == 1
                         with service(storage) as recipient_service:
                             with Peer(("127.0.0.1", recipient_service["port"])) as recipient:
                                 recipient.login("bob")
@@ -616,6 +664,17 @@ def verify(args: argparse.Namespace) -> dict:
                                 assert delivered["can_close"] is False
                                 assert [option["text"] for option in delivered["options"]] == ["A", "B"]
                                 assert delivered["total_voters"] == settled["poll"]["total_voters"]
+                                if quiz:
+                                    recipient_knows = (state.state.poll_records[original_poll_id].creator_user_id == "u_bob"
+                                                       or case in {"closed-replay", "hidden-closed"})
+                                    assert delivered["correct_options"] == (expected_answers if recipient_knows else [])
+                            if quiz and case in {"hidden-replay", "voted-replay"}:
+                                with Peer(("127.0.0.1", recipient_service["port"])) as actor:
+                                    actor.login("alice")
+                                    response = actor.request(MessageType.POLL_VOTE_REQUEST, {
+                                        "conversation_id": target_id, "message_id": copies[0]["message_id"],
+                                        "option_indices": [0]})
+                                    assert response["type"] == "error" and response["payload"]["code"] == "invalid_input_payload"
                 if comment:
                     comments = [m for m in destination.messages if m["text"] == "One original scalar comment"]
                     assert len(comments) == 1
@@ -661,6 +720,7 @@ def main() -> None:
     parser.add_argument("--previous-music-reader", type=Path)
     parser.add_argument("--previous-video-note-reader", type=Path)
     parser.add_argument("--previous-contact-reader", type=Path)
+    parser.add_argument("--previous-poll-reader", type=Path)
     parser.add_argument("--storage", action="append", choices=("sqlite", "json"))
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--skip-codec", action="store_true")

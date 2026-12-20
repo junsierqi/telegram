@@ -1,5 +1,5 @@
 #include "chat/chat_store.h"
-#include "backend/plain_poll.h"
+#include "backend/poll_forward.h"
 #include "media/media_group.h"
 
 #include "transport/contact_card_codec.h"
@@ -250,7 +250,7 @@ bool scalar_forward_content(const Message& message) {
     const bool contact = message.contact_card && backend::valid_message_contact_card(*message.contact_card)
         && message.attachment_id.empty() && message.filename.empty() && message.mime_type.empty()
         && !message.size_bytes && !message.document_media && message.grouped_id.empty() && !message.poll;
-    const bool poll = message.poll && backend::valid_plain_poll(*message.poll, message.text)
+    const bool poll = message.poll && backend::valid_forward_poll(*message.poll, message.text)
         && message.attachment_id.empty() && message.filename.empty() && message.mime_type.empty()
         && !message.size_bytes && !message.document_media && message.grouped_id.empty() && !message.contact_card;
     return (message.contact_card ? contact : message.poll ? poll : (text || attachment))
@@ -2218,7 +2218,7 @@ bool ChatStore::resolve_pending_message_forward(const PendingMessageForward& int
                 && (row->text != result.text || !equal_formatting(row->formatting, result.formatting)))) {
         return false;
     }
-    if (row->poll && (!backend::same_plain_poll_definition(*row->poll, *result.poll)
+    if (row->poll && (!backend::same_forward_poll_definition(*row->poll, *result.poll)
             || result.poll->revision < row->poll->revision || (row->poll->closed && !result.poll->closed)
             || result.poll->can_close.value_or(false))) {
         return false;

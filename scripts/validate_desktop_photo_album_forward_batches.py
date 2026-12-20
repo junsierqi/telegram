@@ -34,7 +34,7 @@ from scripts.validate_template_voice import voice_bytes
 from scripts.validate_business_bot_video_note import video_note_fixture
 from scripts.validate_business_bot_sticker import sticker_fixture
 from scripts.validate_contact_vcard import VCARD
-from scripts.validate_message_forward_once import LEGACY_CONTACT_USER_ID, seed_redacted_contact
+from scripts.validate_message_forward_once import LEGACY_CONTACT_USER_ID, expect, seed_redacted_contact
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
@@ -98,7 +98,9 @@ CONTACT_CASES["redacted-contact"] = {"redacted-contact-" + name: FILE_CASES[name
     for name in ("file", "file-loss", "file-mixed")}
 CASES.update(CONTACT_CASES["redacted-contact"])
 POLL_CASES = {kind: {kind + "-" + name: value for name, value in FILE_CASES.items()}
-              for kind in ("poll-single", "poll-multiple")}
+              for kind in ("poll-single", "poll-multiple", "quiz-single", "quiz-multiple")}
+for kind in ("quiz-single", "quiz-multiple"):
+    POLL_CASES[kind][kind + "-file-creator"] = FILE_CASES["file"]
 for cases in POLL_CASES.values():
     CASES.update(cases)
 STICKER_DOCUMENTS = {kind: sticker_fixture(kind.removeprefix("sticker-"))[1] for kind in STICKER_CASES}
@@ -254,7 +256,7 @@ def verify(args: argparse.Namespace) -> dict:
     assert binary.is_file() and qt_bin.is_dir()
     evidence.mkdir(parents=True, exist_ok=False)
     sources = (
-        "client/src/backend/plain_poll.h", "client/src/transport/poll_codec.h",
+        "client/src/backend/poll_forward.h", "client/src/transport/poll_codec.h",
         "server/server/services/polls.py", "server/server/poll_records.py",
         "client/src/backend/contact_card.h", "client/src/transport/contact_card_codec.h",
         "scripts/validate_contact_vcard.py",
@@ -296,6 +298,8 @@ def verify(args: argparse.Namespace) -> dict:
         folder.mkdir()
         record_case = case
         poll = next((kind for kind, cases in POLL_CASES.items() if case in cases), "")
+        quiz = poll.startswith("quiz-")
+        quiz_creator = quiz and case.endswith("-creator")
         contact = next((kind for kind, cases in CONTACT_CASES.items() if case in cases), "")
         explicit_file = case in AS_FILE_CASES
         video_case = case in VIDEO_CASES
@@ -306,6 +310,8 @@ def verify(args: argparse.Namespace) -> dict:
         animation = "gif" if case in GIF_CASES else "gifv" if case in GIFV_CASES else ""
         if poll:
             case = case.removeprefix(poll + "-")
+            if quiz_creator:
+                case = case.removesuffix("-creator")
             files = FILES
             document = None
         elif contact:
@@ -451,6 +457,12 @@ def verify(args: argparse.Namespace) -> dict:
                     actor.login("alice")
                     saved = open_chat(actor, actor.actor)["conversation_id"]
                     destination = PEER
+                    if quiz and not quiz_creator:
+                        saved = PEER
+                        created = expect(actor, MessageType.CONVERSATION_CREATE, {
+                            "peer_kind": "group", "title": "Quiz forward destination",
+                            "participant_user_ids": ["u_alice", "u_bob"]}, "conversation_updated")
+                        destination = created["conversation_id"]
                     if contact:
                         created = actor.request(MessageType.CONVERSATION_CREATE, {
                             "peer_kind": "group", "title": "Contact forward destination",
@@ -478,12 +490,30 @@ def verify(args: argparse.Namespace) -> dict:
                         if poll:
                             time.sleep(0.21)
                             question = "Original poll " + str(index + 1)
-                            response = actor.request(MessageType.POLL_CREATE_REQUEST, {
+                            multiple = poll.endswith("multiple")
+                            payload = {
                                 "conversation_id": saved, "question": question, "options": ["A", "B"],
-                                "multiple_choice": poll == "poll-multiple"})
+                                "multiple_choice": multiple}
+                            if quiz:
+                                payload["settings"] = {"revoting": False,
+                                    "correct_options": [0, 1] if multiple else [1],
+                                    "explanation": "Original answer feedback"}
+                            if quiz and not quiz_creator:
+                                with Peer(("127.0.0.1", first["port"])) as creator:
+                                    creator.login("bob")
+                                    created = expect(creator, MessageType.POLL_CREATE_CONFIGURED_REQUEST,
+                                        payload, "poll_updated")
+                                response = actor.request(MessageType.POLL_GET_REQUEST, {
+                                    "conversation_id": saved, "message_id": created["message_id"]})
+                            else:
+                                response = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST if quiz
+                                    else MessageType.POLL_CREATE_REQUEST, payload)
                             assert response["type"] == "poll_updated", response.get("payload", {}).get("code")
                             payload = response["payload"]
                             assert [option["text"] for option in payload["poll"]["options"]] == ["A", "B"]
+                            if quiz and not quiz_creator:
+                                assert payload["poll"]["correct_options"] == [] and not payload["poll"]["explanation"]
+                                assert payload["poll"]["can_close"] is False
                             source_rows.append({"id": payload["message_id"], "group": "", "photo": False,
                                 "poll": True, "poll_data": payload["poll"], "text": question, "formatting": None})
                             return payload["message_id"]
@@ -643,8 +673,14 @@ def verify(args: argparse.Namespace) -> dict:
                                 actor.login("alice")
                                 for row in selected_rows:
                                     time.sleep(0.21)
-                                    result = actor.request(MessageType.MESSAGE_DELETE,
-                                        {"conversation_id": saved, "message_id": row["id"]})
+                                    if quiz and not quiz_creator and row.get("poll"):
+                                        with Peer(("127.0.0.1", restored["port"])) as creator:
+                                            creator.login("bob")
+                                            result = creator.request(MessageType.MESSAGE_DELETE,
+                                                {"conversation_id": saved, "message_id": row["id"]})
+                                    else:
+                                        result = actor.request(MessageType.MESSAGE_DELETE,
+                                            {"conversation_id": saved, "message_id": row["id"]})
                                     assert result["type"] == "message_deleted", result
                         recovered = launch("restore", restored["port"])
                     assert recovered["retried_requests"] == config["pending_requests"]
@@ -688,6 +724,8 @@ def verify(args: argparse.Namespace) -> dict:
                         for message, source_row in zip(copies, expected_rows):
                             if source_row.get("poll"):
                                 assert message["poll"]["multiple_choice"] == source_row["poll_data"]["multiple_choice"]
+                                assert message["poll"]["quiz"] == source_row["poll_data"]["quiz"]
+                                assert message["poll"]["revoting"] == source_row["poll_data"]["revoting"]
                                 assert [option["text"] for option in message["poll"]["options"]] == ["A", "B"]
                                 assert message["poll"]["can_close"] is False
                                 assert not message.get("attachment_id")

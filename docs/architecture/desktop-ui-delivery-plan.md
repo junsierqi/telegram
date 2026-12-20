@@ -4846,3 +4846,27 @@ historical evidence. Evidence is tracked under
 
 This slice does not complete full poll-page parity, platform/system/package
 acceptance or either desktop/Python stage. Android/iOS and Wallet remain later stages.
+
+# Text quiz original references (TASK-363 / REQ-117)
+
+The same protected scalar reference path also admits ungrouped nonmedia quizzes
+with single or multiple correct answers, no revoting, optional plain feedback and
+otherwise default settings. The private helper is named `poll_forward.h` to cover
+ordinary polls and quizzes together. Public models, protocol and operation identity
+remain unchanged; Python keeps the shared canonical poll and viewer permissions.
+
+Known correct answers and feedback are immutable. A previously hidden answer may
+appear in a receipt after this viewer answers or the poll closes. Votes, choices,
+revision and closed state remain current shared facts. Forwarded copies retain no
+close authority. Creation question limits are not reapplied to historical data.
+
+Verification uses Bob's actual quiz creation and Alice's authenticated viewer
+snapshot before forwarding, then the existing results and vote controls. It checks
+hidden feedback before answering, visible correct labels and explanation after
+answering, disabled revoting and shared source/copy counts. Creator fixtures remain
+explicit; each mixed source is removed through its actual author. Both durable
+stores and separate actual/candidate builds require current evidence.
+
+Other configured or media polls, full poll-page and native twelve-option layout,
+platform/package/system acceptance and complete stages remain open. Evidence is
+tracked under `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-363/`.
