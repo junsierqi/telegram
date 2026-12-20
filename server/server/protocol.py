@@ -1902,6 +1902,7 @@ class AccountFeaturesResponsePayload:
     photo_album_send_supported: bool = False
     photo_album_forward_supported: bool = False
     message_forward_silent_supported: bool = False
+    photo_album_forward_silent_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -2965,6 +2966,7 @@ class PhotoAlbumForwardRequestPayload:
     request_id: str
     drop_author: bool = False
     drop_media_captions: bool = False
+    silent: bool = False
 
 
 @dataclass(slots=True)
@@ -2978,6 +2980,7 @@ class PhotoAlbumForwardResponsePayload:
     replayed: bool
     drop_author: bool
     drop_media_captions: bool
+    silent: bool = False
 
 
 @dataclass(slots=True)
@@ -4445,13 +4448,14 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return {}
     if message_type == MessageType.PHOTO_ALBUM_FORWARD_REQUEST:
         required = {"source_conversation_id", "source_message_ids", "target_conversation_id", "request_id"}
-        allowed = required | {"drop_author", "drop_media_captions"}
+        allowed = required | {"drop_author", "drop_media_captions", "silent"}
         if (not isinstance(payload, dict) or required - set(payload) or set(payload) - allowed
                 or any(not isinstance(payload.get(name), str) or not payload[name]
                        for name in ("source_conversation_id", "target_conversation_id", "request_id"))
                 or not isinstance(payload.get("source_message_ids"), list)
                 or type(payload.get("drop_author", False)) is not bool
-                or type(payload.get("drop_media_captions", False)) is not bool):
+                or type(payload.get("drop_media_captions", False)) is not bool
+                or type(payload.get("silent", False)) is not bool):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return PhotoAlbumForwardRequestPayload(**payload)
     if message_type in (MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST,

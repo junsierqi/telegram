@@ -63,9 +63,10 @@ chat::ChatStore source_store() {
     return result;
 }
 
-chat::PendingTextSend add_comment(chat::ChatStore& store) {
+chat::PendingTextSend add_comment(chat::ChatStore& store, bool silent = false) {
     backend::MessageSendOptions options;
     options.clear_draft = false;
+    options.silent = silent;
     const auto local = store.add_pending_text_send(target, text, options, formatting());
     const auto result = store.pending_text_send(target, local);
     require(result.has_value(), "Original comment admission failed");
@@ -112,11 +113,13 @@ backend::PhotoAlbumForwardResult album_ack(const chat::PendingPhotoAlbumForward&
     result.request_id = original.request_id;
     result.drop_author = original.options.drop_author;
     result.drop_media_captions = original.options.drop_media_captions;
+    result.silent = original.options.silent;
     for (std::size_t index = 0; index != original.parts.size(); ++index) {
         const auto& part = original.parts[index];
         result.source_message_ids.push_back(part.source_message_id);
         backend::MessageResult message;
         message.ok = true;
+        message.silent = original.options.silent;
         message.message_id = "msg_group_" + std::to_string(index);
         message.conversation_id = original.conversation_id;
         message.sender_user_id = original.sender_user_id;
@@ -183,6 +186,32 @@ void verify_distinct_groups() {
     require(actual == expected && restored.last_message_id(target) == second_ack.message_ids.back(),
         "Equal-time sibling order or last-message fact changed");
     std::cout << "[ok] Shared original comment readies two distinct groups; partial ACK/cache/original retry preserves comment-A-B order and last fact.\n";
+}
+
+void verify_silent_comment() {
+    for (const auto silent : {false, true}) {
+        auto store = source_store();
+        const auto comment = add_comment(store, silent);
+        const auto before = snapshot(store);
+        require(!store.add_pending_photo_album_forward(source, identifiers(), target, {false, false, !silent}, comment)
+            && snapshot(store) == before, "Group accepted a comment with another quiet choice");
+        const auto intent = store.add_pending_photo_album_forward(source, identifiers(), target,
+            {false, false, silent}, comment);
+        require(intent && !store.photo_album_forward_ready(*intent), "Quiet linked group bypassed its comment");
+        auto restored = owned_store();
+        std::istringstream cache(snapshot(store));
+        require(restored.load_from_stream(cache), "Linked quiet cache restore failed");
+        const auto recovered = restored.pending_photo_album_forward_comment(*intent);
+        require(recovered && recovered->request_id == comment.request_id
+            && recovered->local_message_id == comment.local_message_id
+            && recovered->options == comment.options && recovered->text == comment.text,
+            "Linked quiet comment lost across restore");
+        restored.resolve_pending_message(target, comment.local_message_id, comment_ack(comment));
+        require(restored.photo_album_forward_ready(*intent)
+            && restored.resolve_pending_photo_album_forward(*intent, album_ack(*intent)),
+            "Matching linked quiet comment/group failed settlement");
+    }
+    std::cout << "[ok] linked group/comment quiet consistency, cache, ordered settlement\n";
 }
 
 void verify_state() {
@@ -318,6 +347,11 @@ void emit_fixtures(const char* directory) {
     require(store.save_to_file((root / "linked-confirmed.json").string()), "Linked confirmed fixture failed");
     require(store.resolve_pending_photo_album_forward(*intent, album_ack(*intent))
         && store.save_to_file((root / "settled.json").string()), "Settled fixture failed");
+    auto quiet = source_store();
+    const auto quiet_comment = add_comment(quiet, true);
+    require(quiet.add_pending_photo_album_forward(source, identifiers(), target,
+        {false, false, true}, quiet_comment)
+        && quiet.save_to_file((root / "silent-linked-pending.json").string()), "Quiet linked fixture failed");
     auto unlinked = source_store();
     require(unlinked.add_pending_photo_album_forward(source, identifiers(), target).has_value()
         && unlinked.save_to_file((root / "unlinked.json").string()), "Unlinked compatibility fixture failed");
@@ -491,6 +525,7 @@ int main(int argc, char** argv) {
         if (argc == 1) {
             verify_state();
             verify_distinct_groups();
+            verify_silent_comment();
         } else if (argc == 3 && std::string(argv[1]) == "emit") {
             emit_fixtures(argv[2]);
         } else if (argc == 4 && std::string(argv[1]) == "decode") {

@@ -123,6 +123,19 @@ def main() -> None:
     scalar["send_request_id"] = members(document)[0]["send_request_id"]
     document["conversations"][-1]["messages"].append(scalar)
     mutations["scalar-operation-collision"] = document
+    quiet = json.loads((fixtures / "silent-pending.json").read_text())
+    for value in (False, None, 1, "true"):
+        document = deepcopy(quiet)
+        members(document)[0]["send_forward_source"]["silent"] = value
+        mutations["quiet-original-type-" + str(value)] = document
+    for field in ("silent", "send_forward_source"):
+        document = deepcopy(quiet)
+        if field == "silent":
+            members(document)[0][field] = False
+        else:
+            del members(document)[0][field]["silent"]
+        mutations["quiet-member-mismatch-" + field] = document
+    run("valid-silent-pending", "decode", fixtures / "silent-pending.json", "accept")
     for name, document in mutations.items():
         path = fixtures / (name + ".json")
         path.write_text(json.dumps(document), encoding="utf-8")

@@ -731,14 +731,14 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
         auto original = pending_operations(actions.store());
         if (config.value("silent").toBool()) {
             for (const auto& operation : original) {
-                require(operation.scalar, "Silent scalar selection admitted a grouped operation");
-                const auto& intent = std::get<chat::PendingMessageForward>(operation.intent);
-                require(intent.options.silent, "Silent forward choice lost before dispatch");
-                if (intent.comment) {
-                    const auto comment = actions.store().pending_text_send(
-                        intent.conversation_id, intent.comment->local_message_id);
-                    require(comment && comment->options.silent, "Silent forward comment became audible");
-                }
+                std::visit([&](const auto& intent) {
+                    require(intent.options.silent, "Silent forward choice lost before dispatch");
+                    if (intent.comment) {
+                        const auto comment = actions.store().pending_text_send(
+                            intent.conversation_id, intent.comment->local_message_id);
+                        require(comment && comment->options.silent, "Silent forward comment became audible");
+                    }
+                }, operation.intent);
             }
         }
         if (scenario != "modal-retry") {

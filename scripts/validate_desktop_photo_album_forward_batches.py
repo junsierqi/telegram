@@ -143,7 +143,7 @@ VIDEO_FILES = (("original-video.mp4", "video/mp4", VIDEO_FILE.read_bytes()),
 
 def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ...],
           drop_index: int, hold_comment_until: str, redacted_contact: bool = False,
-          clock_file: str = "", checklist_fixture: bool = False) -> None:
+          clock_file: str = "", checklist_fixture: bool = False, without_silent_album_capability: bool = False) -> None:
     try:
         app = ServerApplication(db_file=database, clock=owned_clock(clock_file))
         if checklist_fixture:
@@ -174,6 +174,8 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
                     observed["new_uploads"] += 1
             response = original(message, **options)
             delivered = response.get("payload", {})
+            if without_silent_album_capability and response.get("type") == "account_features_response":
+                delivered.pop("photo_album_forward_silent_supported", None)
             if response.get("type") == "message_deliver" and (delivered.get("document_media") or {}).get("kind") == "file":
                 file_attachments.add(delivered["attachment_id"])
             if keyed_text or scalar or group:
@@ -224,12 +226,12 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
 @contextmanager
 def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[str, ...] = (),
             drop_index: int = 0, hold_comment_until: str = "", redacted_contact: bool = False,
-            clock_file: str = "", checklist_fixture: bool = False):
+            clock_file: str = "", checklist_fixture: bool = False, without_silent_album_capability: bool = False):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=serve, args=(child, str(database), port, fault, source_keys,
                                                 drop_index, hold_comment_until, redacted_contact, clock_file,
-                                                checklist_fixture))
+                                                checklist_fixture, without_silent_album_capability))
     process.start()
     child.close()
     state = {}
@@ -443,7 +445,7 @@ def verify(args: argparse.Namespace) -> dict:
                     elif (video_note or sticker) and artifact.is_dir() and artifact.name.startswith(("album-round-", "album-sticker-")):
                         shutil.copytree(artifact, folder / artifact.name, dirs_exist_ok=True)
                 assert result.returncode == 0, f"Native original references {case}/{phase} failed; see {folder}"
-                if phase == "first" and config.get("silent"):
+                if phase == "first" and config.get("silent") and not config.get("expect_rejected"):
                     assert (folder / "scalar-forward-silent-menu.png").is_file(), "Actual silent menu original missing"
                     if config.get("silent_group_refusal"):
                         assert (folder / "scalar-silent-group-refused.png").is_file(), "Actual grouped refusal original missing"
@@ -491,7 +493,8 @@ def verify(args: argparse.Namespace) -> dict:
             gate = str(ui / "album-batch-comment-release") if scenario.startswith("cancel-") or config["capture_pending"] else ""
             with service(database, fault=fault, source_keys=seed_keys, drop_index=drop_index,
                          hold_comment_until=gate, redacted_contact=contact == "redacted-contact",
-                         clock_file=str(clock_file), checklist_fixture=(case == "unsupported")) as first:
+                         clock_file=str(clock_file), checklist_fixture=(case == "unsupported"),
+                         without_silent_album_capability=args.without_silent_album_capability) as first:
                 first["evidence"] = folder / "first-service.json"
                 with Peer(("127.0.0.1", first["port"])) as actor:
                     actor.login("alice")
@@ -692,7 +695,8 @@ def verify(args: argparse.Namespace) -> dict:
                     config.update(source=saved, destination=destination, source_groups=source_groups,
                         ordered_ids=[row["id"] for row in selected_rows], ids=list(reversed(selected)),
                         count=len(selected), expected_operations=expected, pixel_ids=pixels)
-                    if getattr(args, "silent", False) and any(row["group"] for row in selected_rows):
+                    if (getattr(args, "silent", False) and args.without_silent_album_capability
+                            and any(len(rows) >= 2 for rows in partitions)):
                         rejected = True
                         first_only = True
                         config.update(silent_group_refusal=True, first_only=True)
@@ -919,7 +923,16 @@ def main() -> None:
     parser.add_argument("--expire-poll-on-loss", action="store_true")
     parser.add_argument("--append-poll-on-loss", action="store_true")
     parser.add_argument("--silent", action="store_true")
+    parser.add_argument("--without-silent-album-capability", action="store_true")
     args = parser.parse_args()
+    if args.silent:
+        unsupported = [case for case in (args.case or CASES)
+                       if case in {"stash", "modal-retry"}
+                       or case.endswith(("-stash", "-modal-retry"))]
+        if unsupported:
+            parser.error("--silent requires the ordinary Send without sound menu; "
+                         "stash and recipient batch entries use their own ordinary Send action: "
+                         + ", ".join(unsupported))
     report = verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 

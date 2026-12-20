@@ -689,6 +689,7 @@ struct AccountFeaturesResult {
     bool photo_album_send_supported{false};
     bool photo_album_forward_supported{false};
     bool message_forward_silent_supported{false};
+    bool photo_album_forward_silent_supported{false};
 };
 
 enum class PresenceApproximation { Unknown, Recently, Week, Month, LongAgo };
@@ -739,6 +740,7 @@ struct PhotoAlbumForwardResult : AckResult {
     bool replayed{false};
     bool drop_author{false};
     bool drop_media_captions{false};
+    bool silent{false};
 };
 
 struct SessionCallSettingsResult : AckResult {

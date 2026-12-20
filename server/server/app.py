@@ -2933,6 +2933,7 @@ class ServerApplication:
                     target_conversation_id=payload.target_conversation_id,
                     actor_user_id=session.user_id, request_id=payload.request_id,
                     drop_author=payload.drop_author, drop_media_captions=payload.drop_media_captions,
+                    silent=payload.silent,
                 )
                 if not replayed:
                     for message in messages:
@@ -2941,7 +2942,7 @@ class ServerApplication:
                             actor_user_id=session.user_id, message_type=MessageType.MESSAGE_DELIVER,
                             payload=message, correlation_id=f"push_{message.message_id}",
                         )
-                    if messages:
+                    if messages and not messages[0].silent:
                         self._enqueue_mock_pushes_for_offline_recipients(
                             conversation_id=payload.target_conversation_id, sender_user_id=session.user_id,
                             body_summary=notification_text(messages[0].text or messages[0].filename,
@@ -2954,6 +2955,7 @@ class ServerApplication:
                         payload.source_conversation_id, payload.source_message_ids,
                         payload.target_conversation_id, payload.request_id, identifiers, messages, replayed,
                         payload.drop_author, payload.drop_media_captions,
+                        payload.silent,
                     ),
                 ).to_dict()
             except ValueError as exc:
@@ -6212,6 +6214,7 @@ class ServerApplication:
                 photo_album_send_supported=True,
                 photo_album_forward_supported=True,
                 message_forward_silent_supported=True,
+                photo_album_forward_silent_supported=True,
             )
 
     def _error_response(

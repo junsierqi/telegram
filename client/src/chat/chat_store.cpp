@@ -112,7 +112,7 @@ bool valid_pending_photo_album_forward(const PendingPhotoAlbumForward& intent) {
     };
     if (intent.account_scope.empty() || !valid_id(intent.sender_user_id, 128)
             || !valid_id(intent.conversation_id, 128) || !valid_id(intent.source_conversation_id, 128)
-            || !backend::valid_send_request_id(intent.request_id) || !intent.options.valid() || intent.options.silent
+            || !backend::valid_send_request_id(intent.request_id) || !intent.options.valid()
             || intent.grouped_id != "media_group_" + intent.request_id
             || !media::valid_media_group_id(intent.grouped_id)
             || intent.parts.size() < 2 || intent.parts.size() > media::media_group_max_items) {
@@ -304,7 +304,7 @@ bool canonical_comment_id(const std::string& value) {
 
 bool photo_album_forward_member_metadata(const Message& message) {
     return message.send_forward_source && message.send_forward_source->options.valid()
-        && !message.send_forward_source->options.silent
+        && message.silent == message.send_forward_source->options.silent
         && (message.send_forward_source->comment
             ? (message.send_forward_source->confirmed_comment_message_id.empty()
                 || canonical_comment_id(message.send_forward_source->confirmed_comment_message_id))
@@ -320,7 +320,7 @@ bool photo_album_forward_member_metadata(const Message& message) {
         && message.reply_to_message_id.empty() && message.story_reply_to_id.empty()
         && message.forwarded_from_message_id.empty() && message.forwarded_from_conversation_id.empty()
         && message.forwarded_from_sender_user_id.empty() && message.forwarded_from_name.empty()
-        && !message.silent && message.send_clear_draft && message.send_body_key.empty() && !message.send_media_clear_draft
+        && message.send_clear_draft && message.send_body_key.empty() && !message.send_media_clear_draft
         && message.grouped_id == "media_group_" + message.send_request_id
         && backend::valid_send_request_id(message.send_request_id)
         && (!message.send_forward_source->options.drop_media_captions
@@ -2331,7 +2331,8 @@ std::optional<PendingPhotoAlbumForward> ChatStore::add_pending_photo_album_forwa
                 || original->conversation_id != comment->conversation_id || original->request_id != comment->request_id
                 || original->text != comment->text || original->options != comment->options
                 || !equal_formatting(original->formatting, comment->formatting)
-                || comment->options.scheduled_at_ms || comment->options.schedule_repeat_period) {
+                || comment->options.scheduled_at_ms || comment->options.schedule_repeat_period
+                || comment->options.silent != options.silent) {
             return {};
         }
         intent.comment = PhotoAlbumForwardCommentReference{comment->local_message_id, comment->request_id};
@@ -2389,7 +2390,7 @@ std::optional<PendingPhotoAlbumForward> ChatStore::add_pending_photo_album_forwa
         message.created_at_ms = timestamp;
         message.edited = false;
         message.pinned = false;
-        message.silent = false;
+        message.silent = options.silent;
         message.delivery_state = "pending";
         message.delivery_error.clear();
         message.preview_text.clear();
@@ -2481,7 +2482,8 @@ std::optional<PendingPhotoAlbumForward> ChatStore::pending_photo_album_forward(
             const auto original = pending_text_send(conversation_id, intent.comment->local_message_id);
             if (originals != 1 || !original || original->request_id != intent.comment->request_id
                     || original->sender_user_id != intent.sender_user_id
-                    || original->options.scheduled_at_ms || original->options.schedule_repeat_period) {
+                    || original->options.scheduled_at_ms || original->options.schedule_repeat_period
+                    || original->options.silent != intent.options.silent) {
                 return {};
             }
         } else if (local || originals) {
@@ -2600,7 +2602,8 @@ bool ChatStore::resolve_pending_photo_album_forward(
             || result.request_id != intent.request_id || result.source_conversation_id != intent.source_conversation_id
             || result.source_message_ids.size() != intent.parts.size()
             || result.drop_author != intent.options.drop_author
-            || result.drop_media_captions != intent.options.drop_media_captions) {
+            || result.drop_media_captions != intent.options.drop_media_captions
+            || result.silent != intent.options.silent) {
         return false;
     }
     const auto current = pending_photo_album_forward(intent.conversation_id, intent.parts.front().local_message_id);
@@ -2627,7 +2630,7 @@ bool ChatStore::resolve_pending_photo_album_forward(
             || !message.forwarded_from_message_id.empty() || !message.forwarded_from_sender_user_id.empty();
         const bool full_reference = valid_id(message.forwarded_from_conversation_id, 128)
             && valid_id(message.forwarded_from_message_id, 256) && valid_id(message.forwarded_from_sender_user_id, 128);
-        if (!message.reply_to_message_id.empty()
+        if (message.silent != intent.options.silent || !message.reply_to_message_id.empty()
                 || (intent.options.drop_author && (any_reference || !message.forwarded_from_name.empty()))
                 || (!intent.options.drop_author && (any_reference
                     ? !full_reference || !message.forwarded_from_name.empty()

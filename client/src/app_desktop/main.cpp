@@ -71723,10 +71723,29 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (silent) {
             const auto* features = accepted_send_features();
             const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows);
-            const bool grouped = rows && std::any_of(rows->messages.begin(), rows->messages.end(),
-                [&](const auto& row) { return targets.contains(qstr(row.message_id)) && !row.grouped_id.empty(); });
-            if (!can_forward_references() || !features || !features->message_forward_silent_supported
-                    || album_sources.empty() || !rows || grouped) {
+            QHash<QString, int> group_sizes;
+            bool scalar = false;
+            if (rows) {
+                for (const auto& row : rows->messages) {
+                    if (!targets.contains(qstr(row.message_id))) {
+                        continue;
+                    }
+                    if (row.grouped_id.empty()) {
+                        scalar = true;
+                    } else {
+                        ++group_sizes[qstr(row.grouped_id)];
+                    }
+                }
+            }
+            bool grouped = false;
+            for (const auto size : group_sizes) {
+                scalar = scalar || size == 1;
+                grouped = grouped || size >= 2;
+            }
+            if (!can_forward_references() || !features || album_sources.empty() || !rows
+                    || (scalar && !features->message_forward_silent_supported)
+                    || (grouped && (!features->photo_album_forward_supported
+                        || !features->photo_album_forward_silent_supported))) {
                 show_native_toast("These messages cannot be forwarded without sound yet. Your draft has been kept.");
                 return false;
             }

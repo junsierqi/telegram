@@ -4322,6 +4322,7 @@ class ChatService:
         request_id: str,
         drop_author: bool = False,
         drop_media_captions: bool = False,
+        silent: bool = False,
     ) -> tuple[list[str], list[MessageDeliverPayload], bool]:
         request_id = validate_send_request_id(request_id)
         if (not request_id
@@ -4332,13 +4333,17 @@ class ChatService:
                        for value in source_message_ids)
                 or len(set(source_message_ids)) != len(source_message_ids)
                 or type(drop_author) is not bool or type(drop_media_captions) is not bool
+                or type(silent) is not bool
                 or (drop_media_captions and not drop_author)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose an ordered photo album and valid forwarding options.")
-        fingerprint = intent_fingerprint({
+        original_intent = {
             "kind": "photo_album_forward", "source_conversation_id": source_conversation_id,
             "source_message_ids": source_message_ids, "target_conversation_id": target_conversation_id,
             "drop_author": drop_author, "drop_media_captions": drop_media_captions,
-        })
+        }
+        if silent:
+            original_intent["silent"] = True
+        fingerprint = intent_fingerprint(original_intent)
         with self.message_mutation():
             previous = self._state.message_send_receipts.get((actor_user_id, request_id))
             target = (self._require_participant(target_conversation_id, actor_user_id) if previous
@@ -4393,6 +4398,8 @@ class ChatService:
                     source_conversation_id, identifier, target, actor_user_id, drop_author, drop_media_captions,
                 )
                 message.update(grouped_id=destination_group, created_at_ms=now, send_request_id=request_id)
+                if silent:
+                    message["silent"] = True
                 messages.append(message)
             identifiers = tuple(message["message_id"] for message in messages)
             receipt = MessageSendReceipt(

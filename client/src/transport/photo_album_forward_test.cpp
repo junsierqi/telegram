@@ -48,6 +48,9 @@ int main(int argc, char** argv) {
         require(transport::JsonParser(read_file(argv[3])).parse(manifest) && manifest.is_object(),
                 "Invalid owned manifest");
         const auto& fields = *manifest.as_object();
+        const auto* quiet_value = transport::find_member(fields, "silent");
+        const bool silent = quiet_value && std::get_if<bool>(&quiet_value->storage)
+            && *std::get_if<bool>(&quiet_value->storage);
         auto source = transport::string_or_empty(fields, "source");
         auto target = transport::string_or_empty(fields, "target");
         const auto* values = transport::find_member(fields, "ids");
@@ -70,6 +73,7 @@ int main(int argc, char** argv) {
         backend::ChatBackend& provider = *client;
         std::string key = "sdk.photo.album.forward";
         backend::MessageForwardOptions options;
+        options.silent = silent;
         options.drop_author = mode == "drop-author" || mode == "drop-captions"
             || mode == "bad-leaked-author" || mode == "bad-retained-caption" || mode == "bad-retained-format";
         options.drop_media_captions = mode == "drop-captions"
@@ -145,6 +149,10 @@ int main(int argc, char** argv) {
                 && result.source_conversation_id == original_source && result.source_message_ids == original_ids
                 && result.conversation_id == original_target && result.message_ids.size() == original_ids.size()
                 && result.messages.size() == original_ids.size(), "Incomplete or retargeted forward");
+            require(result.silent == silent, "Group receipt lost quiet choice");
+            for (const auto& message : result.messages) {
+                require(message.silent == silent, "Group member lost quiet choice");
+            }
             require(result.replayed == (mode == "drop" || mode == "process-replay"), "Wrong replay flag");
             require(result.drop_author == (mode == "drop-author" || mode == "drop-captions")
                 && result.drop_media_captions == (mode == "drop-captions"), "Changed original options");
@@ -177,7 +185,7 @@ int main(int argc, char** argv) {
                     && replay.messages[0].message_id == ids[1], "Partial receipt changed");
                 require(client->delete_message(target, ids[1]).ok, "Second delete failed");
                 replay = provider.forward_photo_album_once(source, identifiers, target, key, options);
-                require(replay.ok && replay.message_ids == ids && replay.messages.empty(), "Deleted group resurrected");
+                require(replay.ok && replay.silent == silent && replay.message_ids == ids && replay.messages.empty(), "Deleted group resurrected");
             }
         }
         std::cout << "[ok] grouped forward SDK " << mode << '\n';

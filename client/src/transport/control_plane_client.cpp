@@ -2902,6 +2902,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.photo_album_send_supported = extract_bool(*payload_obj, "photo_album_send_supported");
     result.photo_album_forward_supported = extract_bool(*payload_obj, "photo_album_forward_supported");
     result.message_forward_silent_supported = extract_bool(*payload_obj, "message_forward_silent_supported");
+    result.photo_album_forward_silent_supported = extract_bool(*payload_obj, "photo_album_forward_silent_supported");
     result.stars_balance = static_cast<int>(extract_number(*payload_obj, "stars_balance"));
     result.wallet_balance = static_cast<int>(extract_number(*payload_obj, "wallet_balance"));
     result.gifts_available = static_cast<int>(extract_number(*payload_obj, "gifts_available"));
@@ -10699,10 +10700,6 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         const std::string& target_conversation_id, const std::string& request_id,
         const backend::MessageForwardOptions& options) {
     backend::PhotoAlbumForwardResult result;
-    if (options.silent) {
-        result.error_code = "unsupported_provider";
-        return result;
-    }
     const auto valid_identifier = [](const std::string& value, std::size_t maximum) {
         return !value.empty() && value.size() <= maximum && value.find('\0') == std::string::npos;
     };
@@ -10739,7 +10736,8 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         result.error_code = "invalid_session";
         return result;
     }
-    if (!features.photo_album_forward_supported) {
+    if (!features.photo_album_forward_supported
+            || (original_options.silent && !features.photo_album_forward_silent_supported)) {
         result.error_code = "unsupported_provider";
         return result;
     }
@@ -10755,7 +10753,8 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         "{\"source_conversation_id\":" + quote(source) + ",\"source_message_ids\":" + manifest
         + ",\"target_conversation_id\":" + quote(target) + ",\"request_id\":" + quote(key)
         + ",\"drop_author\":" + (original_options.drop_author ? "true" : "false")
-        + ",\"drop_media_captions\":" + (original_options.drop_media_captions ? "true" : "false") + '}');
+        + ",\"drop_media_captions\":" + (original_options.drop_media_captions ? "true" : "false")
+        + (original_options.silent ? ",\"silent\":true" : "") + '}');
     if (user_id_ != actor || session_id_ != session) {
         result.error_code = "invalid_session";
         return result;
@@ -10787,7 +10786,10 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
     };
     const auto* drop_author = boolean("drop_author");
     const auto* drop_captions = boolean("drop_media_captions");
-    if (extract_string(*body, "source_conversation_id") != source
+    const auto* silent = boolean("silent");
+    if ((find_member(*body, "silent") && !silent)
+            || (silent ? *silent : false) != original_options.silent
+            || extract_string(*body, "source_conversation_id") != source
             || !source_ids || source_ids->size() != identifiers.size()
             || !drop_author || *drop_author != original_options.drop_author
             || !drop_captions || *drop_captions != original_options.drop_media_captions) {
@@ -10814,7 +10816,7 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         const bool full_reference = valid_identifier(message.forwarded_from_conversation_id, 128)
             && valid_identifier(message.forwarded_from_message_id, 256)
             && valid_identifier(message.forwarded_from_sender_user_id, 128);
-        if (!message.reply_to_message_id.empty()
+        if (message.silent != original_options.silent || !message.reply_to_message_id.empty()
                 || (original_options.drop_author && (any_reference || !message.forwarded_from_name.empty()))
                 || (!original_options.drop_author && (any_reference
                     ? !full_reference || !message.forwarded_from_name.empty()
@@ -10833,6 +10835,7 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
     result.replayed = receipt->replayed;
     result.drop_author = original_options.drop_author;
     result.drop_media_captions = original_options.drop_media_captions;
+    result.silent = original_options.silent;
     result.ok = true;
     return result;
 }

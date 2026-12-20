@@ -121,7 +121,12 @@ def main() -> None:
         return next(row for room in document["conversations"] for row in room["messages"]
                     if row["message_id"] == reference["local_message_id"])
 
+    quiet = json.loads((fixtures / "silent-linked-pending.json").read_text())
+    run("valid-silent-linked-pending", "decode", fixtures / "silent-linked-pending.json", "accept")
     mutations = {}
+    for document_name, document in (("audible-comment", deepcopy(quiet)), ("quiet-comment", deepcopy(pending))):
+        comment_row(document)["silent"] = document_name == "quiet-comment"
+        mutations["quiet-link-mismatch-" + document_name] = document
     for field, values in {
         "local_message_id": [None, "", "local_", "local_missing", "msg_canonical", "bad\0id"],
         "request_id": [None, "", "bad key", "foreign-key", 13],

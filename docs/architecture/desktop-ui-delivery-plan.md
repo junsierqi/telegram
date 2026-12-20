@@ -5051,3 +5051,45 @@ Evidence is under `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-366
 The final documentation-only update preserves all tested runtime bytes. Full-page
 and native twelve-choice layout, remaining media, live PostgreSQL, system,
 platform and package acceptance and both complete stages remain open.
+
+## TASK-372 / REQ-126: supported grouped silent forwarding
+
+Supported ordinary forwarding now carries the captured silent choice through
+photo-album requests, durable receipts, portable outbox/cache and linked comments.
+The separate `photo_album_forward_silent_supported` capability protects older
+services that support only silent scalar forwarding. Desktop preflight checks
+selected operation kinds before creating comments or outbox entries: single-member
+album fragments use scalar capability, while mixed selections require all
+applicable capabilities. This supersedes TASK-371's temporary grouped/mixed/fragment
+quiet refusal for supported selections. Default requests omit the new option and
+preserve the existing intent fingerprint. Canonical top/member/comment choices
+must match the original, including empty replay after all members are deleted.
+
+Separate actual and candidate Qt-free builds each passed fifteen Core/SDK/service
+suite groups, including 76 group SDK modes (14 quiet), cache/retry/older-reader
+boundaries and retained scalar/account flows. Real API checks passed 23 storage/case
+combinations per root; retained forwarding/privacy/checklist suites also passed.
+Supplemental PostgreSQL used the normal dependency image with tracked-server-only
+read-only inputs: six SQL rows/two quiet, restart, original replay/choice conflict,
+recipient bytes and no SQLite/JSON fallback. This is feature durability evidence;
+a newly baked feature image and external push delivery are not claimed.
+
+Actual/candidate Qt 6.11.3 applications independently passed 18 light scoped cases
+(16 quiet-menu workflows and two preselection rejections), four dark, four Windows,
+four older-capability and eight ordinary regression cases per root. Final overall
+UI regression passed 130/130 in each theme/root, with the original 300-second limit
+and native audio. Twenty-four originals were individually inspected. Actual app
+compilation used source2; candidate compilation used source4. Source3/4 only correct
+the native Python driver's unsupported-entry and screenshot assertions. The initial
+new-test equality compile error and both driver failures remain in the evidence.
+The final documentation-only update preserves all tested runtime inputs.
+
+Quiet stash/recipient-batch menus, scheduled forwarding and a separate no-comment
+native run remain unverified or outside this slice. Ordinary stash/batch retry
+regressions remain covered. Preselection rejection occurs before the silent menu;
+status glyphs alone do not establish silence or settlement. Full-page, other
+platform, package/provider and complete stage acceptance, and earlier sign-in/
+AV/WASAPI root causes remain open. Continue the authorized desktop/Python work;
+mobile and Wallet remain deferred.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-372/`.

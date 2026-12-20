@@ -73,13 +73,17 @@ def round_trip(storage: dict) -> dict:
         draft = app.drafts_service.get("u_alice", saved)
         features = expect(alice, MessageType.ACCOUNT_FEATURES_GET_REQUEST, {}, "account_features_response")
         assert features["photo_album_forward_supported"] is True
+        assert features["photo_album_forward_silent_supported"] is True
         for count in (2, 10):
             photos = [PHOTOS[index % 2] for index in range(count)]
             original = send_album(alice, f"group-source-{count}", photos)
             for message in original["messages"]:
                 bob.expect_delivery(message["message_id"])
-            for number, flags in enumerate(({}, {"drop_author": True},
-                                             {"drop_author": True, "drop_media_captions": True})):
+            privacy_flags = ({}, {"drop_author": True},
+                             {"drop_author": True, "drop_media_captions": True})
+            choices = [dict(flags, **quiet) for quiet in ({}, {"silent": False}, {"silent": True})
+                       for flags in privacy_flags]
+            for number, flags in enumerate(choices):
                 data = request(PEER, original["message_ids"], saved, f"group-forward-{count}-{number}", **flags)
                 before_files = set(Path(storage["attachment_dir"]).glob("*.bin"))
                 with patch.object(app.state, "save_runtime_state", wraps=app.state.save_runtime_state) as saves:
@@ -87,6 +91,9 @@ def round_trip(storage: dict) -> dict:
                     assert saves.call_count == 1
                 assert not result["replayed"] and len(result["message_ids"]) == count
                 assert result["source_conversation_id"] == PEER and result["source_message_ids"] == original["message_ids"]
+                assert result["silent"] is flags.get("silent", False)
+                assert all(message["silent"] is flags.get("silent", False)
+                           for message in result["messages"])
                 assert result["drop_author"] is flags.get("drop_author", False)
                 assert result["drop_media_captions"] is flags.get("drop_media_captions", False)
                 assert result["message_ids"] == [message["message_id"] for message in result["messages"]]
@@ -114,8 +121,42 @@ def round_trip(storage: dict) -> dict:
                 assert replay["messages"] == result["messages"] and app.state._runtime_payload() == snapshot
                 assert set(Path(storage["attachment_dir"]).glob("*.bin")) == before_files
                 assert app.drafts_service.get("u_alice", saved) == draft
-    return {"counts": [2, 10], "flags": 3, "full_ids_current_members": True,
+    return {"counts": [2, 10], "privacy_flags": 3, "silent_choices": ["omitted", False, True], "full_ids_current_members": True,
             "fresh_group_shared_original_bytes_saved_origin_draft": True}
+
+
+def silent_lifetime(storage: dict) -> dict:
+    app = ServerApplication(**storage)
+    with local_server(app) as address, Peer(address) as alice:
+        alice.login("alice")
+        saved = open_chat(alice, alice.actor)["conversation_id"]
+        source = send_album(alice, "silent-lifetime-source")
+        data = request(PEER, source["message_ids"], saved, "silent-lifetime-forward", silent=True)
+        result = forward(alice, data)
+        assert result["silent"] is True
+        # A new forward chooses its own delivery mode, independently of its source.
+        audible = forward(alice, request(saved, result["message_ids"], saved, "audible-from-quiet"))
+        assert audible["silent"] is False and all(not row["silent"] for row in audible["messages"])
+        denied(alice, {**data, "silent": False})
+        for index, identifier in enumerate(result["message_ids"]):
+            expect(alice, MessageType.MESSAGE_DELETE_BATCH_REQUEST, {
+                "conversation_id": saved, "message_ids": [identifier], "for_everyone": False,
+                "request_id": str(index + 6) * 32,
+            }, "message_delete_batch_response")
+            before = deepcopy(app.state._runtime_payload())
+            replay = forward(alice, data)
+            assert replay["replayed"] and replay["silent"] is True
+            assert replay["message_ids"] == result["message_ids"]
+            assert [row["message_id"] for row in replay["messages"]] == result["message_ids"][index + 1:]
+            assert all(row["silent"] is True for row in replay["messages"])
+            assert app.state._runtime_payload() == before
+    if "state_file" in storage or "db_file" in storage:
+        with local_server(ServerApplication(**storage)) as address, Peer(address) as alice:
+            alice.login("alice")
+            replay = forward(alice, data)
+            assert replay["silent"] is True and replay["replayed"] and not replay["messages"]
+    return {"quiet_source_new_default_audible": True, "samekey_choice_conflict": True,
+            "partial_and_empty_replay_preserves_quiet": True}
 
 
 def manifest_and_authority(storage: dict) -> dict:
@@ -137,13 +178,14 @@ def manifest_and_authority(storage: dict) -> dict:
             assert app.state._runtime_payload() == before
         for options in ({"drop_author": 1}, {"drop_media_captions": True}, {"request_id": None},
                         {"drop_author": True, "drop_media_captions": "true"}, {"actor_user_id": "u_bob"},
-                        {"source_conversation_id": ""}, {"request_id": ""}):
+                        {"source_conversation_id": ""}, {"request_id": ""},
+                        *({"silent": value} for value in (None, 0, 1, "true", [], {}))):
             before = deepcopy(app.state._runtime_payload())
             denied(alice, {**data, **options})
             assert app.state._runtime_payload() == before
         denied(bob, data, ErrorCode.CONVERSATION_ACCESS_DENIED)
         accepted = forward(alice, data)
-        for changed in ({"drop_author": True}, {"source_message_ids": another["message_ids"]},
+        for changed in ({"drop_author": True}, {"silent": True}, {"source_message_ids": another["message_ids"]},
                         {"target_conversation_id": PEER}, {"source_conversation_id": saved}):
             denied(alice, {**data, **changed})
         scalar = expect(alice, MessageType.MESSAGE_FORWARD, {
@@ -158,7 +200,7 @@ def manifest_and_authority(storage: dict) -> dict:
         })
         assert collision["type"] == "error"
         assert forward(alice, data)["message_ids"] == accepted["message_ids"]
-    return {"malformed_manifests": len(bad), "invalid_options": 7,
+    return {"malformed_manifests": len(bad), "invalid_options": 13,
             "foreign_samekey_crosskind_conflicts": True}
 
 
@@ -563,6 +605,10 @@ def verify_sdk(binary: Path, directory: Path) -> dict:
         "retained-format": lambda b: b["messages"][0].update(formatting={"spans": [{"offset": 0, "length": 1, "tags": "**"}], "blocks": []}),
         "reply": lambda b: b["messages"][0].update(reply_to_message_id="msg_1"),
         "story": lambda b: b["messages"][0].update(story_reply_to_id="foreign-story"),
+        "quiet-top-type": lambda b: b.update(silent="true"),
+        "quiet-top-choice": lambda b: b.update(silent=not silent),
+        "quiet-member-type": lambda b: b["messages"][0].update(silent="true"),
+        "quiet-member-choice": lambda b: b["messages"][0].update(silent=not silent),
     }
     modes = ["normal", "ten", "drop-author", "drop-captions", "name-only", "reforward", "freeze",
              "invalid-input", "rebind-user", "rebind-session", "drop", "forward-only-capability",
@@ -570,12 +616,18 @@ def verify_sdk(binary: Path, directory: Path) -> dict:
     modes += ["bad-" + name for name in mutations]
     modes += ["bad-envelope-actor", "bad-envelope-session", "bad-type"]
     rows = []
-    for mode in modes:
+    quiet_modes = ["normal", "ten", "drop-author", "drop-captions", "freeze", "drop",
+                   "cap-quiet-missing", "cap-quiet-false", "cap-quiet-malformed",
+                   "bad-quiet-missing", "bad-quiet-top-type", "bad-quiet-top-choice",
+                   "bad-quiet-member-type", "bad-quiet-member-choice"]
+    for mode, silent in [(mode, False) for mode in modes] + [(mode, True) for mode in quiet_modes]:
+        label = ("silent-" if silent else "") + mode
         app = ServerApplication()
         calls, witnessed, dropped = [], [], []
         with local_server(app) as address:
             manifest = seed(app, address, 10 if mode == "ten" else 2,
                             private=mode == "name-only", reforward=mode == "reforward")
+        manifest["silent"] = silent
         before = deepcopy(app.state.message_send_receipts)
         draft = app.drafts_service.get("u_alice", manifest["target"])
         dispatch = app.dispatch
@@ -590,7 +642,14 @@ def verify_sdk(binary: Path, directory: Path) -> dict:
                 return result
             result = deepcopy(result)
             body = result["payload"]
-            if mode == "cap-missing":
+            if mode.startswith("cap-quiet-"):
+                if mode == "cap-quiet-missing":
+                    body.pop("photo_album_forward_silent_supported")
+                else:
+                    body["photo_album_forward_silent_supported"] = False if mode == "cap-quiet-false" else "true"
+            elif mode == "bad-quiet-missing":
+                body.pop("silent")
+            elif mode == "cap-missing":
                 body.pop("photo_album_forward_supported")
             elif mode == "cap-false":
                 body["photo_album_forward_supported"] = False
@@ -618,7 +677,7 @@ def verify_sdk(binary: Path, directory: Path) -> dict:
                 dropped = drop_first_reply(server, lambda frame: frame.get("type") == RESPONSE.value, "request_id")
 
         with patch.object(app, "dispatch", side_effect=mutate), local_server(app, configure) as address:
-            run(address, mode, manifest)
+            run(address, mode, manifest, label)
         if mode.startswith(("bad-", "cap-")) or mode == "forward-only-capability":
             assert witnessed == [mode], (mode, witnessed)
         if mode.startswith(("cap-", "rebind-")) or mode == "invalid-input":
@@ -627,17 +686,18 @@ def verify_sdk(binary: Path, directory: Path) -> dict:
             assert calls and all(call == request(manifest["source"], manifest["ids"], manifest["target"],
                 "sdk.photo.album.forward", drop_author=mode in ("drop-author", "drop-captions",
                     "bad-leaked-author", "bad-retained-caption", "bad-retained-format"),
-                drop_media_captions=mode in ("drop-captions", "bad-retained-caption", "bad-retained-format")) for call in calls)
+                drop_media_captions=mode in ("drop-captions", "bad-retained-caption", "bad-retained-format"),
+                **({"silent": True} if silent else {})) for call in calls)
             receipt = app.state.message_send_receipts[("u_alice", "sdk.photo.album.forward")]
             assert len(receipt.message_ids) == len(manifest["ids"])
             assert len(app.state.message_send_receipts) == len(before) + 1
         assert app.drafts_service.get("u_alice", manifest["target"]) == draft
         if mode == "drop":
             assert dropped == ["sdk.photo.album.forward"] and len(calls) == 2
-        rows.append({"mode": mode, "passed": True, "wire_fault_witnessed": witnessed,
+        rows.append({"mode": mode, "silent": silent, "passed": True, "wire_fault_witnessed": witnessed,
                      "forward_calls": len(calls), "dropped_replies": len(dropped)})
         (directory / "completed.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
-        print("[ok] photo album forward SDK", mode, flush=True)
+        print("[ok] photo album forward SDK", label, flush=True)
     processes = []
     for backend in ("json", "sqlite"):
         with tempfile.TemporaryDirectory(prefix="owned-forward-sdk-restart-") as temporary:
@@ -667,7 +727,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--case", action="append", choices=("round_trip", "manifest_and_authority",
-        "atomic_and_late", "replay_and_lifetime", "concurrent_and_delta", "lost_ack", "restart"))
+        "atomic_and_late", "replay_and_lifetime", "concurrent_and_delta", "lost_ack", "restart", "silent_lifetime"))
     parser.add_argument("--backend", action="append", choices=("memory", "json", "sqlite"))
     parser.add_argument("--sdk-binary", type=Path)
     parser.add_argument("--sdk-only", action="store_true")
@@ -679,7 +739,7 @@ def main() -> None:
         verify_sdk(args.sdk_binary, args.evidence_dir / "sdk")
         return
     names = ("round_trip", "manifest_and_authority", "atomic_and_late", "replay_and_lifetime",
-             "concurrent_and_delta", "lost_ack", "restart")
+             "concurrent_and_delta", "lost_ack", "restart", "silent_lifetime")
     records = []
     for backend in args.backend or ("memory", "json", "sqlite"):
         for name in names:
