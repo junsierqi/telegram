@@ -35,6 +35,11 @@ jobs:
           # validators are run; CI skips them as SKIP_EXTERNAL anyway.
           python -m pip install cryptography "tzdata>=2024.1"
 
+      - name: Check isolated server image entrypoint
+        run: |
+          docker build --file deploy/docker/server.Dockerfile --tag telegram-runtime-ci .
+          docker run --rm --network none telegram-runtime-ci python -m server.main --help
+
       - name: Install notification audio decoder
         run: |
           sudo apt-get update

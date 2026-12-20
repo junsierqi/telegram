@@ -18,7 +18,19 @@ Current milestone:
 - remote invite, reject, cancel, and approval flow
 - relay assignment placeholder response
 
-Run:
+Install the required service libraries from the repository root:
+
+```powershell
+python -m pip install "cryptography>=45.0.7" "tzdata>=2024.1"
+```
+
+The control-plane entrypoint imports `cryptography` for the existing call media
+transport. `tzdata` supplies timezone data on hosts without a system database.
+The Docker recipe includes both libraries and its existing PostgreSQL driver;
+the isolated image entrypoint is checked independently of CI's host packages.
+For a local PostgreSQL-backed service, also install `psycopg[binary]>=3.2,<4`.
+
+Run from the repository root, preserving the `server.main` module entrypoint:
 
 ```powershell
 python -m server.main

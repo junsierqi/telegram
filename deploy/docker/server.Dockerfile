@@ -29,7 +29,8 @@ COPY server ./server
 COPY scripts/validate_postgres_repository.py ./scripts/validate_postgres_repository.py
 COPY scripts/validate_postgres_backup_restore.py ./scripts/validate_postgres_backup_restore.py
 
-RUN python -m pip install --no-cache-dir "psycopg[binary]>=3.2,<4" \
+RUN python -m pip install --no-cache-dir "cryptography>=45.0.7" "tzdata>=2024.1" \
+        "psycopg[binary]>=3.2,<4" \
     && mkdir -p /data/attachments
 
 EXPOSE 8787
