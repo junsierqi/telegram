@@ -194,8 +194,17 @@ void assert_poll_metadata(const chat::Message& message, const QJsonObject& opera
         && message.poll->multiple_choice == expected.value("multiple_choice").toBool()
         && message.poll->quiz == expected.value("quiz").toBool()
         && message.poll->revoting == expected.value("revoting").toBool(true)
+        && message.poll->description == expected.value("description").toString().toStdString()
+        && message.poll->public_votes == expected.value("public_votes").toBool()
+        && message.poll->shuffle_options == expected.value("shuffle_options").toBool()
+        && message.poll->close_at_ms == expected.value("close_at_ms").toVariant().toLongLong()
         && message.poll->options.size() == static_cast<std::size_t>(options.size())
         && message.poll->can_close == false, "Protected poll definition or copy authority changed");
+    std::vector<int> order;
+    for (const auto& index : expected.value("option_order").toArray()) {
+        order.push_back(index.toInt());
+    }
+    require(message.poll->option_order == order, "Forwarded poll changed the viewer's option order");
     for (std::size_t index = 0; index != message.poll->options.size(); ++index) {
         require(message.poll->options[index].text == options[static_cast<int>(index)].toObject()
             .value("text").toString().toStdString(), "Original poll option changed");

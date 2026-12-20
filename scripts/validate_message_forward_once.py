@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -64,9 +65,42 @@ def seed_redacted_contact(app: ServerApplication) -> None:
     app.state.save_runtime_state()
 
 
-def serve(pipe, storage: dict, port: int, fault: str, redacted_contact: bool = False) -> None:
+POLL_CONFIGURATIONS = ("description", "no-revote", "public", "shuffled", "timed", "hidden", "quiz-revote", "combined")
+
+
+def poll_configuration(name: str, multiple: bool, now_ms: int) -> dict:
+    """Fixed owned settings; answer truth is independent of the viewer's choices."""
+    settings = {
+        "description": {"description": "Original configured description"},
+        "no-revote": {"revoting": False},
+        "public": {"public_votes": True},
+        "shuffled": {"shuffle_options": True},
+        "timed": {"close_at_ms": now_ms + 90_000},
+        "hidden": {"close_at_ms": now_ms + 90_000, "hide_results": True},
+        "quiz-revote": {"revoting": True, "correct_options": [0, 1] if multiple else [1],
+                        "explanation": "Original answer feedback"},
+        "combined": {"description": "Original configured description", "revoting": False,
+                     "public_votes": True, "shuffle_options": True, "close_at_ms": now_ms + 90_000,
+                     "hide_results": True, "correct_options": [0, 1] if multiple else [1],
+                     "explanation": "Original answer feedback"},
+    }
+    return settings[name]
+
+
+def owned_clock(clock_file: str):
+    if not clock_file:
+        return time.time
+
+    def current_time():
+        return time.time() + float(Path(clock_file).read_text(encoding="utf-8"))
+
+    return current_time
+
+
+def serve(pipe, storage: dict, port: int, fault: str, redacted_contact: bool = False,
+          clock_file: str = "") -> None:
     try:
-        app = ServerApplication(**storage)
+        app = ServerApplication(clock=owned_clock(clock_file), **storage)
         if redacted_contact:
             seed_redacted_contact(app)
         original = app.dispatch
@@ -135,10 +169,11 @@ def serve(pipe, storage: dict, port: int, fault: str, redacted_contact: bool = F
 
 
 @contextmanager
-def service(storage: dict, port: int = 0, fault: str = "", redacted_contact: bool = False):
+def service(storage: dict, port: int = 0, fault: str = "", redacted_contact: bool = False,
+            clock_file: str = ""):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
-    process = context.Process(target=serve, args=(child, storage, port, fault, redacted_contact))
+    process = context.Process(target=serve, args=(child, storage, port, fault, redacted_contact, clock_file))
     process.start()
     child.close()
     state = {}

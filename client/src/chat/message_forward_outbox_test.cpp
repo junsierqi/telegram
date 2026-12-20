@@ -644,17 +644,91 @@ void verify_state() {
             "Closed canonical quiz could not reveal its feedback");
     }
     const auto plain_source = *row(source_store(SourceContent::PollSingle), source, "msg_source_0");
+    const std::vector<std::function<void(backend::PollSnapshot&)>> configurations{
+        [](auto& poll) { poll.description = "Configured description"; },
+        [](auto& poll) { poll.revoting = false; },
+        [](auto& poll) { poll.public_votes = true; },
+        [](auto& poll) {
+            poll.shuffle_options = true;
+            poll.option_order = {1, 0};
+        },
+        [](auto& poll) { poll.close_at_ms = 1000; },
+        [](auto& poll) {
+            poll.close_at_ms = 1000;
+            poll.results_hidden = true;
+        },
+        [](auto& poll) {
+            poll.quiz = true;
+            poll.correct_options = {1};
+            poll.explanation = "Original answer feedback";
+        },
+        [](auto& poll) {
+            poll.description = "Configured description";
+            poll.revoting = false;
+            poll.public_votes = true;
+            poll.shuffle_options = true;
+            poll.option_order = {1, 0};
+            poll.close_at_ms = 1000;
+            poll.results_hidden = true;
+            poll.quiz = true;
+            poll.correct_options = {1};
+            poll.explanation = "Original answer feedback";
+        },
+    };
+    for (const auto& configure : configurations) {
+        auto original = plain_source;
+        configure(*original.poll);
+        const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {original}};
+        auto configured = owned_store();
+        const auto pending = configured.add_pending_message_forward(preview, target);
+        require(pending.has_value(), "Fixed configured text poll original refused");
+        const auto retained = snapshot(configured);
+        const std::vector<std::function<void(backend::PollSnapshot&)>> changes{
+            [](auto& poll) { poll.description += "Changed"; },
+            [](auto& poll) { poll.revoting = !poll.revoting; },
+            [](auto& poll) { poll.public_votes = !poll.public_votes; },
+            [](auto& poll) { ++poll.close_at_ms; },
+            [](auto& poll) { poll.shuffle_options = !poll.shuffle_options; poll.option_order.clear(); },
+        };
+        for (const auto& change : changes) {
+            auto receipt = acknowledgement(*pending, SourceContent::PollSingle);
+            receipt.poll = original.poll;
+            receipt.poll->can_close = false;
+            change(*receipt.poll);
+            require(!configured.resolve_pending_message_forward(*pending, receipt)
+                && snapshot(configured) == retained, "Changed fixed poll settings consumed original intent");
+        }
+        auto receipt = acknowledgement(*pending, SourceContent::PollSingle);
+        receipt.poll = original.poll;
+        receipt.poll->can_close = false;
+        if (original.poll->results_hidden) {
+            auto premature = receipt;
+            premature.poll->results_hidden = false;
+            require(!configured.resolve_pending_message_forward(*pending, premature)
+                && snapshot(configured) == retained, "Open timed poll exposed hidden results");
+            receipt.poll->closed = true;
+            receipt.poll->results_hidden = false;
+            ++receipt.poll->revision;
+        }
+        require(configured.resolve_pending_message_forward(*pending, receipt),
+            "Canonical configured poll or timed result disclosure did not settle");
+    }
     const std::vector<std::function<void(chat::Message&)>> unsupported_polls{
-        [](auto& value) { value.poll->description = "Configured description"; },
-        [](auto& value) { value.poll->revoting = false; },
-        [](auto& value) { value.poll->close_at_ms = 1000; },
+        [](auto& value) { value.poll->description.assign(4097, 'x'); },
+        [](auto& value) { value.poll->close_at_ms = -1; },
+        [](auto& value) { value.poll->close_at_ms = 9007199254740992LL; },
         [](auto& value) { value.poll->results_hidden = true; },
-        [](auto& value) { value.poll->quiz = true; },
         [](auto& value) { value.poll->correct_options = {0}; },
         [](auto& value) { value.poll->explanation = "Feedback"; },
-        [](auto& value) { value.poll->public_votes = true; },
         [](auto& value) { value.poll->open_answers = true; },
-        [](auto& value) { value.poll->shuffle_options = true; },
+        [](auto& value) {
+            value.poll->shuffle_options = true;
+            value.poll->option_order = {0, 0};
+        },
+        [](auto& value) {
+            value.poll->shuffle_options = true;
+            value.poll->option_order = {1};
+        },
         [](auto& value) { value.poll->option_order = {1, 0}; },
         [](auto& value) { value.poll->explanation_photo_id = "photo"; },
         [](auto& value) { value.poll->options[0].photo_attachment_id = "photo"; },
@@ -804,7 +878,7 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
             expected_contact), "Protected original contact fields differ from configured source");
         const auto& pending_poll = row(view, intent->conversation_id, intent->local_message_id)->poll;
         require(pending_poll.has_value() == expected_poll.has_value()
-            && (!pending_poll || (backend::same_forward_poll_definition(*expected_poll, *pending_poll)
+            && (!pending_poll || (backend::valid_forward_poll_progress(*expected_poll, *pending_poll)
                 && pending_poll->can_close == false)), "Protected poll definition or copy authority changed");
     }
     // Only the accepted account owner survives the presentation view.
@@ -843,7 +917,7 @@ void real_checks(int port, const std::string& mode, const char* cache_path, cons
         require(receipt.document_media == expected_document, "Canonical File presentation metadata changed");
         require(backend::equal_contact_card(receipt.contact_card, expected_contact), "Canonical contact fields changed");
         require(receipt.poll.has_value() == expected_poll.has_value()
-            && (!receipt.poll || (backend::same_forward_poll_definition(*expected_poll, *receipt.poll)
+            && (!receipt.poll || (backend::valid_forward_poll_progress(*expected_poll, *receipt.poll)
                 && receipt.poll->can_close == false)), "Canonical poll definition or copy authority changed");
         const auto sync = client->conversation_sync();
         require(sync.ok, "Current scalar destination sync failed");

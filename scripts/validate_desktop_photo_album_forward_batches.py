@@ -34,7 +34,10 @@ from scripts.validate_template_voice import voice_bytes
 from scripts.validate_business_bot_video_note import video_note_fixture
 from scripts.validate_business_bot_sticker import sticker_fixture
 from scripts.validate_contact_vcard import VCARD
-from scripts.validate_message_forward_once import LEGACY_CONTACT_USER_ID, expect, seed_redacted_contact
+from scripts.validate_message_forward_once import (
+    LEGACY_CONTACT_USER_ID, POLL_CONFIGURATIONS, expect, owned_clock,
+    poll_configuration, seed_redacted_contact,
+)
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
@@ -138,9 +141,10 @@ VIDEO_FILES = (("original-video.mp4", "video/mp4", VIDEO_FILE.read_bytes()),
 
 
 def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ...],
-          drop_index: int, hold_comment_until: str, redacted_contact: bool = False) -> None:
+          drop_index: int, hold_comment_until: str, redacted_contact: bool = False,
+          clock_file: str = "") -> None:
     try:
-        app = ServerApplication(db_file=database)
+        app = ServerApplication(db_file=database, clock=owned_clock(clock_file))
         if redacted_contact:
             seed_redacted_contact(app)
         original = app.dispatch
@@ -215,11 +219,12 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
 
 @contextmanager
 def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[str, ...] = (),
-            drop_index: int = 0, hold_comment_until: str = "", redacted_contact: bool = False):
+            drop_index: int = 0, hold_comment_until: str = "", redacted_contact: bool = False,
+            clock_file: str = ""):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=serve, args=(child, str(database), port, fault, source_keys,
-                                                drop_index, hold_comment_until, redacted_contact))
+                                                drop_index, hold_comment_until, redacted_contact, clock_file))
     process.start()
     child.close()
     state = {}
@@ -299,6 +304,11 @@ def verify(args: argparse.Namespace) -> dict:
         record_case = case
         poll = next((kind for kind, cases in POLL_CASES.items() if case in cases), "")
         quiz = poll.startswith("quiz-")
+        configuration = getattr(args, "poll_configuration", None)
+        assert not configuration or poll, "Configured poll selection needs a poll case"
+        quiz = quiz or configuration in {"quiz-revote", "combined"}
+        expire_on_loss = getattr(args, "expire_poll_on_loss", False)
+        assert not expire_on_loss or configuration in {"timed", "hidden", "combined"}
         quiz_creator = quiz and case.endswith("-creator")
         contact = next((kind for kind, cases in CONTACT_CASES.items() if case in cases), "")
         explicit_file = case in AS_FILE_CASES
@@ -370,6 +380,8 @@ def verify(args: argparse.Namespace) -> dict:
             (preferences / "app_desktop_workflow_test.ini").write_text(
                 "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic") + "\n", encoding="utf-8")
             database = root / "service.sqlite"
+            clock_file = root / "clock-offset.txt"
+            clock_file.write_text("0", encoding="utf-8")
             config = {"record_case": record_case, "scenario": scenario,
                 "case": "batch-retry" if scenario == "modal-retry" else case,
                 "options": options, "comment": "Original forward comment",
@@ -379,6 +391,8 @@ def verify(args: argparse.Namespace) -> dict:
                     "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
             if poll:
                 config["poll_form"] = poll
+                config["poll_configuration"] = configuration or ""
+                config["poll_expired"] = False
             if sticker:
                 alt = document["sticker"]["alt"]
                 config.update(sticker_document=document, sticker_summary=alt + " Sticker" if alt else "Sticker",
@@ -451,7 +465,8 @@ def verify(args: argparse.Namespace) -> dict:
             drop_index = 0 if scalar_loss or case == "first-loss" else len(counts) - 1
             gate = str(ui / "album-batch-comment-release") if scenario.startswith("cancel-") or config["capture_pending"] else ""
             with service(database, fault=fault, source_keys=seed_keys, drop_index=drop_index,
-                         hold_comment_until=gate, redacted_contact=contact == "redacted-contact") as first:
+                         hold_comment_until=gate, redacted_contact=contact == "redacted-contact",
+                         clock_file=str(clock_file)) as first:
                 first["evidence"] = folder / "first-service.json"
                 with Peer(("127.0.0.1", first["port"])) as actor:
                     actor.login("alice")
@@ -498,6 +513,9 @@ def verify(args: argparse.Namespace) -> dict:
                                 payload["settings"] = {"revoting": False,
                                     "correct_options": [0, 1] if multiple else [1],
                                     "explanation": "Original answer feedback"}
+                            if configuration:
+                                payload["settings"] = poll_configuration(configuration, multiple,
+                                    int(time.time() * 1000) + (0 if expire_on_loss else 3_600_000))
                             if quiz and not quiz_creator:
                                 with Peer(("127.0.0.1", first["port"])) as creator:
                                     creator.login("bob")
@@ -506,7 +524,7 @@ def verify(args: argparse.Namespace) -> dict:
                                 response = actor.request(MessageType.POLL_GET_REQUEST, {
                                     "conversation_id": saved, "message_id": created["message_id"]})
                             else:
-                                response = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST if quiz
+                                response = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST if quiz or configuration
                                     else MessageType.POLL_CREATE_REQUEST, payload)
                             assert response["type"] == "poll_updated", response.get("payload", {}).get("code")
                             payload = response["payload"]
@@ -596,7 +614,7 @@ def verify(args: argparse.Namespace) -> dict:
                         result = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
                             "conversation_id": saved, "question": "Unsupported protected poll",
                             "options": ["A", "B"], "multiple_choice": False,
-                            "settings": {"description": "Configured poll reliable forwarding remains pending"}})
+                            "settings": {"public_votes": True, "open_answers": True}})
                         assert result["type"] == "poll_updated", result.get("payload", {}).get("code")
                         identifier = result["payload"]["message_id"]
                         source_rows.append({"id": identifier, "group": "", "photo": False, "unsupported": True,
@@ -666,8 +684,26 @@ def verify(args: argparse.Namespace) -> dict:
                     actual = observed["scalars"] if fault == "scalar" else observed["groups"]
                     expected_drop = sent["comment_key"] if fault == "text" else actual[drop_index]["request"]["request_id"]
                     assert observed["dropped"] == [expected_drop]
-                    with service(database, first["port"], source_keys=seed_keys) as restored:
+                    if expire_on_loss:
+                        assert scalar_loss, "Expiry needs a committed scalar reply-loss case"
+                        clock_file.write_text("91", encoding="utf-8")
+                        config["poll_expired"] = True
+                    with service(database, first["port"], source_keys=seed_keys,
+                                 clock_file=str(clock_file)) as restored:
                         restored["evidence"] = folder / "restore-service.json"
+                        if expire_on_loss:
+                            with Peer(("127.0.0.1", restored["port"])) as actor:
+                                actor.login("alice")
+                                until = time.monotonic() + 10
+                                while True:
+                                    current = expect(actor, MessageType.POLL_GET_REQUEST, {
+                                        "conversation_id": saved, "message_id": next(
+                                            row["id"] for row in selected_rows if row.get("poll"))}, "poll_updated")["poll"]
+                                    if current["closed"]:
+                                        break
+                                    assert time.monotonic() < until, "Normal service maintenance did not expire poll"
+                                    time.sleep(0.05)
+                                assert not current["results_hidden"]
                         if scenario == "source-gone":
                             with Peer(("127.0.0.1", restored["port"])) as actor:
                                 actor.login("alice")
@@ -695,7 +731,7 @@ def verify(args: argparse.Namespace) -> dict:
                         "service_pids": [first["pid"], restored["pid"]], "message_ids": canonical})
                 # Independent recipient order/content/bytes and durable receipt
                 # identity, not a sender-side display transformation.
-                with service(database, source_keys=seed_keys) as final:
+                with service(database, source_keys=seed_keys, clock_file=str(clock_file)) as final:
                     with Peer(("127.0.0.1", final["port"])) as recipient:
                         recipient.login("bob")
                         response = recipient.request(MessageType.CONVERSATION_SYNC, {"conversation_ids": [destination]})
@@ -726,6 +762,8 @@ def verify(args: argparse.Namespace) -> dict:
                                 assert message["poll"]["multiple_choice"] == source_row["poll_data"]["multiple_choice"]
                                 assert message["poll"]["quiz"] == source_row["poll_data"]["quiz"]
                                 assert message["poll"]["revoting"] == source_row["poll_data"]["revoting"]
+                                for field in ("description", "public_votes", "shuffle_options", "close_at_ms"):
+                                    assert message["poll"][field] == source_row["poll_data"][field], field
                                 assert [option["text"] for option in message["poll"]["options"]] == ["A", "B"]
                                 assert message["poll"]["can_close"] is False
                                 assert not message.get("attachment_id")
@@ -781,6 +819,8 @@ def main() -> None:
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--platform", choices=("offscreen", "windows"), default="offscreen")
     parser.add_argument("--case", action="append", choices=tuple(CASES))
+    parser.add_argument("--poll-configuration", choices=POLL_CONFIGURATIONS)
+    parser.add_argument("--expire-poll-on-loss", action="store_true")
     args = parser.parse_args()
     report = verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

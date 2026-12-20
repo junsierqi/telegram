@@ -2218,7 +2218,7 @@ bool ChatStore::resolve_pending_message_forward(const PendingMessageForward& int
                 && (row->text != result.text || !equal_formatting(row->formatting, result.formatting)))) {
         return false;
     }
-    if (row->poll && (!backend::same_forward_poll_definition(*row->poll, *result.poll)
+    if (row->poll && (!backend::valid_forward_poll_progress(*row->poll, *result.poll)
             || result.poll->revision < row->poll->revision || (row->poll->closed && !result.poll->closed)
             || result.poll->can_close.value_or(false))) {
         return false;

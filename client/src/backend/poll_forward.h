@@ -11,8 +11,9 @@ namespace telegram_like::client::backend {
     // Option byte ceilings cover creation limits; historical questions can contain earlier message edits.
     if (question.empty()
             || poll.options.size() < 2 || poll.options.size() > 12 || poll.total_voters < 0 || poll.revision < 0
-            || !poll.description.empty() || poll.close_at_ms || poll.results_hidden || poll.public_votes || poll.open_answers
-            || poll.shuffle_options || !poll.option_order.empty() || !poll.explanation_photo_id.empty()
+            || poll.description.size() > 4096 || poll.close_at_ms < 0 || poll.close_at_ms > 9007199254740991LL
+            || (poll.results_hidden && (!poll.close_at_ms || poll.closed || poll.total_voters != 0)) || poll.open_answers
+            || (!poll.shuffle_options && !poll.option_order.empty()) || !poll.explanation_photo_id.empty()
             || (poll.closed && poll.can_close.value_or(false))) {
         return false;
     }
@@ -20,6 +21,17 @@ namespace telegram_like::client::backend {
         if (option.text.empty() || option.text.size() > 400
                 || option.vote_count < 0 || option.vote_count > poll.total_voters || !option.photo_attachment_id.empty()) {
             return false;
+        }
+    }
+    if (!poll.option_order.empty()) {
+        if (poll.option_order.size() != poll.options.size()) {
+            return false;
+        }
+        for (auto current = poll.option_order.begin(); current != poll.option_order.end(); ++current) {
+            if (*current < 0 || static_cast<std::size_t>(*current) >= poll.options.size()
+                    || std::find(poll.option_order.begin(), current, *current) != current) {
+                return false;
+            }
         }
     }
     const auto valid_choices = [&](const std::vector<int>& choices) {
@@ -38,24 +50,29 @@ namespace telegram_like::client::backend {
         return false;
     }
     if (poll.quiz) {
-        if (poll.revoting || poll.explanation.size() > 800 || !valid_choices(poll.correct_options)
+        if (poll.explanation.size() > 800 || !valid_choices(poll.correct_options)
                 || (poll.correct_options.empty() && !poll.explanation.empty())) {
             return false;
         }
-    } else if (!poll.revoting || !poll.correct_options.empty() || !poll.explanation.empty()) {
+    } else if (!poll.correct_options.empty() || !poll.explanation.empty()) {
         return false;
     }
     return true;
 }
 
-[[nodiscard]] inline bool same_forward_poll_definition(const PollSnapshot& left, const PollSnapshot& right) noexcept {
+[[nodiscard]] inline bool valid_forward_poll_progress(const PollSnapshot& expected, const PollSnapshot& current) noexcept {
     // Feedback already visible to this viewer is immutable; an answer/close may reveal previously hidden feedback.
-    const bool feedback = !left.correct_options.empty()
-        ? left.correct_options == right.correct_options && left.explanation == right.explanation
-        : right.correct_options.empty() || right.closed || (right.my_choices && !right.my_choices->empty());
-    return feedback && left.quiz == right.quiz && left.revoting == right.revoting
-        && left.multiple_choice == right.multiple_choice && left.options.size() == right.options.size()
-        && std::equal(left.options.begin(), left.options.end(), right.options.begin(), [](const auto& a, const auto& b) {
+    const bool feedback = !expected.correct_options.empty()
+        ? expected.correct_options == current.correct_options && expected.explanation == current.explanation
+        : current.correct_options.empty() || current.closed || (current.my_choices && !current.my_choices->empty());
+    const bool results = expected.results_hidden == current.results_hidden
+        || (expected.results_hidden && !current.results_hidden && current.closed);
+    return feedback && results && expected.quiz == current.quiz && expected.revoting == current.revoting
+        && expected.description == current.description && expected.close_at_ms == current.close_at_ms
+        && expected.public_votes == current.public_votes && expected.shuffle_options == current.shuffle_options
+        && expected.option_order == current.option_order && expected.open_answers == current.open_answers
+        && expected.multiple_choice == current.multiple_choice && expected.options.size() == current.options.size()
+        && std::equal(expected.options.begin(), expected.options.end(), current.options.begin(), [](const auto& a, const auto& b) {
             return a.text == b.text;
         });
 }

@@ -23,7 +23,9 @@ sys.path.insert(0, str(ROOT))
 from scripts.validate_chat_photo_albums import PHOTOS, send as send_album
 from scripts.validate_connection_resume import Peer
 from scripts.validate_direct_conversations import open_chat
-from scripts.validate_message_forward_once import LEGACY_CONTACT_USER_ID, expect, service
+from scripts.validate_message_forward_once import (
+    LEGACY_CONTACT_USER_ID, POLL_CONFIGURATIONS, expect, poll_configuration, service,
+)
 from scripts.validation_media import upload_document
 from scripts.validate_business_bot_animation import animation_fixture
 from scripts.validate_template_voice import voice_bytes
@@ -245,7 +247,7 @@ def verify(args: argparse.Namespace) -> dict:
                 for field, value in (("options", False), ("multiple_choice", "false"), ("closed", 1),
                                      ("revision", True), ("total_voters", False), ("can_close", "false"),
                                      ("my_choices", [0, 0]), ("option_order", [0, 0]),
-                                     ("description", "Configured description"), ("can_close", True)):
+                                     ("description", "x" * 4097), ("can_close", True)):
                     changed_poll = deepcopy(poll)
                     changed_poll[field] = value
                     mutations["poll-" + field + "-" + str(type(value).__name__)] = ("poll", changed_poll)
@@ -255,7 +257,7 @@ def verify(args: argparse.Namespace) -> dict:
                     changed_poll["options"][0][field] = value
                     mutations["poll-option-" + field + "-" + str(type(value).__name__)] = ("poll", changed_poll)
                 if name.startswith("quiz-"):
-                    for field, value in (("quiz", False), ("revoting", True), ("correct_options", [0, 0]),
+                    for field, value in (("quiz", False), ("revoting", "true"), ("correct_options", [0, 0]),
                                          ("correct_options", [2]), ("correct_options", []),
                                          ("explanation", False), ("explanation", "x" * 801)):
                         changed_poll = deepcopy(poll)
@@ -333,6 +335,9 @@ def verify(args: argparse.Namespace) -> dict:
         for selected_case in args.case or CASES:
             poll = next((name for name, cases in POLL_CASES.items() if selected_case in cases), "")
             quiz = poll.startswith("quiz-")
+            configuration = getattr(args, "poll_configuration", None)
+            assert not configuration or poll, "Configured poll selection needs a poll case"
+            quiz = quiz or configuration in {"quiz-revote", "combined"}
             contact = next((name for name, cases in CONTACT_CASES.items() if selected_case in cases), "")
             if selected_case.startswith("raw-vcard-bad-contact-"):
                 contact = "raw-vcard"
@@ -448,11 +453,13 @@ def verify(args: argparse.Namespace) -> dict:
                         def create_source(peer: Peer, conversation_id: str) -> str:
                             if poll:
                                 multiple = poll.endswith("multiple")
-                                message = expect(peer, MessageType.POLL_CREATE_CONFIGURED_REQUEST if quiz else MessageType.POLL_CREATE_REQUEST, {
+                                settings = poll_configuration(configuration, multiple, int(time.time() * 1000) + 3_600_000) if configuration else (
+                                    {"revoting": False, "correct_options": [0, 1] if multiple else [1],
+                                     "explanation": "Original answer feedback"} if quiz else {})
+                                message = expect(peer, MessageType.POLL_CREATE_CONFIGURED_REQUEST if settings else MessageType.POLL_CREATE_REQUEST, {
                                     "conversation_id": conversation_id, "question": "Original scalar poll",
                                     "options": ["A", "B"], "multiple_choice": multiple,
-                                    **({"settings": {"revoting": False, "correct_options": [0, 1] if multiple else [1],
-                                        "explanation": "Original answer feedback"}} if quiz else {})}, "poll_updated")
+                                    **({"settings": settings} if settings else {})}, "poll_updated")
                                 manifest["poll"] = message["poll"]
                                 if quiz and peer.actor != actor.actor:
                                     manifest["poll"] = expect(actor, MessageType.POLL_GET_REQUEST, {
@@ -641,13 +648,22 @@ def verify(args: argparse.Namespace) -> dict:
                         assert settled["poll"]["can_close"] is False
                         assert settled["poll"]["multiple_choice"] == poll.endswith("multiple")
                         assert [option["text"] for option in settled["poll"]["options"]] == ["A", "B"]
+                        for field in ("description", "revoting", "public_votes", "shuffle_options", "option_order", "close_at_ms"):
+                            default = [] if field == "option_order" else None
+                            actual = settled["poll"].get(field, default)
+                            expected = manifest["poll"].get(field, default)
+                            if field == "option_order":
+                                actual, expected = actual or [], expected or []
+                            assert actual == expected, field
                         if case in {"voted-replay", "closed-replay"}:
-                            assert settled["poll"]["total_voters"] == 1
-                            assert settled["poll"]["options"][1]["vote_count"] == 1
+                            visible = not settled["poll"]["results_hidden"]
+                            assert settled["poll"]["total_voters"] == int(visible)
+                            assert settled["poll"]["options"][1]["vote_count"] == int(visible)
                             assert settled["poll"]["closed"] == (case == "closed-replay")
                         if quiz:
                             expected_answers = [0, 1] if poll.endswith("multiple") else [1]
-                            assert settled["poll"]["quiz"] and settled["poll"]["revoting"] is False
+                            assert settled["poll"]["quiz"]
+                            assert settled["poll"]["revoting"] == manifest["poll"]["revoting"]
                             knows_feedback = bool(manifest["poll"]["correct_options"]) or case in {
                                 "voted-replay", "closed-replay", "hidden-replay", "hidden-closed"}
                             assert settled["poll"].get("correct_options", []) == (expected_answers if knows_feedback else [])
@@ -668,7 +684,7 @@ def verify(args: argparse.Namespace) -> dict:
                                     recipient_knows = (state.state.poll_records[original_poll_id].creator_user_id == "u_bob"
                                                        or case in {"closed-replay", "hidden-closed"})
                                     assert delivered["correct_options"] == (expected_answers if recipient_knows else [])
-                            if quiz and case in {"hidden-replay", "voted-replay"}:
+                            if quiz and not settled["poll"]["revoting"] and case in {"hidden-replay", "voted-replay"}:
                                 with Peer(("127.0.0.1", recipient_service["port"])) as actor:
                                     actor.login("alice")
                                     response = actor.request(MessageType.POLL_VOTE_REQUEST, {
@@ -724,6 +740,7 @@ def main() -> None:
     parser.add_argument("--storage", action="append", choices=("sqlite", "json"))
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--skip-codec", action="store_true")
+    parser.add_argument("--poll-configuration", choices=POLL_CONFIGURATIONS)
     args = parser.parse_args()
     report = verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

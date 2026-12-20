@@ -4870,3 +4870,26 @@ stores and separate actual/candidate builds require current evidence.
 Other configured or media polls, full poll-page and native twelve-option layout,
 platform/package/system acceptance and complete stages remain open. Evidence is
 tracked under `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-363/`.
+
+### Fixed configured text poll originals (TASK-364)
+
+The same private Core path now admits fixed nonmedia poll configuration:
+description, revote policy, public votes, viewer option order, deadlines and
+hidden results, including quizzes and combinations. Python retains canonical
+poll identity, permissions, ballots and durable data. Public models, protocol
+fields and operation keys stay compatible.
+
+`valid_forward_poll_progress(expected, current)` compares fixed configuration
+and viewer order. Hidden results may become visible after canonical closure;
+known answer feedback remains immutable and previously hidden feedback requires
+an answered or closed state. Canonical historical deadlines are not subjected
+to the creation-only future deadline rule. Dynamic options and media stay outside
+this admission boundary.
+
+Current evidence is tracked under
+`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-364/`. Acceptance requires
+separate actual/candidate builds and real durable-service recovery, existing
+native vote/revote/public-voter controls, owned-clock expiry through ordinary
+maintenance and inspected current pages. Raw mutation and clock/reply-loss cases
+are explicit owned fixtures. Full-page, platform, system/package and complete
+stage acceptance remain open.
