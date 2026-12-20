@@ -212,9 +212,16 @@ void assert_poll_metadata(const chat::Message& message, const QJsonObject& opera
     auto projected_order = message.poll->option_order;
     std::erase_if(projected_order, [&](int index) { return index >= options.size(); });
     require(projected_order == order, "Forwarded poll changed the viewer's option order");
+    const auto photos = expected.value("option_photo_ids").toArray();
     for (std::size_t index = 0; index != static_cast<std::size_t>(options.size()); ++index) {
         require(message.poll->options[index].text == options[static_cast<int>(index)].toObject()
             .value("text").toString().toStdString(), "Original poll option changed");
+        const auto photo = index < static_cast<std::size_t>(photos.size())
+            ? photos[static_cast<int>(index)].toString().toStdString() : std::string();
+        require(message.poll->options[index].photo_attachment_id == photo, "Original poll option photo changed");
+    }
+    for (std::size_t index = options.size(); index < message.poll->options.size(); ++index) {
+        require(message.poll->options[index].photo_attachment_id.empty(), "Text-only appended option acquired a photo");
     }
     std::vector<int> known_answers;
     for (const auto& answer : expected.value("correct_options").toArray()) {

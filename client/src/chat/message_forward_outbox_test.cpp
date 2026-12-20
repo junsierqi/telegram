@@ -715,62 +715,105 @@ void verify_state() {
     }
     for (const bool shuffled : {false, true}) {
         for (const bool multiple : {false, true}) {
-            auto original = plain_source;
-            original.poll->public_votes = true;
-            original.poll->open_answers = true;
-            original.poll->multiple_choice = multiple;
-            original.poll->can_add_option = true;
-            original.poll->shuffle_options = shuffled;
-            original.poll->option_order = shuffled ? std::vector<int>{1, 0} : std::vector<int>{};
-            const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {original}};
-            auto opened = owned_store();
-            const auto pending = opened.add_pending_message_forward(preview, target);
-            require(pending.has_value(), "Open poll original refused");
-            require(row(opened, target, pending->local_message_id)->poll->can_add_option == false,
-                "Pending copy retained source append capability");
-            const auto retained = snapshot(opened);
-            auto receipt = acknowledgement(*pending, SourceContent::PollSingle);
-            receipt.poll = original.poll;
-            receipt.poll->can_close = false;
-            receipt.poll->can_add_option = false;
-            receipt.poll->options.push_back({"C", 0, {}});
-            ++receipt.poll->revision;
-            if (shuffled) {
-                receipt.poll->option_order = {1, 2, 0};
+            for (const bool option_photo : {false, true}) {
+                auto original = plain_source;
+                original.poll->public_votes = true;
+                original.poll->open_answers = true;
+                original.poll->multiple_choice = multiple;
+                original.poll->can_add_option = true;
+                original.poll->shuffle_options = shuffled;
+                original.poll->option_order = shuffled ? std::vector<int>{1, 0} : std::vector<int>{};
+                if (option_photo) {
+                    original.poll->options[0].photo_attachment_id.assign(128, 'p');
+                }
+                const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {original}};
+                auto opened = owned_store();
+                const auto pending = opened.add_pending_message_forward(preview, target);
+                require(pending.has_value(), "Open poll original refused");
+                require(row(opened, target, pending->local_message_id)->poll->can_add_option == false,
+                    "Pending copy retained source append capability");
+                const auto retained = snapshot(opened);
+                auto receipt = acknowledgement(*pending, SourceContent::PollSingle);
+                receipt.poll = original.poll;
+                receipt.poll->can_close = false;
+                receipt.poll->can_add_option = false;
+                receipt.poll->options.push_back({"C", 0, {}});
+                ++receipt.poll->revision;
+                if (shuffled) {
+                    receipt.poll->option_order = {1, 2, 0};
+                }
+                const std::vector<std::function<void(backend::PollSnapshot&)>> changes{
+                    [](auto& poll) { poll.options[0].text = "Changed"; },
+                    [](auto& poll) { poll.options[0].photo_attachment_id = "different-photo"; },
+                    [](auto& poll) { poll.options.back().photo_attachment_id = "unexpected-new-photo"; },
+                    [](auto& poll) { poll.revision = 1; },
+                    [](auto& poll) { poll.options.resize(1); },
+                    [](auto& poll) { poll.can_add_option = true; },
+                    [](auto& poll) { poll.can_close = true; },
+                    [](auto& poll) { poll.open_answers = false; },
+                    [](auto& poll) { poll.options.resize(13, poll.options.back()); },
+                };
+                for (const auto& change : changes) {
+                    auto invalid = receipt;
+                    change(*invalid.poll);
+                    require(!opened.resolve_pending_message_forward(*pending, invalid) && snapshot(opened) == retained,
+                        "Invalid open poll growth consumed original intent");
+                }
+                if (option_photo) {
+                    auto removed = receipt;
+                    removed.poll->options[0].photo_attachment_id.clear();
+                    require(!opened.resolve_pending_message_forward(*pending, removed) && snapshot(opened) == retained,
+                        "Original option photo reference disappeared during recovery");
+                    auto moved = removed;
+                    moved.poll->options[1].photo_attachment_id = original.poll->options[0].photo_attachment_id;
+                    require(!opened.resolve_pending_message_forward(*pending, moved) && snapshot(opened) == retained,
+                        "Original option photo moved to a different choice");
+                }
+                if (shuffled) {
+                    auto reordered = receipt;
+                    reordered.poll->option_order = {0, 2, 1};
+                    require(!opened.resolve_pending_message_forward(*pending, reordered) && snapshot(opened) == retained,
+                        "Old viewer order changed during option growth");
+                }
+                auto restored = owned_store();
+                std::istringstream input(retained);
+                require(restored.load_from_stream(input), "Open poll pending cache reload failed");
+                require(restored.resolve_pending_message_forward(*pending, receipt),
+                    "Legitimate appended source option did not settle restored intent");
+                const auto* settled = row(restored, target, receipt.message_id);
+                require(settled && settled->poll
+                    && settled->poll->options[0].photo_attachment_id == original.poll->options[0].photo_attachment_id
+                    && settled->poll->options.back().photo_attachment_id.empty(),
+                    "Original option photo reference or text-only tail changed after cache recovery");
+                auto ended = original;
+                ended.poll->closed = true;
+                ended.poll->can_close = false;
+                ended.poll->can_add_option = false;
+                require(!backend::valid_forward_poll_progress(*ended.poll, *receipt.poll),
+                    "Closed captured poll accepted new options");
             }
-            const std::vector<std::function<void(backend::PollSnapshot&)>> changes{
-                [](auto& poll) { poll.options[0].text = "Changed"; },
-                [](auto& poll) { poll.revision = 1; },
-                [](auto& poll) { poll.options.resize(1); },
-                [](auto& poll) { poll.can_add_option = true; },
-                [](auto& poll) { poll.can_close = true; },
-                [](auto& poll) { poll.open_answers = false; },
-                [](auto& poll) { poll.options.resize(13, poll.options.back()); },
-            };
-            for (const auto& change : changes) {
-                auto invalid = receipt;
-                change(*invalid.poll);
-                require(!opened.resolve_pending_message_forward(*pending, invalid) && snapshot(opened) == retained,
-                    "Invalid open poll growth consumed original intent");
-            }
-            if (shuffled) {
-                auto reordered = receipt;
-                reordered.poll->option_order = {0, 2, 1};
-                require(!opened.resolve_pending_message_forward(*pending, reordered) && snapshot(opened) == retained,
-                    "Old viewer order changed during option growth");
-            }
-            auto restored = owned_store();
-            std::istringstream input(retained);
-            require(restored.load_from_stream(input), "Open poll pending cache reload failed");
-            require(restored.resolve_pending_message_forward(*pending, receipt),
-                "Legitimate appended source option did not settle restored intent");
-            auto ended = original;
-            ended.poll->closed = true;
-            ended.poll->can_close = false;
-            ended.poll->can_add_option = false;
-            require(!backend::valid_forward_poll_progress(*ended.poll, *receipt.poll),
-                "Closed captured poll accepted new options");
         }
+    }
+    for (const bool multiple : {false, true}) {
+        auto original = plain_source;
+        original.poll->multiple_choice = multiple;
+        original.poll->options[0].photo_attachment_id = "owned-fixed-option-photo";
+        const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {original}};
+        auto fixed = owned_store();
+        const auto pending = fixed.add_pending_message_forward(preview, target);
+        require(pending.has_value(), "Fixed anonymous option-photo original refused");
+        auto receipt = acknowledgement(*pending, SourceContent::PollSingle);
+        receipt.poll = original.poll;
+        receipt.poll->can_close = false;
+        receipt.poll->can_add_option = false;
+        auto restored = owned_store();
+        std::istringstream input(snapshot(fixed));
+        require(restored.load_from_stream(input) && restored.resolve_pending_message_forward(*pending, receipt),
+            "Fixed option-photo original did not survive cache recovery");
+        const auto* settled = row(restored, target, receipt.message_id);
+        require(settled && settled->poll
+            && settled->poll->options[0].photo_attachment_id == "owned-fixed-option-photo",
+            "Fixed option-photo reference disappeared from the receipt");
     }
     const std::vector<std::function<void(chat::Message&)>> unsupported_polls{
         [](auto& value) { value.poll->description.assign(4097, 'x'); },
@@ -790,7 +833,12 @@ void verify_state() {
         },
         [](auto& value) { value.poll->option_order = {1, 0}; },
         [](auto& value) { value.poll->explanation_photo_id = "photo"; },
-        [](auto& value) { value.poll->options[0].photo_attachment_id = "photo"; },
+        [](auto& value) { value.poll->options[0].photo_attachment_id.assign(129, 'p'); },
+        [](auto& value) { value.poll->options[0].photo_attachment_id = std::string("bad\0photo", 9); },
+        [](auto& value) {
+            value.poll->quiz = true;
+            value.poll->options[0].photo_attachment_id = "photo";
+        },
         [](auto& value) { value.poll->options.resize(1); },
         [](auto& value) { value.poll->options.resize(13, value.poll->options.front()); },
         [](auto& value) { value.poll->options[0].text.assign(401, 'x'); },

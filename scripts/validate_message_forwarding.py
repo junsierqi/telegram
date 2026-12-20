@@ -250,7 +250,7 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
     app = ServerApplication()
     structured = mode.startswith("checklist")
     poll = mode.startswith("poll")
-    basic = mode in ("basic", "checklist", "poll", "poll-media")
+    basic = mode in ("basic", "checklist", "poll", "poll-media", "poll-option-photo")
     physical_drop = mode in ("drop", "checklist-drop", "poll-drop")
     if structured:
         app.state.account_features["u_alice"] = {"premium": True}
@@ -277,7 +277,10 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
                         bob.login("bob")
                         source = expect(bob, MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
                             "conversation_id": "conv_alice_bob", "question": "SDK shared poll",
-                            "options": ["A", "B"], "multiple_choice": False, "settings": {},
+                            "options": ["A", "B"], "multiple_choice": False,
+                            "settings": {"option_photos_b64": [
+                                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII=", ""]}
+                                if mode == "poll-option-photo" else {},
                             "photo_b64": ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII="
                                           if mode == "poll-media" else ""),
                         }, "poll_updated")
@@ -424,7 +427,7 @@ def main() -> None:
             for mode in ("basic", "nonce", "missing-nonce", "target", "source", "message", "actor",
                          "flags", "replay", "provenance", "caption", "edited-caption", "drop",
                          "checklist", "checklist-malformed", "checklist-flags", "checklist-completion",
-                         "checklist-edited", "checklist-drop", "poll", "poll-media", "poll-flags",
+                         "checklist-edited", "checklist-drop", "poll", "poll-media", "poll-option-photo", "poll-flags",
                          "poll-counts", "poll-choices", "poll-capability", "poll-edited", "poll-drop"):
                 verify_sdk(args.binary, mode, evidence)
 

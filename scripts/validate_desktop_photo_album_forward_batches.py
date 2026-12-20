@@ -306,7 +306,10 @@ def verify(args: argparse.Namespace) -> dict:
         quiz = poll.startswith("quiz-")
         configuration = getattr(args, "poll_configuration", None)
         assert not configuration or poll, "Configured poll selection needs a poll case"
-        quiz = quiz or configuration in {"quiz-revote", "combined"}
+        option_photos = getattr(args, "poll_option_photos", False)
+        assert not option_photos or (poll and not quiz and configuration != "quiz-revote"), (
+            "Option-photo originals need a nonquiz poll case")
+        quiz = quiz or (not option_photos and configuration in {"quiz-revote", "combined"})
         expire_on_loss = getattr(args, "expire_poll_on_loss", False)
         assert not expire_on_loss or configuration in {"timed", "hidden", "combined", "open-combined"}
         open_answers = bool(configuration and configuration.startswith("open-"))
@@ -394,6 +397,10 @@ def verify(args: argparse.Namespace) -> dict:
                 config["poll_form"] = poll
                 config["poll_configuration"] = configuration or ""
                 config["poll_expired"] = False
+                config["poll_option_photos"] = option_photos
+                if option_photos:
+                    config["poll_option_photo_colors"] = [[220, 40, 60],
+                        [20, 100, 210] if poll.endswith("multiple") else []]
             if sticker:
                 alt = document["sticker"]["alt"]
                 config.update(sticker_document=document, sticker_summary=alt + " Sticker" if alt else "Sticker",
@@ -514,9 +521,9 @@ def verify(args: argparse.Namespace) -> dict:
                                 payload["settings"] = {"revoting": False,
                                     "correct_options": [0, 1] if multiple else [1],
                                     "explanation": "Original answer feedback"}
-                            if configuration:
+                            if configuration or option_photos:
                                 payload["settings"] = poll_configuration(configuration, multiple,
-                                    int(time.time() * 1000) + (0 if expire_on_loss else 3_600_000))
+                                    int(time.time() * 1000) + (0 if expire_on_loss else 3_600_000), option_photos)
                             if (quiz and not quiz_creator) or open_answers:
                                 with Peer(("127.0.0.1", first["port"])) as creator:
                                     creator.login("bob")
@@ -525,7 +532,7 @@ def verify(args: argparse.Namespace) -> dict:
                                 response = actor.request(MessageType.POLL_GET_REQUEST, {
                                     "conversation_id": saved, "message_id": created["message_id"]})
                             else:
-                                response = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST if quiz or configuration
+                                response = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST if quiz or configuration or option_photos
                                     else MessageType.POLL_CREATE_REQUEST, payload)
                             assert response["type"] == "poll_updated", response.get("payload", {}).get("code")
                             payload = response["payload"]
@@ -617,8 +624,8 @@ def verify(args: argparse.Namespace) -> dict:
                         result = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
                             "conversation_id": saved, "question": "Unsupported protected poll",
                             "options": ["A", "B"], "multiple_choice": False,
-                            "settings": {"public_votes": True,
-                                         "option_photos_b64": [base64.b64encode(PHOTOS[0][1]).decode("ascii"), ""]}})
+                            "photo_b64": base64.b64encode(PHOTOS[0][1]).decode("ascii"),
+                            "settings": {"public_votes": True}})
                         assert result["type"] == "poll_updated", result.get("payload", {}).get("code")
                         identifier = result["payload"]["message_id"]
                         source_rows.append({"id": identifier, "group": "", "photo": False, "unsupported": True,
@@ -840,6 +847,7 @@ def main() -> None:
     parser.add_argument("--platform", choices=("offscreen", "windows"), default="offscreen")
     parser.add_argument("--case", action="append", choices=tuple(CASES))
     parser.add_argument("--poll-configuration", choices=POLL_CONFIGURATIONS)
+    parser.add_argument("--poll-option-photos", action="store_true")
     parser.add_argument("--expire-poll-on-loss", action="store_true")
     parser.add_argument("--append-poll-on-loss", action="store_true")
     args = parser.parse_args()

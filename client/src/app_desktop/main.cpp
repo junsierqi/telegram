@@ -52192,6 +52192,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const bool hidden = expected_poll.value("results_hidden").toBool();
                 const bool public_votes = expected_poll.value("public_votes").toBool();
                 const bool open_answers = expected_poll.value("open_answers").toBool();
+                const bool option_photos = config.value("poll_option_photos").toBool();
+                const auto photo_colors = config.value("poll_option_photo_colors").toArray();
                 const bool configured = !config.value("poll_configuration").toString().isEmpty();
                 const bool expired = config.value("poll_expired").toBool();
                 const auto status_title = [hidden, public_votes](int count) {
@@ -52272,6 +52274,81 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 };
                 require(index_for().isValid() && index_for().data(desktop_ui::BubbleMessageModel::PollMessageRole).toBool(),
                     "Actual forwarded poll row unavailable");
+                const auto photo_matches = [](const QPixmap& pixmap, const QJsonArray& color) {
+                    if (pixmap.isNull() || color.size() != 3) {
+                        return false;
+                    }
+                    const auto image = pixmap.toImage();
+                    return image.pixelColor(image.width() / 2, image.height() / 2)
+                        == QColor(color[0].toInt(), color[1].toInt(), color[2].toInt());
+                };
+                const auto wait_result_photos = [&](const QWidget* results) {
+                    if (!option_photos) {
+                        return;
+                    }
+                    wait([&] {
+                        const auto* group = results->findChild<QButtonGroup*>(QString(), Qt::FindDirectChildrenOnly);
+                        if (!group || photo_colors.size() != 2) {
+                            return false;
+                        }
+                        for (auto* button : group->buttons()) {
+                            const int index = group->id(button);
+                            const auto color = index < photo_colors.size() ? photo_colors[index].toArray() : QJsonArray();
+                            const auto* photo = button->parentWidget()->findChild<QLabel*>(
+                                "pollChoicePhoto" + QString::number(index), Qt::FindDirectChildrenOnly);
+                            if (color.isEmpty() ? photo != nullptr
+                                : !photo || !fully_visible(photo) || !photo_matches(photo->pixmap(), color)) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    }, "Actual poll option thumbnails changed canonical choices or pixels");
+                };
+                if (option_photos) {
+                    wait([&] {
+                        const auto choices = index_for().data(desktop_ui::BubbleMessageModel::PollBodyRole)
+                            .toMap().value("options").toList();
+                        if (choices.size() < 2 || photo_colors.size() != 2) {
+                            return false;
+                        }
+                        for (const auto& value : choices) {
+                            const auto choice = value.toMap();
+                            const auto text = choice.value("text").toString();
+                            const int index = text == "A" ? 0 : text == "B" ? 1 : 2;
+                            const auto color = index < 2 ? photo_colors[index].toArray() : QJsonArray();
+                            if (choice.value("hasPhoto").toBool() != !color.isEmpty()
+                                || (!color.isEmpty() && !photo_matches(choice.value("photo").value<QPixmap>(), color))) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    }, "Actual poll timeline did not load original option photo pixels");
+                    QStyleOptionViewItem photo_style;
+                    photo_style.widget = messages_->viewport();
+                    photo_style.rect = QRect(0, 0, messages_->viewport()->width(), 1);
+                    const auto* photo_delegate = messages_->itemDelegate();
+                    photo_style.rect.setHeight(photo_delegate->sizeHint(photo_style, index_for()).height());
+                    QImage painted(photo_style.rect.size(), QImage::Format_RGB32);
+                    painted.fill(Qt::black);
+                    {
+                        QPainter painter(&painted);
+                        photo_delegate->paint(&painter, photo_style, index_for());
+                    }
+                    for (const auto& value : photo_colors) {
+                        const auto color = value.toArray();
+                        if (color.isEmpty()) {
+                            continue;
+                        }
+                        const QColor expected(color[0].toInt(), color[1].toInt(), color[2].toInt());
+                        bool found = false;
+                        for (int y = 0; y < painted.height() && !found; ++y) {
+                            for (int x = 0; x < painted.width() && !found; ++x) {
+                                found = painted.pixelColor(x, y) == expected;
+                            }
+                        }
+                        require(found, "Actual poll delegate did not paint original option photo pixels");
+                    }
+                }
                 const auto body = index_for().data(desktop_ui::BubbleMessageModel::PollBodyRole).toMap();
                 const auto options = body.value("options").toList();
                 require(body.value("question").toString() == config.value("poll_question").toString()
@@ -52306,6 +52383,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && fully_visible(second);
                 }, "Actual forwarded poll choices did not become visible");
                 auto* page = first_top_level("pollResultsModal");
+                wait_result_photos(page);
                 auto* end = page->findChild<QPushButton*>("pollEnd");
                 auto* first = active_choice(page, 0);
                 auto* second = active_choice(page, 1);
@@ -52397,6 +52475,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                     && fully_visible(second);
                             }, "Actual original Add option control unavailable");
                             page = first_top_level("pollResultsModal");
+                            wait_result_photos(page);
                             require(save_gui_smoke_capture(page, "album-poll-original-add"),
                                 "Original append capability capture failed");
                             page->findChild<QPushButton*>("pollAddOption")->click();
@@ -52418,6 +52497,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                 return first_top_level("pollAddOptionModal") == nullptr && choice && choice->isVisible()
                                     && fully_visible(choice);
                             }, "Actual source append did not update its results");
+                            wait_result_photos(page);
                             require(save_gui_smoke_capture(page, "album-poll-original-appended"),
                                 "Original appended option capture failed");
                             close_results();
@@ -52441,6 +52521,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         }, "Appended choice unavailable in actual forwarded results");
                         page = first_top_level("pollResultsModal");
                     }
+                    wait_result_photos(page);
                     require(save_gui_smoke_capture(page, "album-poll-target-appended"),
                         "Shared open poll results capture failed");
                     first = active_choice(page, 0);
@@ -52503,6 +52584,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                 && fully_visible(button);
                         }, "Voted public voter control clipped its label or remained hidden");
                     }
+                    wait_result_photos(page);
                     require(save_gui_smoke_capture(page, "album-poll-target-voted"),
                         "Forwarded poll vote capture failed");
                     if (configured && revoting) {
@@ -52538,6 +52620,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             config.value("poll_source_message").toString().toStdString());
                         require(shared.ok && shared.poll && shared.poll->my_choices == std::vector<int>{0}
                             && shared.poll->correct_options == answers, "Revote changed answer truth or split canonical poll");
+                        wait_result_photos(page);
                         require(save_gui_smoke_capture(page, "album-poll-target-revoted"), "Revote capture failed");
                     }
                     if (public_votes && !hidden) {

@@ -339,7 +339,10 @@ def verify(args: argparse.Namespace) -> dict:
             quiz = poll.startswith("quiz-")
             configuration = getattr(args, "poll_configuration", None)
             assert not configuration or poll, "Configured poll selection needs a poll case"
-            quiz = quiz or configuration in {"quiz-revote", "combined"}
+            option_photos = getattr(args, "poll_option_photos", False)
+            assert not option_photos or (poll and not quiz and configuration != "quiz-revote"), (
+                "Option-photo originals need a nonquiz poll case")
+            quiz = quiz or (not option_photos and configuration in {"quiz-revote", "combined"})
             contact = next((name for name, cases in CONTACT_CASES.items() if selected_case in cases), "")
             if selected_case.startswith("raw-vcard-bad-contact-"):
                 contact = "raw-vcard"
@@ -455,7 +458,8 @@ def verify(args: argparse.Namespace) -> dict:
                         def create_source(peer: Peer, conversation_id: str) -> str:
                             if poll:
                                 multiple = poll.endswith("multiple")
-                                settings = poll_configuration(configuration, multiple, int(time.time() * 1000) + 3_600_000) if configuration else (
+                                settings = poll_configuration(configuration, multiple,
+                                    int(time.time() * 1000) + 3_600_000, option_photos) if configuration or option_photos else (
                                     {"revoting": False, "correct_options": [0, 1] if multiple else [1],
                                      "explanation": "Original answer feedback"} if quiz else {})
                                 message = expect(peer, MessageType.POLL_CREATE_CONFIGURED_REQUEST if settings else MessageType.POLL_CREATE_REQUEST, {
@@ -767,6 +771,7 @@ def main() -> None:
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--skip-codec", action="store_true")
     parser.add_argument("--poll-configuration", choices=POLL_CONFIGURATIONS)
+    parser.add_argument("--poll-option-photos", action="store_true")
     parser.add_argument("--append-poll-on-loss", action="store_true")
     args = parser.parse_args()
     report = verify(args)

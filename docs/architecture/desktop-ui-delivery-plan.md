@@ -4,6 +4,13 @@
 
 ## 当前证据基线与阅读顺序
 
+TASK-366 / REQ-120 已通过普通非测验投票的选项图片原始转发分项。保留共享投票身份、
+既有图片引用与选项索引，开放回答新增项仍只含文字；问卷正文附件与测验图片继续开放。
+实际工作树与隔离候选分别通过 144 个图片投票联调、124 个便携 Core 和 56 个 QtCore
+旧标量回归、48 个桌面用例及账号、缓存、JSON/SQLite 持久化等专项；各检查 16 张原图。
+早期缓存补充夹具误用了内部字段，未覆盖图片；已更正并重跑，原失败记录保留。
+本项仅为功能分项验收，完整页面、跨平台、系统集成、打包及第一、第二阶段仍未完成。
+
 TASK-291 已修复真实 Python 服务入口的配置贯通：`server.main` 已传递通知音解码器，
 但 `create_app` 遗漏该参数，实际 TCP 入口会在监听前报 TypeError。现复用已有构造器，
 透传解码器及通知音限制，保留旧默认行为。当前树和候选各 7 组正式入口/工厂、
@@ -4929,3 +4936,30 @@ All 1,060 prior verification programs are preserved. Native twelve-option layout
 media polls, full poll-page parity, live PostgreSQL and the remaining desktop/
 service, system, platform and package acceptance stay open. Mobile and Wallet
 remain stages three and four.
+
+### Nonquiz option-photo poll originals (TASK-366, selected milestone)
+
+Reliable original forwarding now accepts existing option photos on ordinary fixed
+anonymous/public and public open-answer polls. The existing shared poll record,
+wire/cache fields, API, thumbnail loaders and vote controls are reused. Python
+continues to own permissions, photo bytes, ballots and durable state; no production
+service or persistent schema change was needed.
+
+Core bounds photo IDs to the existing 128-byte, NUL-free codec contract. Recovery
+preserves the old text/photo prefix and relative viewer order. New options must
+retain empty photo IDs because the current Add option API appends text only.
+Quiz option/feedback photos and whole-question attachments remain deferred.
+
+Separate actual/candidate Qt-free and Qt 6.11.3 builds each passed 144 selected
+option-photo Core/API paths, 124 retained portable and 56 QtCore scalar cases,
+11 portable and three QtCore retained groups, and 48 selected native GUI cases.
+Six photo source/copy/vote/delete/reload service cases per durable store, strict
+photo/cache types and earlier-reader refusals, and two-to-twelve original-key
+recovery were checked on both roots. Sixteen original frames per root were
+individually inspected, including light/dark and native Windows. Supplemental v1
+cache fixtures used an ignored field; corrected v2 results supply photo evidence.
+
+Evidence is under `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-366/`.
+The final documentation-only update preserves all tested runtime bytes. Full-page
+and native twelve-choice layout, remaining media, live PostgreSQL, system,
+platform and package acceptance and both complete stages remain open.

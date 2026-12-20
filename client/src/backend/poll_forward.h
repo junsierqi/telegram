@@ -22,7 +22,10 @@ namespace telegram_like::client::backend {
     }
     for (const auto& option : poll.options) {
         if (option.text.empty() || option.text.size() > 400
-                || option.vote_count < 0 || option.vote_count > poll.total_voters || !option.photo_attachment_id.empty()) {
+                || option.vote_count < 0 || option.vote_count > poll.total_voters
+                || option.photo_attachment_id.size() > 128
+                || option.photo_attachment_id.find('\0') != std::string::npos
+                || (poll.quiz && !option.photo_attachment_id.empty())) {
             return false;
         }
     }
@@ -75,6 +78,11 @@ namespace telegram_like::client::backend {
             || (growing && (!expected.open_answers || expected.closed || current.revision <= expected.revision))) {
         return false;
     }
+    for (std::size_t index = expected.options.size(); index < current.options.size(); ++index) {
+        if (!current.options[index].photo_attachment_id.empty()) {
+            return false;
+        }
+    }
     if (expected.option_order.empty()) {
         if (!current.option_order.empty()) {
             return false;
@@ -98,7 +106,7 @@ namespace telegram_like::client::backend {
         && expected.open_answers == current.open_answers
         && expected.multiple_choice == current.multiple_choice
         && std::equal(expected.options.begin(), expected.options.end(), current.options.begin(), [](const auto& a, const auto& b) {
-            return a.text == b.text;
+            return a.text == b.text && a.photo_attachment_id == b.photo_attachment_id;
         });
 }
 
