@@ -72,7 +72,7 @@ POLL_CONFIGURATIONS = (
 
 
 def poll_configuration(name: str | None, multiple: bool, now_ms: int,
-                       option_photos: bool = False) -> dict:
+                       option_photos: bool = False, quiz: bool = False) -> dict:
     """Owned settings; answer truth is independent of the viewer's choices."""
     settings = {
         "description": {"description": "Original configured description"},
@@ -96,9 +96,14 @@ def poll_configuration(name: str | None, multiple: bool, now_ms: int,
     }
     result = settings[name] if name is not None else {}
     if option_photos:
-        assert name != "quiz-revote", "Option-photo original fixtures are nonquiz only"
-        result.pop("correct_options", None)
-        result.pop("explanation", None)
+        assert not quiz or not result.get("open_answers"), "Quizzes cannot add open answers"
+        if quiz:
+            result.setdefault("revoting", False)
+            result.setdefault("correct_options", [0, 1] if multiple else [1])
+            result.setdefault("explanation", "Original answer feedback")
+        else:
+            result.pop("correct_options", None)
+            result.pop("explanation", None)
         result["option_photos_b64"] = [base64.b64encode(PHOTOS[0][1]).decode("ascii"),
                                      base64.b64encode(PHOTOS[1][1]).decode("ascii") if multiple else ""]
     return result

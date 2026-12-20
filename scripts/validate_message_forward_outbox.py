@@ -340,9 +340,8 @@ def verify(args: argparse.Namespace) -> dict:
             configuration = getattr(args, "poll_configuration", None)
             assert not configuration or poll, "Configured poll selection needs a poll case"
             option_photos = getattr(args, "poll_option_photos", False)
-            assert not option_photos or (poll and not quiz and configuration != "quiz-revote"), (
-                "Option-photo originals need a nonquiz poll case")
-            quiz = quiz or (not option_photos and configuration in {"quiz-revote", "combined"})
+            assert not option_photos or poll, "Option-photo originals need a poll case"
+            quiz = quiz or configuration == "quiz-revote" or (not option_photos and configuration == "combined")
             contact = next((name for name, cases in CONTACT_CASES.items() if selected_case in cases), "")
             if selected_case.startswith("raw-vcard-bad-contact-"):
                 contact = "raw-vcard"
@@ -459,7 +458,7 @@ def verify(args: argparse.Namespace) -> dict:
                             if poll:
                                 multiple = poll.endswith("multiple")
                                 settings = poll_configuration(configuration, multiple,
-                                    int(time.time() * 1000) + 3_600_000, option_photos) if configuration or option_photos else (
+                                    int(time.time() * 1000) + 3_600_000, option_photos, quiz) if configuration or option_photos else (
                                     {"revoting": False, "correct_options": [0, 1] if multiple else [1],
                                      "explanation": "Original answer feedback"} if quiz else {})
                                 message = expect(peer, MessageType.POLL_CREATE_CONFIGURED_REQUEST if settings else MessageType.POLL_CREATE_REQUEST, {
@@ -687,7 +686,10 @@ def verify(args: argparse.Namespace) -> dict:
                             if case == "hidden-closed":
                                 assert settled["poll"]["closed"] and settled["poll"]["total_voters"] == 0
                             elif case == "hidden-replay":
-                                assert settled["poll"]["my_choices"] == [1] and settled["poll"]["total_voters"] == 1
+                                visible = not settled["poll"]["results_hidden"]
+                                assert settled["poll"]["my_choices"] == [1]
+                                assert settled["poll"]["total_voters"] == int(visible)
+                                assert settled["poll"]["options"][1]["vote_count"] == int(visible)
                         with service(storage) as recipient_service:
                             with Peer(("127.0.0.1", recipient_service["port"])) as recipient:
                                 recipient.login("bob")

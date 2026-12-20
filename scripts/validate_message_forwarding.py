@@ -250,7 +250,7 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
     app = ServerApplication()
     structured = mode.startswith("checklist")
     poll = mode.startswith("poll")
-    basic = mode in ("basic", "checklist", "poll", "poll-media", "poll-option-photo")
+    basic = mode in ("basic", "checklist", "poll", "poll-media", "poll-option-photo", "poll-quiz-option-photo")
     physical_drop = mode in ("drop", "checklist-drop", "poll-drop")
     if structured:
         app.state.account_features["u_alice"] = {"premium": True}
@@ -275,12 +275,17 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
                 elif poll:
                     with Peer(address) as bob:
                         bob.login("bob")
+                        settings = {}
+                        if mode in {"poll-option-photo", "poll-quiz-option-photo"}:
+                            settings["option_photos_b64"] = [
+                                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII=", ""]
+                        if mode == "poll-quiz-option-photo":
+                            settings.update(revoting=False, correct_options=[1],
+                                            explanation="Original answer feedback")
                         source = expect(bob, MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
                             "conversation_id": "conv_alice_bob", "question": "SDK shared poll",
                             "options": ["A", "B"], "multiple_choice": False,
-                            "settings": {"option_photos_b64": [
-                                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII=", ""]}
-                                if mode == "poll-option-photo" else {},
+                            "settings": settings,
                             "photo_b64": ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII="
                                           if mode == "poll-media" else ""),
                         }, "poll_updated")
@@ -427,7 +432,8 @@ def main() -> None:
             for mode in ("basic", "nonce", "missing-nonce", "target", "source", "message", "actor",
                          "flags", "replay", "provenance", "caption", "edited-caption", "drop",
                          "checklist", "checklist-malformed", "checklist-flags", "checklist-completion",
-                         "checklist-edited", "checklist-drop", "poll", "poll-media", "poll-option-photo", "poll-flags",
+                         "checklist-edited", "checklist-drop", "poll", "poll-media", "poll-option-photo",
+                         "poll-quiz-option-photo", "poll-flags",
                          "poll-counts", "poll-choices", "poll-capability", "poll-edited", "poll-drop"):
                 verify_sdk(args.binary, mode, evidence)
 

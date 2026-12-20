@@ -24,8 +24,7 @@ namespace telegram_like::client::backend {
         if (option.text.empty() || option.text.size() > 400
                 || option.vote_count < 0 || option.vote_count > poll.total_voters
                 || option.photo_attachment_id.size() > 128
-                || option.photo_attachment_id.find('\0') != std::string::npos
-                || (poll.quiz && !option.photo_attachment_id.empty())) {
+                || option.photo_attachment_id.find('\0') != std::string::npos) {
             return false;
         }
     }

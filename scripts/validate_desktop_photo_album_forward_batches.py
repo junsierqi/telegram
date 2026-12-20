@@ -307,9 +307,8 @@ def verify(args: argparse.Namespace) -> dict:
         configuration = getattr(args, "poll_configuration", None)
         assert not configuration or poll, "Configured poll selection needs a poll case"
         option_photos = getattr(args, "poll_option_photos", False)
-        assert not option_photos or (poll and not quiz and configuration != "quiz-revote"), (
-            "Option-photo originals need a nonquiz poll case")
-        quiz = quiz or (not option_photos and configuration in {"quiz-revote", "combined"})
+        assert not option_photos or poll, "Option-photo originals need a poll case"
+        quiz = quiz or configuration == "quiz-revote" or (not option_photos and configuration == "combined")
         expire_on_loss = getattr(args, "expire_poll_on_loss", False)
         assert not expire_on_loss or configuration in {"timed", "hidden", "combined", "open-combined"}
         open_answers = bool(configuration and configuration.startswith("open-"))
@@ -523,7 +522,7 @@ def verify(args: argparse.Namespace) -> dict:
                                     "explanation": "Original answer feedback"}
                             if configuration or option_photos:
                                 payload["settings"] = poll_configuration(configuration, multiple,
-                                    int(time.time() * 1000) + (0 if expire_on_loss else 3_600_000), option_photos)
+                                    int(time.time() * 1000) + (0 if expire_on_loss else 3_600_000), option_photos, quiz)
                             if (quiz and not quiz_creator) or open_answers:
                                 with Peer(("127.0.0.1", first["port"])) as creator:
                                     creator.login("bob")

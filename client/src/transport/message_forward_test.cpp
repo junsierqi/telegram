@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
         const bool checklist = mode.starts_with("checklist");
         const bool poll = mode.starts_with("poll");
         const bool initial_success = mode == "basic" || mode == "checklist" || mode == "poll"
-            || mode == "poll-media" || mode == "poll-option-photo";
+            || mode == "poll-media" || mode == "poll-option-photo" || mode == "poll-quiz-option-photo";
         const backend::MessageForwardOptions options{true, std::string(argv[6]) == "caption"};
         const auto first = api->forward_message_with_options(argv[2], argv[3], argv[4], options);
         if (initial_success) {
@@ -140,11 +140,13 @@ int main(int argc, char** argv) {
             }
             if (mode == "poll-media") {
                 require(!second.attachment_id.empty(), "Poll forwarding lost question media");
-            } else if (mode == "poll-option-photo") {
+            } else if (mode == "poll-option-photo" || mode == "poll-quiz-option-photo") {
                 const auto original = api->get_poll(argv[2], argv[3]);
                 require(original.ok && original.poll && !data.options[0].photo_attachment_id.empty()
                     && data.options[0].photo_attachment_id == original.poll->options[0].photo_attachment_id
-                    && data.options[1].photo_attachment_id.empty() && second.attachment_id.empty(),
+                    && data.options[1].photo_attachment_id.empty() && second.attachment_id.empty()
+                    && data.quiz == (mode == "poll-quiz-option-photo")
+                    && data.correct_options.empty() && data.explanation.empty(),
                     "Typed poll option photo reference changed or became question media");
             }
         }

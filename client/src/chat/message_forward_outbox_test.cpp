@@ -643,6 +643,90 @@ void verify_state() {
         require(ended.resolve_pending_message_forward(*ended_pending, closed),
             "Closed canonical quiz could not reveal its feedback");
     }
+    for (const auto content : {SourceContent::QuizSingle, SourceContent::QuizMultiple}) {
+        for (const bool known_feedback : {false, true}) {
+            auto original = *row(source_store(content), source, "msg_source_0");
+            original.poll->options[0].photo_attachment_id.assign(128, 'p');
+            original.poll->options[1].photo_attachment_id = content == SourceContent::QuizMultiple
+                ? "other-option-photo" : "";
+            if (!known_feedback) {
+                original.poll->correct_options.clear();
+                original.poll->explanation.clear();
+                original.poll->can_close = false;
+            }
+            const chat::MessageForwardSourceSnapshot preview{scope, "u_alice", source, {original}};
+            auto photos = owned_store();
+            const auto pending = photos.add_pending_message_forward(preview, target);
+            require(pending.has_value(), "Quiz option-photo original refused");
+            const auto retained = snapshot(photos);
+            auto receipt = acknowledgement(*pending, content);
+            for (std::size_t index = 0; index < original.poll->options.size(); ++index) {
+                receipt.poll->options[index].photo_attachment_id = original.poll->options[index].photo_attachment_id;
+            }
+            if (!known_feedback) {
+                require(!photos.resolve_pending_message_forward(*pending, receipt) && snapshot(photos) == retained,
+                    "Unanswered photo quiz revealed unknown feedback");
+                receipt.poll->my_choices = std::vector<int>{1};
+                receipt.poll->total_voters = 1;
+                receipt.poll->options[1].vote_count = 1;
+                receipt.poll->revision = 2;
+            }
+            const std::vector<std::function<void(backend::PollSnapshot&)>> changes{
+                [](auto& poll) { poll.options[0].photo_attachment_id = "different-photo"; },
+                [](auto& poll) { poll.options[0].photo_attachment_id.clear(); },
+                [](auto& poll) {
+                    poll.options[1].photo_attachment_id = poll.options[0].photo_attachment_id;
+                    poll.options[0].photo_attachment_id.clear();
+                },
+                [](auto& poll) { poll.can_close = true; },
+                [](auto& poll) { poll.can_add_option = true; },
+                [](auto& poll) { poll.explanation_photo_id = "deferred-feedback-photo"; },
+            };
+            for (const auto& change : changes) {
+                auto invalid = receipt;
+                change(*invalid.poll);
+                require(!photos.resolve_pending_message_forward(*pending, invalid) && snapshot(photos) == retained,
+                    "Quiz photo mutation or copied authority consumed original intent");
+            }
+            if (known_feedback) {
+                auto changed = receipt;
+                changed.poll->correct_options = {0};
+                require(!photos.resolve_pending_message_forward(*pending, changed) && snapshot(photos) == retained,
+                    "Photo quiz changed known answer truth");
+                changed = receipt;
+                changed.poll->explanation = "Changed feedback";
+                require(!photos.resolve_pending_message_forward(*pending, changed) && snapshot(photos) == retained,
+                    "Photo quiz changed known answer feedback");
+            }
+            auto restored = owned_store();
+            std::istringstream input(retained);
+            require(restored.load_from_stream(input) && restored.resolve_pending_message_forward(*pending, receipt),
+                "Quiz option-photo cache recovery failed");
+            const auto* settled = row(restored, target, receipt.message_id);
+            require(settled && settled->poll
+                && settled->poll->options[0].photo_attachment_id == original.poll->options[0].photo_attachment_id
+                && settled->poll->options[1].photo_attachment_id == original.poll->options[1].photo_attachment_id
+                && settled->poll->correct_options == receipt.poll->correct_options
+                && settled->poll->explanation == receipt.poll->explanation,
+                "Quiz photos or canonical feedback changed during cache recovery");
+            if (!known_feedback) {
+                auto ended = owned_store();
+                const auto ended_pending = ended.add_pending_message_forward(preview, target);
+                require(ended_pending.has_value(), "Hidden photo quiz close fixture refused");
+                auto closed = acknowledgement(*ended_pending, content);
+                for (std::size_t index = 0; index < original.poll->options.size(); ++index) {
+                    closed.poll->options[index].photo_attachment_id = original.poll->options[index].photo_attachment_id;
+                }
+                closed.poll->closed = true;
+                closed.poll->revision = 2;
+                closed.poll->my_choices = std::vector<int>{};
+                closed.poll->total_voters = 0;
+                closed.poll->options[1].vote_count = 0;
+                require(ended.resolve_pending_message_forward(*ended_pending, closed),
+                    "Closed photo quiz could not reveal canonical feedback");
+            }
+        }
+    }
     const auto plain_source = *row(source_store(SourceContent::PollSingle), source, "msg_source_0");
     const std::vector<std::function<void(backend::PollSnapshot&)>> configurations{
         [](auto& poll) { poll.description = "Configured description"; },
@@ -837,7 +921,7 @@ void verify_state() {
         [](auto& value) { value.poll->options[0].photo_attachment_id = std::string("bad\0photo", 9); },
         [](auto& value) {
             value.poll->quiz = true;
-            value.poll->options[0].photo_attachment_id = "photo";
+            value.poll->explanation_photo_id = "deferred-feedback-photo";
         },
         [](auto& value) { value.poll->options.resize(1); },
         [](auto& value) { value.poll->options.resize(13, value.poll->options.front()); },
