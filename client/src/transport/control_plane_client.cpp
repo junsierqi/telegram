@@ -1342,7 +1342,8 @@ MessageResult ControlPlaneClient::forward_message_with_options(
     const auto key = quote(actor) + ":message_forward:" + quote(source_conversation_id)
         + ":" + quote(source_message_id) + ":" + quote(target_conversation_id)
         + (options.drop_author ? ":no-author" : ":author")
-        + (options.drop_media_captions ? ":no-captions" : ":captions");
+        + (options.drop_media_captions ? ":no-captions" : ":captions")
+        + (options.silent ? ":silent" : "");
     const auto request_id = mutation_requests_->acquire(key);
     if (!request_id) {
         result.error_code = "rate_limited";
@@ -1382,12 +1383,31 @@ MessageResult ControlPlaneClient::forward_message_with_request(
         result.error_code = "invalid_input_payload";
         return result;
     }
+    if (options.silent) {
+        const auto session = session_id_;
+        const auto features = account_features_get();
+        if (!features.ok) {
+            result.error_code = features.error_code;
+            result.error_message = features.error_message;
+            return result;
+        }
+        if (actor.empty() || session.empty() || features.user_id != actor
+                || user_id_ != actor || session_id_ != session) {
+            result.error_code = "invalid_session";
+            return result;
+        }
+        if (!features.message_forward_silent_supported) {
+            result.error_code = "unsupported_provider";
+            return result;
+        }
+    }
     const auto response = send_and_wait("message_forward",
         "{\"source_conversation_id\":" + quote(source_conversation_id)
         + ",\"source_message_id\":" + quote(source_message_id)
         + ",\"target_conversation_id\":" + quote(target_conversation_id)
         + ",\"drop_author\":" + (options.drop_author ? "true" : "false")
         + ",\"drop_media_captions\":" + (options.drop_media_captions ? "true" : "false")
+        + (options.silent ? ",\"silent\":true" : "")
         + ",\"request_id\":" + quote(request_id) + "}");
     if (!response) {
         result.error_code = "transport_error";
@@ -1414,9 +1434,11 @@ MessageResult ControlPlaneClient::forward_message_with_request(
     const auto* replayed = boolean("replayed");
     const auto* drop_author = boolean("drop_author");
     const auto* drop_captions = boolean("drop_media_captions");
+    const auto* silent = boolean("silent");
     const auto* message = find_member(*body, "message_id");
     const auto* text = find_member(*body, "text");
     if (!replayed || !drop_author || *drop_author != options.drop_author
+            || !silent || *silent != options.silent
             || !drop_captions || *drop_captions != options.drop_media_captions
             || extract_string(*body, "request_id") != request_id
             || extract_string(*body, "conversation_id") != target_conversation_id
@@ -2879,6 +2901,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.media_send_once_supported = extract_bool(*payload_obj, "media_send_once_supported");
     result.photo_album_send_supported = extract_bool(*payload_obj, "photo_album_send_supported");
     result.photo_album_forward_supported = extract_bool(*payload_obj, "photo_album_forward_supported");
+    result.message_forward_silent_supported = extract_bool(*payload_obj, "message_forward_silent_supported");
     result.stars_balance = static_cast<int>(extract_number(*payload_obj, "stars_balance"));
     result.wallet_balance = static_cast<int>(extract_number(*payload_obj, "wallet_balance"));
     result.gifts_available = static_cast<int>(extract_number(*payload_obj, "gifts_available"));
@@ -10676,6 +10699,10 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         const std::string& target_conversation_id, const std::string& request_id,
         const backend::MessageForwardOptions& options) {
     backend::PhotoAlbumForwardResult result;
+    if (options.silent) {
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     const auto valid_identifier = [](const std::string& value, std::size_t maximum) {
         return !value.empty() && value.size() <= maximum && value.find('\0') == std::string::npos;
     };

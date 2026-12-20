@@ -153,6 +153,52 @@ def verify(storage: dict) -> None:
 
 
 
+def verify_silent(storage: dict) -> None:
+    app = ServerApplication(**storage)
+    source = "conv_alice_bob"
+    with local_server(app) as address, Peer(address) as alice, Peer(address) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        own = open_chat(alice, alice.actor)["conversation_id"]
+        original = send(alice, "Independent silent forward source")
+        features = expect(alice, MessageType.ACCOUNT_FEATURES_GET_REQUEST, {}, "account_features_response")
+        assert features["message_forward_silent_supported"] is True
+        captured = request(source, original["message_id"], own, "silent-original", silent=True)
+        copied = expect(alice, MessageType.MESSAGE_FORWARD, captured, "message_deliver")
+        assert copied["silent"] is True and original["silent"] is False
+        replay = expect(alice, MessageType.MESSAGE_FORWARD, captured, "message_deliver")
+        assert replay["replayed"] and replay["silent"] is True
+        assert replay["message_id"] == copied["message_id"]
+        denied(alice, {**captured, "silent": False}, "invalid_input_payload")
+        denied(alice, {key: value for key, value in captured.items() if key != "silent"}, "invalid_input_payload")
+        for value in (None, 0, 1, "true", [], {}):
+            denied(alice, {**captured, "silent": value}, "invalid_input_payload")
+        denied(bob, captured, "conversation_access_denied")
+        audible = request(source, original["message_id"], own, "audible-original")
+        plain = expect(alice, MessageType.MESSAGE_FORWARD, audible, "message_deliver")
+        explicit = expect(alice, MessageType.MESSAGE_FORWARD, {**audible, "silent": False}, "message_deliver")
+        assert explicit["replayed"] and explicit["message_id"] == plain["message_id"]
+        assert plain["silent"] is False and explicit["silent"] is False
+        denied(alice, {**audible, "silent": True}, "invalid_input_payload")
+        failed = {**captured, "request_id": "silent-save-retry", "drop_author": True}
+        messages = deepcopy(app.state.conversations[own].messages)
+        receipts = deepcopy(app.state.message_send_receipts)
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned silent write failure")):
+            denied(alice, failed, "unknown")
+        assert app.state.conversations[own].messages == messages
+        assert app.state.message_send_receipts == receipts
+        retried = expect(alice, MessageType.MESSAGE_FORWARD, failed, "message_deliver")
+        assert retried["silent"] is True and not any(retried[name] for name in PUBLIC_ORIGIN)
+        count = len(app.state.conversations[own].messages)
+    restored = ServerApplication(**storage)
+    with local_server(restored) as address, Peer(address) as alice:
+        alice.login("alice")
+        replay = expect(alice, MessageType.MESSAGE_FORWARD, captured, "message_deliver")
+        assert replay["silent"] is True and replay["message_id"] == copied["message_id"]
+        assert replay["replayed"] and len(restored.state.conversations[own].messages) == count
+    print("[ok] real silent/audible/default forwarding, strict boolean, original receipt, ACL, rollback/reload")
+
+
 def verify_checklist(storage: dict) -> None:
     app = ServerApplication(**storage)
     app.state.account_features["u_alice"] = {"premium": True}
@@ -251,8 +297,8 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
     app = ServerApplication()
     structured = mode.startswith("checklist")
     poll = mode.startswith("poll")
-    basic = mode in ("basic", "checklist", "poll", "poll-media", "poll-option-photo", "poll-quiz-option-photo", "poll-quiz-media")
-    physical_drop = mode in ("drop", "checklist-drop", "poll-drop")
+    basic = mode in ("basic", "silent", "checklist", "poll", "poll-media", "poll-option-photo", "poll-quiz-option-photo", "poll-quiz-media")
+    physical_drop = mode in ("drop", "checklist-drop", "poll-drop", "silent-drop")
     if structured:
         app.state.account_features["u_alice"] = {"premium": True}
         app.state.save_runtime_state()
@@ -305,6 +351,14 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
             def dispatch(message, **options):
                 nonlocal corrupted
                 response = original(message, **options)
+                if message["type"] == MessageType.ACCOUNT_FEATURES_GET_REQUEST and mode in {
+                        "silent-old-provider", "silent-invalid-feature"}:
+                    response = deepcopy(response)
+                    if mode == "silent-old-provider":
+                        response["payload"].pop("message_forward_silent_supported", None)
+                    else:
+                        response["payload"]["message_forward_silent_supported"] = "true"
+                    return response
                 if message["type"] != MessageType.MESSAGE_FORWARD:
                     return response
                 attempts.append(dict(message["payload"]))
@@ -313,7 +367,13 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
                 corrupted = True
                 response = deepcopy(response)
                 payload = response["payload"]
-                if mode == "missing-nonce":
+                if mode == "silent-missing":
+                    payload.pop("silent")
+                elif mode == "silent-malformed":
+                    payload["silent"] = "true"
+                elif mode == "silent-mismatch":
+                    payload["silent"] = False
+                elif mode == "missing-nonce":
                     payload.pop("request_id")
                 elif mode == "nonce":
                     payload["request_id"] = "foreign"
@@ -406,9 +466,15 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
             result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
             (evidence / ("sdk-" + mode + ".log")).write_text(result.stdout + result.stderr)
             assert not result.returncode, result.stdout + result.stderr
+            if mode in {"silent-old-provider", "silent-invalid-feature"}:
+                assert not attempts and not app.state.conversations[own].messages
+                return
             assert len(attempts) == 2
             assert (attempts[0]["request_id"] != attempts[1]["request_id"]) == basic
             assert len(app.state.conversations[own].messages) == (2 if basic else 1)
+            if mode.startswith("silent"):
+                assert all(attempt["silent"] is True for attempt in attempts)
+                assert all(message["silent"] is True for message in app.state.conversations[own].messages)
             assert not physical_drop or dropped.is_set()
             assert (basic or physical_drop) or corrupted
         finally:
@@ -427,6 +493,8 @@ def main() -> None:
         root = Path(temporary)
         verify({"state_file": str(root / "state.json")})
         verify({"db_file": str(root / "state.sqlite3")})
+        verify_silent({"state_file": str(root / "silent.json")})
+        verify_silent({"db_file": str(root / "silent.sqlite3")})
         verify_checklist({"state_file": str(root / "checklist.json")})
         verify_checklist({"db_file": str(root / "checklist.sqlite3")})
         if args.binary:
@@ -438,6 +506,9 @@ def main() -> None:
                          "checklist-edited", "checklist-drop", "poll", "poll-media", "poll-option-photo",
                          "poll-quiz-option-photo", "poll-quiz-media", "poll-flags",
                          "poll-counts", "poll-choices", "poll-capability", "poll-edited", "poll-drop"):
+                verify_sdk(args.binary, mode, evidence)
+            for mode in ("silent", "silent-drop", "silent-missing", "silent-malformed",
+                         "silent-mismatch", "silent-old-provider", "silent-invalid-feature"):
                 verify_sdk(args.binary, mode, evidence)
 
 

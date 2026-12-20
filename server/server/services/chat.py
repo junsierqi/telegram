@@ -4273,6 +4273,7 @@ class ChatService:
         actor_user_id: str,
         drop_author: bool = False,
         drop_media_captions: bool = False,
+        silent: bool = False,
     ) -> MessageDeliverPayload:
         delivery, _ = self._forward_message(
             source_conversation_id=source_conversation_id,
@@ -4282,6 +4283,7 @@ class ChatService:
             drop_author=drop_author,
             drop_media_captions=drop_media_captions,
             request_id="",
+            silent=silent,
         )
         return delivery
 
@@ -4295,6 +4297,7 @@ class ChatService:
         actor_user_id: str,
         drop_author: bool = False,
         drop_media_captions: bool = False,
+        silent: bool = False,
     ) -> tuple[MessageDeliverPayload, bool]:
         if not validate_send_request_id(request_id):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "A forwarding operation identifier is required.")
@@ -4306,6 +4309,7 @@ class ChatService:
             drop_author=drop_author,
             drop_media_captions=drop_media_captions,
             request_id=request_id,
+            silent=silent,
         )
 
     def forward_photo_album_once(
@@ -4413,15 +4417,18 @@ class ChatService:
         drop_author: bool,
         drop_media_captions: bool,
         request_id: str,
+        silent: bool,
     ) -> tuple[MessageDeliverPayload, bool]:
         identifiers = (source_conversation_id, source_message_id, target_conversation_id, actor_user_id)
         if (not all(isinstance(value, str) and value and len(value) <= 256 and "\0" not in value
                     for value in identifiers)
                 or type(drop_author) is not bool or type(drop_media_captions) is not bool
+                or type(silent) is not bool
                 or (drop_media_captions and not drop_author)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose valid forwarding options.")
         fingerprint = forward_intent_fingerprint(
-            source_conversation_id, source_message_id, target_conversation_id, drop_author, drop_media_captions,
+            source_conversation_id, source_message_id, target_conversation_id,
+            drop_author, drop_media_captions, silent,
         )
         with self.message_mutation():
             key = (actor_user_id, request_id)
@@ -4439,6 +4446,8 @@ class ChatService:
                 drop_author, drop_media_captions,
             )
             receipt = None
+            if silent:
+                message["silent"] = True
             if request_id:
                 message["send_request_id"] = request_id
                 receipt = MessageSendReceipt(

@@ -136,6 +136,7 @@ def forward_intent_fingerprint(
     target_conversation_id: str,
     drop_author: bool,
     drop_media_captions: bool,
+    silent: bool = False,
 ) -> str:
     intent = {
         "operation": "message_forward",
@@ -145,6 +146,8 @@ def forward_intent_fingerprint(
         "drop_author": drop_author,
         "drop_media_captions": drop_media_captions,
     }
+    if silent:
+        intent["silent"] = True
     return intent_fingerprint(intent)
 
 

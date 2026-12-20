@@ -1901,6 +1901,7 @@ class AccountFeaturesResponsePayload:
     media_send_once_supported: bool = False
     photo_album_send_supported: bool = False
     photo_album_forward_supported: bool = False
+    message_forward_silent_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -2406,6 +2407,7 @@ class MessageForwardRequestPayload:
     drop_author: bool = False
     drop_media_captions: bool = False
     request_id: str = ""
+    silent: bool = False
 
 
 @dataclass(slots=True)
@@ -4032,6 +4034,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             drop_author=payload.get("drop_author", False),
             drop_media_captions=payload.get("drop_media_captions", False),
             request_id=payload.get("request_id", ""),
+            silent=payload.get("silent", False),
         )
     if message_type == MessageType.MESSAGE_REACTION:
         return MessageReactionRequestPayload(

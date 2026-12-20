@@ -180,6 +180,7 @@ backend::MessageResult acknowledgement(
     result.sender_user_id = intent.sender_user_id;
     result.request_id = intent.request_id;
     result.created_at_ms = 2000;
+    result.silent = intent.options.silent;
     result.text = "Original source text";
     if (!intent.options.drop_author) {
         result.forwarded_from_message_id = intent.source_message_id;
@@ -211,11 +212,14 @@ void verify_state() {
             SourceContent::ContactRedacted, SourceContent::PollSingle, SourceContent::PollMultiple,
             SourceContent::QuizSingle, SourceContent::QuizMultiple}) {
         for (const auto flags : {backend::MessageForwardOptions{}, backend::MessageForwardOptions{true, false},
-                backend::MessageForwardOptions{true, true}}) {
+                backend::MessageForwardOptions{true, true}, backend::MessageForwardOptions{false, false, true},
+                backend::MessageForwardOptions{true, false, true}, backend::MessageForwardOptions{true, true, true}}) {
             auto store = source_store(content);
             const auto original = store.add_pending_message_forward(source, "msg_source_0", target, flags);
             require(original && chat::valid_pending_message_forward(*original), "Original scalar reference refused");
             const auto local = original->local_message_id;
+            require(row(store, target, local)->silent == flags.silent,
+                "Pending scalar lost original silent choice");
             require(row(store, target, local)->forwarded_from_sender_user_id == "u_bob",
                 "Pending scalar source author preview was not retained");
             if (poll_content(content)) {
@@ -250,7 +254,7 @@ void verify_state() {
                 [](auto& value) { value.conversation_id = "foreign"; },
                 [](auto& value) { value.message_id = "local_fake"; },
                 [](auto& value) { value.created_at_ms = 0; },
-                [](auto& value) { value.silent = true; },
+                [](auto& value) { value.silent = !value.silent; },
                 [](auto& value) { value.grouped_id = "media_group_" + std::string(32, 'b'); },
             };
             for (const auto& change : invalid) {
@@ -1127,6 +1131,10 @@ void emit_fixtures(const char* directory) {
         require(pending && store.save_to_file((root / name).string()),
             "Scalar fixture emission failed");
     }
+    auto silent = source_store();
+    const auto original = silent.add_pending_message_forward(source, "msg_source_0", target, {false, false, true});
+    require(original && silent.save_to_file((root / "silent-text.json").string()),
+        "Silent scalar fixture emission failed");
 }
 
 void real_checks(int port, const std::string& mode, const char* cache_path, const char* manifest_path) {

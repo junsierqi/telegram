@@ -679,6 +679,16 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             }
         }
         capture(actions, folder, "album-batch-source.png");
+        if (config.value("silent_group_refusal").toBool()) {
+            actions.send(config);
+            require(pending_operations(actions.store()).empty() && pending_operations(disk(actions)).empty(),
+                "Unsupported silent grouped selection created a partial outbox operation");
+            require(actions.composer_text() == config.value("comment").toString(),
+                "Unsupported silent grouped selection discarded its comment");
+            capture(actions, folder, "scalar-silent-group-refused.png");
+            write(folder, phase, {{"rejected_before_transport", true}});
+            return;
+        }
         if (config.value("expect_rejected").toBool()) {
             const auto draft = actions.composer_text();
             bool refused = false;
@@ -719,6 +729,18 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
         }
         actions.send(config);
         auto original = pending_operations(actions.store());
+        if (config.value("silent").toBool()) {
+            for (const auto& operation : original) {
+                require(operation.scalar, "Silent scalar selection admitted a grouped operation");
+                const auto& intent = std::get<chat::PendingMessageForward>(operation.intent);
+                require(intent.options.silent, "Silent forward choice lost before dispatch");
+                if (intent.comment) {
+                    const auto comment = actions.store().pending_text_send(
+                        intent.conversation_id, intent.comment->local_message_id);
+                    require(comment && comment->options.silent, "Silent forward comment became audible");
+                }
+            }
+        }
         if (scenario != "modal-retry") {
             require(original.size() == static_cast<std::size_t>(expected.size()),
                 "Complete batch was not admitted before dispatch");

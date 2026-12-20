@@ -53265,6 +53265,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(send && send->isEnabled(), "Actual forward stash Send unavailable");
                     send->trigger();
                     menu->close();
+                } else if (config.value("silent").toBool()) {
+                    show_send_options_menu();
+                    auto* menu = findChild<QMenu*>("sendOptionsMenu");
+                    require(menu && menu->isVisible(), "Actual forward send menu unavailable");
+                    QAction* silent = nullptr;
+                    for (auto* item : menu->actions()) {
+                        if (item->text() == "Send without sound") {
+                            silent = item;
+                        }
+                    }
+                    require(silent && silent->isEnabled(), "Actual forward silent action unavailable");
+                    require(save_gui_smoke_capture(menu, "scalar-forward-silent-menu"),
+                        "Silent forward menu capture failed");
+                    silent->trigger();
+                    menu->close();
                 } else {
                     send_->click();
                 }
@@ -69511,7 +69526,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void show_send_options_menu() {
         const auto* peer=store_.selected_conversation();
-        if(!send_ || !peer || !client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only() || peer->peer_kind=="service" || (composer_reply_bar_->isVisible() && composer_reply_mode_=="Edit")) return;
+        if (!send_ || !peer || !client_
+                || (composer_->text().trimmed().isEmpty() && composer_reply_mode_ != "Forward")
+                || selected_peer_read_only() || peer->peer_kind == "service"
+                || (composer_reply_bar_->isVisible() && composer_reply_mode_ == "Edit")) {
+            return;
+        }
         if(send_options_menu_ && send_options_menu_->isVisible()) { send_options_menu_->close(); return; }
         auto* menu=new QMenu(this); send_options_menu_=menu; menu->setObjectName("sendOptionsMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); menu->setAttribute(Qt::WA_NoMouseReplay); configure_telegram_menu(menu);
         const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),id=peer->conversation_id;
@@ -71131,8 +71151,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void send_forward_draft(bool silent,long long scheduledAt) {
         if(!client_ || forward_inflight_ || selected_peer_read_only() || composer_forward_source_.isEmpty() || composer_reply_target_id_.isEmpty()) return;
-        if(silent || scheduledAt>0 || scheduled_history_active()) { show_native_toast("Forward scheduling and silent forwarding aren't available for this account yet."); return; }
-        submit_forward_draft(store_.selected_conversation_id(),composer_snapshot());
+        if (scheduledAt > 0 || scheduled_history_active()) {
+            show_native_toast("Forward scheduling isn't available for this account yet.");
+            return;
+        }
+        submit_forward_draft(store_.selected_conversation_id(), composer_snapshot(), {}, {}, false, false, silent);
     }
 
     bool can_forward_references() const {
@@ -71452,7 +71475,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const std::string& previous_peer, const std::function<void(const ComposerSnapshot&)>& completed,
             bool preserve_destination_draft, bool consume_stash, const std::shared_ptr<ForwardCommentState>& state,
             const NativeRichTextState& raw, const std::string& text, const backend::TextFormatting& formatting,
-            const std::vector<std::string>& sources) {
+            const std::vector<std::string>& sources, bool silent) {
         if (!can_forward_references() || (!state->operations.empty() && (state->scope != store_.account_scope()
                 || forward_reference_actor(state->operations.front().intent) != store_.current_user_id()))) {
             show_native_toast("Reliable forwarding isn't available for this account. Your draft has been kept.");
@@ -71520,13 +71543,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         || comment->sender_user_id != state->intent->sender_user_id
                         || comment->text != state->intent->text || comment->options != state->intent->options
                         || !same_forward_comment_formatting(comment->formatting, state->intent->formatting)
-                        || state->acknowledged) {
+                        || state->acknowledged || comment->options.silent != silent) {
                     show_native_toast("That comment is no longer in your outbox. Start forwarding again.");
                     return false;
                 }
             } else if (!qstr(text).trimmed().isEmpty()) {
                 backend::MessageSendOptions options;
                 options.clear_draft = !preserve_destination_draft;
+                options.silent = silent;
                 const auto local = store_.add_pending_text_send(destination, text, options, formatting);
                 comment = store_.pending_text_send(destination, local);
                 created_comment = comment.has_value();
@@ -71535,7 +71559,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
             }
             const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows);
-            const backend::MessageForwardOptions options{submitted.forward_options > 0, submitted.forward_options == 2};
+            const backend::MessageForwardOptions options{
+                submitted.forward_options > 0, submitted.forward_options == 2, silent};
             std::vector<telegram_like::client::chat::MessageForwardSourceSnapshot> partitions;
             if (rows) {
                 for (const auto& id : sources) {
@@ -71653,7 +71678,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     bool submit_forward_draft(const std::string& destination, const ComposerSnapshot& submitted,
             const std::string& previousDraftPeer = {},
             const std::function<void(const ComposerSnapshot&)>& stashedCompletion = {},
-            bool preserve_destination_draft = false, bool consume_stash = false) {
+            bool preserve_destination_draft = false, bool consume_stash = false, bool silent = false) {
         if (!client_ || destination.empty() || forward_inflight_) {
             return false;
         }
@@ -71695,13 +71720,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const auto album_sources = forward_reference_selection(
             submitted.forward_source, targets, submitted.forward_rows);
+        if (silent) {
+            const auto* features = accepted_send_features();
+            const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows);
+            const bool grouped = rows && std::any_of(rows->messages.begin(), rows->messages.end(),
+                [&](const auto& row) { return targets.contains(qstr(row.message_id)) && !row.grouped_id.empty(); });
+            if (!can_forward_references() || !features || !features->message_forward_silent_supported
+                    || album_sources.empty() || !rows || grouped) {
+                show_native_toast("These messages cannot be forwarded without sound yet. Your draft has been kept.");
+                return false;
+            }
+        }
         if (!comment_state->operations.empty() || (!album_sources.empty() && can_forward_references())) {
             if (has_comment && !reliable) {
                 show_native_toast("Reliable comments aren't available for this account. Your draft has been kept.");
                 return false;
             }
             return submit_reference_forward(destination, submitted, previousDraftPeer,
-                stashedCompletion, preserve_destination_draft, consume_stash, comment_state, raw, text, formatting, album_sources);
+                stashedCompletion, preserve_destination_draft, consume_stash, comment_state,
+                raw, text, formatting, album_sources, silent);
         }
         // Unsupported repeated group members must never fall through to a scalar loop.
         if (const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows)) {

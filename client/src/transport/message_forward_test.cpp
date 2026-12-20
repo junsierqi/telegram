@@ -95,11 +95,19 @@ int main(int argc, char** argv) {
         const std::string mode = argv[5];
         const bool checklist = mode.starts_with("checklist");
         const bool poll = mode.starts_with("poll");
-        const bool initial_success = mode == "basic" || mode == "checklist" || mode == "poll"
+        const bool initial_success = mode == "basic" || mode == "silent" || mode == "checklist" || mode == "poll"
             || mode == "poll-media" || mode == "poll-option-photo" || mode == "poll-quiz-option-photo"
             || mode == "poll-quiz-media";
-        const backend::MessageForwardOptions options{true, std::string(argv[6]) == "caption"};
+        const backend::MessageForwardOptions options{
+            true, std::string(argv[6]) == "caption", mode.starts_with("silent")};
         const auto first = api->forward_message_with_options(argv[2], argv[3], argv[4], options);
+        if (mode == "silent-old-provider" || mode == "silent-invalid-feature") {
+            require(!first.ok && first.error_code == "unsupported_provider",
+                "Unadvertised silent forwarding was submitted");
+            api->disconnect();
+            std::cout << "Actual static SDK refused unadvertised silent forward " << mode << '\n';
+            return 0;
+        }
         if (initial_success) {
             require(first.ok && !first.replayed && !first.request_id.empty(), "Typed initial forward failed");
         } else {
@@ -108,6 +116,7 @@ int main(int argc, char** argv) {
         }
         const auto second = api->forward_message_with_options(argv[2], argv[3], argv[4], options);
         require(second.ok && !second.message_id.empty() && !second.request_id.empty(), "Typed forwarding retry failed");
+        require(second.silent == options.silent, "Typed forwarding lost original silent choice");
         require(second.forwarded_from_name.empty() && second.forwarded_from_message_id.empty()
                     && second.forwarded_from_sender_user_id.empty() && second.forwarded_from_conversation_id.empty(),
                 "Hidden forward retained public provenance");

@@ -2973,6 +2973,7 @@ class ServerApplication:
                     actor_user_id=session.user_id,
                     drop_author=payload.drop_author,
                     drop_media_captions=payload.drop_media_captions,
+                    silent=payload.silent,
                 )
                 replayed = False
                 if request_id:
@@ -6210,6 +6211,7 @@ class ServerApplication:
                 media_send_once_supported=True,
                 photo_album_send_supported=True,
                 photo_album_forward_supported=True,
+                message_forward_silent_supported=True,
             )
 
     def _error_response(

@@ -47,6 +47,7 @@ CASES = {
     "normal": ([2, 2], 0), "large": ([10, 10], 2), "three": ([2, 2, 2], 1),
     "max-selection": ([10] * 10, 0), "stash": ([2, 2], 1), "first-loss": ([2, 2], 0),
     "text-loss": ([2, 2], 0), "source-gone": ([2, 2], 0), "cancel-first": ([2, 2], 0),
+    "scalar-direct-photo": ([2, 2], 0), "scalar-direct-photo-loss": ([2, 2], 0),
     "cancel-last": ([2, 2], 0), "closed": ([2, 2], 0), "modal-retry": ([2, 2], 2),
     "cache": ([2, 2], 0), "mixed": ([2, 2], 0), "singleton": ([2, 2], 0),
     "over-limit": ([10] * 10 + [2], 0), "unsupported": ([2, 2], 0),
@@ -376,10 +377,10 @@ def verify(args: argparse.Namespace) -> dict:
         if file_case:
             scenario = "text-loss" if case == "file-comment-loss" else case.removeprefix("file-")
         rejected = case in {"unsupported", "over-limit"}
-        first_only = rejected or case in {"mixed", "singleton", "scalar-text", "scalar-photo", "max-mixed",
+        first_only = rejected or case in {"mixed", "singleton", "scalar-text", "scalar-photo", "scalar-direct-photo", "max-mixed",
             "file", "files", "file-names", "file-caption", "file-mixed", "file-max", "file-max-only"} or scenario in {
             "cache", "cancel-first", "cancel-last", "closed", "modal-retry"}
-        scalar_loss = case in {"mixed-first-loss", "mixed-last-loss", "mixed-modal-retry", "fragment-loss", "scalar-photo-loss",
+        scalar_loss = case in {"mixed-first-loss", "mixed-last-loss", "mixed-modal-retry", "fragment-loss", "scalar-photo-loss", "scalar-direct-photo-loss",
             "file-loss", "file-first-loss", "file-last-loss", "file-modal-retry", "file-source-gone"}
         fault = "scalar" if scalar_loss else "text" if scenario == "text-loss" else "" if first_only and scenario != "modal-retry" else "group"
         seed_keys = tuple("native-forward-source-" + str(index) for index in range(len(counts)))
@@ -396,9 +397,10 @@ def verify(args: argparse.Namespace) -> dict:
             config = {"record_case": record_case, "scenario": scenario,
                 "case": "batch-retry" if scenario == "modal-retry" else case,
                 "options": options, "comment": "Original forward comment",
+                "silent": getattr(args, "silent", False),
                 "entry": "batch" if scenario == "modal-retry" else "stash" if scenario == "stash" else "ordinary",
                 "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
-                "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "mixed-last-loss",
+                "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "scalar-direct-photo", "mixed-last-loss",
                     "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
             if poll:
                 config["poll_form"] = poll
@@ -433,12 +435,18 @@ def verify(args: argparse.Namespace) -> dict:
                     "--cache-file", str(ui / "owned-forward-group-cache"), "--smoke-save-dir", str(ui)]
                 with (folder / (phase + ".log")).open("w", encoding="utf-8") as log:
                     result = subprocess.run(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=120)
-                for artifact in ui.glob("album-*"):
+                artifacts = list(ui.glob("album-*"))
+                artifacts.extend(ui.glob("scalar-*"))
+                for artifact in artifacts:
                     if artifact.is_file():
                         shutil.copy2(artifact, folder / artifact.name)
                     elif (video_note or sticker) and artifact.is_dir() and artifact.name.startswith(("album-round-", "album-sticker-")):
                         shutil.copytree(artifact, folder / artifact.name, dirs_exist_ok=True)
                 assert result.returncode == 0, f"Native original references {case}/{phase} failed; see {folder}"
+                if phase == "first" and config.get("silent"):
+                    assert (folder / "scalar-forward-silent-menu.png").is_file(), "Actual silent menu original missing"
+                    if config.get("silent_group_refusal"):
+                        assert (folder / "scalar-silent-group-refused.png").is_file(), "Actual grouped refusal original missing"
                 version = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)",
                     (folder / (phase + ".log")).read_text(encoding="utf-8"))
                 assert version and version[1] == version[2] == "6.11.3"
@@ -636,6 +644,20 @@ def verify(args: argparse.Namespace) -> dict:
                         selected = [source_groups[-1][0]] if case.startswith("scalar-") else [*source_groups[0], source_groups[1][0]]
                     elif case == "scalar-text":
                         selected = [source_note()]
+                    elif case in {"scalar-direct-photo", "scalar-direct-photo-loss"}:
+                        time.sleep(1.05)
+                        result = actor.request(MessageType.MESSAGE_SEND_ATTACHMENT, {
+                            "conversation_id": saved, "caption": "Independent photo caption",
+                            "filename": "owned-direct.png", "mime_type": "image/png",
+                            "content_b64": base64.b64encode(PHOTOS[0][1]).decode("ascii"),
+                            "size_bytes": len(PHOTOS[0][1]),
+                        })
+                        assert result["type"] == "message_deliver", result.get("payload", {}).get("code")
+                        payload = result["payload"]
+                        assert not payload.get("grouped_id")
+                        source_rows.append({"id": payload["message_id"], "group": "", "photo": True,
+                            "photo_index": 0, "text": payload["text"], "formatting": payload.get("formatting")})
+                        selected = [payload["message_id"]]
                     elif case.startswith("mixed-"):
                         selected = [first_note, *selected] if first_note else [*selected, source_note()]
                     elif case == "max-mixed":
@@ -670,6 +692,10 @@ def verify(args: argparse.Namespace) -> dict:
                     config.update(source=saved, destination=destination, source_groups=source_groups,
                         ordered_ids=[row["id"] for row in selected_rows], ids=list(reversed(selected)),
                         count=len(selected), expected_operations=expected, pixel_ids=pixels)
+                    if getattr(args, "silent", False) and any(row["group"] for row in selected_rows):
+                        rejected = True
+                        first_only = True
+                        config.update(silent_group_refusal=True, first_only=True)
                 sent = launch("first", first["port"])
             observed = first["result"]
             assert observed["new_uploads"] == 0
@@ -682,6 +708,7 @@ def verify(args: argparse.Namespace) -> dict:
                 assert payload["source_conversation_id"] == saved and payload["target_conversation_id"] == destination
                 assert payload.get("drop_author", False) == (options > 0)
                 assert payload.get("drop_media_captions", False) == (options == 2)
+                assert payload.get("silent", False) is getattr(args, "silent", False)
                 identity = tuple(source_ids)
                 assert identity not in traced_keys or traced_keys[identity] == payload["request_id"]
                 traced_keys[identity] = payload["request_id"]
@@ -780,6 +807,7 @@ def verify(args: argparse.Namespace) -> dict:
                         comments = [message for message in messages if message["text"] == "Original forward comment"]
                         assert len(comments) == 1 and comments[0]["formatting"] == {
                             "spans": [{"offset": 0, "length": 8, "tags": "**"}], "blocks": []}
+                        assert comments[0]["silent"] is getattr(args, "silent", False)
                         comment_position = messages.index(comments[0])
                         copies = [message for message in messages[comment_position + 1:] if message["sender_user_id"] == "u_alice"]
                         assert [message["message_id"] for message in copies] == canonical
@@ -798,6 +826,7 @@ def verify(args: argparse.Namespace) -> dict:
                                 assert group_ids == {""}
                             offset += count
                         for message, source_row in zip(copies, expected_rows):
+                            assert message["silent"] is getattr(args, "silent", False)
                             if source_row.get("poll"):
                                 assert message["poll"]["multiple_choice"] == source_row["poll_data"]["multiple_choice"]
                                 assert message["poll"]["quiz"] == source_row["poll_data"]["quiz"]
@@ -889,6 +918,7 @@ def main() -> None:
     parser.add_argument("--poll-feedback-photo", action="store_true")
     parser.add_argument("--expire-poll-on-loss", action="store_true")
     parser.add_argument("--append-poll-on-loss", action="store_true")
+    parser.add_argument("--silent", action="store_true")
     args = parser.parse_args()
     report = verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
