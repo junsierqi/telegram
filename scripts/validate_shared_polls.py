@@ -254,6 +254,63 @@ def verify(kind: str, directory: Path) -> None:
         assert manager_closed["closed"] and manager_closed["can_close"] is False
         assert get_poll(bob, own, hidden_copy["message_id"])["closed"]
 
+        # Source membership allows adding options independently of creator-only closing.
+        opened = expect(alice, MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
+            "conversation_id": chat, "question": "Shared open options?", "options": ["A", "B"],
+            "multiple_choice": True,
+            "settings": {"public_votes": True, "open_answers": True, "shuffle_options": True},
+        }, "poll_updated")
+        opened_id = opened["message_id"]
+        member = get_poll(bob, chat, opened_id)
+        assert member["can_add_option"] is True and member["can_close"] is False
+        open_copy = forward(bob, chat, opened_id, own, "shared-open-copy")
+        open_copy_id = open_copy["message_id"]
+        assert open_copy["poll"]["can_add_option"] is False
+        error(bob, MessageType.POLL_ADD_OPTION_REQUEST, {
+            "conversation_id": own, "message_id": open_copy_id, "text": "Copy option",
+        }, "conversation_permission_denied")
+        # Safe projection checks: attribution does not supply source-context capability.
+        copy_record = source_message(app, own, open_copy_id)
+        projection = deepcopy(copy_record)
+        for name in ("forwarded_from_name", "forwarded_from_sender_user_id",
+                     "forwarded_from_conversation_id", "forwarded_from_message_id"):
+            projection.pop(name, None)
+        assert projection["poll_forwarded"] is True
+        assert not app.polls_service.original_context(projection)
+        assert app.chat_service._poll_descriptor(projection, bob.actor, own).can_add_option is False
+        before_append = deepcopy(source_message(app, chat, opened_id)["poll"])
+        with patch.object(app.state, "_write_runtime_state", side_effect=OSError("fixture append failure")):
+            error(bob, MessageType.POLL_ADD_OPTION_REQUEST, {
+                "conversation_id": chat, "message_id": opened_id, "text": "C",
+            }, "unknown")
+        assert source_message(app, chat, opened_id)["poll"] == before_append
+        added = expect(bob, MessageType.POLL_ADD_OPTION_REQUEST, {
+            "conversation_id": chat, "message_id": opened_id, "text": "C",
+        }, "poll_updated")["poll"]
+        assert added["can_add_option"] is True and added["can_close"] is False
+        assert [index for index in added["option_order"] if index < 2] == member["option_order"]
+        shared = get_poll(bob, own, open_copy_id)
+        assert shared["options"] == added["options"] and shared["can_add_option"] is False
+        assert shared["revision"] > member["revision"]
+        assert vote(bob, own, open_copy_id, [0, 2])["my_choices"] == [0, 2]
+        assert get_poll(bob, chat, opened_id)["my_choices"] == [0, 2]
+        for index in range(9):
+            expect(bob, MessageType.POLL_ADD_OPTION_REQUEST, {
+                "conversation_id": chat, "message_id": opened_id, "text": "Extra " + str(index),
+            }, "poll_updated")
+        assert get_poll(bob, chat, opened_id)["can_add_option"] is False
+        error(bob, MessageType.POLL_ADD_OPTION_REQUEST, {
+            "conversation_id": chat, "message_id": opened_id, "text": "Thirteenth",
+        }, "poll_invalid_option")
+        expect(alice, MessageType.POLL_CLOSE_REQUEST, {
+            "conversation_id": chat, "message_id": opened_id,
+        }, "poll_updated")
+        assert get_poll(bob, chat, opened_id)["can_add_option"] is False
+        assert get_poll(bob, own, open_copy_id)["closed"]
+        error(bob, MessageType.POLL_ADD_OPTION_REQUEST, {
+            "conversation_id": chat, "message_id": opened_id, "text": "After close",
+        }, "poll_closed")
+
         # Surviving copies keep data and canonical deadline after original removal.
         timed = expect(alice, MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
             "conversation_id": chat, "question": "Survives original?", "options": ["Yes", "No"],
@@ -283,6 +340,12 @@ def verify(kind: str, directory: Path) -> None:
         assert restored_original["poll"] is restored_copy["poll"]
         assert restored_copy["poll"]["votes"][bob.actor] == [1] and restored_copy["poll"]["closed"]
         assert source_message(restored, own, timed_copy["message_id"])["poll"]["closed"]
+        restored_open = source_message(restored, chat, opened_id)
+        restored_open_copy = source_message(restored, own, open_copy_id)
+        assert restored_open["poll"] is restored_open_copy["poll"]
+        assert len(restored_open["poll"]["options"]) == 12
+        assert restored_open["poll"]["votes"][bob.actor] == [0, 2]
+        assert restored.chat_service._poll_descriptor(restored_open, bob.actor, chat).can_add_option is False
         # Hidden local copies do not grant access even when another reference is visible.
         expect(bob, MessageType.MESSAGE_DELETE_BATCH_REQUEST, {
             "conversation_id": own, "message_ids": [copy_id],

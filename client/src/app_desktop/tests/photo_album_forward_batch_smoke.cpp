@@ -198,14 +198,21 @@ void assert_poll_metadata(const chat::Message& message, const QJsonObject& opera
         && message.poll->public_votes == expected.value("public_votes").toBool()
         && message.poll->shuffle_options == expected.value("shuffle_options").toBool()
         && message.poll->close_at_ms == expected.value("close_at_ms").toVariant().toLongLong()
-        && message.poll->options.size() == static_cast<std::size_t>(options.size())
-        && message.poll->can_close == false, "Protected poll definition or copy authority changed");
+        && message.poll->open_answers == expected.value("open_answers").toBool()
+        && (message.poll->options.size() == static_cast<std::size_t>(options.size())
+            || (message.poll->open_answers && message.poll->options.size() == 3 && options.size() == 2
+                && message.poll->options[2].text == "C"
+                && message.poll->revision > expected.value("revision").toInt()))
+        && message.poll->can_close == false && !message.poll->can_add_option.value_or(false),
+        "Protected poll definition or copy authority changed");
     std::vector<int> order;
     for (const auto& index : expected.value("option_order").toArray()) {
         order.push_back(index.toInt());
     }
-    require(message.poll->option_order == order, "Forwarded poll changed the viewer's option order");
-    for (std::size_t index = 0; index != message.poll->options.size(); ++index) {
+    auto projected_order = message.poll->option_order;
+    std::erase_if(projected_order, [&](int index) { return index >= options.size(); });
+    require(projected_order == order, "Forwarded poll changed the viewer's option order");
+    for (std::size_t index = 0; index != static_cast<std::size_t>(options.size()); ++index) {
         require(message.poll->options[index].text == options[static_cast<int>(index)].toObject()
             .value("text").toString().toStdString(), "Original poll option changed");
     }

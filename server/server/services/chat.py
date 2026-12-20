@@ -5722,6 +5722,11 @@ class ChatService:
             conversation = self._state.conversations.get(conversation_id)
             descriptor.can_close = bool(conversation is not None and not descriptor.closed
                                         and self.can_close_poll(conversation, message, viewer))
+            descriptor.can_add_option = bool(
+                conversation is not None and viewer in conversation.participant_user_ids
+                and PollsService.original_context(message) and descriptor.open_answers
+                and descriptor.public_votes and not descriptor.quiz and not descriptor.closed
+                and len(descriptor.options) < 12)
         return descriptor
 
     def _messages_after(

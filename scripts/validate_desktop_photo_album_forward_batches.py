@@ -308,7 +308,8 @@ def verify(args: argparse.Namespace) -> dict:
         assert not configuration or poll, "Configured poll selection needs a poll case"
         quiz = quiz or configuration in {"quiz-revote", "combined"}
         expire_on_loss = getattr(args, "expire_poll_on_loss", False)
-        assert not expire_on_loss or configuration in {"timed", "hidden", "combined"}
+        assert not expire_on_loss or configuration in {"timed", "hidden", "combined", "open-combined"}
+        open_answers = bool(configuration and configuration.startswith("open-"))
         quiz_creator = quiz and case.endswith("-creator")
         contact = next((kind for kind, cases in CONTACT_CASES.items() if case in cases), "")
         explicit_file = case in AS_FILE_CASES
@@ -472,7 +473,7 @@ def verify(args: argparse.Namespace) -> dict:
                     actor.login("alice")
                     saved = open_chat(actor, actor.actor)["conversation_id"]
                     destination = PEER
-                    if quiz and not quiz_creator:
+                    if (quiz and not quiz_creator) or open_answers:
                         saved = PEER
                         created = expect(actor, MessageType.CONVERSATION_CREATE, {
                             "peer_kind": "group", "title": "Quiz forward destination",
@@ -516,7 +517,7 @@ def verify(args: argparse.Namespace) -> dict:
                             if configuration:
                                 payload["settings"] = poll_configuration(configuration, multiple,
                                     int(time.time() * 1000) + (0 if expire_on_loss else 3_600_000))
-                            if quiz and not quiz_creator:
+                            if (quiz and not quiz_creator) or open_answers:
                                 with Peer(("127.0.0.1", first["port"])) as creator:
                                     creator.login("bob")
                                     created = expect(creator, MessageType.POLL_CREATE_CONFIGURED_REQUEST,
@@ -529,9 +530,11 @@ def verify(args: argparse.Namespace) -> dict:
                             assert response["type"] == "poll_updated", response.get("payload", {}).get("code")
                             payload = response["payload"]
                             assert [option["text"] for option in payload["poll"]["options"]] == ["A", "B"]
-                            if quiz and not quiz_creator:
+                            if (quiz and not quiz_creator) or open_answers:
                                 assert payload["poll"]["correct_options"] == [] and not payload["poll"]["explanation"]
                                 assert payload["poll"]["can_close"] is False
+                                if open_answers:
+                                    assert payload["poll"]["can_add_option"] is True
                             source_rows.append({"id": payload["message_id"], "group": "", "photo": False,
                                 "poll": True, "poll_data": payload["poll"], "text": question, "formatting": None})
                             return payload["message_id"]
@@ -614,7 +617,8 @@ def verify(args: argparse.Namespace) -> dict:
                         result = actor.request(MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
                             "conversation_id": saved, "question": "Unsupported protected poll",
                             "options": ["A", "B"], "multiple_choice": False,
-                            "settings": {"public_votes": True, "open_answers": True}})
+                            "settings": {"public_votes": True,
+                                         "option_photos_b64": [base64.b64encode(PHOTOS[0][1]).decode("ascii"), ""]}})
                         assert result["type"] == "poll_updated", result.get("payload", {}).get("code")
                         identifier = result["payload"]["message_id"]
                         source_rows.append({"id": identifier, "group": "", "photo": False, "unsupported": True,
@@ -691,6 +695,15 @@ def verify(args: argparse.Namespace) -> dict:
                     with service(database, first["port"], source_keys=seed_keys,
                                  clock_file=str(clock_file)) as restored:
                         restored["evidence"] = folder / "restore-service.json"
+                        if getattr(args, "append_poll_on_loss", False):
+                            assert open_answers and scalar_loss and not expire_on_loss
+                            with Peer(("127.0.0.1", restored["port"])) as actor:
+                                actor.login("alice")
+                                expect(actor, MessageType.POLL_ADD_OPTION_REQUEST, {
+                                    "conversation_id": saved,
+                                    "message_id": next(row["id"] for row in selected_rows if row.get("poll")),
+                                    "text": "C",
+                                }, "poll_updated")
                         if expire_on_loss:
                             with Peer(("127.0.0.1", restored["port"])) as actor:
                                 actor.login("alice")
@@ -709,7 +722,7 @@ def verify(args: argparse.Namespace) -> dict:
                                 actor.login("alice")
                                 for row in selected_rows:
                                     time.sleep(0.21)
-                                    if quiz and not quiz_creator and row.get("poll"):
+                                    if ((quiz and not quiz_creator) or open_answers) and row.get("poll"):
                                         with Peer(("127.0.0.1", restored["port"])) as creator:
                                             creator.login("bob")
                                             result = creator.request(MessageType.MESSAGE_DELETE,
@@ -764,8 +777,15 @@ def verify(args: argparse.Namespace) -> dict:
                                 assert message["poll"]["revoting"] == source_row["poll_data"]["revoting"]
                                 for field in ("description", "public_votes", "shuffle_options", "close_at_ms"):
                                     assert message["poll"][field] == source_row["poll_data"][field], field
-                                assert [option["text"] for option in message["poll"]["options"]] == ["A", "B"]
+                                first_poll = next(row for row in expected_rows if row.get("poll"))
+                                appended = (open_answers and source_row["id"] == first_poll["id"]
+                                            and ((folder / "album-poll-original-appended.png").is_file()
+                                                 or getattr(args, "append_poll_on_loss", False))
+                                            and not expire_on_loss)
+                                expected_options = ["A", "B", "C"] if appended else ["A", "B"]
+                                assert [option["text"] for option in message["poll"]["options"]] == expected_options
                                 assert message["poll"]["can_close"] is False
+                                assert message["poll"]["can_add_option"] is False
                                 assert not message.get("attachment_id")
                             if source_row.get("contact"):
                                 assert message["contact_card"] == source_row["contact_card"]
@@ -821,6 +841,7 @@ def main() -> None:
     parser.add_argument("--case", action="append", choices=tuple(CASES))
     parser.add_argument("--poll-configuration", choices=POLL_CONFIGURATIONS)
     parser.add_argument("--expire-poll-on-loss", action="store_true")
+    parser.add_argument("--append-poll-on-loss", action="store_true")
     args = parser.parse_args()
     report = verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

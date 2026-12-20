@@ -4893,3 +4893,39 @@ native vote/revote/public-voter controls, owned-clock expiry through ordinary
 maintenance and inspected current pages. Raw mutation and clock/reply-loss cases
 are explicit owned fixtures. Full-page, platform, system/package and complete
 stage acceptance remain open.
+
+### Open-answer text poll originals (TASK-365, selected milestone)
+
+Nonmedia public open-answer polls reuse the same original-forward operation and
+canonical Python poll record. The additive optional `can_add_option` descriptor
+field distinguishes source-member append permission from creator-only closure.
+Missing/null capability does not grant a desktop action. Python derives the
+capability from membership and private source context; copies cannot acquire
+append rights by changing visible attribution.
+
+Recovery accepts option growth only from an open captured poll with a higher
+revision, an unchanged option-text prefix and the same relative order of old
+choices. Copies retain false append/close capabilities. Fixed polls retain
+their existing comparison. Core remains independent of Qt; the Python service
+continues to own membership, permissions, shared options and persistence.
+
+Evidence is tracked under
+`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-365/`. The actual and
+isolated candidate have identical runtime inputs and separately built Qt-free
+and Qt 6.11.3 programs. Each selected native run passed 58 GUI cases, with 40
+inspected source/copy, editor, vote/revote/voter, expiry, theme and retained
+media/contact frames per root. Source7's exact tested bytes were restored after
+an erroneous missing-choice interpretation; original PNGs contained the controls.
+The speculative extra waits and diagnostic capture code are excluded. No new
+build or GUI execution is claimed by that exact restoration or this documentation
+update. The correction and original investigation artifacts are retained.
+
+Fresh final checks passed four service suites, both scalar-forward state runs,
+32 strict cache cases and four older-reader refusals per root. The portable
+168-case configuration history per root retains its explicit 152 inherited and
+16 later executions, alongside 124 retained scalar cases and the bounded
+two-to-twelve-option recovery checks; these are not newly rerun case counts.
+All 1,060 prior verification programs are preserved. Native twelve-option layout,
+media polls, full poll-page parity, live PostgreSQL and the remaining desktop/
+service, system, platform and package acceptance stay open. Mobile and Wallet
+remain stages three and four.

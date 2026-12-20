@@ -247,7 +247,9 @@ def verify(args: argparse.Namespace) -> dict:
                 for field, value in (("options", False), ("multiple_choice", "false"), ("closed", 1),
                                      ("revision", True), ("total_voters", False), ("can_close", "false"),
                                      ("my_choices", [0, 0]), ("option_order", [0, 0]),
-                                     ("description", "x" * 4097), ("can_close", True)):
+                                     ("description", "x" * 4097), ("can_close", True),
+                                     ("can_add_option", "false"), ("can_add_option", 0),
+                                     ("can_add_option", True)):
                     changed_poll = deepcopy(poll)
                     changed_poll[field] = value
                     mutations["poll-" + field + "-" + str(type(value).__name__)] = ("poll", changed_poll)
@@ -461,7 +463,7 @@ def verify(args: argparse.Namespace) -> dict:
                                     "options": ["A", "B"], "multiple_choice": multiple,
                                     **({"settings": settings} if settings else {})}, "poll_updated")
                                 manifest["poll"] = message["poll"]
-                                if quiz and peer.actor != actor.actor:
+                                if peer.actor != actor.actor:
                                     manifest["poll"] = expect(actor, MessageType.POLL_GET_REQUEST, {
                                         "conversation_id": conversation_id, "message_id": message["message_id"]},
                                         "poll_updated")["poll"]
@@ -548,6 +550,11 @@ def verify(args: argparse.Namespace) -> dict:
                         restored["evidence"] = folder / "restore-service.json"
                         with Peer(("127.0.0.1", restored["port"])) as actor:
                             actor.login("alice")
+                            if getattr(args, "append_poll_on_loss", False):
+                                assert configuration and configuration.startswith("open-") and poll
+                                expect(actor, MessageType.POLL_ADD_OPTION_REQUEST, {
+                                    "conversation_id": source_id, "message_id": source_message, "text": "C",
+                                }, "poll_updated")
                             if case == "source-gone":
                                 expect(actor, MessageType.MESSAGE_DELETE, {"conversation_id": source_id,
                                     "message_id": source_message}, "message_deleted")
@@ -646,14 +653,19 @@ def verify(args: argparse.Namespace) -> dict:
                         settled = next(m for room in cached["conversations"] for m in room["messages"]
                                        if room["conversation_id"] == target_id and m["message_id"] == copies[0]["message_id"])
                         assert settled["poll"]["can_close"] is False
+                        assert settled["poll"]["can_add_option"] is False
                         assert settled["poll"]["multiple_choice"] == poll.endswith("multiple")
-                        assert [option["text"] for option in settled["poll"]["options"]] == ["A", "B"]
+                        appended = bool(getattr(args, "append_poll_on_loss", False) and lost)
+                        expected_options = ["A", "B", "C"] if appended else ["A", "B"]
+                        assert [option["text"] for option in settled["poll"]["options"]] == expected_options
                         for field in ("description", "revoting", "public_votes", "shuffle_options", "option_order", "close_at_ms"):
                             default = [] if field == "option_order" else None
                             actual = settled["poll"].get(field, default)
                             expected = manifest["poll"].get(field, default)
                             if field == "option_order":
                                 actual, expected = actual or [], expected or []
+                                if appended:
+                                    actual = [index for index in actual if index < 2]
                             assert actual == expected, field
                         if case in {"voted-replay", "closed-replay"}:
                             visible = not settled["poll"]["results_hidden"]
@@ -678,8 +690,22 @@ def verify(args: argparse.Namespace) -> dict:
                                 delivered = expect(recipient, MessageType.POLL_GET_REQUEST, {
                                     "conversation_id": target_id, "message_id": copies[0]["message_id"]}, "poll_updated")["poll"]
                                 assert delivered["can_close"] is False
-                                assert [option["text"] for option in delivered["options"]] == ["A", "B"]
+                                assert delivered["can_add_option"] is False
+                                assert [option["text"] for option in delivered["options"]] == expected_options
                                 assert delivered["total_voters"] == settled["poll"]["total_voters"]
+                                if appended and not delivered["closed"] and case not in {"source-gone", "source-revoked"}:
+                                    voted = expect(recipient, MessageType.POLL_VOTE_REQUEST, {
+                                        "conversation_id": target_id, "message_id": copies[0]["message_id"],
+                                        "option_indices": [2],
+                                    }, "poll_updated")["poll"]
+                                    with Peer(("127.0.0.1", recipient_service["port"])) as source_viewer:
+                                        source_viewer.login("alice")
+                                        shared = expect(source_viewer, MessageType.POLL_GET_REQUEST, {
+                                            "conversation_id": source_id, "message_id": source_message,
+                                        }, "poll_updated")["poll"]
+                                    assert voted["my_choices"] == [2] and shared["revision"] == voted["revision"]
+                                    assert voted["options"] == shared["options"]
+                                    assert voted["can_add_option"] is False
                                 if quiz:
                                     recipient_knows = (state.state.poll_records[original_poll_id].creator_user_id == "u_bob"
                                                        or case in {"closed-replay", "hidden-closed"})
@@ -741,6 +767,7 @@ def main() -> None:
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--skip-codec", action="store_true")
     parser.add_argument("--poll-configuration", choices=POLL_CONFIGURATIONS)
+    parser.add_argument("--append-poll-on-loss", action="store_true")
     args = parser.parse_args()
     report = verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

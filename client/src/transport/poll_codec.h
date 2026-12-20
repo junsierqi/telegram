@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <ostream>
+#include <utility>
 
 namespace telegram_like::client::transport {
 
@@ -29,9 +30,13 @@ inline std::optional<backend::PollSnapshot> read_poll(const JsonObject& parent) 
     backend::PollSnapshot result;
     result.multiple_choice = flag("multiple_choice");
     result.closed = flag("closed");
-    if (const auto* capability = find_member(*object, "can_close")) {
-        if (const auto* allowed = std::get_if<bool>(&capability->storage)) {
-            result.can_close = *allowed;
+    for (const auto& [key, target] : {
+            std::pair{"can_close", &result.can_close},
+            std::pair{"can_add_option", &result.can_add_option}}) {
+        if (const auto* capability = find_member(*object, key)) {
+            if (const auto* allowed = std::get_if<bool>(&capability->storage)) {
+                *target = *allowed;
+            }
         }
     }
     result.revision = integer(find_member(*object, "revision"));
@@ -114,10 +119,12 @@ inline bool valid_optional_poll(const JsonObject& parent) {
             return false;
         }
     }
-    const auto* capability = find_member(*object, "can_close");
-    if (capability && !std::holds_alternative<std::nullptr_t>(capability->storage)
-            && !std::get_if<bool>(&capability->storage)) {
-        return false;
+    for (const auto key : {"can_close", "can_add_option"}) {
+        const auto* capability = find_member(*object, key);
+        if (capability && !std::holds_alternative<std::nullptr_t>(capability->storage)
+                && !std::get_if<bool>(&capability->storage)) {
+            return false;
+        }
     }
     for (const auto key : {"revision", "total_voters"}) {
         if (!integer(find_member(*object, key), (std::numeric_limits<int>::max)())) {
@@ -195,6 +202,9 @@ void write_poll(std::ostream& out, const backend::PollSnapshot& poll, WriteStrin
     out << ']';
     if (poll.can_close) {
         out << ",\"can_close\":" << (*poll.can_close ? "true" : "false");
+    }
+    if (poll.can_add_option) {
+        out << ",\"can_add_option\":" << (*poll.can_add_option ? "true" : "false");
     }
     if (std::any_of(poll.options.begin(), poll.options.end(), [](const auto& option) {
         return !option.photo_attachment_id.empty();

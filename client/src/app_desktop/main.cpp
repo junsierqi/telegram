@@ -292,6 +292,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QRadioButton>
+#include <QRegion>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QScrollArea>
@@ -52190,6 +52191,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const bool revoting = expected_poll.value("revoting").toBool(true);
                 const bool hidden = expected_poll.value("results_hidden").toBool();
                 const bool public_votes = expected_poll.value("public_votes").toBool();
+                const bool open_answers = expected_poll.value("open_answers").toBool();
                 const bool configured = !config.value("poll_configuration").toString().isEmpty();
                 const bool expired = config.value("poll_expired").toBool();
                 const auto status_title = [hidden, public_votes](int count) {
@@ -52203,7 +52205,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     initial_answers.push_back(answer.toInt());
                 }
                 const auto choice_title = [hidden](int index, int count, const std::vector<int>& answers) {
-                    auto text = index ? QString("B") : QString("A");
+                    auto text = index == 2 ? QString("C") : index ? QString("B") : QString("A");
                     if (!hidden) {
                         text += "  ·  " + QString::number(count);
                     }
@@ -52232,22 +52234,48 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     return nullptr;
                 };
+                const auto active_choice = [](const QWidget* page, int index) -> QAbstractButton* {
+                    const auto* group = page ? page->findChild<QButtonGroup*>(QString(), Qt::FindDirectChildrenOnly) : nullptr;
+                    return group ? group->button(index) : nullptr;
+                };
+                const auto fully_visible = [](const QWidget* widget) {
+                    if (!widget || !widget->isVisible() || widget->rect().isEmpty()) {
+                        return false;
+                    }
+                    const auto hint = widget->sizeHint();
+                    return widget->width() >= std::max(1, hint.width())
+                        && widget->height() >= std::max(1, hint.height())
+                        && QRegion(widget->rect()).subtracted(widget->visibleRegion()).isEmpty();
+                };
+                const auto voter_control = [active_choice](const QWidget* page, int index) -> QPushButton* {
+                    const auto* current = active_choice(page, index);
+                    auto* row = current ? current->parentWidget() : nullptr;
+                    return row ? row->findChild<QPushButton*>("pollVotersForChoice" + QString::number(index),
+                        Qt::FindDirectChildrenOnly) : nullptr;
+                };
                 const auto wait = [require](const std::function<bool()>& predicate, const char* message) {
                     QElapsedTimer timer;
                     timer.start();
-                    while (!predicate() && timer.elapsed() < 30000) {
+                    while (timer.elapsed() < 30000) {
                         qApp->processEvents(QEventLoop::AllEvents, 20);
                         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                        qApp->processEvents(QEventLoop::AllEvents, 20);
+                        if (predicate()) {
+                            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                            if (predicate()) {
+                                return;
+                            }
+                        }
                         QThread::msleep(5);
                     }
-                    require(predicate(), message);
+                    require(false, message);
                 };
                 require(index_for().isValid() && index_for().data(desktop_ui::BubbleMessageModel::PollMessageRole).toBool(),
                     "Actual forwarded poll row unavailable");
                 const auto body = index_for().data(desktop_ui::BubbleMessageModel::PollBodyRole).toMap();
                 const auto options = body.value("options").toList();
                 require(body.value("question").toString() == config.value("poll_question").toString()
-                    && options.size() == 2 && current_poll()
+                    && (options.size() == 2 || (open_answers && options.size() == 3)) && current_poll()
                     && options[0].toMap().value("text").toString() == qstr(current_poll()->options[current_poll()->option_at(0)].text)
                     && options[1].toMap().value("text").toString() == qstr(current_poll()->options[current_poll()->option_at(1)].text)
                     && body.value("description").toString() == expected_poll.value("description").toString()
@@ -52269,22 +52297,28 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     QPointF(messages_->viewport()->mapToGlobal(area.center())), Qt::LeftButton,
                     Qt::NoButton, Qt::NoModifier);
                 QApplication::sendEvent(messages_->viewport(), &click);
-                wait([this] {
+                wait([this, active_choice, fully_visible] {
                     const auto* page = first_top_level("pollResultsModal");
-                    const auto* first = page ? page->findChild<QAbstractButton*>("pollChoice0") : nullptr;
-                    const auto* second = page ? page->findChild<QAbstractButton*>("pollChoice1") : nullptr;
+                    const auto* first = page ? active_choice(page, 0) : nullptr;
+                    const auto* second = page ? active_choice(page, 1) : nullptr;
                     return first && second && first->isVisible() && second->isVisible()
-                        && first->visibleRegion().contains(first->rect())
-                        && second->visibleRegion().contains(second->rect());
+                        && fully_visible(first)
+                        && fully_visible(second);
                 }, "Actual forwarded poll choices did not become visible");
                 auto* page = first_top_level("pollResultsModal");
                 auto* end = page->findChild<QPushButton*>("pollEnd");
-                auto* first = page->findChild<QAbstractButton*>("pollChoice0");
-                auto* second = page->findChild<QAbstractButton*>("pollChoice1");
+                auto* first = active_choice(page, 0);
+                auto* second = active_choice(page, 1);
                 auto* feedback = page->findChild<QLabel*>("pollResultsExplanation");
                 require(end && first && second && end->isVisible() == (phase == "source" && source_can_close)
                     && first->text().startsWith("A") && second->text().startsWith("B"),
                     "Actual poll controls changed definitions or promoted forwarded authority");
+                const auto* add_control = page->findChild<QPushButton*>("pollAddOption");
+                if (open_answers) {
+                    require(add_control && add_control->isVisible() == (phase == "source" && !expired)
+                        && current_poll()->can_add_option == (phase == "source" && !expired),
+                        "Open poll append control differs from authoritative source context");
+                }
                 const auto expected_answers = expired && quiz
                     ? (multiple ? std::vector<int>{0, 1} : std::vector<int>{1}) : initial_answers;
                 const auto expected_feedback = expired && quiz
@@ -52311,7 +52345,113 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && !first->isEnabled() && !second->isEnabled() && !end->isVisible(),
                         "Expired canonical poll remained voteable or concealed closed results");
                     require(save_gui_smoke_capture(page, "album-poll-target-expired"), "Expired poll capture failed");
-                } else if (phase == "target") {
+                } else if (phase == "target" && open_answers) {
+                    const auto close_results = [&] {
+                        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                        QApplication::sendEvent(page, &escape);
+                        wait([this] { return first_top_level("pollResultsModal") == nullptr; },
+                            "Open poll results did not close");
+                    };
+                    const auto source_id = config.value("source").toString().toStdString();
+                    const auto source_message = config.value("poll_source_message").toString().toStdString();
+                    const auto source_peer = [this, source_id]() -> const desktop_ui::DesktopConversation* {
+                        for (const auto& conversation : store_.conversation_view()) {
+                            if (conversation.conversation_id == source_id) {
+                                return &conversation;
+                            }
+                        }
+                        return nullptr;
+                    };
+                    const auto original = client_->get_poll(source_id, source_message);
+                    if (config.value("scenario").toString() != "source-gone") {
+                        require(original.ok && original.poll && original.poll->can_add_option == true
+                            && original.poll->can_close == false && source_peer(),
+                            "Noncreator source member append capability unavailable");
+                        if (original.poll->options.size() == 2) {
+                            close_results();
+                            auto captured = std::make_shared<MessageSourceSnapshot>();
+                            captured->conversation = *source_peer();
+                            captured->provider = client_;
+                            captured->actor = store_.current_user_id();
+                            captured->scope = store_.account_scope();
+                            captured->generation = session_generation_;
+                            const QPointer guard(this);
+                            captured->source_valid = [guard] { return bool(guard); };
+                            captured->current_conversation = source_peer;
+                            captured->refresh = [this, source_id, source_message] {
+                                const auto updated = client_->get_poll(source_id, source_message);
+                                if (updated.ok && updated.poll) {
+                                    store_.apply_poll_update(updated);
+                                    save_cache();
+                                }
+                            };
+                            show_poll_results(qstr(source_message), captured);
+                            wait([this, active_choice, fully_visible] {
+                                const auto* source = first_top_level("pollResultsModal");
+                                const auto* add = source ? source->findChild<QPushButton*>("pollAddOption") : nullptr;
+                                const auto* first = source ? active_choice(source, 0) : nullptr;
+                                const auto* second = source ? active_choice(source, 1) : nullptr;
+                                return add && add->isVisible() && add->isEnabled() && first && second
+                                    && first->isVisible() && second->isVisible()
+                                    && fully_visible(first)
+                                    && fully_visible(second);
+                            }, "Actual original Add option control unavailable");
+                            page = first_top_level("pollResultsModal");
+                            require(save_gui_smoke_capture(page, "album-poll-original-add"),
+                                "Original append capability capture failed");
+                            page->findChild<QPushButton*>("pollAddOption")->click();
+                            wait([this, fully_visible] {
+                                const auto* editor = first_top_level("pollAddOptionModal");
+                                const auto* save = editor ? editor->findChild<QPushButton*>("pollAddOptionSave") : nullptr;
+                                return save && save->isVisible() && fully_visible(save)
+                                    && save->height() >= QFontMetrics(save->font()).height() + 7;
+                            }, "Actual Add option editor clipped its save label");
+                            auto* editor = first_top_level("pollAddOptionModal");
+                            auto* input = editor->findChild<QLineEdit*>("pollAddOptionText");
+                            require(input, "Actual Add option input unavailable");
+                            input->setText("C");
+                            require(save_gui_smoke_capture(editor, "album-poll-original-add-editor"),
+                                "Add option editor capture failed");
+                            editor->findChild<QPushButton*>("pollAddOptionSave")->click();
+                            wait([this, page, active_choice, fully_visible] {
+                                const auto* choice = active_choice(page, 2);
+                                return first_top_level("pollAddOptionModal") == nullptr && choice && choice->isVisible()
+                                    && fully_visible(choice);
+                            }, "Actual source append did not update its results");
+                            require(save_gui_smoke_capture(page, "album-poll-original-appended"),
+                                "Original appended option capture failed");
+                            close_results();
+                        } else {
+                            require(original.poll->options.size() == 3 && original.poll->options[2].text == "C",
+                                "Replay appended an unexpected source option");
+                            close_results();
+                        }
+                        const auto updated = client_->get_poll(selected, str(identifier));
+                        require(updated.ok && updated.poll && updated.poll->options.size() == 3
+                            && updated.poll->options[2].text == "C" && updated.poll->can_add_option == false,
+                            "Original append did not reach the canonical forwarded poll");
+                        store_.apply_poll_update(updated);
+                        save_cache();
+                        render_store();
+                        show_poll_results(identifier);
+                        wait([this, active_choice, fully_visible] {
+                            const auto* copy = first_top_level("pollResultsModal");
+                            const auto* choice = copy ? active_choice(copy, 2) : nullptr;
+                            return choice && choice->isVisible() && fully_visible(choice);
+                        }, "Appended choice unavailable in actual forwarded results");
+                        page = first_top_level("pollResultsModal");
+                    }
+                    require(save_gui_smoke_capture(page, "album-poll-target-appended"),
+                        "Shared open poll results capture failed");
+                    first = active_choice(page, 0);
+                    end = page->findChild<QPushButton*>("pollEnd");
+                    require(store_.selected_conversation_id() == selected && composer_snapshot().text == draft.text,
+                        "Original append changed destination or newer input");
+                }
+                if (phase == "target" && !expired) {
+                    const int chosen = open_answers && current_poll()->options.size() == 3 ? 2 : 1;
+                    second = active_choice(page, chosen);
+                    require(first && second, "Actual poll choices unavailable after source append");
                     first->click();
                     second->click();
                     require(first->isChecked() == multiple && second->isChecked(),
@@ -52319,25 +52459,26 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     auto* vote = page->findChild<QPushButton*>("pollVote");
                     require(vote && vote->isEnabled(), "Actual forwarded poll vote unavailable");
                     vote->click();
-                    const std::vector<int> wanted = multiple ? std::vector<int>{0, 1} : std::vector<int>{1};
+                    const std::vector<int> wanted = multiple ? std::vector<int>{0, chosen} : std::vector<int>{chosen};
                     const auto answers = quiz ? wanted : std::vector<int>{};
                     wait([&] {
                         const auto* poll = current_poll();
                         const auto* status = page->findChild<QLabel*>("pollResultsStatus");
-                        const auto* current_first = page->findChild<QAbstractButton*>("pollChoice0");
-                        const auto* current_second = page->findChild<QAbstractButton*>("pollChoice1");
+                        const auto* current_first = active_choice(page, 0);
+                        const auto* current_second = active_choice(page, chosen);
                         const auto* current_feedback = page->findChild<QLabel*>("pollResultsExplanation");
                         return poll && poll->total_voters == (hidden ? 0 : 1) && poll->my_choices == wanted
-                            && poll->can_close == false && status && status->text() == status_title(1)
+                            && poll->can_close == false && (!open_answers || poll->can_add_option == false)
+                            && status && status->text() == status_title(1)
                             && current_first && current_second
                             && current_first->text() == choice_title(0, multiple ? 1 : 0, answers)
-                            && current_second->text() == choice_title(1, 1, answers)
+                            && current_second->text() == choice_title(chosen, 1, answers)
                             && poll->correct_options == answers && current_feedback
                             && current_feedback->text() == (quiz ? "Original answer feedback" : "")
                             && current_feedback->isVisible() == quiz
                             && (revoting || (!vote->isEnabled() && !current_first->isEnabled() && !current_second->isEnabled()))
-                            && current_first->visibleRegion().contains(current_first->rect())
-                            && current_second->visibleRegion().contains(current_second->rect());
+                            && fully_visible(current_first)
+                            && fully_visible(current_second);
                     }, "Actual forwarded poll vote did not settle through Core/service");
                     const auto original = client_->get_poll(config.value("source").toString().toStdString(),
                         config.value("poll_source_message").toString().toStdString());
@@ -52347,7 +52488,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     } else {
                         require(original.ok && original.poll && original.poll->my_choices == wanted
                             && original.poll->total_voters == (hidden ? 0 : 1)
-                            && original.poll->options[1].vote_count == (hidden ? 0 : 1)
+                            && original.poll->options[chosen].vote_count == (hidden ? 0 : 1)
                             && original.poll->options[0].vote_count == (multiple && !hidden ? 1 : 0)
                             && original.poll->can_close == source_can_close
                             && original.poll->correct_options == answers
@@ -52356,17 +52497,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     if (public_votes && !hidden) {
                         wait([&] {
-                            const auto* button = page->findChild<QPushButton*>("pollVotersForChoice1");
+                            const auto* button = voter_control(page, chosen);
                             return button && button->isVisible()
                                 && button->height() >= QFontMetrics(button->font()).height() + 7
-                                && button->visibleRegion().contains(button->rect());
+                                && fully_visible(button);
                         }, "Voted public voter control clipped its label or remained hidden");
                     }
                     require(save_gui_smoke_capture(page, "album-poll-target-voted"),
                         "Forwarded poll vote capture failed");
                     if (configured && revoting) {
-                        auto* current_first = page->findChild<QAbstractButton*>("pollChoice0");
-                        auto* current_second = page->findChild<QAbstractButton*>("pollChoice1");
+                        auto* current_first = active_choice(page, 0);
+                        auto* current_second = active_choice(page, chosen);
                         require(current_first && current_second && current_first->isEnabled()
                             && current_second->isEnabled(), "Configured revote choices unavailable");
                         if (multiple) {
@@ -52379,19 +52520,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         again->click();
                         wait([&] {
                             const auto* poll = current_poll();
-                            const auto* current_first = page->findChild<QAbstractButton*>("pollChoice0");
-                            const auto* current_second = page->findChild<QAbstractButton*>("pollChoice1");
+                            const auto* current_first = active_choice(page, 0);
+                            const auto* current_second = active_choice(page, chosen);
                             return poll && poll->my_choices == std::vector<int>{0}
                                 && poll->correct_options == answers
                                 && poll->total_voters == (hidden ? 0 : 1)
                                 && poll->options[0].vote_count == (hidden ? 0 : 1)
-                                && poll->options[1].vote_count == 0
+                                && poll->options[chosen].vote_count == 0
                                 && current_first && current_second
                                 && current_first->text() == choice_title(0, 1, answers)
-                                && current_second->text() == choice_title(1, 0, answers)
+                                && current_second->text() == choice_title(chosen, 0, answers)
                                 && current_first->isVisible() && current_second->isVisible()
-                                && current_first->visibleRegion().contains(current_first->rect())
-                                && current_second->visibleRegion().contains(current_second->rect());
+                                && fully_visible(current_first)
+                                && fully_visible(current_second);
                         }, "Actual configured revote did not replace the shared ballot");
                         const auto shared = client_->get_poll(config.value("source").toString().toStdString(),
                             config.value("poll_source_message").toString().toStdString());
@@ -52403,12 +52544,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         const auto* poll = current_poll();
                         const int chosen = poll->my_choices->front();
                         wait([&] {
-                            const auto* button = page->findChild<QPushButton*>("pollVotersForChoice" + QString::number(chosen));
+                            const auto* button = voter_control(page, chosen);
                             return button && button->isVisible()
                                 && button->height() >= QFontMetrics(button->font()).height() + 7
-                                && button->visibleRegion().contains(button->rect());
+                                && fully_visible(button);
                         }, "Actual public voter control did not become visible");
-                        auto* voters = page->findChild<QPushButton*>("pollVotersForChoice" + QString::number(chosen));
+                        auto* voters = voter_control(page, chosen);
                         require(voters && voters->isVisible(), "Actual public voter control unavailable");
                         const QPointer<QWidget> results_page(page);
                         voters->click();
@@ -68643,10 +68784,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         sheet.body->addLayout(controls);
         auto painted_revision = std::make_shared<int>(-1);
         auto painted_capability = std::make_shared<std::optional<bool>>();
+        auto painted_append_capability = std::make_shared<std::optional<bool>>();
         auto confirmed_choices = std::make_shared<QSet<int>>();
         auto choice_photos = std::make_shared<QHash<QString,QImage>>();
         const auto show = [this, page, valid, status, description, explanation, show_feedback_photo, deadline, vote, end, add_option,
-                           group, options, conversation, target, painted_revision, painted_capability, confirmed_choices, choice_photos, captured](
+                           group, options, conversation, target, painted_revision, painted_capability, painted_append_capability,
+                           confirmed_choices, choice_photos, captured](
                               const backend::PollActionResult& result, bool remote = false) {
             if (!valid()) { if (page) page->reject(); return; }
             if (!result.ok || !result.poll) {
@@ -68679,6 +68822,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             *painted_revision = poll.revision;
             *painted_capability = poll.can_close;
+            *painted_append_capability = poll.can_add_option;
             for (auto* button : group->buttons()) group->removeButton(button);
             while (auto* item = options->takeAt(0)) {
                 if (auto* widget = item->widget()) widget->deleteLater();
@@ -68763,7 +68907,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             vote->setEnabled(may_vote);
             end->setVisible(poll.can_close.value_or(false) && !poll.closed);
             end->setEnabled(!poll.closed);
-            add_option->setVisible(poll.open_answers && !poll.closed && poll.options.size() < 12);
+            add_option->setVisible(poll.can_add_option.value_or(false) && !poll.closed && poll.options.size() < 12);
         };
         connect(add_option, &QPushButton::clicked, page, [this, page, valid, conversation, target, show] {
             if (!valid() || !modal_host_ || modal_host_->activeDialog() != page) return;
@@ -68779,6 +68923,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             error->hide();
             auto* submit = new NativeBoxButton("Add option");
             submit->setObjectName("pollAddOptionSave");
+            submit->setFixedHeight(34);
             style_native_box_button(submit);
             child.body->addWidget(input);
             child.body->addWidget(error);
@@ -68847,14 +68992,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         present_dialog(page);
         auto* updates = new QTimer(page);
         updates->setInterval(250);
-        connect(updates, &QTimer::timeout, page, [this, valid, page, conversation, target, show, painted_revision, painted_capability, captured] {
+        connect(updates, &QTimer::timeout, page, [this, valid, page, conversation, target, show, painted_revision,
+                                                painted_capability, painted_append_capability, captured] {
             if (!page->isVisible()) return;
             if (!valid()) { page->reject(); return; }
             const auto* current = captured ? captured_conversation(captured)
                                            : store_.selected_conversation();
             for (const auto& row : current->messages) {
                 if (row.message_id != target || !row.poll || row.poll->revision < *painted_revision
-                        || (row.poll->revision == *painted_revision && row.poll->can_close == *painted_capability)) continue;
+                        || (row.poll->revision == *painted_revision && row.poll->can_close == *painted_capability
+                            && row.poll->can_add_option == *painted_append_capability)) continue;
                 backend::PollActionResult update;
                 update.ok = true;
                 update.conversation_id = conversation;

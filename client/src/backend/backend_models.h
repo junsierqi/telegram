@@ -157,6 +157,7 @@ struct PollSnapshot {
     std::vector<int> option_order;
     std::string explanation_photo_id {};
     std::optional<bool> can_close;
+    std::optional<bool> can_add_option;
 
     [[nodiscard]] int option_at(int position) const {
         if (option_order.size() != options.size()) return position;

@@ -65,11 +65,14 @@ def seed_redacted_contact(app: ServerApplication) -> None:
     app.state.save_runtime_state()
 
 
-POLL_CONFIGURATIONS = ("description", "no-revote", "public", "shuffled", "timed", "hidden", "quiz-revote", "combined")
+POLL_CONFIGURATIONS = (
+    "description", "no-revote", "public", "shuffled", "timed", "hidden", "quiz-revote", "combined",
+    "open-single", "open-multiple", "open-shuffled", "open-combined",
+)
 
 
 def poll_configuration(name: str, multiple: bool, now_ms: int) -> dict:
-    """Fixed owned settings; answer truth is independent of the viewer's choices."""
+    """Owned settings; answer truth is independent of the viewer's choices."""
     settings = {
         "description": {"description": "Original configured description"},
         "no-revote": {"revoting": False},
@@ -83,6 +86,12 @@ def poll_configuration(name: str, multiple: bool, now_ms: int) -> dict:
                      "public_votes": True, "shuffle_options": True, "close_at_ms": now_ms + 90_000,
                      "hide_results": True, "correct_options": [0, 1] if multiple else [1],
                      "explanation": "Original answer feedback"},
+        "open-single": {"public_votes": True, "open_answers": True},
+        "open-multiple": {"public_votes": True, "open_answers": True},
+        "open-shuffled": {"public_votes": True, "open_answers": True, "shuffle_options": True},
+        "open-combined": {"public_votes": True, "open_answers": True, "shuffle_options": True,
+                          "description": "Original configured description", "revoting": False,
+                          "close_at_ms": now_ms + 90_000, "hide_results": True},
     }
     return settings[name]
 

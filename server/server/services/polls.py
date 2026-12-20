@@ -193,7 +193,7 @@ class PollsService:
             poll = message["poll"]
             if self._ended(poll):
                 raise ServiceError(ErrorCode.POLL_CLOSED)
-            if not poll.get("open_answers") or message.get("forwarded_from_message_id"):
+            if not poll.get("open_answers") or not self.original_context(message):
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "This poll does not accept new options.")
             if len(poll["options"]) >= MAX_POLL_OPTIONS:
                 raise ServiceError(ErrorCode.POLL_INVALID_OPTION, "This poll has reached its option limit.")
@@ -383,6 +383,14 @@ class PollsService:
         return record.creator_user_id if record is not None else message["sender_user_id"]
 
     @staticmethod
+    def original_context(message: dict) -> bool:
+        return not (message.get("deleted") or message.get("scheduled")
+                    or message.get("poll_forwarded") or any(message.get(name) for name in (
+                        "send_request_id", "forwarded_from_name", "forwarded_from_sender_user_id",
+                        "forwarded_from_conversation_id", "forwarded_from_message_id",
+                        "saved_source_conversation_id", "saved_source_message_id")))
+
+    @staticmethod
     def wire_descriptor(
         message: dict, viewer: str = "", *, creator_user_id: str | None = None,
     ) -> PollDescriptor | None:
@@ -433,6 +441,7 @@ class PollsService:
                 for i, text in enumerate(poll.get("options", []))
             ],
             "can_close": bool(viewer and viewer == creator and not poll["closed"]),
+            "can_add_option": False,
             "multiple_choice": bool(poll.get("multiple_choice", False)),
             "closed": bool(poll.get("closed", False)),
             "total_voters": len(votes) if available else 0,

@@ -274,7 +274,8 @@ bool canonical_forward_message(const Message& message) {
 bool message_forward_metadata(const Message& message) {
     const auto& source = message.send_forward_source;
     return source && source->options.valid() && scalar_forward_content(message)
-        && (!message.poll || !message.poll->can_close.value_or(false))
+        && (!message.poll || (!message.poll->can_close.value_or(false)
+            && !message.poll->can_add_option.value_or(false)))
         && !message.send_album_size && !message.send_album_index && message.grouped_id.empty()
         && !message.edited && !message.pinned && !message.silent && !message.business_bot
         && message.reply_to_message_id.empty() && message.story_reply_to_id.empty()
@@ -2052,6 +2053,7 @@ std::optional<PendingMessageForward> ChatStore::add_pending_message_forward_impl
         intent.source_message_id, options, intent.comment, {}};
     if (message.poll) {
         message.poll->can_close = false;
+        message.poll->can_add_option = false;
     }
     if (options.drop_media_captions && !message.attachment_id.empty()) {
         message.text.clear();
@@ -2220,7 +2222,7 @@ bool ChatStore::resolve_pending_message_forward(const PendingMessageForward& int
     }
     if (row->poll && (!backend::valid_forward_poll_progress(*row->poll, *result.poll)
             || result.poll->revision < row->poll->revision || (row->poll->closed && !result.poll->closed)
-            || result.poll->can_close.value_or(false))) {
+            || result.poll->can_close.value_or(false) || result.poll->can_add_option.value_or(false))) {
         return false;
     }
     return publish_send_receipt(intent.conversation_id, intent.request_id, {result.message_id}, {result},
