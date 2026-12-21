@@ -266,6 +266,9 @@ target_link_libraries(template_photo_batch_sdk_test PRIVATE client_core)
 add_executable(template_photo_album_sdk_test "${core_sources}/transport/template_photo_album_test.cpp")
 target_link_libraries(template_photo_album_sdk_test PRIVATE client_core)
 
+add_executable(quick_reply_late_ack_sdk_test "${core_sources}/transport/quick_reply_late_ack_test.cpp")
+target_link_libraries(quick_reply_late_ack_sdk_test PRIVATE client_core)
+
 add_executable(media_group_test "${core_sources}/chat/media_group_test.cpp")
 target_link_libraries(media_group_test PRIVATE client_core)
 

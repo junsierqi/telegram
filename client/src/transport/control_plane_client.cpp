@@ -630,8 +630,12 @@ std::string ControlPlaneClient::compose_envelope(const std::string& type,
     return os.str();
 }
 
-std::optional<std::string> ControlPlaneClient::send_and_wait(const std::string& type, const std::string& payload_body) {
+std::optional<std::string> ControlPlaneClient::send_and_wait(
+    const std::string& type, const std::string& payload_body, std::string* correlation_id) {
     const std::string corr = next_correlation_id();
+    if (correlation_id) {
+        *correlation_id = corr;
+    }
     const std::string line = compose_envelope(type, corr, payload_body);
     const auto started = std::chrono::steady_clock::now();
     const auto response = tcp_.send_line(line)
@@ -7295,11 +7299,39 @@ static backend::QuickReply read_quick_reply(const JsonObject& body, const std::s
 
 backend::QuickReply ControlPlaneClient::quick_reply(
     const std::string& id, const std::optional<backend::QuickReplyUpdate>& update) {
-    backend::QuickReply result;
-    const auto payload = "{" + quick_reply_fields(id, update ? &*update : nullptr) + '}';
-    const auto body = parse_domain_response(send_and_wait(
-        update ? "quick_reply_update_request" : "quick_reply_get_request", payload), "quick_reply_response", result);
-    return body ? read_quick_reply(*body, id) : result;
+    const auto frozen_id = id;
+    const auto actor = user_id_;
+    const auto session = session_id_;
+    const bool append = update && (update->operation == backend::QuickReplyOperation::Create
+        || update->operation == backend::QuickReplyOperation::Append);
+    const auto current_account = [&] {
+        return !actor.empty() && !session.empty() && user_id_ == actor && session_id_ == session;
+    };
+    const auto parse_reply = [&](const std::optional<std::string>& response) {
+        backend::QuickReply result;
+        const auto body = parse_domain_response(response, "quick_reply_response", result);
+        return body ? read_quick_reply(*body, frozen_id) : result;
+    };
+    const auto payload = "{" + quick_reply_fields(frozen_id, update ? &*update : nullptr) + '}';
+    std::string correlation;
+    const auto response = send_and_wait(
+        update ? "quick_reply_update_request" : "quick_reply_get_request", payload, &correlation);
+    if (!response && append && current_account()) {
+        // The ordered read gives the original response a chance to arrive. Only
+        // that response proves this append committed; current contents do not.
+        const auto current = quick_reply(frozen_id);
+        const auto original = tcp_.wait_for(net::TcpLineClient::match_correlation_id(correlation), 0);
+        if (current_account() && original) {
+            const auto committed = parse_reply(original);
+            if (!committed.ok) {
+                return committed;
+            }
+            if (current.ok && !current.deleted && current.revision >= committed.revision) {
+                return current;
+            }
+        }
+    }
+    return parse_reply(response);
 }
 
 backend::QuickReplyPhotoUploadResult ControlPlaneClient::upload_quick_reply_photo(

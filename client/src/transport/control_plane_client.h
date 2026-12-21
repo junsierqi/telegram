@@ -763,7 +763,8 @@ private:
                                                const std::string& correlation_id,
                                                const std::string& payload_body);
     [[nodiscard]] std::optional<std::string> send_and_wait(const std::string& type,
-                                                           const std::string& payload_body);
+                                                           const std::string& payload_body,
+                                                           std::string* correlation_id = nullptr);
 
     std::mutex connection_lifecycle_mutex_;
     net::TcpLineClient tcp_;

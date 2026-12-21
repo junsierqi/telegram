@@ -5207,3 +5207,56 @@ packages/providers and whole-stage acceptance remain open. Continue desktop1 and
 Python2; mobile and Wallet remain deferred. No push or deployment is claimed.
 
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-374/`.
+
+### TASK-375 / REQ-129 bounded late QuickReply acknowledgements
+
+Create/append now resolves a bounded late original response through at most one
+existing read-only canonical GET and a nonblocking exact-original-correlation
+lookup. Success requires a valid successful original acknowledgement and a valid
+current same-template snapshot at least that revision under the same account and
+session. Current canonical state is returned, preserving another device's newer
+changes. GET state alone never proves this update committed. Missing/dropped or
+malformed original responses, failed reads and removed current templates remain
+failures; original errors propagate. No mutation is replayed. Ordinary get and
+other mutation operations retain their original behavior.
+
+The original3000ms per-RPC deadline is unchanged. Recovery may use two RPC budgets,
+near6000ms plus local processing; the read-timeout negative case exercises that
+bound. This does not claim the entire operation still takes3000ms. No protocol,
+public interface, domain model, server permission or persistence change was made;
+the existing Qt-free transport, ordered inbox, parser and canonical read are reused.
+
+Actual and isolated candidate each freshly build a standalone Qt-free Core/SDK and
+a Qt6.11.3 desktop app into independent executable outputs. Each passes26 real SDK
+TCP cases across JSON/SQLite, including text/GIF/create late success, before/after
+commit delays, another actual device's newer rename/removal, dropped original ACK
+with a successful GET, original errors/malformed replies, malformed current state,
+read timeout and unchanged get/rename behavior. Dispatched request lists prove no
+mutation replay and at most one recovery GET; durable snapshots survive reload.
+Delays, drops and malformed responses are explicit owned fault fixtures; positive
+acknowledgements come from actual service commits.
+
+Both apps pass130/130 light overall scenarios and130/130 dark overall scenarios.
+Dark runs deliberately delay the actual Away-template GIF append dispatch3450ms
+before real commit, exceeding the unchanged client RPC wait; the original native
+assertions still require five canonical template messages, hidden selector and
+independent GIF asset, followed by real automatic delivery. The declared fault
+records capture the original response and subsequent canonical GET. Native audio,
+local assertion/RPC limits, explicit360s aggregate budget and normal exit remain.
+Eight selected original frames are individually inspected across both programs and
+themes: private automatic template and actual automatic GIF timeline. These are
+bounded viewport observations, not full-page visual acceptance.
+
+Final documentation-only source2 preserves the independently tested source1 C++,
+Python test and runtime inputs.2743 tracked files agree between actual/index and
+isolated candidate;1247 old/new executable subjects are fully preserved, a subject
+count rather than a test count. Scoped REQ129 acceptance only.
+
+The historical TASK3743455ms late response failure remains recorded. This task
+handles the bounded user-visible outcome; it neither identifies nor fixes the host
+latency cause. Permanent ACK loss/reconnect, recovery for other mutation operations,
+prior sign-in/Core5s/AV/WASAPI roots, full pages/platform/system/packages/providers
+and whole desktop1/Python2 acceptance remain open. Continue the authorized stages;
+Android/iOS and Wallet stay deferred. No push or deployment.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-375/`.
