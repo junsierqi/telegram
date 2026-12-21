@@ -71998,13 +71998,32 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 show_native_toast("Choose a future forwarding time. Your draft has been kept.");
                 return false;
             }
-            if (!reliable || !can_forward_references() || !features
-                    || !features->message_forward_schedule_supported) {
-                show_native_toast("This account cannot schedule forwarded messages yet. Your draft has been kept.");
+            const bool scalar = targets.size() == 1 && album_sources.size() == 1;
+            const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows);
+            bool photo_group = rows && album_sources.size() >= 2
+                && album_sources.size() <= telegram_like::client::media::media_group_max_items;
+            std::string group;
+            if (photo_group) {
+                for (const auto& id : album_sources) {
+                    const auto found = std::find_if(rows->messages.begin(), rows->messages.end(),
+                        [&](const auto& row) { return row.message_id == id; });
+                    if (found == rows->messages.end() || found->grouped_id.empty()
+                            || (!group.empty() && found->grouped_id != group)) {
+                        photo_group = false;
+                        break;
+                    }
+                    group = found->grouped_id;
+                }
+            }
+            if (has_comment || preserve_destination_draft || consume_stash || (!scalar && !photo_group)) {
+                show_native_toast("Schedule one message or photo group without a comment. Your draft has been kept.");
                 return false;
             }
-            if (has_comment || targets.size() != 1 || album_sources.size() != 1) {
-                show_native_toast("Schedule one message without a comment. Your draft has been kept.");
+            if (!reliable || !can_forward_references() || !features
+                    || (scalar && !features->message_forward_schedule_supported)
+                    || (photo_group && (!features->photo_album_forward_supported
+                        || !features->photo_album_forward_schedule_supported))) {
+                show_native_toast("This account cannot schedule forwarded messages yet. Your draft has been kept.");
                 return false;
             }
         }

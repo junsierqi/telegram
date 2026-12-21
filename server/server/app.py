@@ -2934,8 +2934,11 @@ class ServerApplication:
                     actor_user_id=session.user_id, request_id=payload.request_id,
                     drop_author=payload.drop_author, drop_media_captions=payload.drop_media_captions,
                     silent=payload.silent,
+                    scheduled_at_ms=payload.scheduled_at_ms,
                 )
-                if not replayed:
+                if not replayed and messages and messages[0].scheduled:
+                    self._push_scheduled_snapshot(payload.target_conversation_id, session.user_id, session_id)
+                elif not replayed:
                     for message in messages:
                         self._fanout_to_conversation(
                             conversation_id=payload.target_conversation_id, origin_session_id=session_id,
@@ -6219,6 +6222,7 @@ class ServerApplication:
                 message_forward_silent_supported=True,
                 photo_album_forward_silent_supported=True,
                 message_forward_schedule_supported=True,
+                photo_album_forward_schedule_supported=True,
             )
 
     def _error_response(

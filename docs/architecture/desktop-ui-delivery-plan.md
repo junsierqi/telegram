@@ -5451,3 +5451,78 @@ the authorized first two stages; Android/iOS and Wallet stay deferred. No push o
 deployment.
 
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-377/`.
+
+### TASK-378 / REQ-132 scheduled original photo-group forwarding
+
+One ordered original group of 2..10 same-album PNG photos can now be scheduled
+from the ordinary composer without a linked comment. The existing date picker,
+quiet choice, original outbox/key/options/cache, group receipt and Python
+scheduler retain their ownership. A default-false negotiated group capability
+and default-zero request time preserve ordinary behavior; omitted/zero time does
+not change old wire or receipt fingerprints. No new sender, table or queue.
+
+Fresh members all share the requested future date and remain sender-only until
+due. Exact original retries retain canonical full IDs and read current surviving
+members after independent reschedule, send-now, partial/all deletion or release.
+Replay does not reset dates or resurrect members. Pending/failed originals remain
+ordinary and accessible until confirmed; confirmed queued members do not advance
+the ordinary conversation summary. Python retains permission/durable authority
+and Core remains independent of Qt. Mixed/multiple groups, linked comments,
+stash/batch and repeat scheduling remain unsupported in this slice.
+
+Both actual and isolated candidate pass fresh Qt-free Core builds with five
+existing test programs per root and both original-outbox unit programs, new
+API33+SDK58 checks per root, retained scalar API/SDK59 and ordinary group/upload
+API/SDK checks. Native programs each pass17 new group executions, retained20
+scheduled/scalar and40 ordinary compatibility cases, and130/130 light plus
+130/130 delayed-dark overall scenarios. Actual additionally passes one initial
+group preflight. Original3000ms RPC, local assertions, native audio and360s
+aggregate primary-app bounds are preserved. Integration receipts and bytes come
+from real authenticated TCP JSON/SQLite services. Core unit acknowledgement
+objects are explicit model fixtures, not server-delivery evidence. Generated PNGs, clock offsets,
+committed ACK loss, malformed fields, old capability and cache/stale controls are
+declared fixtures. A separate real-wall-clock due control passes.
+
+Thirty exact originals were individually opened and SHA/observations recorded,
+15 per root. They cover2/10photo picker/queue/due, quiet menu, dark/Windows,
+failed-original Retry and capability/cache refusal hosts. Tall10photo collages
+extend outside individual scroll viewports; those images do not prove complete
+collage/page geometry. Windows high-DPI rasters are not treated as offscreen
+logical coordinates. Multiple nonempty captions intentionally suppress a shared
+group caption under the existing pinned unique-caption rule; API assertions
+separately retain each original member body. Pixels do not prove silence,
+privacy, durable identity or whole-platform acceptance.
+
+Runtime source3 is b10f29a8d4003ecdbe8bc176ac83e5d334d28826. Actual native1 is an
+incremental build with all its C++ inputs byte-identical to source3; independent
+Core builds and the fresh isolated candidate desktop use archived source3.
+Source1/2/3 snapshots are retained: source2 adds capable-provider mixed/multiple
+refusal fixtures; source3 makes validation success explicit only after normal
+completion, so interruption cannot write a passing proof. Final source4 changes
+this documentation only. All2746 tracked files agree between actual/index/final
+candidate, and all1280 prior/diagnostic/new executable subjects are preserved;
+this is a subject count, not1280 passing tests.
+
+The resumed API failure exposed a missing parser allowlist field, corrected
+before passing checks. Failed development fixture runs (wrong executable path,
+omitted false quiet field comparison and wrong leave enum) remain in evidence;
+they are not product passes or permission-policy changes. The original
+CASE-377-AUTHORITY-REFUSAL was explicitly amended before implementation: one newly
+capable group is now supported, while old group capability, mixed/multiple,
+comment and repeat refusals remain. Fresh current evidence covers that amendment.
+
+Actual delayed-dark observes original missing reply3000ms
+and following canonical GET492ms; candidate observes
+3000ms and496ms respectively.
+The original3450ms injected dispatch fault remains, with real service commit and
+unchanged assertions. Earlier intermittent RPC, measured SQLite commit, startup,
+sign-in/Core5s/AV/WASAPI roots remain unresolved; these passing runs are not a
+performance repair or deterministic-latency claim.
+
+Six stable CASE-378 objects, the current CASE-377 amendment, all12 same-agent
+assessment and a smaller-alternative review support scoped REQ132 acceptance.
+Whole desktop1/Python2 full pages, platforms, system/packages/providers and older
+acceptance gaps remain open. Continue the authorized first two stages; discuss
+Android/iOS and Wallet only afterwards. Local commit only, no push/deployment.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-378/`.

@@ -691,6 +691,7 @@ struct AccountFeaturesResult {
     bool message_forward_silent_supported{false};
     bool photo_album_forward_silent_supported{false};
     bool message_forward_schedule_supported{false};
+    bool photo_album_forward_schedule_supported{false};
 };
 
 enum class PresenceApproximation { Unknown, Recently, Week, Month, LongAgo };

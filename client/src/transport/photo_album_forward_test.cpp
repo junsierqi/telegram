@@ -1,5 +1,7 @@
 #include "transport/control_plane_client.h"
 
+#include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -33,6 +35,74 @@ public:
         return result;
     }
 };
+
+void verify_scheduled(telegram_like::client::transport::ControlPlaneClient& client,
+        const telegram_like::client::transport::JsonObject& fields, const std::string& mode,
+        const std::string& source, const std::vector<std::string>& identifiers, const std::string& target,
+        const std::string& key, const telegram_like::client::backend::MessageForwardOptions& options,
+        const std::string& first, const std::string& second) {
+    require(mode.starts_with("scheduled-"), "Scheduled manifest needs an explicit scheduled mode");
+    auto result = client.forward_photo_album_once(source, identifiers, target, key, options);
+    if (mode == "scheduled-old-capability" || mode == "scheduled-revoked" || mode == "scheduled-conflict") {
+        require(!result.ok && result.message_ids.empty() && result.messages.empty(), "Scheduled refusal exposed a group");
+        if (mode == "scheduled-old-capability") {
+            require(result.error_code == "unsupported_provider", "Older group schedule capability was ignored");
+        }
+        return;
+    }
+    const bool lost = mode.find("lost") != std::string::npos;
+    const bool malformed = mode == "scheduled-malformed";
+    if (lost || malformed) {
+        require(!result.ok && result.message_ids.empty() && result.messages.empty()
+            && result.error_code == (malformed ? "bad_response" : "transport_error"),
+            "Uncertain or malformed scheduled receipt was exposed");
+        result = client.forward_photo_album_once(source, identifiers, target, key, options);
+    }
+    const bool replayed = lost || malformed || mode.starts_with("scheduled-current-");
+    require(result.ok && result.replayed == replayed && result.request_id == key
+        && result.source_conversation_id == source && result.source_message_ids == identifiers
+        && result.conversation_id == target && result.message_ids.size() == identifiers.size()
+        && result.silent == options.silent && result.drop_author == options.drop_author
+        && result.drop_media_captions == options.drop_media_captions,
+        "Scheduled original group identity/options changed");
+    const bool empty = mode.find("empty") != std::string::npos;
+    const bool deleted = mode.find("deleted") != std::string::npos;
+    const bool due = mode.find("due") != std::string::npos;
+    const bool mixed = mode.find("mixed") != std::string::npos;
+    const bool rescheduled = mode.find("rescheduled") != std::string::npos || mixed;
+    require(result.messages.size() == (empty ? 0 : identifiers.size() - (deleted ? 1 : 0)),
+        "Current scheduled group lost or resurrected members");
+    std::string group;
+    for (const auto& message : result.messages) {
+        const auto found = std::find(result.message_ids.begin(), result.message_ids.end(), message.message_id);
+        require(found != result.message_ids.end(), "Scheduled current member lost original ID");
+        const auto index = static_cast<std::size_t>(found - result.message_ids.begin());
+        const bool released = due || (mixed && index == identifiers.size() - 1);
+        const auto date = released ? 0 : options.scheduled_at_ms + (rescheduled && index == 0 ? 60000 : 0);
+        require(message.scheduled == !released && message.scheduled_at_ms == date && message.created_at_ms > 0
+            && (!message.scheduled || message.created_at_ms == date) && !message.schedule_repeat_period
+            && message.silent == options.silent && !message.grouped_id.empty()
+            && (group.empty() || group == message.grouped_id) && (!deleted || index != 0),
+            "Current per-member scheduling state was reset or malformed");
+        group = message.grouped_id;
+        require(message.text == (options.drop_media_captions ? "" : index % 2 ? "Second" : "First"),
+            "Scheduled group caption changed");
+        const auto bytes = client.fetch_attachment(message.attachment_id);
+        require(bytes.ok && bytes.content == (index % 2 ? second : first), "Scheduled original photo bytes changed");
+    }
+    const auto* canonical_value = telegram_like::client::transport::find_member(fields, "canonical_ids");
+    if (canonical_value) {
+        const auto* canonical = canonical_value->as_array();
+        require(canonical && canonical->size() == result.message_ids.size(), "Original canonical IDs missing");
+        for (std::size_t index = 0; index != canonical->size(); ++index) {
+            require((*canonical)[index].as_string() && *(*canonical)[index].as_string() == result.message_ids[index],
+                "Current replay recreated original group IDs");
+        }
+    }
+    const auto repeat = client.forward_photo_album_once(source, identifiers, target, key, options);
+    require(repeat.ok && repeat.replayed && repeat.message_ids == result.message_ids
+        && repeat.messages.size() == result.messages.size(), "Exact scheduled retry changed canonical receipt");
+}
 
 } // namespace
 
@@ -74,6 +144,22 @@ int main(int argc, char** argv) {
         std::string key = "sdk.photo.album.forward";
         backend::MessageForwardOptions options;
         options.silent = silent;
+        if (const auto* date_value = transport::find_member(fields, "scheduled_at_ms")) {
+            const auto* date = std::get_if<double>(&date_value->storage);
+            require(date && std::isfinite(*date) && *date > 0 && *date <= 253402300799999.0
+                && std::floor(*date) == *date, "Invalid scheduled group fixture date");
+            options.scheduled_at_ms = static_cast<long long>(*date);
+            const auto boolean = [&](const char* name) {
+                const auto* value = transport::find_member(fields, name);
+                require(value && std::get_if<bool>(&value->storage), "Invalid scheduled group fixture option");
+                return *std::get_if<bool>(&value->storage);
+            };
+            options.drop_author = boolean("drop_author");
+            options.drop_media_captions = boolean("drop_media_captions");
+            verify_scheduled(*client, fields, mode, source, identifiers, target, key, options, first, second);
+            std::cout << "[ok] scheduled grouped forward SDK " << mode << '\n';
+            return 0;
+        }
         options.drop_author = mode == "drop-author" || mode == "drop-captions"
             || mode == "bad-leaked-author" || mode == "bad-retained-caption" || mode == "bad-retained-format";
         options.drop_media_captions = mode == "drop-captions"

@@ -4327,6 +4327,7 @@ class ChatService:
         drop_author: bool = False,
         drop_media_captions: bool = False,
         silent: bool = False,
+        scheduled_at_ms: int = 0,
     ) -> tuple[list[str], list[MessageDeliverPayload], bool]:
         request_id = validate_send_request_id(request_id)
         if (not request_id
@@ -4338,6 +4339,7 @@ class ChatService:
                 or len(set(source_message_ids)) != len(source_message_ids)
                 or type(drop_author) is not bool or type(drop_media_captions) is not bool
                 or type(silent) is not bool
+                or type(scheduled_at_ms) is not int or not 0 <= scheduled_at_ms <= 253_402_300_799_999
                 or (drop_media_captions and not drop_author)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose an ordered photo album and valid forwarding options.")
         original_intent = {
@@ -4347,6 +4349,8 @@ class ChatService:
         }
         if silent:
             original_intent["silent"] = True
+        if scheduled_at_ms:
+            original_intent["scheduled_at_ms"] = scheduled_at_ms
         fingerprint = intent_fingerprint(original_intent)
         with self.message_mutation():
             previous = self._state.message_send_receipts.get((actor_user_id, request_id))
@@ -4362,7 +4366,9 @@ class ChatService:
                 current = []
                 for identifier in previous.message_ids:
                     try:
-                        message = self._find_visible_message(target, identifier, actor_user_id)
+                        message = self._find_visible_message(
+                            target, identifier, actor_user_id, allow_schedule=bool(scheduled_at_ms),
+                        )
                     except ServiceError as error:
                         if error.code != ErrorCode.UNKNOWN_MESSAGE:
                             raise
@@ -4373,6 +4379,8 @@ class ChatService:
                     if not message.get("deleted"):
                         current.append(self._message_delivery(target_conversation_id, message))
                 return list(previous.message_ids), current, True
+            if scheduled_at_ms and scheduled_at_ms <= self._now_ms():
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a future forwarding time.")
             source = self._require_participant(source_conversation_id, actor_user_id)
             originals = [self._find_visible_message(source, identifier, actor_user_id)
                          for identifier in source_message_ids]
@@ -4401,9 +4409,15 @@ class ChatService:
                 message = self._prepare_forward_message(
                     source_conversation_id, identifier, target, actor_user_id, drop_author, drop_media_captions,
                 )
-                message.update(grouped_id=destination_group, created_at_ms=now, send_request_id=request_id)
+                message.update(
+                    grouped_id=destination_group,
+                    created_at_ms=scheduled_at_ms or now,
+                    send_request_id=request_id,
+                )
                 if silent:
                     message["silent"] = True
+                if scheduled_at_ms:
+                    message.update(scheduled=True, scheduled_at_ms=scheduled_at_ms)
                 messages.append(message)
             identifiers = tuple(message["message_id"] for message in messages)
             receipt = MessageSendReceipt(

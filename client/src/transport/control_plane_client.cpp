@@ -2930,6 +2930,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.message_forward_silent_supported = extract_bool(*payload_obj, "message_forward_silent_supported");
     result.photo_album_forward_silent_supported = extract_bool(*payload_obj, "photo_album_forward_silent_supported");
     result.message_forward_schedule_supported = extract_bool(*payload_obj, "message_forward_schedule_supported");
+    result.photo_album_forward_schedule_supported = extract_bool(*payload_obj, "photo_album_forward_schedule_supported");
     result.stars_balance = static_cast<int>(extract_number(*payload_obj, "stars_balance"));
     result.wallet_balance = static_cast<int>(extract_number(*payload_obj, "wallet_balance"));
     result.gifts_available = static_cast<int>(extract_number(*payload_obj, "gifts_available"));
@@ -10527,7 +10528,7 @@ namespace {
 
 std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
         const JsonObject& body, const std::string& peer, const std::string& key,
-        const std::string& actor, std::size_t expected_count) {
+        const std::string& actor, std::size_t expected_count, long long scheduled_at_ms = 0) {
     backend::PhotoAlbumSendResult result;
     const auto* replayed_value = find_member(body, "replayed");
     const auto* replayed = replayed_value ? std::get_if<bool>(&replayed_value->storage) : nullptr;
@@ -10581,7 +10582,16 @@ std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
         const auto* scheduled_value = find_member(*fields, "scheduled");
         const auto* scheduled = scheduled_value ? std::get_if<bool>(&scheduled_value->storage) : nullptr;
         if (found == result.message_ids.end() || !size || !*size || !created || !*created
-                || !scheduled_at || *scheduled_at || !period || *period || !silent || !scheduled || *scheduled) {
+                || !scheduled_at || !period || *period || !silent || !scheduled) {
+            return std::nullopt;
+        }
+        if (scheduled_at_ms) {
+            if (*scheduled_at > 253402300799999LL || *created > 253402300799999LL
+                    || *scheduled != (*scheduled_at > 0) || (*scheduled && *created != *scheduled_at)
+                    || (!*replayed && (!*scheduled || *scheduled_at != scheduled_at_ms))) {
+                return std::nullopt;
+            }
+        } else if (*scheduled_at || *scheduled) {
             return std::nullopt;
         }
         for (const auto* name : {"contact_card", "poll", "checklist", "document_media",
@@ -10601,7 +10611,7 @@ std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
                 || (!group.empty() && message.grouped_id != group)
                 || message.contact_card || message.poll || message.checklist || message.document_media
                 || message.call_action || message.pin_action || message.business_bot
-                || message.scheduled_at_ms || message.schedule_repeat_period
+                || (!scheduled_at_ms && message.scheduled_at_ms) || message.schedule_repeat_period
                 || !message.story_reply_to_id.empty()) {
             return std::nullopt;
         }
@@ -10759,7 +10769,7 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         return !value.empty() && value.size() <= maximum && value.find('\0') == std::string::npos;
     };
     if (!valid_identifier(source_conversation_id, 128) || !valid_identifier(target_conversation_id, 128)
-            || !backend::valid_send_request_id(request_id) || !options.valid() || options.scheduled_at_ms
+            || !backend::valid_send_request_id(request_id) || !options.valid()
             || source_message_ids.size() < 2 || source_message_ids.size() > media::media_group_max_items) {
         result.error_code = "invalid_input_payload";
         return result;
@@ -10792,7 +10802,8 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         return result;
     }
     if (!features.photo_album_forward_supported
-            || (original_options.silent && !features.photo_album_forward_silent_supported)) {
+            || (original_options.silent && !features.photo_album_forward_silent_supported)
+            || (original_options.scheduled_at_ms && !features.photo_album_forward_schedule_supported)) {
         result.error_code = "unsupported_provider";
         return result;
     }
@@ -10809,7 +10820,8 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         + ",\"target_conversation_id\":" + quote(target) + ",\"request_id\":" + quote(key)
         + ",\"drop_author\":" + (original_options.drop_author ? "true" : "false")
         + ",\"drop_media_captions\":" + (original_options.drop_media_captions ? "true" : "false")
-        + (original_options.silent ? ",\"silent\":true" : "") + '}');
+        + (original_options.silent ? ",\"silent\":true" : "")
+        + (original_options.scheduled_at_ms ? ",\"scheduled_at_ms\":" + std::to_string(original_options.scheduled_at_ms) : "") + '}');
     if (user_id_ != actor || session_id_ != session) {
         result.error_code = "invalid_session";
         return result;
@@ -10856,7 +10868,7 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
             return invalid();
         }
     }
-    auto receipt = read_photo_album_receipt(*body, target, key, actor, identifiers.size());
+    auto receipt = read_photo_album_receipt(*body, target, key, actor, identifiers.size(), original_options.scheduled_at_ms);
     if (!receipt) {
         return invalid();
     }

@@ -322,6 +322,7 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
                 delivered.pop("photo_album_forward_silent_supported", None)
             if without_schedule_capability and response.get("type") == "account_features_response":
                 delivered.pop("message_forward_schedule_supported", None)
+                delivered.pop("photo_album_forward_schedule_supported", None)
             if response.get("type") == "message_deliver" and (delivered.get("document_media") or {}).get("kind") == "file":
                 file_attachments.add(delivered["attachment_id"])
             if keyed_text or scalar or group:
@@ -442,6 +443,7 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
     refused = control not in ("normal", "lost-ack")
     records = []
     for case in args.case:
+        grouped = case in {"normal", "large", "mixed", "three"}
         folder = evidence / case
         folder.mkdir()
         with tempfile.TemporaryDirectory(prefix="owned-native-scheduled-original-") as temporary:
@@ -455,6 +457,8 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
             clock_file = root / "clock-offset.txt"
             clock_file.write_bytes(b"0")
             seed_keys = ("scheduled.native.source",)
+            if case == "three":
+                seed_keys += tuple(f"scheduled.native.source.extra.{index}" for index in range(2))
             config = {"scheduled": True, "schedule_control": control, "entry": "ordinary",
                 "record_case": case, "case": case, "source_groups": [], "independent_source": False,
                 "options": 2 if case == "scalar-photo" else 0, "silent": args.silent,
@@ -481,18 +485,32 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
                 assert "compile=6.11.3 runtime=6.11.3" in log and "[ok] actual native durable photo-album forwarding" in log
                 return json.loads((ui / ("album-batch-" + phase + ".json")).read_text(encoding="utf-8"))
 
-            with service(database, fault="scalar" if control == "lost-ack" else "", source_keys=seed_keys,
-                    clock_file=str(clock_file), without_schedule_capability=control == "old-capability",
+            with service(database, fault=("group" if grouped else "scalar") if control == "lost-ack" else "", source_keys=seed_keys,
+                    clock_file=str(clock_file), without_schedule_capability=(control == "old-capability"
+                        or (control == "group" and case == "normal")),
                     scheduled_clock=True) as first:
                 with Peer(("127.0.0.1", first["port"])) as alice, Peer(("127.0.0.1", first["port"])) as bob:
                     alice.login("alice")
                     bob.login("bob")
                     source = open_chat(alice, alice.actor)["conversation_id"]
-                    if control == "group":
-                        album = send_album(alice, seed_keys[0], conversation_id=source)
+                    if grouped:
+                        album = send_album(alice, seed_keys[0],
+                            [PHOTOS[index % 2] for index in range(10 if case == "large" else 2)],
+                            conversation_id=source)
                         rows = album["messages"]
                         identifiers = album["message_ids"]
                         config["source_groups"] = [identifiers]
+                        if case == "mixed":
+                            note = expect(alice, MessageType.MESSAGE_SEND,
+                                {"conversation_id": source, "text": "Mixed scheduled refusal"}, "message_deliver")
+                            rows = [*rows, note]
+                            identifiers = [*identifiers, note["message_id"]]
+                        elif case == "three":
+                            for index in range(2):
+                                extra = send_album(alice, seed_keys[0] + f".extra.{index}", conversation_id=source)
+                                rows = [*rows, *extra["messages"]]
+                                identifiers = [*identifiers, *extra["message_ids"]]
+                                config["source_groups"].append(extra["message_ids"])
                     elif config["photo"]:
                         photo = upload_document(alice, conversation_id=source, filename="native-scheduled.png",
                             mime_type="image/png", contents=PHOTOS[0][1], caption="Original scheduled photo",
@@ -514,15 +532,15 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
                     config.update(source=source, destination=PEER, ids=list(reversed(identifiers)),
                         ordered_ids=identifiers, count=len(identifiers), baseline_target_ids=list(baseline),
                         scheduled_at_ms=(int(time.time() * 1000) // 60000 + 3) * 60000,
-                        expected_operations=[{"kind": "group" if control == "group" else "scalar",
+                        expected_operations=[{"kind": "group" if grouped else "scalar",
                             "ids": identifiers, "photo": config["photo"]}])
                 first_native = launch("first", first["port"])
             observed = first["result"]
             (folder / "first-observed.json").write_bytes(json.dumps(observed, indent=2).encode("utf-8"))
-            assert not observed["groups"] and not observed["new_uploads"] and not observed["text"]
+            assert not observed["scalars" if grouped else "groups"] and not observed["new_uploads"] and not observed["text"]
             assert all(row["session_hash"] == seed_session_hash for row in observed["all_text_requests"]), \
                 "Scheduled no-comment/refusal attempted native text send"
-            requests = [item["request"] for item in observed["scalars"]]
+            requests = [item["request"] for item in observed["groups" if grouped else "scalars"]]
             if refused:
                 assert not requests and first_native["scheduled_refusal"] and first_native["input_preserved"]
             else:
@@ -532,7 +550,10 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
                 assert requests[0]["request_id"] == first_native["request_id"]
                 assert requests[0]["scheduled_at_ms"] == config["scheduled_at_ms"]
                 assert requests[0].get("silent", False) == args.silent
-                assert requests[0]["source_message_id"] == identifiers[0]
+                if grouped:
+                    assert requests[0]["source_message_ids"] == identifiers
+                else:
+                    assert requests[0]["source_message_id"] == identifiers[0]
                 assert requests[0]["drop_author"] == requests[0]["drop_media_captions"] == (case == "scalar-photo")
                 assert observed["dropped"] == ([requests[0]["request_id"]] if control == "lost-ack" else [])
                 assert first_native["original_cache_captured"] and first_native["newer_input_preserved"]
@@ -546,21 +567,22 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
                     assert target_snapshot(current) == baseline, "Scheduled original reached recipient before due"
                     queued = expect(alice, MessageType.SCHEDULED_MESSAGES_LIST_REQUEST,
                         {"conversation_id": PEER}, "scheduled_messages_response")["messages"]
-                    assert len(queued) == (0 if refused else 1)
+                    assert len(queued) == (0 if refused else len(identifiers))
                     drafts = expect(alice, MessageType.DRAFT_LIST_REQUEST, {}, "draft_list_response")
                     assert next(row for row in drafts["drafts"] if row["conversation_id"] == source) == source_draft
                     if not refused:
-                        row = queued[0]
-                        assert row["message_id"] == first_native["canonical_id"]
-                        assert row["scheduled"] and row["scheduled_at_ms"] == config["scheduled_at_ms"]
-                        assert row["silent"] == args.silent and not row.get("grouped_id")
-                        assert row["text"] == ("" if case == "scalar-photo" else rows[0]["text"])
-                        assert row["attachment_id"] == rows[0].get("attachment_id", "")
+                        assert [row["message_id"] for row in queued] == first_native["canonical_ids"]
+                        for index, row in enumerate(queued):
+                            assert row["scheduled"] and row["scheduled_at_ms"] == config["scheduled_at_ms"]
+                            assert row["silent"] == args.silent and bool(row.get("grouped_id")) == grouped
+                            assert row["text"] == ("" if case == "scalar-photo" else rows[index]["text"])
+                            assert row["attachment_id"] == rows[index].get("attachment_id", "")
             if refused:
                 records.append({"case": case, "control": control, "passed": True,
                     "no_forward_or_text_effect": True, "source_cloud_draft_preserved": True})
                 continue
             config["canonical_id"] = first_native["canonical_id"]
+            config["canonical_ids"] = first_native["canonical_ids"]
             clock_file.write_bytes(b"300")
             with service(database, first["port"], source_keys=seed_keys,
                     clock_file=str(clock_file), scheduled_clock=True) as released:
@@ -573,16 +595,17 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
                             {"conversation_ids": [PEER]}, "conversation_sync")
                         current = next(room["messages"] for room in target["conversations"] if room["conversation_id"] == PEER)
                         copies = [row for row in current if row["message_id"] not in baseline]
-                        if copies:
+                        if len(copies) == len(identifiers):
                             break
                         time.sleep(0.05)
-                    assert len(copies) == 1 and copies[0]["message_id"] == config["canonical_id"]
-                    no_comment_copies(current, baseline, [config["canonical_id"]])
-                    assert not copies[0]["scheduled"] and not copies[0]["scheduled_at_ms"]
-                    if config["photo"]:
-                        body = expect(bob, MessageType.ATTACHMENT_FETCH_REQUEST,
-                            {"attachment_id": copies[0]["attachment_id"]}, "attachment_fetch_response")
-                        assert base64.b64decode(body["content_b64"], validate=True) == PHOTOS[0][1]
+                    assert [row["message_id"] for row in copies] == config["canonical_ids"]
+                    no_comment_copies(current, baseline, config["canonical_ids"])
+                    for index, row in enumerate(copies):
+                        assert not row["scheduled"] and not row["scheduled_at_ms"]
+                        if config["photo"]:
+                            body = expect(bob, MessageType.ATTACHMENT_FETCH_REQUEST,
+                                {"attachment_id": row["attachment_id"]}, "attachment_fetch_response")
+                            assert base64.b64decode(body["content_b64"], validate=True) == PHOTOS[index % 2][1]
                 due_native = launch("due", released["port"])
                 assert due_native["canonical_id"] == config["canonical_id"] and due_native["newer_input_preserved"]
             records.append({"case": case, "control": control, "passed": True,
@@ -1427,9 +1450,10 @@ def main() -> None:
     if args.schedule_control != "normal" and not args.scheduled:
         parser.error("--schedule-control requires --scheduled")
     if args.scheduled:
-        allowed = {"normal"} if args.schedule_control == "group" else {"scalar-text", "scalar-direct-photo", "scalar-photo"}
+        allowed = {"normal", "mixed", "three"} if args.schedule_control == "group" else {
+            "normal", "large", "scalar-text", "scalar-direct-photo", "scalar-photo"}
         if not args.case or any(case not in allowed for case in args.case):
-            parser.error("--scheduled requires explicit bounded scalar cases, or normal for grouped refusal")
+            parser.error("--scheduled requires explicit bounded scalar or single-group cases")
         if args.stash or args.recipient_batch or args.stale_stash_menu or args.batch_stale_quiet_menu \
                 or args.without_silent_album_capability or args.poll_configuration \
                 or args.poll_option_photos or args.poll_question_photo or args.poll_feedback_photo \

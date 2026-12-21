@@ -1904,6 +1904,7 @@ class AccountFeaturesResponsePayload:
     message_forward_silent_supported: bool = False
     photo_album_forward_silent_supported: bool = False
     message_forward_schedule_supported: bool = False
+    photo_album_forward_schedule_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -2969,6 +2970,7 @@ class PhotoAlbumForwardRequestPayload:
     drop_author: bool = False
     drop_media_captions: bool = False
     silent: bool = False
+    scheduled_at_ms: int = 0
 
 
 @dataclass(slots=True)
@@ -4451,7 +4453,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return {}
     if message_type == MessageType.PHOTO_ALBUM_FORWARD_REQUEST:
         required = {"source_conversation_id", "source_message_ids", "target_conversation_id", "request_id"}
-        allowed = required | {"drop_author", "drop_media_captions", "silent"}
+        allowed = required | {"drop_author", "drop_media_captions", "silent", "scheduled_at_ms"}
         if (not isinstance(payload, dict) or required - set(payload) or set(payload) - allowed
                 or any(not isinstance(payload.get(name), str) or not payload[name]
                        for name in ("source_conversation_id", "target_conversation_id", "request_id"))

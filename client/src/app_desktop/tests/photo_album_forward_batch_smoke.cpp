@@ -614,23 +614,26 @@ void verify_scheduled_forward(const PhotoAlbumForwardSmokeActions& actions,
     if (phase == "due") {
         actions.select_peer(destination);
         const auto identifier = config.value("canonical_id").toString();
+        const auto canonical = config.contains("canonical_ids")
+            ? config.value("canonical_ids").toArray() : QJsonArray{identifier};
         require(wait_for([&] {
+            QJsonArray found;
             for (const auto& peer : actions.store().conversation_view()) {
                 for (const auto& row : peer.messages) {
-                    if (peer.conversation_id == destination && QString::fromStdString(row.message_id) == identifier
+                    if (peer.conversation_id == destination && canonical.contains(QString::fromStdString(row.message_id))
                             && !row.deleted && !row.scheduled && !row.scheduled_at_ms) {
-                        return true;
+                        found.push_back(QString::fromStdString(row.message_id));
                     }
                 }
             }
-            return false;
+            return found.size() == canonical.size();
         }), "Due original did not appear in actual ordinary history");
         require(!config.value("photo").toBool()
-            || wait_for([&] { return frames_match(actions, QJsonArray{identifier}); }),
+            || wait_for([&] { return frames_match(actions, canonical); }),
             "Due original photo frame unavailable");
         require(actions.composer_text() == "Newer forward draft", "Due delivery replaced newer ordinary input");
         capture(actions, folder, "scheduled-forward-due.png");
-        write(folder, phase, {{"canonical_id", identifier}, {"due_ordinary_history", true},
+        write(folder, phase, {{"canonical_id", identifier}, {"canonical_ids", canonical}, {"due_ordinary_history", true},
             {"newer_input_preserved", true}});
         return;
     }
@@ -670,11 +673,13 @@ void verify_scheduled_forward(const PhotoAlbumForwardSmokeActions& actions,
         return;
     }
     const auto pending = pending_operations(actions.store());
-    require(pending.size() == 1 && pending.front().scalar && !pending.front().comment,
-        "Scheduled single scalar original was not admitted atomically");
-    const auto original = std::get<chat::PendingMessageForward>(pending.front().intent);
-    require(original.options.scheduled_at_ms == config.value("scheduled_at_ms").toVariant().toLongLong()
-        && original.options.silent == config.value("silent").toBool()
+    const bool group = config.value("case").toString() == "normal" || config.value("case").toString() == "large";
+    require(pending.size() == 1 && pending.front().scalar != group && !pending.front().comment,
+        "Scheduled single original operation was not admitted atomically");
+    const auto& original = pending.front();
+    const auto options = std::visit([](const auto& intent) { return intent.options; }, original.intent);
+    require(options.scheduled_at_ms == config.value("scheduled_at_ms").toVariant().toLongLong()
+        && options.silent == config.value("silent").toBool()
         && pending_operations(disk(actions)) == pending, "Protected original date/quiet/key differs from admission");
     QFile original_file(folder.filePath("scheduled-forward-original-cache.bin"));
     const auto sealed = read(actions.cache_path());
@@ -687,8 +692,8 @@ void verify_scheduled_forward(const PhotoAlbumForwardSmokeActions& actions,
         require(pending_operations(actions.store()) == pending && pending_operations(disk(actions)) == pending,
             "Unknown scheduled original lost its original pending identity");
         capture(actions, folder, "scheduled-forward-retry.png");
-        auto* menu = actions.open_menu(original.local_message_id);
-        auto* retry = action(menu, "retryMessageForwardAction");
+        auto* menu = actions.open_menu(original.parts.front().local_message_id);
+        auto* retry = action(menu, group ? "retryPhotoAlbumForwardAction" : "retryMessageForwardAction");
         require(retry->isEnabled(), "Actual scheduled original Retry unavailable");
         retry->trigger();
         menu->close();
@@ -698,16 +703,20 @@ void verify_scheduled_forward(const PhotoAlbumForwardSmokeActions& actions,
     require(pending_operations(actions.store()).empty() && pending_operations(disk(actions)).empty(),
         "Confirmed scheduled original remained in protected pending list");
     QString identifier;
+    QJsonArray canonical;
     for (const auto& peer : actions.store().conversation_view()) {
         for (const auto& row : peer.messages) {
             if (peer.conversation_id == destination && !row.deleted && row.scheduled
-                    && row.scheduled_at_ms == original.options.scheduled_at_ms) {
-                require(identifier.isEmpty(), "Scheduled native queue contains duplicate canonical entries");
-                identifier = QString::fromStdString(row.message_id);
+                    && row.scheduled_at_ms == options.scheduled_at_ms) {
+                canonical.push_back(QString::fromStdString(row.message_id));
+                if (identifier.isEmpty()) {
+                    identifier = QString::fromStdString(row.message_id);
+                }
             }
         }
     }
-    require(!identifier.isEmpty() && actions.composer_text() == "Newer forward draft",
+    require(canonical.size() == static_cast<qsizetype>(original.parts.size())
+        && !identifier.isEmpty() && actions.composer_text() == "Newer forward draft",
         "Queued original missing or receipt replaced newer input");
     auto* scheduled = actions.host->findChild<QAbstractButton*>("composerScheduled");
     require(scheduled && scheduled->isVisible(), "Actual sender scheduled history entry unavailable");
@@ -719,14 +728,15 @@ void verify_scheduled_forward(const PhotoAlbumForwardSmokeActions& actions,
             && !scheduled->isVisible();
     }), "Actual scheduled history did not open");
     require(!config.value("photo").toBool()
-        || wait_for([&] { return frames_match(actions, QJsonArray{identifier}); }),
+        || wait_for([&] { return frames_match(actions, canonical); }),
         "Queued original photo frame unavailable");
     capture(actions, folder, "scheduled-forward-queue.png");
     require(back && back->isVisible(), "Scheduled history Back unavailable");
     back->click();
     require(actions.composer_text() == "Newer forward draft", "Scheduled history replaced ordinary input");
-    write(folder, phase, {{"canonical_id", identifier}, {"request_id", QString::fromStdString(original.request_id)},
-        {"scheduled_at_ms", original.options.scheduled_at_ms}, {"original_cache_captured", true},
+    write(folder, phase, {{"canonical_id", identifier}, {"canonical_ids", canonical},
+        {"request_id", QString::fromStdString(original.request_id)},
+        {"scheduled_at_ms", options.scheduled_at_ms}, {"original_cache_captured", true},
         {"newer_input_preserved", true}, {"actual_sender_queue_opened", true}});
 }
 } // namespace

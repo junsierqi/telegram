@@ -110,6 +110,11 @@ backend::PhotoAlbumForwardResult acknowledgement(const chat::PendingPhotoAlbumFo
         message.mime_type = "image/png";
         message.size_bytes = 3;
         message.created_at_ms = 2000;
+        if (intent.options.scheduled_at_ms) {
+            message.scheduled = true;
+            message.scheduled_at_ms = intent.options.scheduled_at_ms;
+            message.created_at_ms = intent.options.scheduled_at_ms;
+        }
         message.grouped_id = "media_group_" + std::string(32, 'b');
         if (!intent.options.drop_author) {
             message.forwarded_from_conversation_id = intent.source_conversation_id;
@@ -256,13 +261,127 @@ void verify_silent_state() {
     std::cout << "[ok] 12 group delivery/privacy/count combinations; cache, immutable retry, top/member/empty receipt rejection\n";
 }
 
+void verify_scheduled_state() {
+    constexpr long long due_at_ms = 2000000000000LL;
+    for (const auto count : {2U, 10U}) {
+        for (const auto silent : {false, true}) {
+            for (const auto flags : {0, 1, 2}) {
+                for (const auto state : {0, 1, 2, 3, 4}) {
+                    auto store = source_store(count);
+                    backend::MessageResult previous;
+                    previous.ok = true;
+                    previous.message_id = "msg_before";
+                    previous.conversation_id = target;
+                    previous.sender_user_id = "u_alice";
+                    previous.text = "Existing ordinary message";
+                    previous.created_at_ms = 1500;
+                    store.apply_sent_message(target, previous);
+                    const backend::MessageForwardOptions options{flags > 0, flags == 2, silent, due_at_ms};
+                    const auto intent = store.add_pending_photo_album_forward(source, source_ids(count), target, options);
+                    require(intent && intent->options == options, "Scheduled original group admission lost options");
+                    for (const auto& part : intent->parts) {
+                        const auto* pending = row(store, target, part.local_message_id);
+                        require(pending && !pending->scheduled && !pending->scheduled_at_ms,
+                            "Unconfirmed group became inaccessible in scheduled history");
+                    }
+                    const auto encoded = snapshot(store);
+                    const auto token = "\"scheduled_at_ms\":" + std::to_string(due_at_ms);
+                    const auto position = encoded.find(token);
+                    require(position != std::string::npos, "Scheduled original date missing from cache");
+                    for (const auto& invalid : {"true", "0", "-1", "0.5", "253402300800000", "2000000000001"}) {
+                        auto malformed = encoded;
+                        malformed.replace(position, token.size(), "\"scheduled_at_ms\":" + std::string(invalid));
+                        auto guarded = owned_store();
+                        require(!guarded.add_pending_text_send(target, "Protected existing input").empty(),
+                            "Scheduled cache sentinel unavailable");
+                        const auto retained = snapshot(guarded);
+                        std::istringstream input(malformed);
+                        require(!guarded.load_from_stream(input) && snapshot(guarded) == retained,
+                            "Malformed or inconsistent group date partially changed cache");
+                    }
+                    auto reopened = owned_store();
+                    std::istringstream input(encoded);
+                    require(reopened.load_from_stream(input)
+                        && reopened.pending_photo_album_forward(target, intent->parts[0].local_message_id) == intent,
+                        "Original group date/key changed across cache reload");
+                    reopened.fail_pending_message(target, intent->parts[0].local_message_id, "Owned scheduled ACK loss");
+                    require(reopened.retry_pending_photo_album_forward(target, intent->parts[0].local_message_id) == intent,
+                        "Scheduled group Retry rebuilt original intent");
+                    auto result = acknowledgement(*intent);
+                    const auto retained = snapshot(reopened);
+                    for (const auto variant : {0, 1, 2, 3, 4, 5}) {
+                        auto malformed = result;
+                        auto& member = malformed.messages.back();
+                        if (variant == 0) {
+                            member.scheduled = false;
+                        } else if (variant == 1) {
+                            member.scheduled_at_ms = 0;
+                        } else if (variant == 2) {
+                            ++member.created_at_ms;
+                        } else if (variant == 3) {
+                            member.schedule_repeat_period = 60;
+                        } else if (variant == 4) {
+                            member.scheduled_at_ms = -1;
+                        } else {
+                            member.scheduled_at_ms = 253402300800000LL;
+                            member.created_at_ms = member.scheduled_at_ms;
+                        }
+                        require(!reopened.resolve_pending_photo_album_forward(*intent, malformed)
+                            && snapshot(reopened) == retained, "Malformed scheduled member changed original group");
+                    }
+                    if (state > 0) {
+                        result.replayed = true;
+                    }
+                    if (state == 1) {
+                        result.messages.back().scheduled_at_ms += 60000;
+                        result.messages.back().created_at_ms = result.messages.back().scheduled_at_ms;
+                    } else if (state == 2) {
+                        result.messages.front().scheduled = false;
+                        result.messages.front().scheduled_at_ms = 0;
+                    } else if (state == 3) {
+                        result.messages.erase(result.messages.begin());
+                    } else if (state == 4) {
+                        result.messages.clear();
+                    }
+                    require(reopened.resolve_pending_photo_album_forward(*intent, result)
+                        && !reopened.pending_photo_album_forward(target, intent->parts[0].local_message_id),
+                        "Current scheduled group receipt did not settle original intent");
+                    for (const auto& room : reopened.conversation_view()) {
+                        if (room.conversation_id == target) {
+                            require(room.last_message_id == (state == 2 ? result.message_ids[0] : "msg_before"),
+                                "Queued group advanced ordinary last-message summary");
+                        }
+                    }
+                    if (state == 3 || state == 4) {
+                        require(!row(reopened, target, result.message_ids.front()), "Deleted replay member resurrected");
+                    }
+                    auto settled = owned_store();
+                    std::istringstream settled_input(snapshot(reopened));
+                    require(settled.load_from_stream(settled_input), "Canonical scheduled group cache failed reload");
+                }
+            }
+        }
+    }
+    auto linked = source_store();
+    const auto local = linked.add_pending_text_send(target, "Linked comment");
+    const auto comment = linked.pending_text_send(target, local);
+    require(comment.has_value(), "Scheduled linked-comment control unavailable");
+    const auto retained = snapshot(linked);
+    require(!linked.add_pending_photo_album_forward(source, source_ids(), target,
+        {false, false, false, due_at_ms}, *comment) && snapshot(linked) == retained,
+        "Scheduled group admitted an unsupported linked comment");
+    std::cout << "[ok] 60 scheduled group count/privacy/quiet/current-state combinations, immutable retry/cache, malformed dates and summary\n";
+}
+
 void verify_state() {
     verify_independent_source();
     auto store = source_store();
     const auto before = snapshot(store);
     require(!store.add_pending_photo_album_forward(source, source_ids(), target,
-        {false, false, false, 2000000000000LL}) && snapshot(store) == before,
-        "Unsupported grouped schedule was admitted or ignored");
+        {false, false, false, -1})
+        && !store.add_pending_photo_album_forward(source, source_ids(), target,
+            {false, false, false, 253402300800000LL}) && snapshot(store) == before,
+        "Invalid grouped schedule changed the model");
     for (const auto& identifiers : {std::vector<std::string>{}, std::vector<std::string>{source_ids()[0]},
             std::vector<std::string>(11, source_ids()[0]), std::vector<std::string>{source_ids()[0], source_ids()[0]},
             std::vector<std::string>{source_ids()[1], source_ids()[0]}}) {
@@ -570,6 +689,7 @@ int main(int argc, char** argv) {
         if (argc == 1) {
             verify_state();
             verify_silent_state();
+            verify_scheduled_state();
         } else if (argc == 3 && std::string(argv[1]) == "emit") {
             emit_fixtures(argv[2]);
         } else if (argc == 4 && std::string(argv[1]) == "decode") {

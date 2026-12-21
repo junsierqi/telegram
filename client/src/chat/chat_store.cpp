@@ -113,7 +113,7 @@ bool valid_pending_photo_album_forward(const PendingPhotoAlbumForward& intent) {
     if (intent.account_scope.empty() || !valid_id(intent.sender_user_id, 128)
             || !valid_id(intent.conversation_id, 128) || !valid_id(intent.source_conversation_id, 128)
             || !backend::valid_send_request_id(intent.request_id) || !intent.options.valid()
-            || intent.options.scheduled_at_ms
+            || (intent.options.scheduled_at_ms && intent.comment)
             || intent.grouped_id != "media_group_" + intent.request_id
             || !media::valid_media_group_id(intent.grouped_id)
             || intent.parts.size() < 2 || intent.parts.size() > media::media_group_max_items) {
@@ -309,7 +309,7 @@ bool canonical_comment_id(const std::string& value) {
 
 bool photo_album_forward_member_metadata(const Message& message) {
     return message.send_forward_source && message.send_forward_source->options.valid()
-        && !message.send_forward_source->options.scheduled_at_ms
+        && (!message.send_forward_source->options.scheduled_at_ms || !message.send_forward_source->comment)
         && message.silent == message.send_forward_source->options.silent
         && (message.send_forward_source->comment
             ? (message.send_forward_source->confirmed_comment_message_id.empty()
@@ -1847,7 +1847,7 @@ namespace {
 
 bool valid_photo_album_receipt(const ChatStore& store, const std::string& conversation_id,
         const std::string& actor, std::size_t count, const std::vector<std::string>& message_ids,
-        const std::vector<backend::MessageResult>& messages, bool replayed) {
+        const std::vector<backend::MessageResult>& messages, bool replayed, long long scheduled_at_ms = 0) {
     if (message_ids.size() != count || messages.size() > count || (!replayed && messages.size() != count)) {
         return false;
     }
@@ -1871,7 +1871,13 @@ bool valid_photo_album_receipt(const ChatStore& store, const std::string& conver
                 || message.attachment_id == "pending" || message.mime_type != "image/png" || message.filename.empty()
                 || message.size_bytes <= 0 || message.size_bytes > media::photo_max_bytes || message.created_at_ms <= 0
                 || message.grouped_id.empty() || !media::valid_media_group_id(message.grouped_id)
-                || (!group.empty() && message.grouped_id != group) || message.scheduled || message.scheduled_at_ms
+                || (!group.empty() && message.grouped_id != group)
+                || (scheduled_at_ms ? (message.scheduled_at_ms < 0 || message.scheduled_at_ms > 253402300799999LL
+                    || message.created_at_ms > 253402300799999LL
+                    || message.scheduled != (message.scheduled_at_ms > 0)
+                    || (message.scheduled && message.created_at_ms != message.scheduled_at_ms)
+                    || (!replayed && (!message.scheduled || message.scheduled_at_ms != scheduled_at_ms)))
+                    : (message.scheduled || message.scheduled_at_ms))
                 || message.schedule_repeat_period || message.document_media || message.contact_card || message.poll
                 || message.checklist || message.call_action || message.pin_action || message.business_bot
                 || !message.story_reply_to_id.empty()) {
@@ -2619,7 +2625,7 @@ bool ChatStore::resolve_pending_photo_album_forward(
     const auto current = pending_photo_album_forward(intent.conversation_id, intent.parts.front().local_message_id);
     if (!current || *current != intent
             || !valid_photo_album_receipt(*this, intent.conversation_id, intent.sender_user_id,
-                intent.parts.size(), result.message_ids, result.messages, result.replayed)) {
+                intent.parts.size(), result.message_ids, result.messages, result.replayed, intent.options.scheduled_at_ms)) {
         return false;
     }
     if (!photo_album_forward_ready(intent)) {
