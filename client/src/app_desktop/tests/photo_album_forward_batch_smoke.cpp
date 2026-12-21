@@ -708,11 +708,25 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             }
         }
         capture(actions, folder, "album-batch-source.png");
+        const auto current_draft = config.value("entry").toString() == "stash"
+            ? QStringLiteral("Newer forward draft") : config.value("comment").toString();
+        if (config.value("stash_menu_stale").toBool()) {
+            actions.send(config);
+            require(pending_operations(actions.store()).empty() && pending_operations(disk(actions)).empty()
+                && actions.draft_kept() && actions.composer_text() == current_draft,
+                "Replaced stash accepted its stale menu or discarded current input");
+            capture(actions, folder, "scalar-stash-menu-refused.png");
+            assert_no_forward_comment(actions.store(), config);
+            assert_no_forward_comment(disk(actions), config);
+            write(folder, phase, {{"rejected_before_transport", true}, {"stale_stash_menu", true}});
+            return;
+        }
         if (config.value("silent_group_refusal").toBool()) {
             actions.send(config);
             require(pending_operations(actions.store()).empty() && pending_operations(disk(actions)).empty(),
                 "Unsupported silent grouped selection created a partial outbox operation");
-            require(actions.composer_text() == config.value("comment").toString(),
+            require(actions.composer_text() == current_draft
+                && (config.value("entry").toString() != "stash" || actions.draft_kept()),
                 "Unsupported silent grouped selection discarded its comment");
             capture(actions, folder, "scalar-silent-group-refused.png");
             assert_no_forward_comment(actions.store(), config);
@@ -755,7 +769,7 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
 #endif
             require(pending_operations(actions.store()).empty(), "Batch cache refusal retained pending operations");
             require(read(actions.cache_path()) == before, "Batch cache refusal changed the protected snapshot");
-            require(actions.draft_kept() && actions.composer_text() == config.value("comment").toString(),
+            require(actions.draft_kept() && actions.composer_text() == current_draft,
                 "Batch cache refusal lost the original forwarding draft");
             assert_no_forward_comment(actions.store(), config);
             assert_no_forward_comment(disk(actions), config);

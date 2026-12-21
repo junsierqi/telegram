@@ -5151,3 +5151,59 @@ stage acceptance, plus earlier sign-in/AV/WASAPI root causes remain open. Contin
 the authorized desktop/Python work; mobile and Wallet remain deferred.
 
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-373/`.
+
+## TASK-374 / REQ-128: bounded quiet original forwarding from compose stash
+
+The stash menu's Send without sound now passes its captured bool into the existing
+original-reference dispatcher. It retains scheduled time/view refusal and reuses
+operation-specific quiet capability admission, protected Core/cache originals,
+Python permissions/durable data and optional comments with clear_draft=false.
+The product change is confined to the existing stash Forward condition and final
+bool argument; all other Main production code, Core, API and schema are unchanged.
+
+Separate actual and isolated-candidate Qt 6.11.3 programs passed 56 scoped and
+retained native cases each: quiet stash14, empty-comment stash9, dark3, Windows3,
+old-capability4 with comment and4 without, replaced-menu4 with comment and2 without,
+ordinary stash5, ordinary quiet4 and ordinary empty-comment4. An extra actual
+quiet-stash cache preflight passed separately. Supported scalar text, standalone
+photo, groups of two/ten, mixed selections and singleton fragments preserve
+original bytes/order/privacy/quiet, optional comment identity and captured retry
+keys through committed reply loss, new processes, source removal and closed owner.
+Refusal retains the exact stash and newer current input, with no partial
+text/forward admission or extra durable target row. Read-only authenticated draft
+API observations before/after each original dispatch verify target cloud-draft
+preservation; no-comment paths also audit unkeyed text attempts and exact initial
+recipient history. Protected admission consumes the original stash before async
+dispatch; failed originals use the outbox Retry path. A review hypothesis that
+they remained in this stash was rejected by that control-flow evidence, without
+adding an unnecessary guard or claiming arbitrary alternate-entry coverage.
+
+Fresh direct JSON/SQLite four-case API controls per root and the owned draft-audit
+fixture passed. The first audit fixture omitted request-envelope fields; its
+failure and correction are retained and do not establish a product regression.
+Twenty-four exact original PNGs were individually inspected, twelve per root,
+including stash-specific menus, empty-comment recovery, dark/Windows rendering,
+capability refusal, replaced-menu refusal and ordinary stash controls. Hidden
+stash contents and silence/canonical settlement are established by state/API
+assertions, not by glyphs or a full-page visual claim.
+
+Both programs completed the final 130 light and130 dark scenarios with the explicit
+360-second aggregate application budget and unchanged original local RPC/condition
+limits, native-audio checks and normal exit. The first actual dark run failed when
+an automatic-template GIF update took 3,455ms on the server beyond the client's
+original 3,000ms deadline. That failed log/proof remains unchanged. Existing real
+GIF/GIFV template-library and JSON/SQLite/blob automatic-reply controls passed;
+one same-input, unchanged-program dark recheck passed, with a maximum observed
+quick-reply dispatch of67ms. Independent candidate regressions passed separately.
+No RPC deadline was increased, and no explanation or fix for that latency outlier
+is claimed. Earlier aggregate-timeout and sign-in/AV/WASAPI root causes remain open.
+
+The final documentation-only snapshot preserves tested runtime inputs, 2,741 equal
+tracked files and all1,243 protected executable subjects; that subject count records
+preservation, not passing tests. This supersedes temporary quiet-stash exclusions
+only for the bounded supported immediate paths above. Quiet recipient-batch,
+scheduled/repeating forwarding, other media breadth, full pages, other platforms,
+packages/providers and whole-stage acceptance remain open. Continue desktop1 and
+Python2; mobile and Wallet remain deferred. No push or deployment is claimed.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-374/`.

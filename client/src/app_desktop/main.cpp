@@ -51970,8 +51970,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
             };
             QFile forward_fixture(QDir(qstr(args_.smoke_save_dir)).filePath("album-forward-input.json"));
-            const bool without_forward_comment = forward_fixture.open(QIODevice::ReadOnly)
-                && QJsonDocument::fromJson(forward_fixture.readAll()).object().value("without_comment").toBool();
+            const auto forward_config = forward_fixture.open(QIODevice::ReadOnly)
+                ? QJsonDocument::fromJson(forward_fixture.readAll()).object() : QJsonObject();
+            const bool without_forward_comment = forward_config.value("without_comment").toBool();
             forward_fixture.close();
             desktop_ui::PhotoAlbumForwardSmokeActions actions;
             actions.host = this;
@@ -51993,8 +51994,31 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 render_store();
             };
             actions.idle = [this] { return !forward_inflight_; };
-            actions.draft_kept = [this, without_forward_comment] {
+            actions.draft_kept = [this, without_forward_comment, forward_config] {
                 const auto expected = without_forward_comment ? QString() : QStringLiteral("Original forward comment");
+                if (forward_config.value("entry").toString() == "stash") {
+                    const auto destination = forward_config.value("destination").toString();
+                    const auto item = compose_stashes_.constFind(destination);
+                    if (item == compose_stashes_.cend() || item->sending) {
+                        return false;
+                    }
+                    NativeRichTextState expected_state;
+                    expected_state.text = expected;
+                    if (!expected.isEmpty()) {
+                        expected_state.spans.push_back({0, 8, "**"});
+                    }
+                    const auto& draft = item->draft;
+                    const auto ids = forward_config.value("ids").toArray();
+                    return qstr(store_.selected_conversation_id()) == destination && draft.mode == "Forward"
+                        && draft.forward_source == forward_config.value("source").toString()
+                        && draft.forward_options == forward_config.value("options").toInt()
+                        && draft.forward_targets.size() == ids.size()
+                        && draft.forward_targets.contains(draft.target)
+                        && std::all_of(draft.forward_targets.begin(), draft.forward_targets.end(),
+                            [&](const QString& id) { return ids.contains(id); })
+                        && composer_snapshot_state(draft) == expected_state
+                        && composer_->text() == "Newer forward draft";
+                }
                 return composer_reply_mode_ == "Forward" && composer_forward_targets_.size() >= 2
                     && composer_->text() == expected;
             };
@@ -53260,16 +53284,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     composer_->setText("Newer forward draft");
                     show_compose_stash_menu(mapToGlobal(QPoint(440, 220)));
                     auto* menu = findChild<QMenu*>("composeStashMenu");
-                    require(menu, "Actual forward stash menu unavailable");
+                    require(menu && menu->isVisible(), "Actual forward stash menu unavailable");
+                    const auto key = qstr(store_.selected_conversation_id());
+                    auto original = compose_stashes_.value(key);
+                    if (config.value("stash_menu_stale").toBool()) {
+                        compose_stashes_[key] = ComposeStash{original.draft};
+                        original = compose_stashes_.value(key);
+                    }
+                    const auto requested = config.value("silent").toBool()
+                        ? QStringLiteral("Send without sound") : QStringLiteral("Send message");
                     QAction* send = nullptr;
                     for (auto* item : menu->actions()) {
-                        if (item->text() == "Send message") {
+                        if (item->text() == requested) {
                             send = item;
                         }
                     }
                     require(send && send->isEnabled(), "Actual forward stash Send unavailable");
+                    if (config.value("silent").toBool()) {
+                        require(save_gui_smoke_capture(menu, "scalar-forward-silent-menu"),
+                            "Silent stash menu capture failed");
+                    }
                     send->trigger();
                     menu->close();
+                    if (config.value("silent_group_refusal").toBool()
+                            || config.value("scenario").toString() == "cache"
+                            || config.value("stash_menu_stale").toBool()) {
+                        const auto kept = compose_stashes_.constFind(key);
+                        require(kept != compose_stashes_.cend() && !kept->sending
+                            && kept->identity == original.identity && kept->draft.mode == original.draft.mode
+                            && kept->draft.target == original.draft.target
+                            && kept->draft.forward_source == original.draft.forward_source
+                            && kept->draft.forward_targets == original.draft.forward_targets
+                            && kept->draft.forward_options == original.draft.forward_options
+                            && kept->draft.forward_rows == original.draft.forward_rows
+                            && kept->draft.forward_comment == original.draft.forward_comment
+                            && composer_snapshot_state(kept->draft) == composer_snapshot_state(original.draft)
+                            && composer_->text() == "Newer forward draft",
+                            "Refused stash action changed its captured draft or newer input");
+                    }
                 } else if (config.value("silent").toBool()) {
                     show_send_options_menu();
                     auto* menu = findChild<QMenu*>("sendOptionsMenu");
@@ -67831,10 +67883,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(draft.mode=="Forward") {
             const auto targets=draft.forward_targets.isEmpty() ? QStringList{draft.target} : draft.forward_targets;
             if(draft.forward_source.isEmpty() || targets.isEmpty() || targets.size()>100 || targets.contains(QString())) return false;
-            if(silent || scheduledAt>0 || scheduledView) { show_native_toast("Forward scheduling and silent forwarding aren't available for this account yet."); return false; }
+            if(scheduledAt>0 || scheduledView) { show_native_toast("Forward scheduling isn't available for this account yet."); return false; }
             if(forward_inflight_ || preview_content_sharing_disabled(str(draft.forward_source))) { show_native_toast("This forward can't be sent with the current account options. Your draft has been kept."); return false; }
             it->sending=true; refresh_compose_stash();
-            const bool admitted = submit_forward_draft(peer,draft,{},[this,key,scheduledView,scope,request](const ComposerSnapshot& remaining) { if(scope!=store_.account_scope()) return; auto& map=compose_stashes(scheduledView); auto item=map.find(key); if(item==map.end() || item->request!=request) return; if(compose_snapshot_has_content(remaining)) *item=ComposeStash{remaining}; else map.erase(item); refresh_compose_stash(); }, true, true);
+            const bool admitted = submit_forward_draft(peer,draft,{},[this,key,scheduledView,scope,request](const ComposerSnapshot& remaining) { if(scope!=store_.account_scope()) return; auto& map=compose_stashes(scheduledView); auto item=map.find(key); if(item==map.end() || item->request!=request) return; if(compose_snapshot_has_content(remaining)) *item=ComposeStash{remaining}; else map.erase(item); refresh_compose_stash(); }, true, true, silent);
             if (!admitted) {
                 auto item = compose_stashes(scheduledView).find(key);
                 if (item != compose_stashes(scheduledView).end() && item->request == request) {

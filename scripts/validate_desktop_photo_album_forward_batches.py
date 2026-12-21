@@ -67,7 +67,9 @@ NO_COMMENT_CASES = frozenset({
     "mixed", "singleton", "mixed-group-loss", "fragment-loss", "scalar-text",
     "scalar-photo", "scalar-photo-loss", "scalar-direct-photo", "scalar-direct-photo-loss",
     "over-limit", "unsupported",
+    "stash", "mixed-stash",
 })
+STASH_CASES = NO_COMMENT_CASES
 TARGET_BASELINE_FIELDS = (
     "sender_user_id", "text", "created_at_ms", "attachment_id", "filename",
     "mime_type", "size_bytes", "grouped_id", "silent", "formatting",
@@ -175,7 +177,8 @@ VIDEO_FILES = (("original-video.mp4", "video/mp4", VIDEO_FILE.read_bytes()),
 def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ...],
           drop_index: int, hold_comment_until: str, redacted_contact: bool = False,
           clock_file: str = "", checklist_fixture: bool = False,
-          without_silent_album_capability: bool = False, gate_forward: bool = False) -> None:
+          without_silent_album_capability: bool = False, gate_forward: bool = False,
+          audit_stash_drafts: bool = False) -> None:
     try:
         app = ServerApplication(db_file=database, clock=owned_clock(clock_file))
         if checklist_fixture:
@@ -186,7 +189,7 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
         original = app.dispatch
         observed = {"requests": [], "groups": [], "scalars": [], "text": [],
                     "text_options": [], "new_uploads": 0, "inline_file_fetches": [],
-                    "all_text_requests": []}
+                    "all_text_requests": [], "preserved_stash_drafts": []}
         file_attachments = set()
 
         def dispatch(message: dict, **options) -> dict:
@@ -211,7 +214,22 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
             if kind in {"photo_album_upload_init_request", "attachment_upload_init_once_request"}:
                 if payload.get("request_id") not in source_keys:
                     observed["new_uploads"] += 1
+            audit_draft = audit_stash_drafts and (keyed_text or scalar or group)
+            target = payload.get("target_conversation_id", payload.get("conversation_id"))
+            draft_query = {**message, "type": MessageType.DRAFT_LIST_REQUEST, "payload": {}}
+
+            def current_draft():
+                result = original(draft_query, **options)
+                assert result["type"] == MessageType.DRAFT_LIST_RESPONSE, result
+                return next((row for row in result["payload"]["drafts"]
+                             if row["conversation_id"] == target), None)
+
+            before_draft = current_draft() if audit_draft else None
             response = original(message, **options)
+            if audit_draft:
+                assert current_draft() == before_draft, "Stash dispatch changed its recipient cloud draft"
+                observed["preserved_stash_drafts"].append({"kind": kind, "request_id": payload.get("request_id"),
+                    "draft_present": before_draft is not None})
             delivered = response.get("payload", {})
             if without_silent_album_capability and response.get("type") == "account_features_response":
                 delivered.pop("photo_album_forward_silent_supported", None)
@@ -268,12 +286,14 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
 def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[str, ...] = (),
             drop_index: int = 0, hold_comment_until: str = "", redacted_contact: bool = False,
             clock_file: str = "", checklist_fixture: bool = False,
-            without_silent_album_capability: bool = False, gate_forward: bool = False):
+            without_silent_album_capability: bool = False, gate_forward: bool = False,
+            audit_stash_drafts: bool = False):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=serve, args=(child, str(database), port, fault, source_keys,
                                                 drop_index, hold_comment_until, redacted_contact, clock_file,
-                                                checklist_fixture, without_silent_album_capability, gate_forward))
+                                                checklist_fixture, without_silent_album_capability, gate_forward,
+                                                audit_stash_drafts))
     process.start()
     child.close()
     state = {}
@@ -421,7 +441,8 @@ def verify(args: argparse.Namespace) -> dict:
         scenario = case.removeprefix("mixed-") if case.startswith("mixed-") else case
         if file_case:
             scenario = "text-loss" if case == "file-comment-loss" else case.removeprefix("file-")
-        rejected = case in {"unsupported", "over-limit"}
+        stale_stash_menu = getattr(args, "stale_stash_menu", False)
+        rejected = case in {"unsupported", "over-limit"} or stale_stash_menu
         first_only = rejected or case in {"mixed", "singleton", "scalar-text", "scalar-photo", "scalar-direct-photo", "max-mixed",
             "file", "files", "file-names", "file-caption", "file-mixed", "file-max", "file-max-only"} or scenario in {
             "cache", "cancel-first", "cancel-last", "closed", "modal-retry"}
@@ -447,6 +468,10 @@ def verify(args: argparse.Namespace) -> dict:
                 "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
                 "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "scalar-direct-photo", "mixed-last-loss",
                     "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
+            if getattr(args, "stash", False):
+                config["entry"] = "stash"
+            if stale_stash_menu:
+                config["stash_menu_stale"] = True
             if without_comment:
                 config.update(without_comment=True, comment="",
                               capture_pending=not rejected and scenario != "cache")
@@ -495,6 +520,9 @@ def verify(args: argparse.Namespace) -> dict:
                     assert (folder / "scalar-forward-silent-menu.png").is_file(), "Actual silent menu original missing"
                     if config.get("silent_group_refusal"):
                         assert (folder / "scalar-silent-group-refused.png").is_file(), "Actual grouped refusal original missing"
+                if phase == "first" and config.get("stash_menu_stale"):
+                    assert (folder / "scalar-forward-silent-menu.png").is_file()
+                    assert (folder / "scalar-stash-menu-refused.png").is_file()
                 version = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)",
                     (folder / (phase + ".log")).read_text(encoding="utf-8"))
                 assert version and version[1] == version[2] == "6.11.3"
@@ -541,7 +569,7 @@ def verify(args: argparse.Namespace) -> dict:
                          hold_comment_until=gate, redacted_contact=contact == "redacted-contact",
                          clock_file=str(clock_file), checklist_fixture=(case == "unsupported"),
                          without_silent_album_capability=args.without_silent_album_capability,
-                         gate_forward=without_comment) as first:
+                         gate_forward=without_comment, audit_stash_drafts=config["entry"] == "stash") as first:
                 first["evidence"] = folder / "first-service.json"
                 with Peer(("127.0.0.1", first["port"])) as actor:
                     actor.login("alice")
@@ -739,7 +767,11 @@ def verify(args: argparse.Namespace) -> dict:
                             **{name: rows[0][name] for name in ("attachment_id", "filename", "mime_type", "size_bytes", "feedback_photo_id")}}
                            if rows[0].get("poll") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
-                    if without_comment:
+                    if without_comment or config["entry"] == "stash":
+                        if config["entry"] == "stash":
+                            seeded_draft = actor.request(MessageType.DRAFT_SAVE_REQUEST, {
+                                "conversation_id": destination, "text": "Owned recipient cloud draft"})
+                            assert seeded_draft["type"] == MessageType.DRAFT_SAVE_RESPONSE, seeded_draft
                         snapshot = actor.request(MessageType.CONVERSATION_SYNC,
                                                  {"conversation_ids": [destination]})
                         assert snapshot["type"] == "conversation_sync", snapshot
@@ -782,7 +814,9 @@ def verify(args: argparse.Namespace) -> dict:
             if rejected or scenario == "cache":
                 assert not observed["requests"] and not observed["groups"] and not observed["scalars"] and not observed["text"]
                 assert sent["rejected_before_transport"] if rejected else sent["cache_refused"]
-                if without_comment:
+                if without_comment or config["entry"] == "stash":
+                    assert all(row["session_hash"] == seed_session_hash
+                               for row in observed["all_text_requests"]), "Refused stash attempted a text RPC"
                     with service(database, source_keys=seed_keys, clock_file=str(clock_file)) as audit:
                         with Peer(("127.0.0.1", audit["port"])) as recipient:
                             recipient.login("bob")
@@ -823,7 +857,7 @@ def verify(args: argparse.Namespace) -> dict:
                         clock_file.write_text("91", encoding="utf-8")
                         config["poll_expired"] = True
                     with service(database, first["port"], source_keys=seed_keys,
-                                 clock_file=str(clock_file)) as restored:
+                                 clock_file=str(clock_file), audit_stash_drafts=config["entry"] == "stash") as restored:
                         restored["evidence"] = folder / "restore-service.json"
                         if getattr(args, "append_poll_on_loss", False):
                             assert open_answers and scalar_loss and not expire_on_loss
@@ -869,6 +903,8 @@ def verify(args: argparse.Namespace) -> dict:
                     assert len(restored["result"]["text"]) == (1 if fault == "text" else 0)
                     if without_comment:
                         assert recovered["without_comment"] and not restored["result"]["all_text_requests"]
+                    if config["entry"] == "stash":
+                        assert len(restored["result"]["preserved_stash_drafts"]) == len(restored["result"]["requests"])
                     assert first["pid"] != restored["pid"] and sent["client_pid"] != recovered["client_pid"]
                     canonical = recovered["message_ids"]
                     records.append({"case": record_case, "passed": True, "original_keys": keys,
@@ -975,6 +1011,10 @@ def verify(args: argparse.Namespace) -> dict:
                         assert len(receipt.message_ids) == len(operation["ids"]) if operation["kind"] == "group" else bool(receipt.message_id) and not receipt.message_ids
                 records[-1].update(recipient_original_bytes_and_order=True, newer_input_preserved=True)
             records[-1]["qt_versions"] = versions
+            if config["entry"] == "stash":
+                assert len(observed["preserved_stash_drafts"]) == len(observed["requests"])
+                records[-1].update(stash=True, stale_stash_menu=stale_stash_menu,
+                                   recipient_cloud_draft_preserved_per_dispatch=True)
             if without_comment:
                 records[-1].update(without_comment=True, native_text_requests=0,
                                    baseline_target_ids=list(baseline), no_extra_target_rows=True)
@@ -1007,21 +1047,29 @@ def main() -> None:
     parser.add_argument("--append-poll-on-loss", action="store_true")
     parser.add_argument("--silent", action="store_true")
     parser.add_argument("--without-comment", action="store_true")
+    parser.add_argument("--stash", action="store_true")
+    parser.add_argument("--stale-stash-menu", action="store_true")
     parser.add_argument("--without-silent-album-capability", action="store_true")
     args = parser.parse_args()
     if args.silent:
         unsupported = [case for case in (args.case or CASES)
-                       if case in {"stash", "modal-retry"}
-                       or case.endswith(("-stash", "-modal-retry"))]
+                       if case == "modal-retry" or case.endswith("-modal-retry")]
         if unsupported:
-            parser.error("--silent requires the ordinary Send without sound menu; "
-                         "stash and recipient batch entries use their own ordinary Send action: "
+            parser.error("--silent requires an actual supported Send without sound menu; "
+                         "recipient batch entries use their own ordinary Send action: "
                          + ", ".join(unsupported))
+    if args.stash:
+        unsupported = [case for case in (args.case or CASES) if case not in STASH_CASES]
+        if unsupported:
+            parser.error("--stash covers only explicit ordinary reference cases: " + ", ".join(unsupported))
+    if args.stale_stash_menu and (not args.stash or not args.silent or not args.case
+            or any(case not in {"normal", "mixed", "scalar-text", "scalar-direct-photo"} for case in args.case)):
+        parser.error("--stale-stash-menu requires --stash --silent and an explicit simple reference case")
     if args.without_comment:
         unsupported = [case for case in (args.case or CASES) if case not in NO_COMMENT_CASES]
         if unsupported:
             parser.error("--without-comment covers only explicit ordinary base cases; "
-                         "stash/batch, comment-loss, cancellation and other shapes are unverified: "
+                         "batch, comment-loss, cancellation and other shapes are unverified: "
                          + ", ".join(unsupported))
     report = verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
