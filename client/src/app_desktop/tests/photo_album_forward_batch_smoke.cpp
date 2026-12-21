@@ -70,8 +70,8 @@ QByteArray read(const QString& path) {
     return file.readAll();
 }
 
-chat::ChatStore disk(const PhotoAlbumForwardSmokeActions& actions) {
-    const auto sealed = read(actions.cache_path());
+chat::ChatStore disk(const PhotoAlbumForwardSmokeActions& actions, const QString& snapshot = {}) {
+    const auto sealed = read(snapshot.isEmpty() ? actions.cache_path() : snapshot);
     require(!sealed.trimmed().startsWith('{'), "Batch snapshot was not protected");
     auto clear = open_local_cache(sealed, actions.cache_key());
     require(clear.has_value(), "Batch snapshot authentication failed");
@@ -708,7 +708,8 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             }
         }
         capture(actions, folder, "album-batch-source.png");
-        const auto current_draft = config.value("entry").toString() == "stash"
+        const auto current_draft = (config.value("entry").toString() == "stash"
+                || config.value("entry").toString() == "batch")
             ? QStringLiteral("Newer forward draft") : config.value("comment").toString();
         if (config.value("stash_menu_stale").toBool()) {
             actions.send(config);
@@ -777,6 +778,38 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             return;
         }
         actions.send(config);
+        const bool batch_entry = config.value("entry").toString() == "batch";
+        if (batch_entry) {
+            require(actions.store().selected_conversation_id() == config.value("source").toString().toStdString()
+                && actions.composer_text() == "Newer forward draft",
+                "Recipient batch replaced its original current input before navigation");
+        }
+        std::vector<ObservedForward> batch_originals;
+        if (config.value("audit_batch_originals").toBool()) {
+            const auto captured = disk(actions, folder.filePath("recipient-batch-first-cache.bin"));
+            require(captured.current_user_id() == actions.store().current_user_id()
+                && captured.account_scope() == actions.store().account_scope(), "Batch snapshot account changed");
+            batch_originals = pending_operations(captured);
+            require(!batch_originals.empty(), "Batch first error did not retain protected originals");
+            assert_no_forward_comment(captured, config);
+            for (const auto& operation : batch_originals) {
+                require(operation.conversation_id == config.value("destination").toString().toStdString(),
+                    "Completed extra recipient remained in original Retry snapshot");
+                std::visit([&](const auto& intent) {
+                    require(intent.options.silent == config.value("silent").toBool()
+                        && intent.options.drop_author == (config.value("options").toInt() > 0)
+                        && intent.options.drop_media_captions == (config.value("options").toInt() == 2),
+                        "Batch Retry changed its original captured send options");
+                    if (intent.comment) {
+                        if (const auto comment = captured.pending_text_send(
+                                intent.conversation_id, intent.comment->local_message_id)) {
+                            require(comment->options.silent == intent.options.silent
+                                && !comment->options.clear_draft, "Batch original comment changed its send policy");
+                        }
+                    }
+                }, operation.intent);
+            }
+        }
         auto original = pending_operations(actions.store());
         assert_no_forward_comment(actions.store(), config);
         assert_no_forward_comment(disk(actions), config);
@@ -810,7 +843,10 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             }
         }
         actions.select_peer(config.value("destination").toString().toStdString());
-        actions.newer_draft();
+        if (!batch_entry) {
+            actions.newer_draft();
+        }
+        const auto expected_current_draft = actions.composer_text();
         const bool cancel = scenario == "cancel-first" || scenario == "cancel-last";
         if (config.value("capture_pending").toBool()) {
             const bool has_scalar = std::any_of(expected.begin(), expected.end(), [](const auto& value) {
@@ -852,7 +888,7 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             require(pending_operations(actions.store()).empty() && pending_operations(disk(actions)).empty(),
                 "Resolved batch remained pending");
             require(!closed || !actions.host->isVisible(), "Batch completion reopened closed presentation");
-            require(actions.composer_text() == "Newer forward draft", "Resolved batch replaced newer input");
+            require(actions.composer_text() == expected_current_draft, "Resolved batch replaced the observed current input");
             const auto canonical = canonical_ids(actions, config);
             const auto expected = config.value("count").toInt() - (cancel
                 ? static_cast<int>(original[scenario == "cancel-first" ? 0U : original.size() - 1].parts.size()) : 0);
@@ -860,9 +896,13 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             const auto* toast = actions.host->findChild<QLabel*>("nativeToast");
             require(!cancel || !toast || !toast->text().contains("Could not confirm"),
                 "Removed batch member published a stale Retry error");
+            if (config.value("entry").toString() == "batch") {
+                capture(actions, folder, "recipient-batch-confirmed.png");
+            }
             write(folder, phase, {{"resolved", true}, {"removed_request", removed}, {"message_ids", canonical},
                 {"closed_owner", closed}, {"same_process_modal_retry", scenario == "modal-retry"},
-                {"without_comment", without_comment}});
+                {"without_comment", without_comment}, {"batch_original_groups", original_groups(batch_originals)},
+                {"batch_origin_draft_preserved", batch_entry}});
             return;
         }
         const auto pending = pending_operations(actions.store());
@@ -873,7 +913,7 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             require(std::find(original.begin(), original.end(), group) != original.end(),
                 "Partial batch created another operation identity");
         }
-        require(actions.composer_text() == "Newer forward draft", "Batch completion replaced newer input");
+        require(actions.composer_text() == expected_current_draft, "Batch completion replaced the observed current input");
         capture(actions, folder, "album-batch-pending.png");
         write(folder, phase, {{"original_groups", original_groups(original)}, {"pending_requests", ids(pending)},
             {"comment_key", original.front().comment

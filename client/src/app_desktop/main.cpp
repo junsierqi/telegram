@@ -51996,6 +51996,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.idle = [this] { return !forward_inflight_; };
             actions.draft_kept = [this, without_forward_comment, forward_config] {
                 const auto expected = without_forward_comment ? QString() : QStringLiteral("Original forward comment");
+                if (forward_config.value("entry").toString() == "batch") {
+                    auto* page = qobject_cast<QDialog*>(first_top_level("forwardRecipientModal"));
+                    auto* note = page ? dynamic_cast<NativeContactNoteEditor*>(
+                        page->findChild<QWidget*>("forwardRecipientsComment")) : nullptr;
+                    auto* list = page ? page->findChild<QListWidget*>("forwardRecipients") : nullptr;
+                    NativeRichTextState state;
+                    state.text = expected;
+                    if (!expected.isEmpty()) {
+                        state.spans.push_back({0, 8, "**"});
+                    }
+                    const auto destinations = forward_config.value("batch_destinations").toArray();
+                    const auto selected = list ? list->selectedItems() : QList<QListWidgetItem*>();
+                    return page && page->isVisible() && note && note->isVisible()
+                        && note->richState() == state && selected.size() == destinations.size()
+                        && std::all_of(selected.begin(), selected.end(), [&](const auto* item) {
+                            return destinations.contains(item->data(Qt::UserRole).toString());
+                        }) && composer_->text() == "Newer forward draft"
+                        && qstr(store_.selected_conversation_id()) == forward_config.value("source").toString();
+                }
                 if (forward_config.value("entry").toString() == "stash") {
                     const auto destination = forward_config.value("destination").toString();
                     const auto item = compose_stashes_.constFind(destination);
@@ -53202,12 +53221,40 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     menu->actions().front()->trigger();
                     menu->close();
                     require(target->isSelected(), "Actual batch recipient was not selected");
+                    search->clear();
+                    for (const auto& value : config.value("batch_destinations").toArray()) {
+                        const auto destination = value.toString();
+                        if (destination == target->data(Qt::UserRole).toString()) {
+                            continue;
+                        }
+                        QListWidgetItem* extra = nullptr;
+                        for (int row = 0; row < list->count(); ++row) {
+                            if (list->item(row)->data(Qt::UserRole).toString() == destination) {
+                                extra = list->item(row);
+                            }
+                        }
+                        require(extra && !extra->isHidden(), "Additional actual batch recipient missing");
+                        list->scrollToItem(extra);
+                        qApp->processEvents(QEventLoop::AllEvents, 20);
+                        const auto hit = list->visualItemRect(extra).center();
+                        require(list->viewport()->rect().contains(hit), "Additional batch recipient outside viewport");
+                        QMouseEvent down(QEvent::MouseButtonPress, QPointF(hit),
+                            QPointF(list->viewport()->mapToGlobal(hit)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent up(QEvent::MouseButtonRelease, QPointF(hit),
+                            QPointF(list->viewport()->mapToGlobal(hit)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QApplication::sendEvent(list->viewport(), &down);
+                        QApplication::sendEvent(list->viewport(), &up);
+                        require(extra->isSelected() && target->isSelected(), "Actual batch selection lost a recipient");
+                    }
+                    composer_->setText("Newer forward draft");
                     auto* note = dynamic_cast<NativeContactNoteEditor*>(
                         chooser->findChild<QWidget*>("forwardRecipientsComment"));
                     require(note && note->isVisible(), "Actual batch comment unavailable");
                     NativeRichTextState comment;
                     comment.text = config.value("comment").toString();
-                    comment.spans.push_back({0, 8, "**"});
+                    if (!comment.text.isEmpty()) {
+                        comment.spans.push_back({0, 8, "**"});
+                    }
                     note->setRichState(comment);
                     auto* options_button = chooser->findChild<QPushButton*>("forwardRecipientsOptions");
                     require(options_button && options_button->isVisible(), "Actual batch options unavailable");
@@ -53226,7 +53273,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     auto* send = chooser->findChild<QPushButton*>("forwardRecipientsSend");
                     auto* error = chooser->findChild<QLabel*>("forwardRecipientsError");
                     require(send && send->isEnabled() && error, "Actual batch Send unavailable");
-                    send->click();
+                    if (config.value("silent").toBool() || config.value("batch_stale_quiet_menu").toBool()) {
+                        send->customContextMenuRequested(send->rect().center());
+                        auto* menu = send->findChild<QMenu*>("forwardRecipientsSendMenu");
+                        QAction* quiet = nullptr;
+                        if (menu) {
+                            for (auto* action : menu->actions()) {
+                                if (action->text() == "Send without sound") {
+                                    quiet = action;
+                                }
+                            }
+                        }
+                        require(menu && quiet && quiet->isEnabled(), "Actual recipient batch quiet menu unavailable");
+                        require(save_gui_smoke_capture(menu, "scalar-forward-silent-menu"),
+                            "Actual recipient batch quiet menu capture failed");
+                        if (config.value("batch_stale_quiet_menu").toBool()) {
+                            send->click();
+                            quiet->trigger();
+                        } else {
+                            quiet->trigger();
+                        }
+                        menu->close();
+                    } else {
+                        send->click();
+                    }
                     QElapsedTimer timer;
                     timer.start();
                     while (batch_page && batch_page->isVisible() && !error->isVisible() && timer.elapsed() < 30000) {
@@ -53235,6 +53305,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     require(batch_page && error->isVisible() && send->isEnabled(), "Actual recipient retry was not retained");
                     require(save_gui_smoke_capture(chooser, "album-forward-batch-retry"), "Batch retry capture failed");
+                    send->customContextMenuRequested(send->rect().center());
+                    for (auto* menu : send->findChildren<QMenu*>("forwardRecipientsSendMenu")) {
+                        require(!menu->isVisible(), "Submitted batch exposed a mode-changing quiet menu");
+                    }
+                    if (config.value("silent_group_refusal").toBool()
+                            || config.value("scenario").toString() == "cache") {
+                        require(save_gui_smoke_capture(chooser, "recipient-batch-refused"),
+                            "Recipient batch refusal capture failed");
+                        return;
+                    }
+                    if (config.value("audit_batch_originals").toBool()) {
+                        QFile cache(qstr(active_cache_file_));
+                        require(cache.open(QIODevice::ReadOnly), "Batch first-error protected cache unavailable");
+                        const auto bytes = cache.readAll();
+                        QFile snapshot(QDir(qstr(args_.smoke_save_dir)).filePath("recipient-batch-first-cache.bin"));
+                        require(!bytes.isEmpty() && snapshot.open(QIODevice::WriteOnly)
+                            && snapshot.write(bytes) == bytes.size(), "Batch first-error cache capture failed");
+                    }
                     if (config.value("case").toString() == "batch-retry") {
                         send->click();
                         timer.restart();
@@ -70766,6 +70854,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             bool submitted = false;
             bool running = false;
             bool stop_requested = false;
+            bool silent = false;
             int next = 0;
             int options = 0;
             QStringList recipients;
@@ -70971,19 +71060,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         }
                         ++batch->next;
                         advance->start();
-                    }, true);
+                    }, true, false, batch->silent);
                 if (!admitted) {
                     ++batch->next;
                     advance->start();
                 }
             });
-        connect(submit, &QPushButton::clicked, dialog,
+        const auto submit_batch =
             [this, page, batch, valid, source, ids, captured, comment, list, searchWrap,
-             submit, cancel, batch_options, error, advance] {
+             submit, cancel, batch_options, error, advance](bool silent) {
                 if (!page || !valid() || batch->running || list->selectedItems().isEmpty()) {
                     return;
                 }
                 if (!batch->submitted) {
+                    batch->silent = silent;
                     for (const auto& destination : batch->recipients) {
                         ComposerSnapshot draft;
                         draft.mode = "Forward";
@@ -71019,6 +71109,42 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 cancel->setEnabled(true);
                 submit->setEnabled(false);
                 advance->start();
+            };
+        connect(submit, &QPushButton::clicked, dialog, [submit_batch] {
+            submit_batch(false);
+        });
+        submit->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(submit, &QWidget::customContextMenuRequested, dialog,
+            [this, page, batch, valid, list, submit, submit_batch](QPoint point) {
+                if (!page || !page->isVisible() || !valid() || batch->submitted || batch->running) {
+                    return;
+                }
+                const auto selected = list->selectedItems();
+                if (selected.isEmpty()) {
+                    return;
+                }
+                if (selected.size() == 1) {
+                    const auto destination = str(selected.front()->data(Qt::UserRole).toString());
+                    const auto& peers = store_.conversation_view();
+                    const auto peer = std::find_if(peers.begin(), peers.end(), [&](const auto& value) {
+                        return value.conversation_id == destination;
+                    });
+                    if (peer != peers.end() && is_saved_messages_peer(*peer)) {
+                        return;
+                    }
+                }
+                auto* menu = new QMenu(submit);
+                menu->setObjectName("forwardRecipientsSendMenu");
+                menu->setAttribute(Qt::WA_DeleteOnClose);
+                menu->setAttribute(Qt::WA_NoMouseReplay);
+                configure_telegram_menu(menu);
+                add_peer_menu_action(menu, "Send without sound", "mute",
+                    [page, batch, valid, submit_batch] {
+                        if (page && page->isVisible() && valid() && !batch->submitted) {
+                            submit_batch(true);
+                        }
+                    });
+                menu->popup(submit->mapToGlobal(point));
             });
         connect(cancel, &QPushButton::clicked, dialog, [page, batch, cancel] {
             if (batch->running) {

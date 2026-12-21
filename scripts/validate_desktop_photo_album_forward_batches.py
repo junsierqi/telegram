@@ -70,6 +70,7 @@ NO_COMMENT_CASES = frozenset({
     "stash", "mixed-stash",
 })
 STASH_CASES = NO_COMMENT_CASES
+RECIPIENT_BATCH_CASES = frozenset({"normal", "large", "mixed", "scalar-text", "scalar-direct-photo", "cache"})
 TARGET_BASELINE_FIELDS = (
     "sender_user_id", "text", "created_at_ms", "attachment_id", "filename",
     "mime_type", "size_bytes", "grouped_id", "silent", "formatting",
@@ -92,6 +93,89 @@ def no_comment_copies(messages: list[dict], baseline: dict[str, dict],
     assert [message["message_id"] for message in copies] == canonical
     assert all(message["sender_user_id"] == "u_alice" for message in copies)
     return copies
+
+
+def audit_batch_target(peer: Peer, target: str, baseline: dict[str, dict], expected: list[dict],
+                       source_rows: list[dict], observed: dict, options: int, silent: bool,
+                       without_comment: bool, *, completed_once: bool) -> dict:
+    comments = [row for row in observed["text"] if row["request"].get("conversation_id") == target]
+    assert len(comments) == (0 if without_comment else 1), "Batch duplicated its recipient comment"
+    comment_id = ""
+    if comments:
+        request, response = comments[0]["request"], comments[0]["response"]
+        assert response["type"] == "message_deliver", response
+        assert request["clear_draft"] is False and request.get("silent", False) is silent
+        assert request["formatting"] == {"spans": [{"offset": 0, "length": 8, "tags": "**"}], "blocks": []}
+        comment_id = response["payload"]["message_id"]
+    forwards = [row for row in observed["groups"] + observed["scalars"]
+                if row["request"].get("target_conversation_id") == target]
+    canonical = []
+    keys = []
+    for operation in expected:
+        attempts = [row for row in forwards if row["request"].get(
+            "source_message_ids", [row["request"].get("source_message_id")]) == operation["ids"]]
+        assert attempts and (not completed_once or len(attempts) == 1), "Completed recipient was retried"
+        identities = {row["request"]["request_id"] for row in attempts}
+        assert len(identities) == 1, "Recipient retry recreated original request identity"
+        keys.append(next(iter(identities)))
+        answers = []
+        for row in attempts:
+            request, response = row["request"], row["response"]
+            assert request.get("silent", False) is silent
+            assert request.get("drop_author", False) == (options > 0)
+            assert request.get("drop_media_captions", False) == (options == 2)
+            assert response["type"] == ("photo_album_forward_response"
+                                        if operation["kind"] == "group" else "message_deliver"), response
+            payload = response["payload"]
+            answers.append(payload["message_ids"] if operation["kind"] == "group" else [payload["message_id"]])
+        assert all(answer == answers[0] for answer in answers), "Original replay changed canonical recipient IDs"
+        assert len(answers[0]) == len(operation["ids"])
+        canonical.extend(answers[0])
+    assert len(keys) == len(set(keys)) == len(expected)
+    ordered_keys = list(dict.fromkeys(key for kind, key in observed["requests"]
+                                    if key in set(keys)))
+    assert ordered_keys == keys, "Per-recipient original dispatch order changed"
+    response = peer.request(MessageType.CONVERSATION_SYNC, {"conversation_ids": [target]})
+    assert response["type"] == "conversation_sync", response
+    conversation = next(row for row in response["payload"]["conversations"] if row["conversation_id"] == target)
+    rows = no_comment_copies(conversation["messages"], baseline, ([comment_id] if comment_id else []) + canonical)
+    if comments:
+        comment, rows = rows[0], rows[1:]
+        assert comment["text"] == "Original forward comment" and comment["silent"] is silent
+        assert comment["formatting"] == comments[0]["request"]["formatting"]
+    expected_rows = [next(row for row in source_rows if row["id"] == identifier)
+                     for operation in expected for identifier in operation["ids"]]
+    assert len(rows) == len(expected_rows)
+    offset = 0
+    groups = set()
+    for operation in expected:
+        members = rows[offset:offset + len(operation["ids"])]
+        identities = {row.get("grouped_id", "") for row in members}
+        if operation["kind"] == "group":
+            assert len(identities) == 1 and "" not in identities and not identities & groups
+            groups.update(identities)
+        else:
+            assert identities == {""}
+        offset += len(members)
+    for message, source in zip(rows, expected_rows):
+        assert message["silent"] is silent and message["sender_user_id"] == "u_alice"
+        hidden_caption = options == 2 and source["photo"]
+        assert message["text"] == ("" if hidden_caption else source["text"])
+        formatting = source["formatting"]
+        if formatting and not (formatting["spans"] or formatting["blocks"]):
+            formatting = None
+        assert message.get("formatting") == (None if hidden_caption else formatting)
+        if options:
+            assert not any(message.get(name) for name in ("forwarded_from_conversation_id",
+                "forwarded_from_message_id", "forwarded_from_sender_user_id", "forwarded_from_name"))
+        else:
+            assert message["forwarded_from_message_id"] == source["id"]
+        if source["photo"]:
+            fetched = peer.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": message["attachment_id"]})
+            assert fetched["type"] == "attachment_fetch_response", fetched
+            assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == PHOTOS[source["photo_index"]][1]
+    return {"target": target, "message_ids": canonical, "original_request_ids": keys,
+            "comment_id": comment_id, "completed_once": completed_once, "independent_receiver_verified": True}
 
 
 FILES = (("owned.txt", "text/plain", b"Original file reference\r\n\x00"),
@@ -325,6 +409,7 @@ def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[s
 
 def verify(args: argparse.Namespace) -> dict:
     without_comment = getattr(args, "without_comment", False)
+    recipient_batch = getattr(args, "recipient_batch", False)
     binary = args.binary.resolve()
     evidence = args.evidence_dir.resolve()
     qt_bin = args.qt_bin.resolve()
@@ -441,6 +526,8 @@ def verify(args: argparse.Namespace) -> dict:
         scenario = case.removeprefix("mixed-") if case.startswith("mixed-") else case
         if file_case:
             scenario = "text-loss" if case == "file-comment-loss" else case.removeprefix("file-")
+        if recipient_batch:
+            scenario = "cache" if case == "cache" else "modal-retry"
         stale_stash_menu = getattr(args, "stale_stash_menu", False)
         rejected = case in {"unsupported", "over-limit"} or stale_stash_menu
         first_only = rejected or case in {"mixed", "singleton", "scalar-text", "scalar-photo", "scalar-direct-photo", "max-mixed",
@@ -449,6 +536,8 @@ def verify(args: argparse.Namespace) -> dict:
         scalar_loss = case in {"mixed-first-loss", "mixed-last-loss", "mixed-modal-retry", "fragment-loss", "scalar-photo-loss", "scalar-direct-photo-loss",
             "file-loss", "file-first-loss", "file-last-loss", "file-modal-retry", "file-source-gone"}
         fault = "scalar" if scalar_loss else "text" if scenario == "text-loss" else "" if first_only and scenario != "modal-retry" else "group"
+        if recipient_batch and scenario == "modal-retry":
+            fault = "scalar" if case in {"scalar-text", "scalar-direct-photo"} else "group"
         seed_keys = tuple("native-forward-source-" + str(index) for index in range(len(counts)))
         with tempfile.TemporaryDirectory(prefix="owned-native-original-references-") as temporary:
             root = Path(temporary).resolve()
@@ -468,6 +557,11 @@ def verify(args: argparse.Namespace) -> dict:
                 "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
                 "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "scalar-direct-photo", "mixed-last-loss",
                     "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
+            if recipient_batch:
+                config.update(entry="batch", capture_pending=False,
+                              batch_stale_quiet_menu=getattr(args, "batch_stale_quiet_menu", False))
+            if config["entry"] == "batch":
+                config["audit_batch_originals"] = scenario == "modal-retry"
             if getattr(args, "stash", False):
                 config["entry"] = "stash"
             if stale_stash_menu:
@@ -475,6 +569,8 @@ def verify(args: argparse.Namespace) -> dict:
             if without_comment:
                 config.update(without_comment=True, comment="",
                               capture_pending=not rejected and scenario != "cache")
+            if config["entry"] == "batch":
+                config["capture_pending"] = False
             if poll:
                 config["poll_form"] = poll
                 config["poll_configuration"] = configuration or ""
@@ -510,6 +606,7 @@ def verify(args: argparse.Namespace) -> dict:
                     result = subprocess.run(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=120)
                 artifacts = list(ui.glob("album-*"))
                 artifacts.extend(ui.glob("scalar-*"))
+                artifacts.extend(ui.glob("recipient-batch-*"))
                 for artifact in artifacts:
                     if artifact.is_file():
                         shutil.copy2(artifact, folder / artifact.name)
@@ -519,7 +616,10 @@ def verify(args: argparse.Namespace) -> dict:
                 if phase == "first" and config.get("silent") and not config.get("expect_rejected"):
                     assert (folder / "scalar-forward-silent-menu.png").is_file(), "Actual silent menu original missing"
                     if config.get("silent_group_refusal"):
-                        assert (folder / "scalar-silent-group-refused.png").is_file(), "Actual grouped refusal original missing"
+                        refusal_capture = "recipient-batch-refused.png" if config["entry"] == "batch" else "scalar-silent-group-refused.png"
+                        assert (folder / refusal_capture).is_file(), "Actual grouped refusal original missing"
+                if phase == "first" and config.get("batch_stale_quiet_menu"):
+                    assert (folder / "scalar-forward-silent-menu.png").is_file()
                 if phase == "first" and config.get("stash_menu_stale"):
                     assert (folder / "scalar-forward-silent-menu.png").is_file()
                     assert (folder / "scalar-stash-menu-refused.png").is_file()
@@ -563,18 +663,26 @@ def verify(args: argparse.Namespace) -> dict:
                             assert all(body[name] for name in ("raw_text_preserved", "same_size", "same_pixels", "widths_match"))
                 return proof
 
-            drop_index = 0 if scalar_loss or case == "first-loss" else len(counts) - 1
+            drop_index = 0 if recipient_batch or scalar_loss or case == "first-loss" else len(counts) - 1
             gate = str(ui / "album-batch-comment-release") if scenario.startswith("cancel-") or config["capture_pending"] else ""
             with service(database, fault=fault, source_keys=seed_keys, drop_index=drop_index,
                          hold_comment_until=gate, redacted_contact=contact == "redacted-contact",
                          clock_file=str(clock_file), checklist_fixture=(case == "unsupported"),
                          without_silent_album_capability=args.without_silent_album_capability,
-                         gate_forward=without_comment, audit_stash_drafts=config["entry"] == "stash") as first:
+                         gate_forward=without_comment, audit_stash_drafts=config["entry"] in {"stash", "batch"}) as first:
                 first["evidence"] = folder / "first-service.json"
                 with Peer(("127.0.0.1", first["port"])) as actor:
                     actor.login("alice")
                     saved = open_chat(actor, actor.actor)["conversation_id"]
                     destination = PEER
+                    batch_destinations = []
+                    batch_baselines = {}
+                    batch_drafts = {}
+                    if recipient_batch:
+                        created = expect(actor, MessageType.CONVERSATION_CREATE, {
+                            "peer_kind": "group", "title": "Quiet recipient batch destination",
+                            "participant_user_ids": ["u_alice", "u_bob"]}, "conversation_updated")
+                        batch_destinations = [destination, created["conversation_id"]]
                     if (quiz and not quiz_creator) or open_answers:
                         saved = PEER
                         created = expect(actor, MessageType.CONVERSATION_CREATE, {
@@ -767,7 +875,23 @@ def verify(args: argparse.Namespace) -> dict:
                             **{name: rows[0][name] for name in ("attachment_id", "filename", "mime_type", "size_bytes", "feedback_photo_id")}}
                            if rows[0].get("poll") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
-                    if without_comment or config["entry"] == "stash":
+                    if config["entry"] == "batch":
+                        batch_destinations = batch_destinations or [destination]
+                        config["batch_destinations"] = batch_destinations
+                        for target in batch_destinations:
+                            seeded = actor.request(MessageType.DRAFT_SAVE_REQUEST, {
+                                "conversation_id": target, "text": "Owned batch cloud draft " + target})
+                            assert seeded["type"] == MessageType.DRAFT_SAVE_RESPONSE, seeded
+                            current = actor.request(MessageType.CONVERSATION_SYNC, {"conversation_ids": [target]})
+                            assert current["type"] == "conversation_sync", current
+                            room = next(row for row in current["payload"]["conversations"] if row["conversation_id"] == target)
+                            batch_baselines[target] = target_snapshot(room["messages"])
+                        drafts = actor.request(MessageType.DRAFT_LIST_REQUEST, {})
+                        assert drafts["type"] == MessageType.DRAFT_LIST_RESPONSE, drafts
+                        batch_drafts = {row["conversation_id"]: row for row in drafts["payload"]["drafts"]
+                                        if row["conversation_id"] in batch_destinations}
+                        assert len(batch_drafts) == len(batch_destinations)
+                    if without_comment or config["entry"] in {"stash", "batch"}:
                         if config["entry"] == "stash":
                             seeded_draft = actor.request(MessageType.DRAFT_SAVE_REQUEST, {
                                 "conversation_id": destination, "text": "Owned recipient cloud draft"})
@@ -790,12 +914,63 @@ def verify(args: argparse.Namespace) -> dict:
                         config.update(silent_group_refusal=True, first_only=True)
                 sent = launch("first", first["port"])
             observed = first["result"]
+            all_observed = observed
+            batch_audits = []
             if without_comment:
                 assert not observed["text"] and not observed["text_options"]
                 assert all(row["session_hash"] == seed_session_hash
                            for row in observed["all_text_requests"]), "Native no-comment flow attempted a text RPC"
             assert observed["new_uploads"] == 0
             assert not observed["inline_file_fetches"], "Explicit File was automatically fetched as inline media"
+            if config["entry"] == "batch":
+                with service(database, source_keys=seed_keys, clock_file=str(clock_file)) as audit:
+                    with Peer(("127.0.0.1", audit["port"])) as recipient:
+                        recipient.login("bob")
+                        for target in batch_destinations:
+                            if rejected or scenario == "cache":
+                                response = recipient.request(MessageType.CONVERSATION_SYNC,
+                                    {"conversation_ids": [target]})
+                                assert response["type"] == "conversation_sync", response
+                                room = next(row for row in response["payload"]["conversations"]
+                                            if row["conversation_id"] == target)
+                                assert not no_comment_copies(room["messages"], batch_baselines[target], [])
+                                batch_audits.append({"target": target, "refused_unchanged": True})
+                            else:
+                                batch_audits.append(audit_batch_target(recipient, target, batch_baselines[target],
+                                    expected, selected_rows, all_observed, options, getattr(args, "silent", False),
+                                    without_comment, completed_once=target != destination))
+                    with Peer(("127.0.0.1", audit["port"])) as sender:
+                        sender.login("alice")
+                        drafts = sender.request(MessageType.DRAFT_LIST_REQUEST, {})
+                        assert drafts["type"] == MessageType.DRAFT_LIST_RESPONSE, drafts
+                        current_drafts = {row["conversation_id"]: row for row in drafts["payload"]["drafts"]
+                                          if row["conversation_id"] in batch_destinations}
+                        assert current_drafts == batch_drafts, "Batch replaced an original target cloud draft"
+                if not rejected and scenario != "cache":
+                    assert sent["batch_origin_draft_preserved"], "Native batch did not observe its original input before navigation"
+                    identities = [key for target in batch_audits for key in target["original_request_ids"]]
+                    assert len(set(identities)) == len(identities), "Different recipients reused original keys"
+                    batch_originals = sent["batch_original_groups"]
+                    assert batch_originals and len({row["request_id"] for row in batch_originals}) == len(batch_originals)
+                    captured_keys = {row["request_id"] for row in batch_originals}
+                    primary = next(row for row in batch_audits if row["target"] == destination)
+                    assert captured_keys <= set(primary["original_request_ids"])
+                    assert len(all_observed["dropped"]) == 1 and all_observed["dropped"][0] in captured_keys
+                    for original in batch_originals:
+                        attempts = [row for row in all_observed["groups"] + all_observed["scalars"]
+                                    if row["request"].get("request_id") == original["request_id"]]
+                        assert attempts and all(row["request"]["target_conversation_id"] == destination
+                            and row["request"].get("source_message_ids", [row["request"].get("source_message_id")])
+                            == original["source_ids"] for row in attempts)
+                    assert primary["message_ids"] == sent["message_ids"]
+                primary_records = {kind: [row for row in all_observed[kind]
+                    if row["request"].get("target_conversation_id" if kind != "text" else "conversation_id")
+                    == destination] for kind in ("groups", "scalars", "text")}
+                primary_keys = {row["request"].get("request_id")
+                                for rows in primary_records.values() for row in rows}
+                observed = {**all_observed, **primary_records,
+                    "requests": [row for row in all_observed["requests"] if row[1] in primary_keys],
+                    "text_options": [row for row in all_observed["text_options"] if row["request_id"] in primary_keys]}
             traced_keys = {}
             for record in observed["groups"] + observed["scalars"]:
                 payload = record["request"]
@@ -805,7 +980,7 @@ def verify(args: argparse.Namespace) -> dict:
                 assert payload.get("drop_author", False) == (options > 0)
                 assert payload.get("drop_media_captions", False) == (options == 2)
                 assert payload.get("silent", False) is getattr(args, "silent", False)
-                identity = tuple(source_ids)
+                identity = (payload["target_conversation_id"], tuple(source_ids))
                 assert identity not in traced_keys or traced_keys[identity] == payload["request_id"]
                 traced_keys[identity] = payload["request_id"]
             for text_options in observed["text_options"]:
@@ -814,7 +989,7 @@ def verify(args: argparse.Namespace) -> dict:
             if rejected or scenario == "cache":
                 assert not observed["requests"] and not observed["groups"] and not observed["scalars"] and not observed["text"]
                 assert sent["rejected_before_transport"] if rejected else sent["cache_refused"]
-                if without_comment or config["entry"] == "stash":
+                if without_comment or config["entry"] in {"stash", "batch"}:
                     assert all(row["session_hash"] == seed_session_hash
                                for row in observed["all_text_requests"]), "Refused stash attempted a text RPC"
                     with service(database, source_keys=seed_keys, clock_file=str(clock_file)) as audit:
@@ -1011,10 +1186,16 @@ def verify(args: argparse.Namespace) -> dict:
                         assert len(receipt.message_ids) == len(operation["ids"]) if operation["kind"] == "group" else bool(receipt.message_id) and not receipt.message_ids
                 records[-1].update(recipient_original_bytes_and_order=True, newer_input_preserved=True)
             records[-1]["qt_versions"] = versions
+            if config["entry"] in {"stash", "batch"}:
+                assert len(all_observed["preserved_stash_drafts"]) == len(all_observed["requests"])
             if config["entry"] == "stash":
-                assert len(observed["preserved_stash_drafts"]) == len(observed["requests"])
                 records[-1].update(stash=True, stale_stash_menu=stale_stash_menu,
                                    recipient_cloud_draft_preserved_per_dispatch=True)
+            if config["entry"] == "batch":
+                records[-1].update(recipient_batch=True, batch_targets=batch_audits,
+                    stale_quiet_menu=getattr(args, "batch_stale_quiet_menu", False),
+                    original_target_cloud_drafts_preserved=True,
+                    recipient_cloud_draft_preserved_per_dispatch=True)
             if without_comment:
                 records[-1].update(without_comment=True, native_text_requests=0,
                                    baseline_target_ids=list(baseline), no_extra_target_rows=True)
@@ -1047,17 +1228,18 @@ def main() -> None:
     parser.add_argument("--append-poll-on-loss", action="store_true")
     parser.add_argument("--silent", action="store_true")
     parser.add_argument("--without-comment", action="store_true")
+    parser.add_argument("--recipient-batch", action="store_true")
+    parser.add_argument("--batch-stale-quiet-menu", action="store_true")
     parser.add_argument("--stash", action="store_true")
     parser.add_argument("--stale-stash-menu", action="store_true")
     parser.add_argument("--without-silent-album-capability", action="store_true")
     args = parser.parse_args()
-    if args.silent:
-        unsupported = [case for case in (args.case or CASES)
-                       if case == "modal-retry" or case.endswith("-modal-retry")]
-        if unsupported:
-            parser.error("--silent requires an actual supported Send without sound menu; "
-                         "recipient batch entries use their own ordinary Send action: "
-                         + ", ".join(unsupported))
+    if args.recipient_batch and (args.stash or args.stale_stash_menu or not args.case
+            or any(case not in RECIPIENT_BATCH_CASES for case in args.case)):
+        parser.error("--recipient-batch requires explicit bounded normal/large/mixed/scalar/cache cases without stash")
+    if args.batch_stale_quiet_menu and (not args.recipient_batch or args.silent or not args.case
+            or any(case not in {"normal", "mixed", "scalar-text", "scalar-direct-photo"} for case in args.case)):
+        parser.error("--batch-stale-quiet-menu requires an explicit ordinary recipient batch with captured audible mode")
     if args.stash:
         unsupported = [case for case in (args.case or CASES) if case not in STASH_CASES]
         if unsupported:
@@ -1069,7 +1251,7 @@ def main() -> None:
         unsupported = [case for case in (args.case or CASES) if case not in NO_COMMENT_CASES]
         if unsupported:
             parser.error("--without-comment covers only explicit ordinary base cases; "
-                         "batch, comment-loss, cancellation and other shapes are unverified: "
+                         "comment-loss, cancellation and other shapes are unverified: "
                          + ", ".join(unsupported))
     report = verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

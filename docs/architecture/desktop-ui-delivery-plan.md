@@ -5260,3 +5260,74 @@ and whole desktop1/Python2 acceptance remain open. Continue the authorized stage
 Android/iOS and Wallet stay deferred. No push or deployment.
 
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-375/`.
+
+### TASK-376 / REQ-130 quiet recipient-batch forwarding
+
+Selected-recipient Send now exposes a guarded Send without sound action before
+initial submission. One default-false private batch value is captured once and
+passed through the existing per-recipient dispatcher for original scalar/group
+references and optional comment. Normal Retry keeps captured options and original
+identities; a stale quiet action cannot upgrade an already-submitted audible batch.
+Saved-only selection retains the reference Reminder boundary. Existing partial
+success, Stop/cancel, source/account callbacks and ordinary Send remain in place.
+No new sender, queue, Core/API/public model, server permission or schema was added.
+
+Actual and isolated candidate each pass40 targeted/control native executions:
+quiet two-recipient5, empty-comment5, dark2, Windows2, older group-capability3 plus
+empty2, cache1 plus empty1, stale quiet-action audible4, ordinary two-recipient4,
+retained one-recipient quiet2 plus ordinary2, ordinary quiet4 and quiet stash3.
+Actual also passed one separate initial two-recipient preflight, not an additional
+unique scenario. A real extra Alice/Bob group and direct recipient are selected
+through actual controls. One primary committed ACK is deliberately lost while the
+secondary completes. Existing protected-cache decoding observes first-error
+original flags/keys before UI Retry, then request logs and independent authenticated
+recipient histories prove only remaining original keys resume, completed secondary
+is not resent, and copied bytes/order/privacy/quiet flags are correct.
+
+Both comment choices preserve the newer source composer and both pre-existing
+target cloud drafts. The observer checks source input before navigating for
+recipient inspection and keeps loaded target input rather than typing over it.
+Empty-comment cases audit every native text attempt including unkeyed calls and
+exact initial target IDs; no dummy comment is created. Missing grouped quiet
+capability and owned cache lock refuse before text/forward effects, retaining
+selection/rich comment/current input and exact protected bytes. Scalar quiet remains
+available when only grouped quiet capability is missing. All delays/lost ACKs/cache
+locks/old-capability/stale-action/generated images are explicit owned fixtures;
+positive receipts, persistence and independent received content use real services.
+
+Before native acceptance, independent real JSON/SQLite oracle controls cover18
+two-recipient plain/hidden-author/hidden-caption/comment choices and reject actual
+unnecessary replay to a completed recipient. Five invalid CLI combinations refuse
+before GUI/service startup. Frozen source2 actual/candidate each freshly pass four
+existing JSON/SQLite original-forward round_trip/silent_lifetime controls. These
+checks do not claim new standalone Core/SDK compilation or a PostgreSQL/provider
+acceptance for this task; production Core/API/Python bytes remain unchanged.
+
+Both programs pass130/130 light overall workflows and130/130 dark workflows with
+the retained explicit3450ms real Away-template GIF dispatch fault. Exact client
+original-timeout and following canonical-GET observations remain recorded. Native
+audio, original per-RPC/local assertions, explicit360s aggregate budget and normal
+exit remain.24 selected original PNGs are individually inspected across programs,
+themes and Windows. A settled host refusal frame replaces the immediate old-cap
+transition capture as visual evidence; minor transient chip sizing is stated where
+visible. Images do not by themselves establish quiet/canonical state or complete
+page parity.
+
+Source1 compiled an unexecuted diagnostic actual app. Code review before its first
+native run found that the old observer would type a newer draft only after batch
+completion and into the recipient; source2 corrects only child/parent observation
+ordering. Product Main, Core and Python stay byte-identical from source1, and the
+diagnostic binary/history is preserved. Actual2 recompiles the child and links the
+unchanged Main object into a unique output; candidate2 is independently built.
+Final source3 is documentation-only and preserves tested source2 inputs.2743 tracked
+files agree between actual/index/candidate;1250 previous/diagnostic/new executable
+subjects are preserved, a subject count rather than passing test count.
+
+This supersedes the former quiet recipient-batch refusal only for the supported
+immediate entry. It is scoped REQ130 acceptance, not whole desktop1/Python2 completion.
+Scheduling/repeat/paid/effects/until-online, broader source/100-target/lifecycle
+permutations, full pages/platform/system/packages/providers and earlier latency,
+sign-in/Core5s/AV/WASAPI roots remain open. Continue the authorized stages;
+Android/iOS and Wallet stay deferred. No push or deployment.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-376/`.
