@@ -6,6 +6,7 @@
 #include "chat/chat_store.h"
 
 #include <QAction>
+#include <QAbstractButton>
 #include <QApplication>
 #include <QColor>
 #include <QCryptographicHash>
@@ -442,6 +443,96 @@ void verify_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folde
         {"remaining_count", static_cast<int>(remaining.size())}, {"pending_pixels_verified", true},
         {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
 }
+void verify_scheduled_album(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folder,
+        const QJsonObject& config) {
+    const auto phase = config.value("phase").toString();
+    const auto due = config.value("scheduled_at_ms").toVariant().toLongLong();
+    const auto count = config.value("count").toInt();
+    require(due > 0 && (count == 2 || count == 10), "Invalid scheduled native album configuration");
+    if (phase == "first") {
+        actions.primary_sign_in();
+    } else {
+        require(phase == "due", "Unknown scheduled album phase");
+        actions.restore();
+    }
+    require(wait_for([&] { return actions.logged_in() && actions.media_ready()
+        && QFileInfo::exists(actions.cache_path()); }), "Scheduled album account/cache unavailable");
+    const auto rows = [&] {
+        std::vector<chat::Message> result;
+        for (const auto& room : actions.store().conversation_view()) {
+            for (const auto& row : room.messages) {
+                if (room.conversation_id == peer && !row.deleted
+                        && row.filename.starts_with("album-source-") && row.attachment_id != "pending") {
+                    result.push_back(row);
+                }
+            }
+        }
+        return result;
+    };
+    std::string key;
+    if (phase == "first") {
+        actions.send(count, config.value("case").toString() == "stash");
+        const auto control = config.value("schedule_control").toString();
+        if (control == "cancel" || control == "old-capability") {
+            require(!pending(actions.store()) && rows().empty() && actions.sheet_kept(),
+                    "Refused scheduled album changed original selection or sent rows");
+            capture_settled(actions, folder, "photo-album-scheduled-refusal.png");
+            write_json(folder, "photo-album-first.json", {{"refused", true}, {"control", control}});
+            return;
+        }
+        const auto original = pending(actions.store());
+        require(original && original->options.scheduled_at_ms == due
+            && original->parts.size() == static_cast<std::size_t>(count),
+            "Scheduled album original intent/date was not captured");
+        key = original->request_id;
+        const auto hashes = body_hashes(actions, *original);
+        require(wait_for([&] { return !pending(actions.store()) || failed(actions.store()); }),
+                "Scheduled album did not settle or retain failure");
+        if (pending(actions.store())) {
+            require(config.value("lost_reply").toBool(), "Unexpected scheduled album failure");
+            capture_settled(actions, folder, "photo-album-scheduled-retry.png");
+            auto* menu = actions.open_menu(original->parts.back().local_message_id);
+            auto* retry = action(menu, "retryPhotoAlbumSendAction");
+            require(retry->isEnabled() && menu->grab().save(folder.filePath("photo-album-retry-menu.png")),
+                    "Scheduled album Retry action unavailable");
+            retry->trigger();
+            menu->close();
+            require(wait_for([&] { return !pending(actions.store()); }), "Original scheduled Retry failed");
+        }
+        require(!pending(disk_store(actions)) && actions.composer_text() == newer_draft,
+                "Scheduled settlement lost newer composer or retained pending metadata");
+        write_json(folder, "photo-album-original.json", {{"request_id", QString::fromStdString(key)},
+            {"scheduled_at_ms", due}, {"body_sha256", hashes}, {"newer_composer_kept", true}});
+    }
+    require(wait_for([&] {
+        const auto current = rows();
+        return current.size() == static_cast<std::size_t>(count)
+            && std::all_of(current.begin(), current.end(), [&](const auto& row) {
+                return phase == "first" ? row.scheduled && row.scheduled_at_ms == due
+                    : !row.scheduled && !row.scheduled_at_ms;
+            });
+    }), "Canonical scheduled album queue/due state missing");
+    std::vector<std::string> ids;
+    QJsonArray identifiers;
+    for (const auto& row : rows()) {
+        ids.push_back(row.message_id);
+        identifiers.push_back(QString::fromStdString(row.message_id));
+    }
+    if (phase == "first") {
+        auto* scheduled = actions.host->findChild<QAbstractButton*>("composerScheduled");
+        require(scheduled && scheduled->isVisible(), "Scheduled album history entry unavailable");
+        scheduled->click();
+        require(wait_for([&] {
+            auto* title = actions.host->findChild<QLabel*>("chatHeaderTitle");
+            return title && title->text() == "Scheduled Messages";
+        }), "Scheduled album history did not open");
+    }
+    require(wait_for([&] { return frames_match(actions, ids); }), "Scheduled album decoded frames missing");
+    capture_settled(actions, folder, phase == "first" ? "photo-album-queue.png" : "photo-album-due.png");
+    write_json(folder, "photo-album-" + phase + ".json", {{"message_ids", identifiers},
+        {"scheduled_at_ms", due}, {"request_id", QString::fromStdString(key)},
+        {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+}
 } // namespace
 
 void verify_photo_album_outbox(const PhotoAlbumOutboxSmokeActions& actions) {
@@ -450,6 +541,10 @@ void verify_photo_album_outbox(const PhotoAlbumOutboxSmokeActions& actions) {
     const auto phase = config.value("phase").toString();
     const auto scenario = config.value("case").toString();
     const int count = config.value("count").toInt();
+    if (config.value("scheduled_at_ms").toVariant().toLongLong()) {
+        verify_scheduled_album(actions, folder, config);
+        return;
+    }
     const bool stash = scenario == "stash";
     if (count > 10) {
         verify_split(actions, folder, config);

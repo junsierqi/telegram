@@ -5355,7 +5355,9 @@ class ServerApplication:
                 conversation_id, identifiers, messages, replayed = self.chat_service.complete_photo_album_upload(
                     upload_id=payload.upload_id, user_id=session.user_id, request_id=payload.request_id,
                 )
-                if not replayed:
+                if not replayed and messages and messages[0].scheduled:
+                    self._push_scheduled_snapshot(conversation_id, session.user_id, session_id)
+                elif not replayed:
                     for message in messages:
                         self._fanout_to_conversation(
                             conversation_id=conversation_id, origin_session_id=session_id,
@@ -6218,6 +6220,7 @@ class ServerApplication:
                 media_send_clear_draft_supported=True,
                 media_send_once_supported=True,
                 photo_album_send_supported=True,
+                photo_album_send_schedule_supported=True,
                 photo_album_forward_supported=True,
                 message_forward_silent_supported=True,
                 photo_album_forward_silent_supported=True,

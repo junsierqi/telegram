@@ -75,7 +75,7 @@ bool valid_pending_photo_album_send(const PendingPhotoAlbumSend& intent) {
             || intent.parts.size() > media::media_group_max_items
             || !backend::valid_message_send_options(intent.options) || !intent.options.clear_draft
             || intent.options.media_clear_draft != std::optional(false)
-            || intent.options.scheduled_at_ms || intent.options.schedule_repeat_period) {
+            || intent.options.schedule_repeat_period) {
         return false;
     }
     std::unordered_set<std::string> locals;
@@ -196,7 +196,7 @@ bool photo_album_member_metadata(const Message& message) {
     return message.send_album_size >= 2 && message.send_album_size <= static_cast<int>(media::media_group_max_items)
         && message.send_album_index >= 0 && message.send_album_index < message.send_album_size
         && attachment_send_metadata_base(message) && message.mime_type == "image/png"
-        && !message.document_media && !message.scheduled && !message.scheduled_at_ms
+        && !message.document_media && !message.scheduled
         && !message.schedule_repeat_period && !message.grouped_id.empty()
         && media::valid_media_group_id(message.grouped_id)
         && backend::valid_send_request_id(message.send_request_id)
@@ -1749,6 +1749,7 @@ std::optional<PendingPhotoAlbumSend> ChatStore::add_pending_photo_album_send(
         message.size_bytes = part.size_bytes;
         message.reply_to_message_id = options.reply_to_message_id;
         message.silent = options.silent;
+        message.scheduled_at_ms = options.scheduled_at_ms;
         message.send_media_clear_draft = false;
         message.send_request_id = intent.request_id;
         message.send_body_key = part.body_key;
@@ -1847,7 +1848,8 @@ namespace {
 
 bool valid_photo_album_receipt(const ChatStore& store, const std::string& conversation_id,
         const std::string& actor, std::size_t count, const std::vector<std::string>& message_ids,
-        const std::vector<backend::MessageResult>& messages, bool replayed, long long scheduled_at_ms = 0) {
+        const std::vector<backend::MessageResult>& messages, bool replayed, long long scheduled_at_ms = 0,
+        bool allow_initial_due = false) {
     if (message_ids.size() != count || messages.size() > count || (!replayed && messages.size() != count)) {
         return false;
     }
@@ -1876,7 +1878,9 @@ bool valid_photo_album_receipt(const ChatStore& store, const std::string& conver
                     || message.created_at_ms > 253402300799999LL
                     || message.scheduled != (message.scheduled_at_ms > 0)
                     || (message.scheduled && message.created_at_ms != message.scheduled_at_ms)
-                    || (!replayed && (!message.scheduled || message.scheduled_at_ms != scheduled_at_ms)))
+                    || (!replayed && (message.scheduled ? message.scheduled_at_ms != scheduled_at_ms
+                        : (!allow_initial_due || message.created_at_ms < scheduled_at_ms)))
+                    || (!replayed && message.scheduled != messages.front().scheduled))
                     : (message.scheduled || message.scheduled_at_ms))
                 || message.schedule_repeat_period || message.document_media || message.contact_card || message.poll
                 || message.checklist || message.call_action || message.pin_action || message.business_bot
@@ -1904,7 +1908,8 @@ bool ChatStore::resolve_pending_photo_album_send(
     const auto current = pending_photo_album_send(intent.conversation_id, intent.parts.front().local_message_id);
     if (!current || !same_album_intent(*current, intent)
             || !valid_photo_album_receipt(*this, intent.conversation_id, intent.sender_user_id,
-                intent.parts.size(), result.message_ids, result.messages, result.replayed)) {
+                intent.parts.size(), result.message_ids, result.messages, result.replayed,
+                intent.options.scheduled_at_ms, true)) {
         return false;
     }
     for (const auto& message : result.messages) {
@@ -4108,7 +4113,9 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                         }
                         for (const auto* name : {"scheduled_at_ms", "schedule_repeat_period"}) {
                             if (find_member(msg_object, name)) {
-                                const auto value = transport::read_nonnegative_integer(msg_object, name, 0);
+                                const auto maximum = !forward_source && std::string_view(name) == "scheduled_at_ms"
+                                    ? 253402300799999LL : 0LL;
+                                const auto value = transport::read_nonnegative_integer(msg_object, name, maximum);
                                 if (!value) {
                                     if (error) {
                                         *error = "invalid_photo_album_send_intent";

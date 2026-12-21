@@ -2275,14 +2275,19 @@ class ChatService:
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         options = {} if options is None else options
         if (not isinstance(options, dict)
-                or set(options) - {"silent", "reply_to_message_id", "clear_draft"}
+                or set(options) - {"silent", "reply_to_message_id", "clear_draft", "scheduled_at_ms"}
                 or type(options.get("silent", False)) is not bool
                 or options.get("clear_draft", False) is not False
+                or type(options.get("scheduled_at_ms", 0)) is not int
+                or not 0 <= options.get("scheduled_at_ms", 0) <= 253_402_300_799_999
                 or not isinstance(options.get("reply_to_message_id", ""), str)):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         normalized_options = {"silent": options.get("silent", False),
                               "reply_to_message_id": options.get("reply_to_message_id", ""),
                               "clear_draft": False}
+        scheduled_at = options.get("scheduled_at_ms", 0)
+        if scheduled_at:
+            normalized_options["scheduled_at_ms"] = scheduled_at
         parts = []
         for item in files:
             if (not isinstance(item, dict)
@@ -2300,6 +2305,9 @@ class ChatService:
             parts.append({**item, "text": text, "formatting": message_formatting(text, formatting)})
         with self.message_mutation():
             conversation = self.require_message_delivery(conversation_id, user_id)
+            if (scheduled_at and scheduled_at <= self._now_ms()
+                    and (user_id, request_id) not in self._state.message_send_receipts):
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
             if (normalized_options["reply_to_message_id"]
                     and (user_id, request_id) not in self._state.message_send_receipts
                     and self._find_visible_message(
@@ -2343,7 +2351,10 @@ class ChatService:
                 messages = []
                 for identifier in previous.message_ids:
                     try:
-                        message = self._find_visible_message(conversation, identifier, user_id)
+                        message = self._find_visible_message(
+                            conversation, identifier, user_id,
+                            allow_schedule=bool(session.options.get("scheduled_at_ms", 0)),
+                        )
                     except ServiceError as error:
                         if error.code != ErrorCode.UNKNOWN_MESSAGE:
                             raise
@@ -2359,6 +2370,8 @@ class ChatService:
             if reply and self._find_visible_message(conversation, reply, user_id).get("deleted"):
                 raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
             now = self._now_ms()
+            scheduled_at = session.options.get("scheduled_at_ms", 0)
+            scheduled = scheduled_at > now
             group_id = optional_media_group_id(new_media_group_id())
             if not group_id or any(message.get("grouped_id") == group_id for message in conversation.messages):
                 raise ServiceError(ErrorCode.UNKNOWN, "The photo group could not be created.")
@@ -2380,7 +2393,9 @@ class ChatService:
                     pending_blob = ""
                     messages.append({
                         "message_id": self._allocate_message_id(conversation), "sender_user_id": user_id,
-                        "text": part["text"], "formatting": part["formatting"], "created_at_ms": now,
+                        "text": part["text"], "formatting": part["formatting"],
+                        "created_at_ms": scheduled_at if scheduled else now,
+                        "scheduled_at_ms": scheduled_at if scheduled else 0, "scheduled": scheduled,
                         "attachment_id": attachment_id, "grouped_id": group_id,
                         "silent": session.options["silent"], "reply_to_message_id": reply,
                         "send_request_id": request_id,

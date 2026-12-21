@@ -5526,3 +5526,71 @@ acceptance gaps remain open. Continue the authorized first two stages; discuss
 Android/iOS and Wallet only afterwards. Local commit only, no push/deployment.
 
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-378/`.
+
+### TASK-379 / REQ-133: schedule one original uploaded photo album
+
+The existing native preview and captured prepared-file Stash can schedule one
+original group of two to ten normalized still photos. The reference is pinned
+Desktop 7.4.4 `ApiWrap::sendAlbumIfReady`, which supplies the album schedule flag
+and original date. Clean `fefea6e` refused that date over owned TCP JSON/SQLite
+without publication, while ordinary photo albums worked.
+
+`photo_album_send_schedule_supported` is a compatible default-false capability.
+Only positive dates extend the existing wire option and receipt fingerprint;
+omitted and explicit-zero dates preserve historical ordinary fingerprints.
+Original bodies, order, captions, formatting, reply, quiet choice, group key and
+date stay in the existing protected outbox/cache. Unconfirmed or failed groups
+remain accessible in ordinary history until a canonical receipt settles them.
+No public C++ method, table, scheduler, manager or permission policy is added.
+Core remains Qt-free; Python owns durable service data and permissions.
+
+Initial nonzero dates must be future unless a committed receipt already exists.
+An admitted upload that finishes after its date publishes ordinary-now, matching
+the existing single-media policy. Fresh upload receipts must uniformly queue at
+the original date or uniformly release with creation time at or after that date.
+The private fresh-due allowance is upload-only: forwarded-group fresh receipts
+retain their strict original-date requirement, and ordinary zero context stays
+strict. Replay returns canonical full ID order and current authorized surviving
+members, including individual reschedule, immediate release and partial/empty
+deletion, without resetting dates, duplicating bodies or resurrecting rows.
+Existing scheduled attachment ACL and due-time permissions remain authoritative.
+
+Independent actual and isolated candidate validation passed:
+
+- Fresh six-target Qt-free Core builds per root, with three unit programs each.
+- New 15 API, 24 SDK and two Core process-recovery combinations per root; owned
+  TCP JSON/SQLite, actual wall-clock due control, restart, private bytes, exact
+  replay, save/blob rollback and concurrent single publication. Instance clocks,
+  generated PNGs, committed reply loss and malformed fields are named fixtures.
+- Retained scheduled-group91/scalar59 and ordinary group/upload API/SDK suites.
+- New native21 per root across light, dark and Windows; retained Core-outbox56,
+  native upload/stash8 and split12 per root, plus grouped-forward17,
+  scalar-scheduled20 and ordinary-forward40 per root.
+- Overall130/130 light and130/130 delayed-dark per root, original3sRPC/local
+  assertions, native audio and360s primary-app aggregate bound unchanged. The
+  existing3450ms AwayGIF fault remains; these passes do not repair old latency roots.
+- Thirty exact original PNGs individually inspected,15/root, with SHA and actual
+  dimensions. Windows host captures are1100x720 and pickers364x217 in this run.
+  Ten-photo due captures omit the bottom row/time below the viewport; they do not
+  establish scroll reachability or complete-page parity. Multiple nonempty captions
+  retain the pinned unique-caption projection while API text stays intact.
+- All1306 registered program subjects preserved, including1280 prior subjects and
+  retained failed development outputs. This is a preservation count, not a count
+  of passing tests. Actual/index/final candidate2747 files agree.
+
+Actual native1 is a genuine1160s incremental build with separate output; candidate
+native1 is a fresh1541s isolated source2 build. Final source3 changes documentation
+only, preserving runtime2 product and tests. The initial Core date-copy omission
+and the native restart fixture's wrong port are retained with their failures and
+corrections; no deadline or assertion was relaxed. Three obsolete unsupported-date
+test expectations were explicitly amended before code/results. Six stable CASE379
+objects and the same-agent twelve-field quality/smaller-alternative review support
+this scoped milestone.
+
+Scheduled multiple groups, repeat, mixed/new formats and new Stash creation UI
+remain outside this item. Whole desktop1/Python2 full-page/platform/provider/system/
+package acceptance and prior latency findings remain open. Continue the first two
+stages; discuss Android/iOS and Wallet afterwards. Local commit only, no push or
+deployment.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-379/`.

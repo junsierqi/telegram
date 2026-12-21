@@ -2,6 +2,7 @@
 #include "transport/control_plane_client.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -86,6 +87,57 @@ backend::PhotoAlbumSendResult acknowledgement(const chat::PendingPhotoAlbumSend&
     return result;
 }
 
+void scheduled_checks() {
+    constexpr long long due = 4102444800000LL;
+    auto original_options = options();
+    original_options.scheduled_at_ms = due;
+    for (const bool elapsed : {false, true}) {
+        auto store = owned_store();
+        const auto intent = store.add_pending_photo_album_send(peer, parts(), original_options);
+        require(intent.has_value(), "Valid scheduled album refused");
+        const auto local = intent->parts.front().local_message_id;
+        const auto saved = snapshot(store);
+        chat::ChatStore restored;
+        std::istringstream input(saved);
+        require(restored.load_from_stream(input), "Scheduled original cache failed to restore");
+        restored.set_account_scope(scope);
+        const auto recovered = restored.pending_photo_album_send(peer, local);
+        require(recovered && recovered->options.scheduled_at_ms == due
+            && recovered->request_id == intent->request_id, "Original album date/key changed");
+        const auto recovered_snapshot = snapshot(restored);
+        auto ack = acknowledgement(*intent);
+        for (auto& message : ack.messages) {
+            message.scheduled = !elapsed;
+            message.scheduled_at_ms = elapsed ? 0 : due;
+            message.created_at_ms = elapsed ? due + 1 : due;
+        }
+        for (int corruption = 0; corruption < 5; ++corruption) {
+            auto invalid = ack;
+            auto& message = invalid.messages.front();
+            if (corruption == 0) {
+                message.created_at_ms = due - 1;
+            } else if (corruption == 1) {
+                message.scheduled = !message.scheduled;
+            } else if (corruption == 2) {
+                message.scheduled = elapsed;
+                message.scheduled_at_ms = elapsed ? due : 0;
+                message.created_at_ms = due;
+            } else if (corruption == 3) {
+                message.schedule_repeat_period = 86400;
+            } else {
+                message.scheduled_at_ms = -1;
+            }
+            require(!restored.resolve_pending_photo_album_send(*recovered, invalid)
+                && snapshot(restored) == recovered_snapshot, "Malformed scheduled receipt changed original cache");
+        }
+        require(restored.resolve_pending_photo_album_send(*recovered, ack),
+                "Valid queued or elapsed-upload receipt refused");
+        require(!restored.pending_photo_album_send(peer, local), "Settled scheduled intent retained");
+        require(count(restored, ack.message_ids.front()) == 1, "Canonical album duplicated");
+    }
+    std::cout << "[ok] scheduled original album cache and strict temporal receipt fixtures\n";
+}
+
 void state_checks() {
     auto store = owned_store();
     const auto draft_revision = store.stage_local_draft({peer, "Keep composer", "", 0, {}});
@@ -101,7 +153,7 @@ void state_checks() {
     invalid[1].filename = "../outside.png";
     require(!store.add_pending_photo_album_send(peer, invalid), "Escaping filename admitted");
     auto scheduled = options();
-    scheduled.scheduled_at_ms = 4102444800000LL;
+    scheduled.scheduled_at_ms = -1;
     require(!store.add_pending_photo_album_send(peer, input, scheduled) && snapshot(store) == before,
             "Invalid admission partially changed model");
     const auto intent = store.add_pending_photo_album_send(peer, input, options());
@@ -253,7 +305,8 @@ void sdk_checks(int port, const std::string& mode, const char* first_path, const
     auto input = parts(read_file(first_path), read_file(second_path));
     auto store = owned_store();
     std::optional<chat::PendingPhotoAlbumSend> intent;
-    if (mode == "resume") {
+    const bool resume = mode == "resume" || mode == "scheduled-resume";
+    if (resume) {
         require(store.load_from_file(cache_path), "Original metadata reopen failed");
         for (const auto& conversation : store.conversation_view()) {
             for (const auto& message : conversation.messages) {
@@ -274,7 +327,12 @@ void sdk_checks(int port, const std::string& mode, const char* first_path, const
                 input.push_back(input[input.size() % 2]);
             }
         }
-        intent = store.add_pending_photo_album_send(peer, input, options());
+        auto original_options = options();
+        if (mode.starts_with("scheduled-")) {
+            original_options.scheduled_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count() + 120000;
+        }
+        intent = store.add_pending_photo_album_send(peer, input, original_options);
         require(intent && store.save_to_file(cache_path), "Original metadata admission save failed");
     }
     require(intent.has_value(), "Original pending intent absent");
@@ -286,8 +344,8 @@ void sdk_checks(int port, const std::string& mode, const char* first_path, const
         original.push_back({part.filename, body, part.text, part.formatting});
     }
     const auto result = client.send_photo_album_once(peer, original, intent->request_id, intent->options, {}, 31);
-    require(result.ok && result.replayed == (mode == "resume"), "Actual Core/SDK send or replay failed");
-    if (mode == "stage") {
+    require(result.ok && result.replayed == resume, "Actual Core/SDK send or replay failed");
+    if (mode == "stage" || mode == "scheduled-stage") {
         std::cout << "[ok] committed service batch, portable metadata intentionally left pending for process recovery\n";
         return;
     }
@@ -314,6 +372,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 1) {
             state_checks();
+            scheduled_checks();
         } else if (argc == 3 && std::string(argv[1]) == "emit") {
             emit_fixtures(argv[2]);
         } else if (argc == 4 && std::string(argv[1]) == "decode") {

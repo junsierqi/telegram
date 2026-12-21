@@ -1905,6 +1905,7 @@ class AccountFeaturesResponsePayload:
     photo_album_forward_silent_supported: bool = False
     message_forward_schedule_supported: bool = False
     photo_album_forward_schedule_supported: bool = False
+    photo_album_send_schedule_supported: bool = False
 
 
 @dataclass(slots=True)

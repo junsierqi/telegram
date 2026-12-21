@@ -53580,6 +53580,56 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 page->captionField()->editor()->setRichState(caption);
                 qApp->processEvents(QEventLoop::AllEvents, 20);
                 require(save_gui_smoke_capture(page, "photo-album-preview"), "Actual album preview capture failed");
+                QFile config_file(QDir(qstr(args_.smoke_save_dir)).filePath("photo-album-input.json"));
+                require(config_file.open(QIODevice::ReadOnly), "Owned album configuration unavailable");
+                const auto config = QJsonDocument::fromJson(config_file.readAll()).object();
+                const auto due = config.value("scheduled_at_ms").toVariant().toLongLong();
+                if (due && stash) {
+                    // Owned fixture for already captured Stash options; Send below is the real action.
+                    page->setScheduleDraft(due, 0, config.value("silent").toBool());
+                } else if (due) {
+                    show_prepared_send_menu(page, page->send->mapToGlobal(QPoint(1, 1)));
+                    auto* menu = page->findChild<QMenu*>("sendFilesSendMenu");
+                    require(menu && menu->isVisible(), "Actual album send menu unavailable");
+                    QAction* schedule = nullptr;
+                    for (auto* item : menu->actions()) {
+                        if (item->text() == "Schedule message") {
+                            schedule = item;
+                        }
+                    }
+                    require(schedule, "Actual album schedule action unavailable");
+                    schedule->trigger();
+                    menu->close();
+                    auto picker = QPointer<NativeDateTimeDialog>(
+                        dynamic_cast<NativeDateTimeDialog*>(first_top_level("sendFilesScheduleModal")));
+                    require(picker && picker->isVisible(), "Actual album date picker unavailable");
+                    const auto date = QDateTime::fromMSecsSinceEpoch(due);
+                    picker->setDate(date.date());
+                    picker->body()->clock->hours()->setText(date.time().toString("HH"));
+                    picker->body()->clock->minutes()->setText(date.time().toString("mm"));
+                    require(picker->collect() == due && save_gui_smoke_capture(picker, "photo-album-picker"),
+                            "Actual album date controls changed requested time");
+                    const auto control = config.value("schedule_control").toString();
+                    if (control == "cancel") {
+                        picker->findChild<QPushButton*>("dateTimeCancel")->click();
+                        return;
+                    }
+                    if (config.value("silent").toBool()) {
+                        picker->submitButton()->customContextMenuRequested(QPoint(1, 1));
+                        auto* quiet = picker->findChild<QMenu*>("scheduleSilentMenu");
+                        require(quiet && quiet->isVisible() && !quiet->actions().isEmpty()
+                            && save_gui_smoke_capture(quiet, "photo-album-quiet-menu"),
+                            "Actual album scheduled quiet action unavailable");
+                        quiet->actions().front()->trigger();
+                        quiet->close();
+                    } else {
+                        picker->submitButton()->click();
+                    }
+                    if (!page || !page->isVisible()) {
+                        composer_->setText("Newer album composer draft");
+                    }
+                    return;
+                }
                 if (stash) {
                     require(page->stash(), "Actual prepared album Stash failed");
                     composer_->setText("Newer album composer draft");
@@ -74151,9 +74201,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const NativeRichTextState& caption_state,
             const std::function<void(std::vector<PreparedDesktopFile>, QString)>& completed) {
         if (!can_upload_prepared_photo_album(files) || !backend::valid_message_send_options(options)
-                || options.scheduled_at_ms || options.schedule_repeat_period || !options.clear_draft
+                || options.schedule_repeat_period || !options.clear_draft
                 || options.media_clear_draft.value_or(false)) {
             show_native_toast("These grouped send options aren't available. Your files have been kept.");
+            return false;
+        }
+        if (options.scheduled_at_ms && (files.size() > client_media::media_group_max_items
+                || !accepted_send_features()->photo_album_send_schedule_supported)) {
+            show_native_toast("Scheduled photo albums aren't available for this selection. Your files have been kept.");
             return false;
         }
         std::vector<backend::PhotoAlbumUploadPart> photos;

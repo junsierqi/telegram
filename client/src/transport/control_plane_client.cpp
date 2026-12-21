@@ -1250,6 +1250,9 @@ AckResult ControlPlaneClient::check_send_support(
     if (album && !features.photo_album_send_supported) {
         return {false, "unsupported_provider", "This server does not support photo album sends."};
     }
+    if (album && options.scheduled_at_ms && !features.photo_album_send_schedule_supported) {
+        return {false, "unsupported_provider", "This server does not support scheduled photo albums."};
+    }
     // A capability is not an account permission; Python authorizes each send.
     return {true, {}, {}};
 }
@@ -2926,6 +2929,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.media_send_clear_draft_supported = extract_bool(*payload_obj, "media_send_clear_draft_supported");
     result.media_send_once_supported = extract_bool(*payload_obj, "media_send_once_supported");
     result.photo_album_send_supported = extract_bool(*payload_obj, "photo_album_send_supported");
+    result.photo_album_send_schedule_supported = extract_bool(*payload_obj, "photo_album_send_schedule_supported");
     result.photo_album_forward_supported = extract_bool(*payload_obj, "photo_album_forward_supported");
     result.message_forward_silent_supported = extract_bool(*payload_obj, "message_forward_silent_supported");
     result.photo_album_forward_silent_supported = extract_bool(*payload_obj, "photo_album_forward_silent_supported");
@@ -10528,7 +10532,8 @@ namespace {
 
 std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
         const JsonObject& body, const std::string& peer, const std::string& key,
-        const std::string& actor, std::size_t expected_count, long long scheduled_at_ms = 0) {
+        const std::string& actor, std::size_t expected_count, long long scheduled_at_ms = 0,
+        bool allow_initial_due = false) {
     backend::PhotoAlbumSendResult result;
     const auto* replayed_value = find_member(body, "replayed");
     const auto* replayed = replayed_value ? std::get_if<bool>(&replayed_value->storage) : nullptr;
@@ -10552,6 +10557,7 @@ std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
     }
     std::size_t next_position = 0;
     std::string group;
+    std::optional<bool> initially_scheduled;
     for (const auto& value : *messages) {
         const auto* fields = value.as_object();
         if (!fields) {
@@ -10588,12 +10594,15 @@ std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
         if (scheduled_at_ms) {
             if (*scheduled_at > 253402300799999LL || *created > 253402300799999LL
                     || *scheduled != (*scheduled_at > 0) || (*scheduled && *created != *scheduled_at)
-                    || (!*replayed && (!*scheduled || *scheduled_at != scheduled_at_ms))) {
+                    || (!*replayed && (*scheduled ? *scheduled_at != scheduled_at_ms
+                        : (!allow_initial_due || *created < scheduled_at_ms)))
+                    || (!*replayed && initially_scheduled && *initially_scheduled != *scheduled)) {
                 return std::nullopt;
             }
         } else if (*scheduled_at || *scheduled) {
             return std::nullopt;
         }
+        initially_scheduled = *scheduled;
         for (const auto* name : {"contact_card", "poll", "checklist", "document_media",
                                  "call_action", "pin_action", "business_bot"}) {
             const auto* field = find_member(*fields, name);
@@ -10649,10 +10658,10 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
     if (conversation_id.empty() || !backend::valid_send_request_id(request_id)
             || photos.size() < 2 || photos.size() > media::media_group_max_items
             || !backend::valid_message_send_options(options) || !options.clear_draft
-            || options.media_clear_draft.value_or(false) || options.scheduled_at_ms
+            || options.media_clear_draft.value_or(false)
             || options.schedule_repeat_period) {
         result.error_code = "invalid_attachment_payload";
-        result.error_message = "Choose an immediate photo album that preserves the chat draft.";
+        result.error_message = "Choose a photo album that preserves the chat draft.";
         return result;
     }
     std::size_t total = 0;
@@ -10711,7 +10720,9 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
     request.init_payload = "{\"conversation_id\":" + quote(peer) + ",\"request_id\":" + quote(key)
         + ",\"files\":" + manifest + ",\"options\":{\"clear_draft\":false,\"silent\":"
         + (original_options.silent ? "true" : "false") + ",\"reply_to_message_id\":"
-        + quote(original_options.reply_to_message_id) + "}}";
+        + quote(original_options.reply_to_message_id)
+        + (original_options.scheduled_at_ms ? ",\"scheduled_at_ms\":"
+            + std::to_string(original_options.scheduled_at_ms) : "") + "}}";
     request.complete_type = "photo_album_upload_complete_request";
     request.request_id = key;
     request.expected_actor = actor;
@@ -10740,7 +10751,8 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
             || extract_string(*envelope.as_object(), "session_id") != session) {
         return invalid();
     }
-    auto receipt = read_photo_album_receipt(*body, peer, key, actor, expected.size());
+    auto receipt = read_photo_album_receipt(*body, peer, key, actor, expected.size(),
+        original_options.scheduled_at_ms, true);
     if (!receipt) {
         return invalid();
     }

@@ -134,7 +134,7 @@ def invalid_and_binding(storage: dict) -> dict:
             request = payload("invalid-part")
             request["files"][1][field] = value
             bad.append(request)
-        for options in ({"clear_draft": True}, {"silent": 1}, {"scheduled_at_ms": 0},
+        for options in ({"clear_draft": True}, {"silent": 1}, {"scheduled_at_ms": True},
                         {"document_media": {}}, {"reply_to_message_id": 1}):
             bad.append(payload("invalid-options", options=options))
         bad.extend([payload("bad-extra", grouped_id="client_group"),

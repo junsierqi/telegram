@@ -1,5 +1,6 @@
 #include "transport/control_plane_client.h"
 
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -40,7 +41,7 @@ int main(int argc, char** argv) {
         std::vector<backend::PhotoAlbumUploadPart> photos{
             {"first.png", first, "First", bold}, {"second.png", second, "Second", {}},
         };
-        if (mode == "ten") {
+        if (mode == "ten" || mode == "scheduled-ten") {
             while (photos.size() < 10) {
                 photos.push_back(photos[photos.size() % 2]);
             }
@@ -51,6 +52,11 @@ int main(int argc, char** argv) {
         options.silent = true;
         options.reply_to_message_id = "msg_1";
         options.media_clear_draft = false;
+        const bool scheduled = mode.starts_with("scheduled-");
+        if (scheduled) {
+            options.scheduled_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count() + 120000;
+        }
         if (mode == "invalid-input") {
             auto one = photos;
             one.pop_back();
@@ -65,8 +71,8 @@ int main(int argc, char** argv) {
             clear.media_clear_draft = true;
             require(!client.send_photo_album_once(peer, photos, key, clear).ok, "Cloud draft clearing accepted");
             auto schedule = options;
-            schedule.scheduled_at_ms = 4102444800000LL;
-            require(!client.send_photo_album_once(peer, photos, key, schedule).ok, "Scheduled album accepted");
+            schedule.scheduled_at_ms = -1;
+            require(!client.send_photo_album_once(peer, photos, key, schedule).ok, "Negative album date accepted");
             require(!client.send_photo_album_once(peer, photos, "bad key", options).ok, "Invalid operation key accepted");
             std::cout << "[ok] ordinary album invalid input\n";
             return 0;
@@ -89,22 +95,22 @@ int main(int argc, char** argv) {
                         "Owned callback rebind failed");
             }
         };
-        if (mode == "drop") {
+        if (mode == "drop" || mode == "scheduled-drop" || mode == "scheduled-drop-due") {
             client.set_timeout_ms(300);
         }
         auto result = client.send_photo_album_once(peer, photos, key, options, progress, 31);
-        if (mode.starts_with("cap-")) {
+        if (mode.starts_with("cap-") || mode == "scheduled-old-capability") {
             require(!result.ok && result.messages.empty() && result.message_ids.empty(), "Unsupported album succeeded");
             require(result.error_code == (mode == "cap-foreign" ? "invalid_session" : "unsupported_provider"),
                     "Unexpected capability refusal");
-        } else if (mode.starts_with("bad-")) {
+        } else if (mode.starts_with("bad-") || mode.starts_with("scheduled-bad-")) {
             require(!result.ok && result.error_code == "bad_response" && result.messages.empty()
                 && result.message_ids.empty(), "Malformed album acknowledgement accepted or partially exposed");
         } else if (mode.starts_with("rebind-")) {
             require(callback_seen && !result.ok && result.error_code == "invalid_session"
                 && result.messages.empty() && result.message_ids.empty(), "Retargeted album accepted");
         } else {
-            if (mode == "drop") {
+            if (mode == "drop" || mode == "scheduled-drop" || mode == "scheduled-drop-due") {
                 require(!result.ok && result.error_code == "transport_error", "Owned lost reply was not observed");
                 client.disconnect();
                 client.set_timeout_ms(3000);
@@ -112,11 +118,12 @@ int main(int argc, char** argv) {
                     && client.login("alice", "alice_pw", "ordinary-photo-resume").ok, "Owner reconnect failed");
                 result = client.send_photo_album_once(peer, photos, key, options, {}, 31);
             }
-            const std::size_t count = mode == "ten" ? 10 : 2;
+            const std::size_t count = mode == "ten" || mode == "scheduled-ten" ? 10 : 2;
             require(result.ok && result.request_id == "sdk.ordinary.album"
                 && result.conversation_id == "conv_alice_bob" && result.message_ids.size() == count
                 && result.messages.size() == count, "Ordinary album result missing or changed");
-            require(result.replayed == (mode == "drop" || mode == "process-replay"), "Unexpected replay state");
+            require(result.replayed == (mode == "drop" || mode == "process-replay"
+                || mode == "scheduled-drop" || mode == "scheduled-drop-due"), "Unexpected replay state");
             for (std::size_t index = 0; index < count; ++index) {
                 const auto& message = result.messages[index];
                 require(message.message_id == result.message_ids[index] && message.sender_user_id == "u_alice"
@@ -124,8 +131,21 @@ int main(int argc, char** argv) {
                     && !message.grouped_id.empty() && message.grouped_id == result.messages.front().grouped_id,
                     "Wrong album member identity or options");
                 require(message.text == (index % 2 ? "Second" : "First"), "Album caption changed");
+                if (scheduled) {
+                    const bool due = mode == "scheduled-elapsed" || mode == "scheduled-drop-due";
+                    require(message.scheduled == !due
+                        && message.scheduled_at_ms == (due ? 0 : options.scheduled_at_ms)
+                        && (due ? message.created_at_ms >= options.scheduled_at_ms
+                            : message.created_at_ms == options.scheduled_at_ms),
+                        "Scheduled album receipt changed original time or exposed premature release");
+                }
                 const auto fetched = client.fetch_attachment(message.attachment_id);
                 require(fetched.ok && fetched.content == (index % 2 ? second : first), "Album original bytes changed");
+            }
+            if (mode == "scheduled-normal" || mode == "scheduled-ten" || mode == "scheduled-elapsed") {
+                const auto replay = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+                require(replay.ok && replay.replayed && replay.message_ids == result.message_ids,
+                        "Original scheduled upload retry changed canonical IDs");
             }
             if (mode == "normal") {
                 const auto ids = result.message_ids;

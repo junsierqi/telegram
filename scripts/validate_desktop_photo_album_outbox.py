@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -44,9 +45,14 @@ SOURCES = (
 )
 
 
-def serve(pipe, database: str, port: int, drop: bool) -> None:
+def serve(pipe, database: str, port: int, drop: bool, clock_offset: float = 0,
+          old_schedule_capability: bool = False) -> None:
     try:
-        app = ServerApplication(db_file=database)
+        clock = lambda: time.time() + clock_offset
+        app = ServerApplication(db_file=database, clock=clock)
+        app.chat_service._now_ms = lambda: int(clock() * 1000)
+        if clock_offset:
+            app.maintain()
         original = app.dispatch
         observations = {"init_keys": [], "replays": [], "scalar_init": 0}
 
@@ -57,6 +63,8 @@ def serve(pipe, database: str, port: int, drop: bool) -> None:
             elif kind == "attachment_upload_init_once_request":
                 observations["scalar_init"] += 1
             response = original(message, **options)
+            if old_schedule_capability and response.get("type") == "account_features_response":
+                response["payload"].pop("photo_album_send_schedule_supported", None)
             if response.get("type") == "photo_album_send_response":
                 observations["replays"].append(response["payload"]["replayed"])
             return response
@@ -82,10 +90,12 @@ def serve(pipe, database: str, port: int, drop: bool) -> None:
 
 
 @contextmanager
-def service(database: Path, port: int = 0, *, drop: bool = False):
+def service(database: Path, port: int = 0, *, drop: bool = False, clock_offset: float = 0,
+            old_schedule_capability: bool = False):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
-    process = context.Process(target=serve, args=(child, str(database), port, drop))
+    process = context.Process(target=serve,
+        args=(child, str(database), port, drop, clock_offset, old_schedule_capability))
     process.start()
     child.close()
     try:
@@ -251,6 +261,116 @@ def verify(args: argparse.Namespace) -> dict:
             "whole_stage_accepted": False, "other_platforms_accepted": False, "os_key_store_accepted": False}
 
 
+def verify_scheduled(args: argparse.Namespace) -> dict:
+    binary = args.binary.resolve()
+    qt_bin = args.qt_bin.resolve()
+    evidence = args.evidence_dir.resolve()
+    evidence.mkdir(parents=True, exist_ok=False)
+    binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
+    frozen = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in SOURCES}
+    environment = os.environ.copy()
+    environment.update(QT_QPA_PLATFORM=args.platform, QT_SCALE_FACTOR="1", PYTHONIOENCODING="utf-8")
+    environment["PATH"] = str(qt_bin) + os.pathsep + environment.get("PATH", "")
+    environment["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
+    environment["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
+    records = []
+    cases = (("ordinary", 2, False, ""), ("ordinary", 10, True, ""),
+             ("stash", 2, True, ""), ("stash", 10, False, ""),
+             ("retry", 2, True, ""), ("ordinary", 2, False, "cancel"),
+             ("ordinary", 2, False, "old-capability"))
+    for case, count, silent, control in cases:
+        label = f"{case}-{count}-{control or 'send'}"
+        destination = evidence / label
+        destination.mkdir()
+        with tempfile.TemporaryDirectory(prefix="owned-native-scheduled-album-") as temporary:
+            directory = Path(temporary).resolve()
+            ui = directory / "ui"
+            preferences = ui / "Telegram-like"
+            preferences.mkdir(parents=True)
+            (preferences / "app_desktop_workflow_test.ini").write_bytes((
+                "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic")
+                + "\n").encode("utf-8"))
+            database = directory / "service.sqlite"
+            due = ((int(time.time() * 1000) + 179999) // 60000) * 60000
+
+            def launch(phase: str, port: int) -> dict:
+                config = {"phase": phase, "case": case, "count": count, "scheduled_at_ms": due,
+                          "silent": silent, "schedule_control": control, "lost_reply": case == "retry"}
+                (ui / "photo-album-input.json").write_bytes(json.dumps(config).encode("utf-8"))
+                command = [str(binary), "--ui-photo-album-outbox-smoke", "--host", "127.0.0.1",
+                           "--port", str(port), "--user", "alice", "--password", "alice_pw",
+                           "--device", "owned-native-scheduled-album", "--cache-file", str(ui / "owned-cache"),
+                           "--smoke-save-dir", str(ui)]
+                with (destination / (phase + ".log")).open("w", encoding="utf-8") as log:
+                    result = subprocess.run(command, cwd=ROOT, env=environment, stdout=log,
+                                            stderr=subprocess.STDOUT, timeout=90)
+                for path in ui.glob("photo-album-*"):
+                    if path.is_file():
+                        shutil.copy2(path, destination / path.name)
+                assert result.returncode == 0, (label, phase, result.returncode, str(destination))
+                log = (destination / (phase + ".log")).read_text(encoding="utf-8")
+                version = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", log)
+                assert version and version[1] == version[2] == args.expected_qt_version
+                return json.loads((ui / f"photo-album-{phase}.json").read_text(encoding="utf-8"))
+
+            with service(database, drop=case == "retry",
+                         old_schedule_capability=control == "old-capability") as first:
+                sent = launch("first", first["port"])
+                with Peer(("127.0.0.1", first["port"])) as bob:
+                    bob.login("bob")
+                    response = bob.request(MessageType.CONVERSATION_SYNC,
+                        {"conversation_ids": [PEER], "history_limits": {PEER: 100}})
+                    assert response["type"] == "conversation_sync", response
+                    assert not any(row.get("filename", "").startswith("album-source-")
+                        for row in response["payload"]["conversations"][0]["messages"])
+            assert first["result"]["scalar_init"] == 0
+            if control:
+                assert sent["refused"] and not first["result"]["init_keys"]
+                assert not ServerApplication(db_file=str(database)).state.message_send_receipts
+            else:
+                original = json.loads((destination / "photo-album-original.json").read_text())
+                key = original["request_id"]
+                assert original["scheduled_at_ms"] == due and original["newer_composer_kept"]
+                state = ServerApplication(db_file=str(database)).state
+                receipt = state.message_send_receipts[("u_alice", key)]
+                assert list(receipt.message_ids) == sent["message_ids"]
+                members = [row for row in state.conversations[PEER].messages
+                           if row["message_id"] in receipt.message_ids]
+                assert len(members) == count and len({row["grouped_id"] for row in members}) == 1
+                assert all(row["scheduled"] and row["scheduled_at_ms"] == due
+                           and row.get("silent", False) is silent for row in members)
+                for index, row in enumerate(members):
+                    expected = "Album caption retained" if index + 1 == count else (
+                        "First album caption" if index == 0 else "Photo " + str(index))
+                    assert row["text"] == expected and row["reply_to_message_id"] == "msg_1"
+                    if index == 0 or index + 1 == count:
+                        assert row["formatting"]["spans"] == [{"offset": 0, "length": 5, "tags": "**"}]
+                assert first["result"]["init_keys"] == [key] * (2 if case == "retry" else 1)
+                assert first["result"]["replays"] == ([False, True] if case == "retry" else [False])
+                with service(database, port=first["port"], clock_offset=240) as second:
+                    delivered = launch("due", second["port"])
+                    assert delivered["message_ids"] == sent["message_ids"]
+                    with Peer(("127.0.0.1", second["port"])) as bob:
+                        bob.login("bob")
+                        for index, member in enumerate(members):
+                            fetched = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST,
+                                {"attachment_id": member["attachment_id"]})
+                            assert fetched["type"] == "attachment_fetch_response", fetched
+                            body = base64.b64decode(fetched["payload"]["content_b64"], validate=True)
+                            assert hashlib.sha256(body).hexdigest() == original["body_sha256"][index]
+                assert first["pid"] != second["pid"]
+                assert delivered["client_pid"] != sent["client_pid"]
+            records.append({"case": label, "count": count, "silent": silent, "passed": True,
+                            "scheduled_at_ms": due, "fixture": "Captured Stash options and due service clock offset"})
+            (evidence / "completed.json").write_bytes(json.dumps(records, indent=2).encode("utf-8"))
+            print("[ok] scheduled native uploaded album", label, flush=True)
+    assert frozen == {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in SOURCES}
+    assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash
+    return {"passed": True, "cases": records, "binary_sha256": binary_hash,
+            "source_sha256": frozen, "whole_stages_accepted": False,
+            "boundary": "Actual date/quiet/Retry/native queue and due with durable service restart; owned PNGs, captured Stash and due clock are fixtures."}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -262,8 +382,9 @@ def main() -> None:
         "ordinary", "stash", "offline", "cache-save-failure", "corrupt-body", "remove-outbox"))
     parser.add_argument("--count", action="append", type=int, choices=(2, 10))
     parser.add_argument("--platform", choices=("offscreen", "windows"), default="offscreen")
+    parser.add_argument("--scheduled", action="store_true")
     args = parser.parse_args()
-    report = verify(args)
+    report = verify_scheduled(args) if args.scheduled else verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 
