@@ -262,9 +262,12 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
           drop_index: int, hold_comment_until: str, redacted_contact: bool = False,
           clock_file: str = "", checklist_fixture: bool = False,
           without_silent_album_capability: bool = False, gate_forward: bool = False,
-          audit_stash_drafts: bool = False) -> None:
+          audit_stash_drafts: bool = False, without_schedule_capability: bool = False,
+          scheduled_clock: bool = False) -> None:
     try:
         app = ServerApplication(db_file=database, clock=owned_clock(clock_file))
+        if scheduled_clock:
+            app.chat_service._now_ms = lambda: int(app.clock() * 1000)
         if checklist_fixture:
             app.state.account_features["u_alice"] = {"premium": True}
             app.state.save_runtime_state()
@@ -317,6 +320,8 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
             delivered = response.get("payload", {})
             if without_silent_album_capability and response.get("type") == "account_features_response":
                 delivered.pop("photo_album_forward_silent_supported", None)
+            if without_schedule_capability and response.get("type") == "account_features_response":
+                delivered.pop("message_forward_schedule_supported", None)
             if response.get("type") == "message_deliver" and (delivered.get("document_media") or {}).get("kind") == "file":
                 file_attachments.add(delivered["attachment_id"])
             if keyed_text or scalar or group:
@@ -371,13 +376,14 @@ def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[s
             drop_index: int = 0, hold_comment_until: str = "", redacted_contact: bool = False,
             clock_file: str = "", checklist_fixture: bool = False,
             without_silent_album_capability: bool = False, gate_forward: bool = False,
-            audit_stash_drafts: bool = False):
+            audit_stash_drafts: bool = False, without_schedule_capability: bool = False,
+            scheduled_clock: bool = False):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=serve, args=(child, str(database), port, fault, source_keys,
                                                 drop_index, hold_comment_until, redacted_contact, clock_file,
                                                 checklist_fixture, without_silent_album_capability, gate_forward,
-                                                audit_stash_drafts))
+                                                audit_stash_drafts, without_schedule_capability, scheduled_clock))
     process.start()
     child.close()
     state = {}
@@ -405,6 +411,187 @@ def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[s
         if "evidence" in state:
             Path(state["evidence"]).write_text(json.dumps(result, indent=2), encoding="utf-8")
         parent.close()
+
+
+def verify_scheduled_native(args: argparse.Namespace) -> dict:
+    binary, qt_bin, evidence = args.binary.resolve(), args.qt_bin.resolve(), args.evidence_dir.resolve()
+    assert binary.is_file() and qt_bin.is_dir()
+    evidence.mkdir(parents=True, exist_ok=False)
+    sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+    names = (
+        "client/src/backend/message_forward_options.h", "client/src/backend/backend_models.h",
+        "client/src/chat/chat_store.cpp", "client/src/transport/control_plane_client.cpp",
+        "client/src/app_desktop/main.cpp", "client/src/app_desktop/tests/photo_album_forward_batch_smoke.cpp",
+        "client/src/app_desktop/tests/photo_album_forward_smoke.h", "client/src/storage/chat_cache.cpp",
+        "client/src/app_desktop/desktop_local_passcode.cpp", "server/server/protocol.py",
+        "server/server/app.py", "server/server/services/chat.py", "server/server/message_sends.py",
+        "server/server/control_plane.py", "scripts/validate_scheduled_forward.py",
+        "scripts/validate_desktop_photo_album_forward_batches.py",
+        "scripts/validate_desktop_photo_album_forward.py", "scripts/validate_connection_resume.py",
+        "scripts/validate_message_forward_once.py", "scripts/validation_media.py",
+        "scripts/validate_chat_photo_albums.py", "scripts/validate_template_photo_batch.py",
+    )
+    inputs = {name: sha(ROOT / name) for name in names}
+    digest = sha(binary)
+    environment = os.environ.copy()
+    environment.update(QT_QPA_PLATFORM=args.platform, QT_SCALE_FACTOR="1", PYTHONIOENCODING="utf-8")
+    environment["PATH"] = str(qt_bin) + os.pathsep + environment.get("PATH", "")
+    environment["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
+    environment["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
+    control = args.schedule_control
+    refused = control not in ("normal", "lost-ack")
+    records = []
+    for case in args.case:
+        folder = evidence / case
+        folder.mkdir()
+        with tempfile.TemporaryDirectory(prefix="owned-native-scheduled-original-") as temporary:
+            root = Path(temporary).resolve()
+            ui = root / "ui"
+            preferences = ui / "Telegram-like"
+            preferences.mkdir(parents=True)
+            (preferences / "app_desktop_workflow_test.ini").write_bytes(
+                ("[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic") + "\n").encode("utf-8"))
+            database = root / "service.sqlite"
+            clock_file = root / "clock-offset.txt"
+            clock_file.write_bytes(b"0")
+            seed_keys = ("scheduled.native.source",)
+            config = {"scheduled": True, "schedule_control": control, "entry": "ordinary",
+                "record_case": case, "case": case, "source_groups": [], "independent_source": False,
+                "options": 2 if case == "scalar-photo" else 0, "silent": args.silent,
+                "without_comment": control != "comment",
+                "comment": "Original forward comment" if control == "comment" else "",
+                "photo": case != "scalar-text"}
+
+            def launch(phase: str, port: int) -> dict:
+                config["phase"] = phase
+                (ui / "album-forward-input.json").write_bytes(json.dumps(config).encode("utf-8"))
+                command = [str(binary), "--ui-photo-album-forward-smoke", "--host", "127.0.0.1", "--port", str(port),
+                    "--user", "alice", "--password", "alice_pw", "--device", "owned-native-scheduled-original",
+                    "--cache-file", str(ui / "owned-scheduled-forward-cache"), "--smoke-save-dir", str(ui)]
+                with (folder / (phase + ".log")).open("w", encoding="utf-8") as stream:
+                    result = subprocess.run(command, cwd=ROOT, env=environment, stdout=stream,
+                        stderr=subprocess.STDOUT, timeout=90)
+                for path in (*ui.glob("scheduled-forward-*"), *ui.glob("album-batch-*.json")):
+                    if path.is_file():
+                        shutil.copy2(path, folder / path.name)
+                (folder / (phase + "-status.json")).write_bytes(json.dumps({"exit": result.returncode,
+                    "binary_unchanged": sha(binary) == digest}, indent=2).encode("utf-8"))
+                assert result.returncode == 0, f"Scheduled native {case}/{control}/{phase} failed; see {folder}"
+                log = (folder / (phase + ".log")).read_text(encoding="utf-8", errors="replace")
+                assert "compile=6.11.3 runtime=6.11.3" in log and "[ok] actual native durable photo-album forwarding" in log
+                return json.loads((ui / ("album-batch-" + phase + ".json")).read_text(encoding="utf-8"))
+
+            with service(database, fault="scalar" if control == "lost-ack" else "", source_keys=seed_keys,
+                    clock_file=str(clock_file), without_schedule_capability=control == "old-capability",
+                    scheduled_clock=True) as first:
+                with Peer(("127.0.0.1", first["port"])) as alice, Peer(("127.0.0.1", first["port"])) as bob:
+                    alice.login("alice")
+                    bob.login("bob")
+                    source = open_chat(alice, alice.actor)["conversation_id"]
+                    if control == "group":
+                        album = send_album(alice, seed_keys[0], conversation_id=source)
+                        rows = album["messages"]
+                        identifiers = album["message_ids"]
+                        config["source_groups"] = [identifiers]
+                    elif config["photo"]:
+                        photo = upload_document(alice, conversation_id=source, filename="native-scheduled.png",
+                            mime_type="image/png", contents=PHOTOS[0][1], caption="Original scheduled photo",
+                            request_id=seed_keys[0])
+                        rows, identifiers = [photo], [photo["message_id"]]
+                    else:
+                        text = expect(alice, MessageType.MESSAGE_SEND, {"conversation_id": source,
+                            "text": "Original scheduled native text"}, "message_deliver")
+                        rows, identifiers = [text], [text["message_id"]]
+                    expect(alice, MessageType.DRAFT_SAVE_REQUEST, {"conversation_id": source,
+                        "text": "Owned source cloud draft"}, "draft_save_response")
+                    drafts = expect(alice, MessageType.DRAFT_LIST_REQUEST, {}, "draft_list_response")
+                    source_draft = next(row for row in drafts["drafts"] if row["conversation_id"] == source)
+                    target = expect(bob, MessageType.CONVERSATION_SYNC,
+                        {"conversation_ids": [PEER]}, "conversation_sync")
+                    baseline = target_snapshot(next(room["messages"] for room in target["conversations"]
+                        if room["conversation_id"] == PEER))
+                    seed_session_hash = hashlib.sha256(alice.credential.encode("utf-8")).hexdigest()
+                    config.update(source=source, destination=PEER, ids=list(reversed(identifiers)),
+                        ordered_ids=identifiers, count=len(identifiers), baseline_target_ids=list(baseline),
+                        scheduled_at_ms=(int(time.time() * 1000) // 60000 + 3) * 60000,
+                        expected_operations=[{"kind": "group" if control == "group" else "scalar",
+                            "ids": identifiers, "photo": config["photo"]}])
+                first_native = launch("first", first["port"])
+            observed = first["result"]
+            (folder / "first-observed.json").write_bytes(json.dumps(observed, indent=2).encode("utf-8"))
+            assert not observed["groups"] and not observed["new_uploads"] and not observed["text"]
+            assert all(row["session_hash"] == seed_session_hash for row in observed["all_text_requests"]), \
+                "Scheduled no-comment/refusal attempted native text send"
+            requests = [item["request"] for item in observed["scalars"]]
+            if refused:
+                assert not requests and first_native["scheduled_refusal"] and first_native["input_preserved"]
+            else:
+                expected_attempts = 2 if control == "lost-ack" else 1
+                assert len(requests) == expected_attempts
+                assert all(item == requests[0] for item in requests)
+                assert requests[0]["request_id"] == first_native["request_id"]
+                assert requests[0]["scheduled_at_ms"] == config["scheduled_at_ms"]
+                assert requests[0].get("silent", False) == args.silent
+                assert requests[0]["source_message_id"] == identifiers[0]
+                assert requests[0]["drop_author"] == requests[0]["drop_media_captions"] == (case == "scalar-photo")
+                assert observed["dropped"] == ([requests[0]["request_id"]] if control == "lost-ack" else [])
+                assert first_native["original_cache_captured"] and first_native["newer_input_preserved"]
+            with service(database, source_keys=seed_keys, clock_file=str(clock_file), scheduled_clock=True) as audit:
+                with Peer(("127.0.0.1", audit["port"])) as alice, Peer(("127.0.0.1", audit["port"])) as bob:
+                    alice.login("alice")
+                    bob.login("bob")
+                    target = expect(bob, MessageType.CONVERSATION_SYNC,
+                        {"conversation_ids": [PEER]}, "conversation_sync")
+                    current = next(room["messages"] for room in target["conversations"] if room["conversation_id"] == PEER)
+                    assert target_snapshot(current) == baseline, "Scheduled original reached recipient before due"
+                    queued = expect(alice, MessageType.SCHEDULED_MESSAGES_LIST_REQUEST,
+                        {"conversation_id": PEER}, "scheduled_messages_response")["messages"]
+                    assert len(queued) == (0 if refused else 1)
+                    drafts = expect(alice, MessageType.DRAFT_LIST_REQUEST, {}, "draft_list_response")
+                    assert next(row for row in drafts["drafts"] if row["conversation_id"] == source) == source_draft
+                    if not refused:
+                        row = queued[0]
+                        assert row["message_id"] == first_native["canonical_id"]
+                        assert row["scheduled"] and row["scheduled_at_ms"] == config["scheduled_at_ms"]
+                        assert row["silent"] == args.silent and not row.get("grouped_id")
+                        assert row["text"] == ("" if case == "scalar-photo" else rows[0]["text"])
+                        assert row["attachment_id"] == rows[0].get("attachment_id", "")
+            if refused:
+                records.append({"case": case, "control": control, "passed": True,
+                    "no_forward_or_text_effect": True, "source_cloud_draft_preserved": True})
+                continue
+            config["canonical_id"] = first_native["canonical_id"]
+            clock_file.write_bytes(b"300")
+            with service(database, first["port"], source_keys=seed_keys,
+                    clock_file=str(clock_file), scheduled_clock=True) as released:
+                with Peer(("127.0.0.1", released["port"])) as bob:
+                    bob.login("bob")
+                    deadline = time.monotonic() + 5
+                    copies = []
+                    while time.monotonic() < deadline:
+                        target = expect(bob, MessageType.CONVERSATION_SYNC,
+                            {"conversation_ids": [PEER]}, "conversation_sync")
+                        current = next(room["messages"] for room in target["conversations"] if room["conversation_id"] == PEER)
+                        copies = [row for row in current if row["message_id"] not in baseline]
+                        if copies:
+                            break
+                        time.sleep(0.05)
+                    assert len(copies) == 1 and copies[0]["message_id"] == config["canonical_id"]
+                    no_comment_copies(current, baseline, [config["canonical_id"]])
+                    assert not copies[0]["scheduled"] and not copies[0]["scheduled_at_ms"]
+                    if config["photo"]:
+                        body = expect(bob, MessageType.ATTACHMENT_FETCH_REQUEST,
+                            {"attachment_id": copies[0]["attachment_id"]}, "attachment_fetch_response")
+                        assert base64.b64decode(body["content_b64"], validate=True) == PHOTOS[0][1]
+                due_native = launch("due", released["port"])
+                assert due_native["canonical_id"] == config["canonical_id"] and due_native["newer_input_preserved"]
+            records.append({"case": case, "control": control, "passed": True,
+                "request_id": first_native["request_id"], "canonical_id": config["canonical_id"],
+                "recipient_hidden_until_due": True, "exact_once_after_restart": True,
+                "source_cloud_draft_preserved": True, "clock_fixture_seconds": 300})
+    assert sha(binary) == digest and all(sha(ROOT / name) == value for name, value in inputs.items())
+    return {"passed": True, "cases": records, "binary_sha256": digest,
+        "inputs_unchanged": True, "boundary": "Actual scheduled native controls and durable Python. Owned generated media/ACK loss/older feature/cache/time fixtures; no full-page/platform/stage acceptance."}
 
 
 def verify(args: argparse.Namespace) -> dict:
@@ -1227,6 +1414,9 @@ def main() -> None:
     parser.add_argument("--expire-poll-on-loss", action="store_true")
     parser.add_argument("--append-poll-on-loss", action="store_true")
     parser.add_argument("--silent", action="store_true")
+    parser.add_argument("--scheduled", action="store_true")
+    parser.add_argument("--schedule-control", choices=("normal", "lost-ack", "old-capability", "cache",
+        "stale", "cancel", "comment", "group"), default="normal")
     parser.add_argument("--without-comment", action="store_true")
     parser.add_argument("--recipient-batch", action="store_true")
     parser.add_argument("--batch-stale-quiet-menu", action="store_true")
@@ -1234,6 +1424,22 @@ def main() -> None:
     parser.add_argument("--stale-stash-menu", action="store_true")
     parser.add_argument("--without-silent-album-capability", action="store_true")
     args = parser.parse_args()
+    if args.schedule_control != "normal" and not args.scheduled:
+        parser.error("--schedule-control requires --scheduled")
+    if args.scheduled:
+        allowed = {"normal"} if args.schedule_control == "group" else {"scalar-text", "scalar-direct-photo", "scalar-photo"}
+        if not args.case or any(case not in allowed for case in args.case):
+            parser.error("--scheduled requires explicit bounded scalar cases, or normal for grouped refusal")
+        if args.stash or args.recipient_batch or args.stale_stash_menu or args.batch_stale_quiet_menu \
+                or args.without_silent_album_capability or args.poll_configuration \
+                or args.poll_option_photos or args.poll_question_photo or args.poll_feedback_photo \
+                or args.expire_poll_on_loss or args.append_poll_on_loss:
+            parser.error("--scheduled covers only the ordinary scalar composer and declared schedule controls")
+        if args.without_comment == (args.schedule_control == "comment"):
+            parser.error("--scheduled requires --without-comment except for the explicit comment refusal")
+        report = verify_scheduled_native(args)
+        (args.evidence_dir / "verification.json").write_bytes(json.dumps(report, indent=2).encode("utf-8"))
+        return
     if args.recipient_batch and (args.stash or args.stale_stash_menu or not args.case
             or any(case not in RECIPIENT_BATCH_CASES for case in args.case)):
         parser.error("--recipient-batch requires explicit bounded normal/large/mixed/scalar/cache cases without stash")

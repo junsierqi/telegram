@@ -137,6 +137,7 @@ def forward_intent_fingerprint(
     drop_author: bool,
     drop_media_captions: bool,
     silent: bool = False,
+    scheduled_at_ms: int = 0,
 ) -> str:
     intent = {
         "operation": "message_forward",
@@ -148,6 +149,8 @@ def forward_intent_fingerprint(
     }
     if silent:
         intent["silent"] = True
+    if scheduled_at_ms:
+        intent["scheduled_at_ms"] = scheduled_at_ms
     return intent_fingerprint(intent)
 
 

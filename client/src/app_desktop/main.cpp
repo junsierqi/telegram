@@ -53367,7 +53367,65 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     comment.spans.push_back({0, 8, "**"});
                 }
                 composer_->setRichState(comment);
-                if (config.value("entry").toString() == "stash") {
+                if (config.value("scheduled").toBool()) {
+                    const auto original_forward = composer_snapshot();
+                    show_send_options_menu();
+                    auto* menu = findChild<QMenu*>("sendOptionsMenu");
+                    require(menu && menu->isVisible(), "Actual scheduled forward menu unavailable");
+                    QAction* schedule = nullptr;
+                    for (auto* item : menu->actions()) {
+                        if (item->text() == "Schedule message" || item->text() == "Set a reminder") {
+                            schedule = item;
+                        }
+                    }
+                    require(schedule, "Actual forward schedule action missing");
+                    menu->close();
+                    schedule->trigger();
+                    auto page = QPointer<NativeDateTimeDialog>(
+                        dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal")));
+                    require(page && page->isVisible(), "Empty-comment Forward did not open actual date picker");
+                    const auto due = config.value("scheduled_at_ms").toVariant().toLongLong();
+                    const auto date = QDateTime::fromMSecsSinceEpoch(due);
+                    page->setDate(date.date());
+                    page->body()->clock->hours()->setText(date.time().toString("HH"));
+                    page->body()->clock->minutes()->setText(date.time().toString("mm"));
+                    require(page->collect() == due, "Actual forward date controls changed requested time");
+                    require(save_gui_smoke_capture(page, "scheduled-forward-picker"),
+                        "Scheduled forward picker capture failed");
+                    const auto control = config.value("schedule_control").toString();
+                    if (control == "cancel") {
+                        page->findChild<QPushButton*>("dateTimeCancel")->click();
+                    } else if (control == "stale") {
+                        composer_->setText("Newer forward draft");
+                        page->submitButton()->click();
+                    } else if (config.value("silent").toBool()) {
+                        page->submitButton()->customContextMenuRequested(QPoint(1, 1));
+                        auto* quiet = page->findChild<QMenu*>("scheduleSilentMenu");
+                        require(quiet && quiet->isVisible() && !quiet->actions().isEmpty(),
+                            "Actual date picker quiet action unavailable");
+                        require(save_gui_smoke_capture(quiet, "scheduled-forward-silent-menu"),
+                            "Scheduled quiet menu capture failed");
+                        quiet->actions().front()->trigger();
+                        quiet->close();
+                    } else {
+                        page->submitButton()->click();
+                    }
+                    if (control == "old-capability" || control == "cache"
+                            || control == "comment" || control == "group") {
+                        require(page && page->isVisible() && page->collect() == due
+                            && composer_reply_mode_ == "Forward" && composer_forward_source_ == source
+                            && composer_forward_targets_ == original_forward.forward_targets
+                            && composer_forward_token_ == original_forward.forward_token
+                            && composer_forward_options_ == original_forward.forward_options
+                            && composer_->richState() == comment,
+                            "Refused scheduled forward discarded date/selection/input");
+                        require(save_gui_smoke_capture(page, "scheduled-forward-refused"),
+                            "Scheduled forward refusal capture failed");
+                    } else {
+                        require(!page || !page->isVisible(), "Actual scheduled forward date did not finish");
+                    }
+                    return;
+                } else if (config.value("entry").toString() == "stash") {
                     require(exchange_compose_stash(), "Actual forward Stash unavailable");
                     composer_->setText("Newer forward draft");
                     show_compose_stash_menu(mapToGlobal(QPoint(440, 220)));
@@ -69594,7 +69652,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void show_schedule_message_dialog(bool stash=false,QPointer<NativeSendFilesDialog> files={},std::function<bool(qint64,bool,int)> mediaCommit={},std::function<bool()> mediaValid={}) {
-        const auto* peer=store_.selected_conversation(); if(!peer || !client_ || (!stash && !files && !mediaCommit && composer_->text().trimmed().isEmpty()) || selected_peer_read_only()) return;
+        const auto* peer=store_.selected_conversation();
+        if (!peer || !client_ || (!stash && !files && !mediaCommit
+                && composer_->text().trimmed().isEmpty() && composer_reply_mode_ != "Forward")
+                || selected_peer_read_only()) {
+            return;
+        }
         if(stash && !compose_stash_allowed()) return;
         if(files && (files->preparing() || (files->contextValid && !files->contextValid()))) return;
         const auto name=files ? "sendFilesScheduleModal" : stash ? "scheduleStashModal" : mediaCommit ? "scheduleMediaModal" : "scheduleMessageModal";
@@ -69605,6 +69668,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::shared_ptr<const char> stashIdentity;
         if(stash){const auto& entries=compose_stashes(scheduled);const auto entry=entries.constFind(key);if(entry==entries.cend()||entry->sending)return;stashIdentity=entry->identity;if(!entry->files.empty()&&entry->files.front().schedule_draft_ms>QDateTime::currentMSecsSinceEpoch()+10000)initial=entry->files.front().schedule_draft_ms;}
         auto* dialog=make_native_date_time_dialog(name,reminder ? "Remind me on..." : "Send this message on...","Schedule",initial);
+        if (!stash && !files && !mediaCommit && composer_reply_mode_ == "Forward") {
+            const auto captured = composer_snapshot();
+            const auto previous = dialog->contextValid;
+            dialog->contextValid = [this, previous, captured, provider, generation, scope, key] {
+                return (!previous || previous()) && client_ == provider && session_generation_ == generation
+                    && store_.account_scope() == scope && qstr(store_.selected_conversation_id()) == key
+                    && composer_reply_mode_ == "Forward" && composer_forward_token_ == captured.forward_token
+                    && composer_forward_source_ == captured.forward_source
+                    && composer_forward_targets_ == captured.forward_targets
+                    && composer_forward_options_ == captured.forward_options
+                    && composer_snapshot_state(composer_snapshot()) == composer_snapshot_state(captured);
+            };
+        }
         if(stash){const auto previous=dialog->contextValid;dialog->contextValid=[this,previous,stashIdentity,key,scheduled]{if(previous&&!previous())return false;const auto& entries=compose_stashes(scheduled);const auto entry=entries.constFind(key);return entry!=entries.cend()&&entry->identity==stashIdentity&&!entry->sending;};}
         if(mediaValid){const auto previous=dialog->contextValid;dialog->contextValid=[previous,mediaValid]{return (!previous||previous())&&mediaValid();};}
         if(files) { const auto current=dialog->contextValid; dialog->contextValid=[current,files] { return files && (!current || current()) && (!files->contextValid || files->contextValid()); }; connect(files,&QDialog::finished,dialog,&QDialog::reject); }
@@ -69656,6 +69732,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(composer_->requiresRichSubmission() && (!client_ || desktop_ui::is_preview_backend(*client_) || composer_reply_mode_=="Forward")) {
                 show_native_toast("Scheduling formatted text isn't available here. Your draft has been kept.",page);
                 return false;
+            }
+            if (composer_reply_mode_ == "Forward") {
+                return send_message(silent, time);
             }
             send_message(silent,time);
             return true;
@@ -70447,8 +70526,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
         }
         if (composer_reply_mode_ == "Forward") {
-            send_forward_draft(silent, scheduled_at_ms);
-            return false;
+            if (schedule_repeat_period) {
+                show_native_toast("Repeating forwarded messages isn't available. Your draft has been kept.");
+                return false;
+            }
+            return send_forward_draft(silent, scheduled_at_ms);
         }
         if (!client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) {
             return false;
@@ -71332,13 +71414,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
-    void send_forward_draft(bool silent,long long scheduledAt) {
-        if(!client_ || forward_inflight_ || selected_peer_read_only() || composer_forward_source_.isEmpty() || composer_reply_target_id_.isEmpty()) return;
-        if (scheduledAt > 0 || scheduled_history_active()) {
-            show_native_toast("Forward scheduling isn't available for this account yet.");
-            return;
+    bool send_forward_draft(bool silent, long long scheduled_at_ms) {
+        if (!client_ || forward_inflight_ || selected_peer_read_only()
+                || composer_forward_source_.isEmpty() || composer_reply_target_id_.isEmpty()) {
+            return false;
         }
-        submit_forward_draft(store_.selected_conversation_id(), composer_snapshot(), {}, {}, false, false, silent);
+        if (scheduled_history_active()) {
+            show_native_toast("Forward from the ordinary chat. Your draft has been kept.");
+            return false;
+        }
+        return submit_forward_draft(store_.selected_conversation_id(), composer_snapshot(), {}, {},
+            false, false, silent, scheduled_at_ms);
     }
 
     bool can_forward_references() const {
@@ -71658,7 +71744,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const std::string& previous_peer, const std::function<void(const ComposerSnapshot&)>& completed,
             bool preserve_destination_draft, bool consume_stash, const std::shared_ptr<ForwardCommentState>& state,
             const NativeRichTextState& raw, const std::string& text, const backend::TextFormatting& formatting,
-            const std::vector<std::string>& sources, bool silent) {
+            const std::vector<std::string>& sources, bool silent, long long scheduled_at_ms) {
         if (!can_forward_references() || (!state->operations.empty() && (state->scope != store_.account_scope()
                 || forward_reference_actor(state->operations.front().intent) != store_.current_user_id()))) {
             show_native_toast("Reliable forwarding isn't available for this account. Your draft has been kept.");
@@ -71743,7 +71829,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows);
             const backend::MessageForwardOptions options{
-                submitted.forward_options > 0, submitted.forward_options == 2, silent};
+                submitted.forward_options > 0, submitted.forward_options == 2, silent, scheduled_at_ms};
             std::vector<telegram_like::client::chat::MessageForwardSourceSnapshot> partitions;
             if (rows) {
                 for (const auto& id : sources) {
@@ -71861,7 +71947,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     bool submit_forward_draft(const std::string& destination, const ComposerSnapshot& submitted,
             const std::string& previousDraftPeer = {},
             const std::function<void(const ComposerSnapshot&)>& stashedCompletion = {},
-            bool preserve_destination_draft = false, bool consume_stash = false, bool silent = false) {
+            bool preserve_destination_draft = false, bool consume_stash = false, bool silent = false,
+            long long scheduled_at_ms = 0) {
         if (!client_ || destination.empty() || forward_inflight_) {
             return false;
         }
@@ -71903,6 +71990,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const auto album_sources = forward_reference_selection(
             submitted.forward_source, targets, submitted.forward_rows);
+        if (scheduled_at_ms) {
+            const auto* features = accepted_send_features();
+            const backend::MessageForwardOptions requested{false, false, silent, scheduled_at_ms};
+            if (!requested.valid()
+                    || scheduled_at_ms <= QDateTime::currentMSecsSinceEpoch()) {
+                show_native_toast("Choose a future forwarding time. Your draft has been kept.");
+                return false;
+            }
+            if (!reliable || !can_forward_references() || !features
+                    || !features->message_forward_schedule_supported) {
+                show_native_toast("This account cannot schedule forwarded messages yet. Your draft has been kept.");
+                return false;
+            }
+            if (has_comment || targets.size() != 1 || album_sources.size() != 1) {
+                show_native_toast("Schedule one message without a comment. Your draft has been kept.");
+                return false;
+            }
+        }
         if (silent) {
             const auto* features = accepted_send_features();
             const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows);
@@ -71940,7 +72045,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             return submit_reference_forward(destination, submitted, previousDraftPeer,
                 stashedCompletion, preserve_destination_draft, consume_stash, comment_state,
-                raw, text, formatting, album_sources, silent);
+                raw, text, formatting, album_sources, silent, scheduled_at_ms);
         }
         // Unsupported repeated group members must never fall through to a scalar loop.
         if (const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows)) {

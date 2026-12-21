@@ -201,6 +201,100 @@ backend::MessageResult acknowledgement(
     return result;
 }
 
+void verify_scheduled_state() {
+    constexpr auto due = 2000000000000LL;
+    for (const auto content : {SourceContent::Text, SourceContent::Photo}) {
+        for (const bool silent : {false, true}) {
+            for (const int current : {0, 1, 2}) {
+                auto store = source_store(content);
+                backend::MessageResult previous;
+                previous.ok = true;
+                previous.conversation_id = target;
+                previous.message_id = "msg_previous";
+                previous.sender_user_id = "u_alice";
+                previous.text = "Previous ordinary message";
+                previous.created_at_ms = 2000;
+                store.apply_sent_message(target, previous);
+                const backend::MessageForwardOptions options{false, false, silent, due};
+                const auto original = store.add_pending_message_forward(source, "msg_source_0", target, options);
+                require(original && original->options == options, "Scheduled scalar original was not captured");
+                const auto* pending = row(store, target, original->local_message_id);
+                require(pending && !pending->scheduled && !pending->scheduled_at_ms
+                    && pending->delivery_state == "pending", "Unconfirmed schedule lost its ordinary retry row");
+                const auto encoded = snapshot(store);
+                auto restored = owned_store();
+                std::istringstream input(encoded);
+                require(restored.load_from_stream(input)
+                    && restored.pending_message_forward(target, original->local_message_id) == original,
+                    "Protected scheduled original changed across reload");
+                require(restored.fail_pending_message_forward(*original, "transport_error")
+                    && row(restored, target, original->local_message_id)->delivery_state == "failed"
+                    && restored.retry_pending_message_forward(target, original->local_message_id) == original,
+                    "Scheduled failure/retry changed original key or time");
+                auto result = acknowledgement(*original, content);
+                result.scheduled = true;
+                result.scheduled_at_ms = due;
+                result.created_at_ms = due;
+                const auto retained = snapshot(restored);
+                for (const auto& change : std::vector<std::function<void(backend::MessageResult&)>>{
+                        [](auto& value) { ++value.scheduled_at_ms; ++value.created_at_ms; },
+                        [](auto& value) { value.scheduled = false; },
+                        [](auto& value) { value.replayed = true; value.scheduled_at_ms = -1; },
+                        [](auto& value) { value.schedule_repeat_period = 86400; }}) {
+                    auto bad = result;
+                    change(bad);
+                    require(!restored.resolve_pending_message_forward(*original, bad)
+                        && snapshot(restored) == retained, "Malformed scheduled receipt partly settled original");
+                }
+                if (current == 1) {
+                    result.replayed = true;
+                    result.scheduled_at_ms += 5000;
+                    result.created_at_ms = result.scheduled_at_ms;
+                } else if (current == 2) {
+                    result.replayed = true;
+                    result.scheduled = false;
+                    result.scheduled_at_ms = 0;
+                    result.created_at_ms = 5000;
+                }
+                require(restored.resolve_pending_message_forward(*original, result)
+                    && !restored.pending_message_forward(target, original->local_message_id),
+                    "Scheduled original did not settle current receipt");
+                const auto* settled = row(restored, target, result.message_id);
+                require(settled && settled->scheduled == result.scheduled
+                    && settled->scheduled_at_ms == result.scheduled_at_ms,
+                    "Current scheduled/released canonical state was lost");
+                for (const auto& peer : restored.conversation_view()) {
+                    if (peer.conversation_id == target) {
+                        require(peer.last_message_id == (current == 2 ? result.message_id : previous.message_id),
+                            "Queued future message advanced ordinary conversation summary");
+                    }
+                }
+                for (const auto& replacement : {std::string("true"), std::string("0"),
+                        std::string("-1"), std::string("2000000000000.5"), std::string("253402300800000")}) {
+                    auto corrupt = encoded;
+                    const auto at = corrupt.find("\"scheduled_at_ms\":" + std::to_string(due));
+                    require(at != std::string::npos, "Original date field was not serialized");
+                    corrupt.replace(at, std::string("\"scheduled_at_ms\":" + std::to_string(due)).size(),
+                        "\"scheduled_at_ms\":" + replacement);
+                    auto protected_store = owned_store();
+                    const auto before = snapshot(protected_store);
+                    std::istringstream invalid(corrupt);
+                    require(!protected_store.load_from_stream(invalid) && snapshot(protected_store) == before,
+                        "Malformed original date changed protected state");
+                }
+            }
+        }
+    }
+    auto comments = source_store();
+    const auto local = comments.add_pending_text_send(target, "Retained original comment");
+    const auto comment = comments.pending_text_send(target, local);
+    const auto before = snapshot(comments);
+    require(comment && !comments.add_pending_message_forward(source, "msg_source_0", target,
+        {false, false, false, due}, comment) && snapshot(comments) == before,
+        "Unsupported scheduled linked comment created partial forward");
+    std::cout << "[ok] scheduled scalar immutable cache/retry/current receipt/summary/type bounds\n";
+}
+
 void verify_state() {
     int executions = 0;
     for (const auto content : {SourceContent::Text, SourceContent::Photo, SourceContent::File,
@@ -1271,6 +1365,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 1) {
             verify_state();
+            verify_scheduled_state();
         } else if (argc == 3 && std::string(argv[1]) == "emit") {
             emit_fixtures(argv[2]);
         } else if (argc == 4 && std::string(argv[1]) == "decode") {

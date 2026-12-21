@@ -48,7 +48,7 @@ bool valid_pending_message_forward(const PendingMessageForward& intent) {
         && valid_id(intent.local_message_id, 256) && intent.local_message_id.starts_with("local_")
         && intent.local_message_id.size() > 6 && valid_id(intent.source_message_id, 256)
         && !intent.source_message_id.starts_with("local_") && backend::valid_send_request_id(intent.request_id)
-        && intent.options.valid() && (!intent.comment
+        && intent.options.valid() && (!intent.options.scheduled_at_ms || !intent.comment) && (!intent.comment
             || (valid_id(intent.comment->local_message_id, 256)
                 && intent.comment->local_message_id.starts_with("local_")
                 && intent.comment->local_message_id.size() > 6
@@ -113,6 +113,7 @@ bool valid_pending_photo_album_forward(const PendingPhotoAlbumForward& intent) {
     if (intent.account_scope.empty() || !valid_id(intent.sender_user_id, 128)
             || !valid_id(intent.conversation_id, 128) || !valid_id(intent.source_conversation_id, 128)
             || !backend::valid_send_request_id(intent.request_id) || !intent.options.valid()
+            || intent.options.scheduled_at_ms
             || intent.grouped_id != "media_group_" + intent.request_id
             || !media::valid_media_group_id(intent.grouped_id)
             || intent.parts.size() < 2 || intent.parts.size() > media::media_group_max_items) {
@@ -217,7 +218,7 @@ bool canonical_forward_photo(const Message& message) {
         && message.delivery_state != "pending" && message.delivery_state != "failed";
 }
 
-bool scalar_forward_content(const Message& message) {
+bool scalar_forward_content(const Message& message, bool allow_schedule = false) {
     const bool reference_document = (media::is_sent_as_file(message.document_media)
             || (message.document_media && ((message.document_media->kind == media::DocumentMediaKind::Regular
                     && message.mime_type == "video/mp4")
@@ -255,7 +256,11 @@ bool scalar_forward_content(const Message& message) {
         && !message.document_media && message.grouped_id.empty() && !message.contact_card;
     return (message.contact_card ? contact : message.poll ? poll : (text || attachment))
         && formatting && message.created_at_ms > 0
-        && !message.scheduled && !message.scheduled_at_ms && !message.schedule_repeat_period
+        && !message.schedule_repeat_period
+        && (allow_schedule ? (message.scheduled_at_ms >= 0 && message.scheduled_at_ms <= 253402300799999LL
+                && message.scheduled == (message.scheduled_at_ms > 0)
+                && (!message.scheduled || message.created_at_ms == message.scheduled_at_ms))
+            : (!message.scheduled && !message.scheduled_at_ms))
         && !message.checklist
         && !message.call_action && !message.pin_action;
 }
@@ -304,6 +309,7 @@ bool canonical_comment_id(const std::string& value) {
 
 bool photo_album_forward_member_metadata(const Message& message) {
     return message.send_forward_source && message.send_forward_source->options.valid()
+        && !message.send_forward_source->options.scheduled_at_ms
         && message.silent == message.send_forward_source->options.silent
         && (message.send_forward_source->comment
             ? (message.send_forward_source->confirmed_comment_message_id.empty()
@@ -1954,7 +1960,8 @@ bool ChatStore::publish_send_receipt(const std::string& conversation_id,
         }
         const auto last = std::find_if(changed.messages.begin(), changed.messages.end(),
             [&](const auto& row) { return row.message_id == changed.last_message_id; });
-        if (!known->deleted && (last == changed.messages.end() || known->created_at_ms > last->created_at_ms
+        if (!known->deleted && !known->scheduled
+                && (last == changed.messages.end() || known->created_at_ms > last->created_at_ms
                 || (known->created_at_ms == last->created_at_ms
                     && (ids.contains(last->message_id) || last->message_id == ordered_after_message_id)))) {
             changed.last_message_id = known->message_id;
@@ -2202,7 +2209,10 @@ bool ChatStore::resolve_pending_message_forward(const PendingMessageForward& int
     const bool full_reference = canonical_comment_id(result.forwarded_from_message_id)
         && valid_actor(result.forwarded_from_conversation_id) && valid_actor(result.forwarded_from_sender_user_id)
         && result.forwarded_from_name.empty();
-    if (!scalar_forward_content(delivered) || !result.reply_to_message_id.empty() || !result.story_reply_to_id.empty()
+    if (!scalar_forward_content(delivered, intent.options.scheduled_at_ms > 0)
+            || (intent.options.scheduled_at_ms && !result.replayed
+                && (!result.scheduled || result.scheduled_at_ms != intent.options.scheduled_at_ms))
+            || !result.reply_to_message_id.empty() || !result.story_reply_to_id.empty()
             || result.silent != intent.options.silent || result.business_bot
             || result.forwarded_from_name.find('\0') != std::string::npos
             || (intent.options.drop_author && provenance)
@@ -3611,6 +3621,9 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
                 if (source->options.silent) {
                     out << ",\"silent\":true";
                 }
+                if (source->options.scheduled_at_ms) {
+                    out << ",\"scheduled_at_ms\":" << source->options.scheduled_at_ms;
+                }
                 if (source->comment) {
                     out << ",\"comment\":{\"local_message_id\":";
                     write_string(out, source->comment->local_message_id);
@@ -4010,8 +4023,13 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                         const auto* drop_captions = captions ? std::get_if<bool>(&captions->storage) : nullptr;
                         const auto* silent_value = fields ? find_member(*fields, "silent") : nullptr;
                         const auto* silent = silent_value ? std::get_if<bool>(&silent_value->storage) : nullptr;
+                        const auto* date_value = fields ? find_member(*fields, "scheduled_at_ms") : nullptr;
+                        const auto* date = date_value ? std::get_if<double>(&date_value->storage) : nullptr;
                         const auto* comment_value = fields ? find_member(*fields, "comment") : nullptr;
-                        if (!fields || fields->size() != 4 + (comment_value ? 1 : 0) + (silent_value ? 1 : 0)
+                        if (!fields || fields->size() != 4 + (comment_value ? 1 : 0)
+                                    + (silent_value ? 1 : 0) + (date_value ? 1 : 0)
+                                || (date_value && (!date || !std::isfinite(*date) || *date <= 0
+                                    || *date > 253402300799999.0 || std::floor(*date) != *date || comment_value))
                                 || (silent_value && (!silent || !*silent)) || !source || !source->as_string()
                                 || !identifier || !identifier->as_string() || !drop_author || !drop_captions
                                 || (*drop_captions && !*drop_author)) {
@@ -4021,7 +4039,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                             return false;
                         }
                         forward_source = PendingPhotoAlbumForwardSource{*source->as_string(), *identifier->as_string(),
-                            {*drop_author, *drop_captions, silent && *silent}};
+                            {*drop_author, *drop_captions, silent && *silent, date ? static_cast<long long>(*date) : 0}};
                         if (comment_value) {
                             const auto* comment = comment_value->as_object();
                             const auto* local = comment ? find_member(*comment, "local_message_id") : nullptr;

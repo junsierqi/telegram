@@ -2976,13 +2976,16 @@ class ServerApplication:
                     drop_author=payload.drop_author,
                     drop_media_captions=payload.drop_media_captions,
                     silent=payload.silent,
+                    scheduled_at_ms=payload.scheduled_at_ms,
                 )
                 replayed = False
                 if request_id:
                     message_result, replayed = self.chat_service.forward_message_once(request_id=request_id, **arguments)
                 else:
                     message_result = self.chat_service.forward_message(**arguments)
-                if not replayed:
+                if not replayed and message_result.scheduled:
+                    self._push_scheduled_snapshot(payload.target_conversation_id, session.user_id, session_id)
+                elif not replayed:
                     self._fanout_to_conversation(
                         conversation_id=payload.target_conversation_id,
                         origin_session_id=session_id,
@@ -6215,6 +6218,7 @@ class ServerApplication:
                 photo_album_forward_supported=True,
                 message_forward_silent_supported=True,
                 photo_album_forward_silent_supported=True,
+                message_forward_schedule_supported=True,
             )
 
     def _error_response(

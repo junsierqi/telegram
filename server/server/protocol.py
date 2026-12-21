@@ -1903,6 +1903,7 @@ class AccountFeaturesResponsePayload:
     photo_album_forward_supported: bool = False
     message_forward_silent_supported: bool = False
     photo_album_forward_silent_supported: bool = False
+    message_forward_schedule_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -2409,6 +2410,7 @@ class MessageForwardRequestPayload:
     drop_media_captions: bool = False
     request_id: str = ""
     silent: bool = False
+    scheduled_at_ms: int = 0
 
 
 @dataclass(slots=True)
@@ -4038,6 +4040,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             drop_media_captions=payload.get("drop_media_captions", False),
             request_id=payload.get("request_id", ""),
             silent=payload.get("silent", False),
+            scheduled_at_ms=payload.get("scheduled_at_ms", 0),
         )
     if message_type == MessageType.MESSAGE_REACTION:
         return MessageReactionRequestPayload(

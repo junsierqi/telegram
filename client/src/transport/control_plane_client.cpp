@@ -1347,7 +1347,8 @@ MessageResult ControlPlaneClient::forward_message_with_options(
         + ":" + quote(source_message_id) + ":" + quote(target_conversation_id)
         + (options.drop_author ? ":no-author" : ":author")
         + (options.drop_media_captions ? ":no-captions" : ":captions")
-        + (options.silent ? ":silent" : "");
+        + (options.silent ? ":silent" : "")
+        + (options.scheduled_at_ms ? ":schedule:" + std::to_string(options.scheduled_at_ms) : "");
     const auto request_id = mutation_requests_->acquire(key);
     if (!request_id) {
         result.error_code = "rate_limited";
@@ -1387,7 +1388,7 @@ MessageResult ControlPlaneClient::forward_message_with_request(
         result.error_code = "invalid_input_payload";
         return result;
     }
-    if (options.silent) {
+    if (options.silent || options.scheduled_at_ms) {
         const auto session = session_id_;
         const auto features = account_features_get();
         if (!features.ok) {
@@ -1400,7 +1401,8 @@ MessageResult ControlPlaneClient::forward_message_with_request(
             result.error_code = "invalid_session";
             return result;
         }
-        if (!features.message_forward_silent_supported) {
+        if ((options.silent && !features.message_forward_silent_supported)
+                || (options.scheduled_at_ms && !features.message_forward_schedule_supported)) {
             result.error_code = "unsupported_provider";
             return result;
         }
@@ -1412,6 +1414,7 @@ MessageResult ControlPlaneClient::forward_message_with_request(
         + ",\"drop_author\":" + (options.drop_author ? "true" : "false")
         + ",\"drop_media_captions\":" + (options.drop_media_captions ? "true" : "false")
         + (options.silent ? ",\"silent\":true" : "")
+        + (options.scheduled_at_ms ? ",\"scheduled_at_ms\":" + std::to_string(options.scheduled_at_ms) : "")
         + ",\"request_id\":" + quote(request_id) + "}");
     if (!response) {
         result.error_code = "transport_error";
@@ -1455,6 +1458,25 @@ MessageResult ControlPlaneClient::forward_message_with_request(
         return result;
     }
     fill_message_result(result, *body);
+    if (options.scheduled_at_ms) {
+        const auto* scheduled = boolean("scheduled");
+        const auto* date_value = find_member(*body, "scheduled_at_ms");
+        const auto* date = date_value ? std::get_if<double>(&date_value->storage) : nullptr;
+        const auto* created_value = find_member(*body, "created_at_ms");
+        const auto* created = created_value ? std::get_if<double>(&created_value->storage) : nullptr;
+        const auto repeat = read_schedule_repeat_period(*body);
+        if (!scheduled || !date || !std::isfinite(*date) || *date < 0
+                || *date > 253402300799999.0 || std::floor(*date) != *date
+                || !created || !std::isfinite(*created) || *created <= 0
+                || *created > 253402300799999.0 || std::floor(*created) != *created
+                || *scheduled != (*date > 0) || !repeat || *repeat
+                || (*scheduled && result.created_at_ms != static_cast<long long>(*date))
+                || (!*replayed && (!*scheduled || static_cast<long long>(*date) != options.scheduled_at_ms))) {
+            result = {};
+            result.error_code = "bad_response";
+            return result;
+        }
+    }
     const auto valid_checklist = [&] {
         const auto* value = find_member(*body, "checklist");
         if (!value || std::holds_alternative<std::nullptr_t>(value->storage)) {
@@ -2907,6 +2929,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.photo_album_forward_supported = extract_bool(*payload_obj, "photo_album_forward_supported");
     result.message_forward_silent_supported = extract_bool(*payload_obj, "message_forward_silent_supported");
     result.photo_album_forward_silent_supported = extract_bool(*payload_obj, "photo_album_forward_silent_supported");
+    result.message_forward_schedule_supported = extract_bool(*payload_obj, "message_forward_schedule_supported");
     result.stars_balance = static_cast<int>(extract_number(*payload_obj, "stars_balance"));
     result.wallet_balance = static_cast<int>(extract_number(*payload_obj, "wallet_balance"));
     result.gifts_available = static_cast<int>(extract_number(*payload_obj, "gifts_available"));
@@ -10736,7 +10759,7 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         return !value.empty() && value.size() <= maximum && value.find('\0') == std::string::npos;
     };
     if (!valid_identifier(source_conversation_id, 128) || !valid_identifier(target_conversation_id, 128)
-            || !backend::valid_send_request_id(request_id) || !options.valid()
+            || !backend::valid_send_request_id(request_id) || !options.valid() || options.scheduled_at_ms
             || source_message_ids.size() < 2 || source_message_ids.size() > media::media_group_max_items) {
         result.error_code = "invalid_input_payload";
         return result;

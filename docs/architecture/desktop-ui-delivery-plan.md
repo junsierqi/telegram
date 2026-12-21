@@ -5331,3 +5331,123 @@ sign-in/Core5s/AV/WASAPI roots remain open. Continue the authorized stages;
 Android/iOS and Wallet stay deferred. No push or deployment.
 
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-376/`.
+
+### TASK-377 / REQ-131 scheduled scalar original forwarding
+
+The ordinary composer can schedule one reliable scalar original without a linked
+comment through the existing date picker and original forwarding dispatcher.
+Text/photo, attribution/caption choices, quiet scheduling and the existing Reminder
+label boundary retain their established paths. One default-zero optional time and
+one default-false account capability extend existing options/protocol records.
+Zero/default request, cache and fingerprint semantics stay compatible. No new
+scheduler, queue, copied-text/upload path, table or permission policy was added.
+
+The Qt-free Core keeps the original immutable time/request identity in protected
+pending intent across failure, restart and Retry. Until real acknowledgement the
+ordinary unconfirmed row remains accessible for Retry; only the canonical receipt
+settles it into scheduled state. A queued entry does not advance ordinary history's
+last-message summary. Python owns permission checks and durable scheduled commit,
+restart, maintenance and due release. Initial submissions require a future date;
+an exact original replay after due resolves the currently authorized copy instead
+of failing solely because its original date is now past. Other-device reschedule,
+release, deletion, revoked target membership and changed original intent are checked.
+SDK temporal response fields and protected-cache decoding reject malformed state.
+
+The date modal captures the original forward/account/peer/input state. Stale or
+cancelled actions cannot submit replacement input. Older capability, cache lock,
+comment and grouped selections refuse without immediate fallback, preserving the
+date and forward choices. Multiple/grouped originals, linked comments, recipient
+batch/stash scheduling, repeat/until-online and broader content remain subsequent
+work; this bounded milestone does not accept those flows.
+
+Independent actual/candidate Qt-free Core/SDK builds each pass two Core programs.
+API25 includes owned JSON/SQLite persistence/restart and a separate real-wall-clock
+due control; SDK34 covers exact lost-ACK recovery, current receipt state and strict
+malformed temporal variants. Actual59 ran against source2. Candidate59 ran freshly
+against source4 using its independently built, byte-identical source2 SDK binary.
+The reuse proof records original compiled/executed trees and exact product/Core/
+SDK/Python byte equivalence; these are not relabelled as new compilations or runs.
+
+Both desktop programs pass20 new scheduled and40 retained targeted/control native
+executions; actual additionally passes one separate preflight. Real controls open
+the date picker, submit an original text/photo, inspect nonempty pending protected
+intent before callbacks, open Scheduled Messages, return to ordinary input and
+restore the saved account for the released message. Independent authenticated
+receiver histories, source cloud-draft rows and media bytes verify hidden-before-due,
+one-copy release, original provenance/quiet flags and preserved newer input. Owned
+clock offsets, generated media, exact committed ACK loss, old capability and cache
+locks are explicit fixtures. The separate API real-clock case is not conflated with
+clock-offset native release. No dummy comment or synthetic positive receipt is used.
+
+Both programs also pass130/130 light and130/130 dark overall workflows, retaining
+the real3450ms Away-template GIF dispatch fault and exact original-timeout/following
+canonical-GET observations. Original3000ms per-RPC/local assertions, native audio,
+explicit360s aggregate app budget and normal exit remain. Thirty selected original
+PNGs are individually viewed,15 per program, across light/dark and Windows views:
+picker/queue/due, quiet menu, lost-ACK retry and refusal hosts. Viewport observations
+do not independently establish delivery flags, persistence or whole-page parity.
+
+Failed development fixtures are retained: photo tuple/bytes, service clock wiring
+and wrong fault-helper payload-field argument were corrected without claiming
+product defect fixes. Source1 was not built as a final desktop/Core candidate;
+source2 corrects an archived-root source guard. The source2 desktop run exposed a
+wrong observer requirement for premium-only More. Source3 corrects only that child
+observer to the real Scheduled Messages title/Back, recompiles the child and links
+unchanged Main. Its due GUI then exposed a random-port fixture incompatible with
+saved account identity. Source4 corrects only the parent restart port, reusing the
+identical source3 actual executable; the candidate desktop4 is freshly built.
+
+A source3 artifact filename mistake overwrote the original source2 desktop build
+proof JSON. Its exact bytes and fractional build duration are unrecoverable. The
+explicitly named reconstruction uses retained source2 executable, Qt log, failed
+native proof and preservation evidence; it is not the original proof. The genuine
+source3 build proof is correctly labelled, and later builds refuse an existing proof
+output. This limitation and failed histories remain in the evidence directory.
+
+The first source4 retained-Stash suite failed at the final independent audit
+service's15s startup bound after preceding native cases. Its cleanup also misread
+a late three-field ready response as the two-field stopped response, masking the
+first timeout. Original failed proof/logs remain. Independent cold/restart startup
+diagnostics passed at2.8s/2.1s; one separately labelled same-source/same-budget
+Stash suite then passed. No product, source, deadline or assertion was changed for
+that repetition; the earlier startup root cause remains unresolved. There is no
+claim that all runs passed initially or that this feature fixes host startup.
+
+A later user-reported task interruption stopped the first source4 light overall
+run before its final proof; no test process remained on resumption. Its artifacts
+are preserved and excluded from pass counts. The resumed light run has a distinct
+label and the original source, assertions and budgets; completed feature/control
+runs were retained rather than claimed as re-executed.
+
+The first candidate dark overall run failed79s at ordinary group creation:
+server dispatch4428ms versus the unchanged client3000ms bound. Group-only cProfile
+then showed healthy38-55ms creates, but that diagnostic run failed167s at heartbeat
+dispatch3625ms and a queued checklist request. A broader observer's first version
+was intentionally cancelled because evidence writes under its tracking lock could
+affect measurement; only the exact owned test app was stopped, preserving the
+user's running service. All three run identities and original evidence remain.
+
+The selected candidate dark run adds memory-only slow-dispatch/stack observation
+around the original production dispatcher while retaining the exact original
+3450ms fault wrapper and all assertions, deadlines and audio checks. It passes
+130/130 in302s. Login565ms and avatar965ms are the only observed dispatches over
+500ms; no over1s dispatch or slow stack was captured, so the earlier stall root
+causes remain unresolved. Its original missing reply3007ms and canonical GET517ms
+are independently recorded. Raw observer metadata overstates inclusion of the
+injected GIF sleep: that outer pre-dispatch sleep is measured by the original
+fault wrapper, outside the observer's active interval. The explicit selection
+record corrects that wording without altering raw evidence. This is scoped
+feature acceptance with retained failed history, not first-pass-all, deterministic
+latency, a performance repair or whole-stage acceptance. Continue investigating
+these observed stalls during the first two stages.
+
+Final source5 changes documentation only and preserves tested source4 inputs.
+2745 tracked files agree between actual/index/candidate;1262 previous/diagnostic/new
+executable subjects are fully hashed and preserved, a subject count rather than a
+passing-test count. Six stable typed cases and all12 same-agent assessment support
+scoped REQ131 acceptance only. Whole desktop1/Python2 pages/platform/system/packages/
+providers and earlier latency/sign-in/Core5s/AV/WASAPI roots remain open. Continue
+the authorized first two stages; Android/iOS and Wallet stay deferred. No push or
+deployment.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-377/`.

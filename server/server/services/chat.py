@@ -4274,6 +4274,7 @@ class ChatService:
         drop_author: bool = False,
         drop_media_captions: bool = False,
         silent: bool = False,
+        scheduled_at_ms: int = 0,
     ) -> MessageDeliverPayload:
         delivery, _ = self._forward_message(
             source_conversation_id=source_conversation_id,
@@ -4284,6 +4285,7 @@ class ChatService:
             drop_media_captions=drop_media_captions,
             request_id="",
             silent=silent,
+            scheduled_at_ms=scheduled_at_ms,
         )
         return delivery
 
@@ -4298,6 +4300,7 @@ class ChatService:
         drop_author: bool = False,
         drop_media_captions: bool = False,
         silent: bool = False,
+        scheduled_at_ms: int = 0,
     ) -> tuple[MessageDeliverPayload, bool]:
         if not validate_send_request_id(request_id):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "A forwarding operation identifier is required.")
@@ -4310,6 +4313,7 @@ class ChatService:
             drop_media_captions=drop_media_captions,
             request_id=request_id,
             silent=silent,
+            scheduled_at_ms=scheduled_at_ms,
         )
 
     def forward_photo_album_once(
@@ -4425,17 +4429,19 @@ class ChatService:
         drop_media_captions: bool,
         request_id: str,
         silent: bool,
+        scheduled_at_ms: int,
     ) -> tuple[MessageDeliverPayload, bool]:
         identifiers = (source_conversation_id, source_message_id, target_conversation_id, actor_user_id)
         if (not all(isinstance(value, str) and value and len(value) <= 256 and "\0" not in value
                     for value in identifiers)
                 or type(drop_author) is not bool or type(drop_media_captions) is not bool
                 or type(silent) is not bool
+                or type(scheduled_at_ms) is not int or not 0 <= scheduled_at_ms <= 253_402_300_799_999
                 or (drop_media_captions and not drop_author)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose valid forwarding options.")
         fingerprint = forward_intent_fingerprint(
             source_conversation_id, source_message_id, target_conversation_id,
-            drop_author, drop_media_captions, silent,
+            drop_author, drop_media_captions, silent, scheduled_at_ms,
         )
         with self.message_mutation():
             key = (actor_user_id, request_id)
@@ -4445,9 +4451,13 @@ class ChatService:
             if previous:
                 message = self._receipt_message(
                     previous, target, actor_user_id, request_id, fingerprint,
+                    allow_schedule=bool(scheduled_at_ms),
                     conflict_message="This forwarding operation was already used for another intent.",
                 )
                 return self._message_delivery(target_conversation_id, message), True
+            now_ms = self._now_ms()
+            if scheduled_at_ms and scheduled_at_ms <= now_ms:
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a future forwarding time.")
             message = self._prepare_forward_message(
                 source_conversation_id, source_message_id, target, actor_user_id,
                 drop_author, drop_media_captions,
@@ -4455,13 +4465,15 @@ class ChatService:
             receipt = None
             if silent:
                 message["silent"] = True
+            if scheduled_at_ms:
+                message.update(scheduled=True, scheduled_at_ms=scheduled_at_ms, created_at_ms=scheduled_at_ms)
             if request_id:
                 message["send_request_id"] = request_id
                 receipt = MessageSendReceipt(
                     actor_user_id, request_id, target_conversation_id, message["message_id"], fingerprint,
                 )
             self._commit_new_messages(
-                target, [message], int(message["created_at_ms"]),
+                target, [message], now_ms if scheduled_at_ms else int(message["created_at_ms"]),
                 forward_source=(source_conversation_id, source_message_id), send_receipt=receipt,
             )
             return self._message_delivery(target_conversation_id, message), False

@@ -260,6 +260,9 @@ void verify_state() {
     verify_independent_source();
     auto store = source_store();
     const auto before = snapshot(store);
+    require(!store.add_pending_photo_album_forward(source, source_ids(), target,
+        {false, false, false, 2000000000000LL}) && snapshot(store) == before,
+        "Unsupported grouped schedule was admitted or ignored");
     for (const auto& identifiers : {std::vector<std::string>{}, std::vector<std::string>{source_ids()[0]},
             std::vector<std::string>(11, source_ids()[0]), std::vector<std::string>{source_ids()[0], source_ids()[0]},
             std::vector<std::string>{source_ids()[1], source_ids()[0]}}) {
