@@ -74206,8 +74206,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             show_native_toast("These grouped send options aren't available. Your files have been kept.");
             return false;
         }
-        if (options.scheduled_at_ms && (files.size() > client_media::media_group_max_items
-                || !accepted_send_features()->photo_album_send_schedule_supported)) {
+        if (options.scheduled_at_ms && !accepted_send_features()->photo_album_send_schedule_supported) {
             show_native_toast("Scheduled photo albums aren't available for this selection. Your files have been kept.");
             return false;
         }

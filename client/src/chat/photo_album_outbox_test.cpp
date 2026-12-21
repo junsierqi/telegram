@@ -138,6 +138,84 @@ void scheduled_checks() {
     std::cout << "[ok] scheduled original album cache and strict temporal receipt fixtures\n";
 }
 
+void scheduled_split_checks() {
+    constexpr long long due = 4102444800000LL;
+    for (const int total_count : {11, 12, 20}) {
+        auto store = owned_store();
+        auto original_options = options();
+        original_options.scheduled_at_ms = due;
+        const auto samples = parts();
+        std::vector<chat::PendingPhotoAlbumSend> albums;
+        std::optional<chat::PendingAttachmentSend> singleton;
+        std::vector<std::string> locals;
+        for (int offset = 0; offset < total_count; offset += 10) {
+            const int size = (std::min)(10, total_count - offset);
+            if (size == 1) {
+                const auto& photo = samples.front();
+                const auto local = store.add_pending_attachment_send(peer, photo.text, photo.filename,
+                    "image/png", static_cast<long long>(photo.content.size()), original_options, photo.formatting);
+                singleton = store.pending_attachment_send(peer, local);
+                require(singleton.has_value(), "Scheduled singleton tail admission failed");
+                locals.push_back(local);
+            } else {
+                std::vector<backend::PhotoAlbumUploadPart> group;
+                for (int index = 0; index < size; ++index) {
+                    group.push_back(samples[index % 2]);
+                }
+                const auto intent = store.add_pending_photo_album_send(peer, group, original_options);
+                require(intent.has_value(), "Scheduled source-sized group admission failed");
+                albums.push_back(*intent);
+                for (const auto& part : intent->parts) {
+                    locals.push_back(part.local_message_id);
+                }
+            }
+        }
+        require(albums.size() + (singleton ? 1 : 0) == 2
+            && locals.size() == static_cast<std::size_t>(total_count),
+                "Prepared scheduled composition did not use two original operations");
+        require(albums.front().request_id != (singleton ? singleton->request_id : albums.back().request_id),
+                "Scheduled split reused one key across operations");
+        auto restored = owned_store();
+        std::istringstream input(snapshot(store));
+        require(restored.load_from_stream(input), "Scheduled split metadata failed to restore");
+        backend::ScheduledMessagesResult queue;
+        queue.ok = true;
+        queue.conversation_id = peer;
+        restored.apply_scheduled_snapshot(queue);
+        backend::SyncResult sync;
+        sync.ok = true;
+        sync.full_snapshot = true;
+        backend::SyncedConversation conversation;
+        conversation.conversation_id = peer;
+        sync.conversations.push_back(std::move(conversation));
+        restored.apply_sync(sync);
+        for (const auto& original : albums) {
+            const auto local = original.parts.front().local_message_id;
+            const auto retained = restored.pending_photo_album_send(peer, local);
+            require(retained && retained->request_id == original.request_id && retained->options == original_options,
+                    "Scheduled group date/key/options changed across cache/queue/full sync");
+            require(restored.fail_pending_photo_album_send(*retained, "Owned split failure"),
+                    "Scheduled split failure could not retain original group");
+            const auto retry = restored.retry_pending_photo_album_send(peer, local);
+            require(retry && retry->request_id == original.request_id && retry->options == original_options,
+                    "Scheduled split group Retry reset original options or key");
+        }
+        if (singleton) {
+            const auto retained = restored.pending_attachment_send(peer, singleton->local_message_id);
+            require(retained && retained->request_id == singleton->request_id && retained->options == original_options,
+                    "Scheduled singleton tail lost original date/key across queue/full sync");
+            restored.fail_pending_message(peer, singleton->local_message_id, "Owned singleton split failure");
+            const auto retry = restored.retry_pending_attachment_send(peer, singleton->local_message_id);
+            require(retry && retry->request_id == singleton->request_id && retry->options == original_options,
+                    "Scheduled singleton tail Retry changed original operation");
+        }
+        for (const auto& local : locals) {
+            require(count(restored, local) == 1, "Scheduled split lost or duplicated original member");
+        }
+    }
+    std::cout << "[ok] scheduled11/12/20photo original operation cache/queue/full-sync/retry fixtures\n";
+}
+
 void state_checks() {
     auto store = owned_store();
     const auto draft_revision = store.stage_local_draft({peer, "Keep composer", "", 0, {}});
@@ -373,6 +451,7 @@ int main(int argc, char** argv) {
         if (argc == 1) {
             state_checks();
             scheduled_checks();
+            scheduled_split_checks();
         } else if (argc == 3 && std::string(argv[1]) == "emit") {
             emit_fixtures(argv[2]);
         } else if (argc == 4 && std::string(argv[1]) == "decode") {

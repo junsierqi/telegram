@@ -443,6 +443,203 @@ void verify_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folde
         {"remaining_count", static_cast<int>(remaining.size())}, {"pending_pixels_verified", true},
         {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
 }
+void verify_scheduled_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folder,
+        const QJsonObject& config) {
+    const auto phase = config.value("phase").toString();
+    const auto scenario = config.value("case").toString();
+    const auto due = config.value("scheduled_at_ms").toVariant().toLongLong();
+    const int count = config.value("count").toInt();
+    require(due > 0 && (count == 11 || count == 12 || count == 20), "Invalid scheduled split fixture");
+    const auto originals = [&] {
+        auto rows = split_rows(actions.store(), true);
+        std::erase_if(rows, [](const auto& row) { return !row.message_id.starts_with("local_"); });
+        return rows;
+    };
+    const auto canonical = [&] {
+        auto rows = split_rows(actions.store(), false);
+        std::erase_if(rows, [](const auto& row) { return row.attachment_id == "pending"; });
+        std::sort(rows.begin(), rows.end(), [](const auto& first, const auto& second) {
+            const auto index = [](const auto& row) {
+                return QString::fromStdString(row.filename).mid(13).section('.', 0, 0).toInt();
+            };
+            return index(first) < index(second);
+        });
+        return rows;
+    };
+    const auto show_history = [&](bool scheduled) {
+        const auto active = [&] {
+            auto* title = actions.host->findChild<QLabel*>("chatHeaderTitle");
+            return title && title->text() == "Scheduled Messages";
+        };
+        if (active() != scheduled) {
+            auto* button = actions.host->findChild<QAbstractButton*>(scheduled ? "composerScheduled" : "chatInfoBtn");
+            require(button && button->isVisible(), "Scheduled split history navigation unavailable");
+            button->click();
+            require(wait_for([&] { return active() == scheduled; }), "Scheduled split history navigation failed");
+        }
+    };
+    if (phase == "first") {
+        actions.primary_sign_in();
+    } else {
+        require(phase == "recover" || phase == "due", "Unknown scheduled split phase");
+        actions.restore();
+    }
+    require(wait_for([&] { return actions.logged_in() && actions.media_ready()
+        && QFileInfo::exists(actions.cache_path()); }), "Scheduled split account/cache unavailable");
+    if (phase == "first") {
+        const auto before = read(actions.cache_path());
+        std::ostringstream before_model;
+        require(disk_store(actions).save_to_stream(before_model), "Initial split cache diagnostic unavailable");
+        if (scenario == "offline") {
+            actions.disconnect_provider();
+        }
+        if (scenario == "cache") {
+            SnapshotBlocker blocked(folder, actions.cache_path());
+            actions.send(count, false);
+        } else {
+            actions.send(count, scenario == "stash");
+        }
+        if (scenario == "cache" || scenario == "old-cap" || scenario == "cancel") {
+            std::ostringstream after_model;
+            require(disk_store(actions).save_to_stream(after_model), "Refused split cache diagnostic unavailable");
+            write_json(folder, "photo-album-refusal-diagnostic.json", {
+                {"original_count", static_cast<int>(originals().size())},
+                {"canonical_count", static_cast<int>(canonical().size())},
+                {"sheet_kept", actions.sheet_kept()}, {"cache_unchanged", read(actions.cache_path()) == before},
+                {"before_model", QString::fromStdString(before_model.str())},
+                {"after_model", QString::fromStdString(after_model.str())}});
+            require(originals().empty() && canonical().empty() && actions.sheet_kept()
+                && actions.composer_text() == "Album caption retained",
+                    "Refused scheduled split changed original admission or input");
+            if (scenario == "cache") {
+                require(read(actions.cache_path()) == before, "Denied split cache replacement changed original bytes");
+            } else {
+                auto initial = QJsonDocument::fromJson(QByteArray::fromStdString(before_model.str())).object();
+                auto current = QJsonDocument::fromJson(QByteArray::fromStdString(after_model.str())).object();
+                const auto initial_drafts = initial.take("local_drafts");
+                const auto current_drafts = current.take("local_drafts");
+                require(initial == current, "Cancelled/unsupported split changed non-draft durable state");
+                if (initial_drafts != current_drafts) {
+                    const auto entries = current_drafts.toObject().value("entries").toArray();
+                    require(entries.size() == 1, "Refused split changed unrelated local drafts");
+                    const auto draft = entries.first().toObject();
+                    require(draft.value("conversation_id").toString() == peer
+                        && draft.value("text").toString() == "Album caption retained"
+                        && draft.value("reply_to_message_id").toString() == "msg_1"
+                        && draft.value("dirty").toBool(), "Refused split failed to preserve prepared local draft");
+                }
+            }
+            QDirIterator containers(actions.cache_path() + ".pending-media", {"send-*.bin"},
+                QDir::Files, QDirIterator::Subdirectories);
+            require(!containers.hasNext(), "Refused scheduled split retained a new body container");
+            capture_settled(actions, folder, "photo-album-split-refusal.png");
+            write_json(folder, "photo-album-first.json", {{"refused", true}, {"case", scenario}});
+            return;
+        }
+        const auto rows = originals();
+        require(rows.size() == static_cast<std::size_t>(count), "Scheduled split did not admit all originals first");
+        const auto disk = disk_store(actions);
+        require(split_rows(disk, true).size() == rows.size(), "Scheduled split original metadata not durable");
+        std::map<std::string, std::vector<QByteArray>> bodies;
+        std::unordered_set<std::string> keys;
+        QJsonArray members;
+        for (const auto& row : rows) {
+            QByteArray body;
+            backend::MessageSendOptions options;
+            if (row.send_album_size) {
+                const auto intent = actions.store().pending_photo_album_send(peer, row.message_id);
+                require(intent.has_value(), "Scheduled split group original missing");
+                options = intent->options;
+                if (!bodies.contains(intent->request_id)) {
+                    const auto content = read_prepared_photo_album_bodies(actions.cache_path(),
+                        intent->account_scope, *intent, actions.cache_key());
+                    require(content.has_value(), "Scheduled split protected group body missing");
+                    bodies.emplace(intent->request_id, *content);
+                }
+                body = bodies.at(intent->request_id)[row.send_album_index];
+            } else {
+                const auto intent = actions.store().pending_attachment_send(peer, row.message_id);
+                require(intent.has_value(), "Scheduled singleton original missing");
+                options = intent->options;
+                const auto content = read_prepared_attachment_body(actions.cache_path(),
+                    actions.store().account_scope(), *intent, actions.cache_key());
+                require(content.has_value(), "Scheduled singleton protected body missing");
+                body = *content;
+            }
+            require(options.scheduled_at_ms == due && !options.schedule_repeat_period
+                && options.silent == config.value("silent").toBool() && options.reply_to_message_id == "msg_1",
+                "Scheduled split changed original date/options");
+            keys.insert(row.send_request_id);
+            members.push_back(QJsonObject{{"local_id", QString::fromStdString(row.message_id)},
+                {"request_id", QString::fromStdString(row.send_request_id)},
+                {"filename", QString::fromStdString(row.filename)}, {"text", QString::fromStdString(row.text)},
+                {"bold", !row.formatting.spans.empty()}, {"group_size", row.send_album_size},
+                {"scheduled_at_ms", due}, {"singleton_scheduled", row.scheduled},
+                {"body_sha256", QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex())}});
+        }
+        require(keys.size() == 2, "Scheduled split did not use two independent operations");
+        write_json(folder, "photo-album-split-original.json", {{"members", members}, {"scheduled_at_ms", due}});
+        for (int index = 0; index < count; ++index) {
+            require(QFile::remove(folder.filePath("album-source-" + QString::number(index) + ".png")),
+                    "Scheduled split original source removal failed");
+        }
+        require(wait_for([&] {
+            const auto pending = originals();
+            return std::all_of(pending.begin(), pending.end(), [](const auto& row) { return row.delivery_state == "failed"; });
+        }), "Scheduled split worker did not settle originals");
+        const auto remaining = originals();
+        const int expected = scenario == "offline" ? count : scenario == "lost-first" ? 10 : 0;
+        require(remaining.size() == static_cast<std::size_t>(expected)
+            && actions.composer_text() == newer_draft, "Scheduled split completion lost original state/newer input");
+        if (!remaining.empty()) {
+            capture_settled(actions, folder, "photo-album-split-pending.png");
+            write_json(folder, "photo-album-first.json", {{"remaining_count", expected},
+                {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+            return;
+        }
+    } else if (phase == "recover") {
+        require(!originals().empty(), "Scheduled split recovery lost every original");
+        while (!originals().empty()) {
+            const auto row = originals().front();
+            require(row.scheduled_at_ms == due && row.delivery_state == "failed",
+                    "Restored scheduled split original changed date/state");
+            show_history(row.scheduled);
+            auto* menu = actions.open_menu(row.message_id);
+            auto* retry = action(menu, row.send_album_size ? "retryPhotoAlbumSendAction" : "retryAttachmentSendAction");
+            require(retry->isEnabled() && menu->grab().save(folder.filePath("photo-album-split-retry-menu.png")),
+                    "Scheduled split original Retry unavailable");
+            retry->trigger();
+            retry->trigger();
+            menu->close();
+            require(wait_for([&] {
+                const auto current = originals();
+                return std::none_of(current.begin(), current.end(), [&](const auto& value) {
+                    return value.send_request_id == row.send_request_id;
+                });
+            }), "Scheduled split original Retry failed to settle");
+        }
+    }
+    require(wait_for([&] {
+        const auto rows = canonical();
+        return rows.size() == static_cast<std::size_t>(count)
+            && std::all_of(rows.begin(), rows.end(), [&](const auto& row) {
+                return phase == "due" ? !row.scheduled && !row.scheduled_at_ms
+                    : row.scheduled && row.scheduled_at_ms == due;
+            });
+    }), "Scheduled split canonical queue/due composition missing");
+    show_history(phase != "due");
+    QJsonArray identifiers;
+    std::vector<std::string> ids;
+    for (const auto& row : canonical()) {
+        identifiers.push_back(QString::fromStdString(row.message_id));
+        ids.push_back(row.message_id);
+    }
+    require(wait_for([&] { return frames_match(actions, ids); }), "Scheduled split canonical original frames missing");
+    capture_settled(actions, folder, phase == "due" ? "photo-album-split-due.png" : "photo-album-split-queue.png");
+    write_json(folder, "photo-album-" + phase + ".json", {{"message_ids", identifiers},
+        {"remaining_count", 0}, {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+}
+
 void verify_scheduled_album(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folder,
         const QJsonObject& config) {
     const auto phase = config.value("phase").toString();
@@ -542,6 +739,10 @@ void verify_photo_album_outbox(const PhotoAlbumOutboxSmokeActions& actions) {
     const auto scenario = config.value("case").toString();
     const int count = config.value("count").toInt();
     if (config.value("scheduled_at_ms").toVariant().toLongLong()) {
+        if (count > 10) {
+            verify_scheduled_split(actions, folder, config);
+            return;
+        }
         verify_scheduled_album(actions, folder, config);
         return;
     }

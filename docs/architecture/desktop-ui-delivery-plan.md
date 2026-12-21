@@ -5594,3 +5594,76 @@ stages; discuss Android/iOS and Wallet afterwards. Local commit only, no push or
 deployment.
 
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-379/`.
+
+### TASK-380 / REQ-134: scheduled prepared photo compositions
+
+The pinned Desktop 7.4.4 preparation path divides a selection into groups of at
+most ten, then applies the same send options to each group. The existing desktop
+prepared-photo path now schedules eligible 11/12/20-photo selections as two
+existing operations: 10+1, 10+2 or 10+10. Each retains its original date, key,
+caption, formatting, reply, quiet setting and protected body across cache restore
+and Retry. The singleton tail retains the existing attachment-send behavior.
+
+All original operations are durable before dispatch. Each service operation
+retains its existing atomicity; this change does not promise one transaction for
+the entire selection. Before due, only the sender may read queued members and
+their bytes. After due, ordinary history and byte permissions apply. An expired,
+uncommitted remaining operation follows the existing initial-date refusal.
+
+The product diff removes only the redundant selected-count date refusal. The
+existing capability, eligibility, repeat and cache guards remain. Production
+Core, Python service, protocol and public interfaces are unchanged. Core remains
+Qt-free and Python retains durable data and permission authority.
+
+Verified separately in the actual working tree and isolated candidate:
+
+- Six real JSON/SQLite compositions per root verify private queue/bytes, durable
+  reconstruction and due publication. New Core checks retain group/singleton
+  originals across cache, empty scheduled snapshot, full sync, failure and Retry.
+- Forty-five new native cases per root cover11/12/20photos across light, dark and
+  Windows: actual date/quiet/preparation and captured Stash Send, committed
+  first-group reply loss, offline process reconstruction, cache denial, cancel
+  and absent capability. Original sources are removed before recovery; protected
+  normalized bytes, original keys/date/order/captions/reply/quiet are read back.
+- Retained41scheduled-upload/91group/59scalar and ordinary API/SDK suites per
+  root; native scheduled-upload21, Core-outbox56, upload8, split12, group17,
+  scalar20 and ordinary-forward40 per root.
+- Overall130/130 light and130/130 delayed-dark per root. Actual rounds took
+  292/295seconds and candidate290/293seconds. Original3sRPC/local assertions,
+  native audio,360s primary-app bound and3450ms AwayGIF fixture remain intact.
+- Thirty exact original PNGs individually inspected,15/root, with SHA and actual
+  dimensions. Hosts1100x720, preparation364x700, picker364x217, Retry201x112 and
+  quiet menu192x44 were observed. Queue11shows a separate captioned singleton
+  without visible text/time overlap. Large due views crop cells/time/tail; they
+  do not establish complete-page parity or scroll reachability. Multiple captions
+  retain the existing unique-caption projection while API preserves every text.
+- All2748actual/index/final candidate files agree. All1328registered program
+  subjects, including1306prior subjects, retain their hashes. This is preservation
+  coverage, not a count of passing tests; user verification programs were kept.
+
+Actual native1 is a genuine569s incremental product compile; native4 is a40s
+targeted test correction build. Candidate native1 is a fresh1545s source3 build.
+Actual fresh Core/API/SDK source2 evidence is explicitly retained because the sole
+source3 delta is the native test diagnostic/assertion and every portable source
+and driver is byte-identical. Candidate independently builds/tests source3.
+Final source4 changes this documentation only.
+
+Failures remain recorded: Windows min macro in the first Core test build; three
+parent assumptions about empty plural singleton receipt IDs, stored versus wire
+attachment metadata and nullable formatting; an incorrect cancellation whole-cache
+assertion; and QJsonArray.front in an added assertion. Cancellation diagnostics
+proved no admission and only normal original caption/reply draft autosave. The
+corrected test requires exact non-draft state and retained input; cache-denial
+still requires exact original cache bytes. No product failure or relaxed deadline
+is inferred from those test corrections. Generated PNGs, captured Stash options,
+clock offsets, model ACKs and deliberate faults remain explicit fixtures.
+
+Six stable CASE380 objects and fresh evidence for the pre-edit CASE379 oversized
+single-group wording amendment accompany the twelve-field same-agent quality and
+smaller-alternative review. Broader stage-one/two full-page/platform/provider/
+system/package acceptance and old latency findings remain open. Repeat, mixed/new
+formats, selections above twenty and new Stash creation UI remain outside this
+item. Continue desktop1/Python2, then discuss Android/iOS and Wallet. Local
+milestones only; no push or deployment.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-380/`.
