@@ -61,6 +61,37 @@ CASES = {
     "max-mixed": ([10] * 9 + [8], 0),
 }
 
+
+NO_COMMENT_CASES = frozenset({
+    "normal", "large", "three", "first-loss", "source-gone", "cache", "closed",
+    "mixed", "singleton", "mixed-group-loss", "fragment-loss", "scalar-text",
+    "scalar-photo", "scalar-photo-loss", "scalar-direct-photo", "scalar-direct-photo-loss",
+    "over-limit", "unsupported",
+})
+TARGET_BASELINE_FIELDS = (
+    "sender_user_id", "text", "created_at_ms", "attachment_id", "filename",
+    "mime_type", "size_bytes", "grouped_id", "silent", "formatting",
+)
+
+
+def target_snapshot(messages: list[dict]) -> dict[str, dict]:
+    result = {message["message_id"]: {field: message.get(field) for field in TARGET_BASELINE_FIELDS}
+              for message in messages}
+    assert len(result) == len(messages), "Initial target message IDs were not unique"
+    return result
+
+
+def no_comment_copies(messages: list[dict], baseline: dict[str, dict],
+                      canonical: list[str]) -> list[dict]:
+    current = target_snapshot(messages)
+    assert all(identifier in current and current[identifier] == row
+               for identifier, row in baseline.items()), "Forwarding changed initial target history"
+    copies = [message for message in messages if message["message_id"] not in baseline]
+    assert [message["message_id"] for message in copies] == canonical
+    assert all(message["sender_user_id"] == "u_alice" for message in copies)
+    return copies
+
+
 FILES = (("owned.txt", "text/plain", b"Original file reference\r\n\x00"),
          ("owned.bin", "application/octet-stream", b"\x00\xffOwned binary reference\x10"))
 FILE_CASES = {
@@ -143,7 +174,8 @@ VIDEO_FILES = (("original-video.mp4", "video/mp4", VIDEO_FILE.read_bytes()),
 
 def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ...],
           drop_index: int, hold_comment_until: str, redacted_contact: bool = False,
-          clock_file: str = "", checklist_fixture: bool = False, without_silent_album_capability: bool = False) -> None:
+          clock_file: str = "", checklist_fixture: bool = False,
+          without_silent_album_capability: bool = False, gate_forward: bool = False) -> None:
     try:
         app = ServerApplication(db_file=database, clock=owned_clock(clock_file))
         if checklist_fixture:
@@ -153,13 +185,20 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
             seed_redacted_contact(app)
         original = app.dispatch
         observed = {"requests": [], "groups": [], "scalars": [], "text": [],
-                    "text_options": [], "new_uploads": 0, "inline_file_fetches": []}
+                    "text_options": [], "new_uploads": 0, "inline_file_fetches": [],
+                    "all_text_requests": []}
         file_attachments = set()
 
         def dispatch(message: dict, **options) -> dict:
             kind = message.get("type")
             payload = message.get("payload", {})
-            keyed_text = kind in {"message_send", "message_send_formatted"} and payload.get("request_id")
+            text_request = kind in {"message_send", "message_send_formatted"}
+            keyed_text = text_request and payload.get("request_id")
+            if text_request:
+                observed["all_text_requests"].append({
+                    "kind": kind, "request_id": payload.get("request_id"),
+                    "session_hash": hashlib.sha256(message.get("session_id", "").encode("utf-8")).hexdigest(),
+                })
             scalar = kind in {"message_forward", "message_forward_with_options"}
             group = kind == "photo_album_forward_request"
             if kind == "attachment_fetch_request" and payload.get("attachment_id") in file_attachments:
@@ -194,11 +233,13 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
                     return False
                 comment = (frame.get("type") == "message_deliver" and not payload.get("source_conversation_id")
                            and not payload.get("contact_card"))
-                if hold_comment_until and comment:
+                forward = frame.get("type") == "photo_album_forward_response" or (
+                    frame.get("type") == "message_deliver" and bool(payload.get("source_conversation_id")))
+                if hold_comment_until and (forward if gate_forward else comment):
                     deadline = time.monotonic() + 15
                     while not Path(hold_comment_until).exists() and time.monotonic() < deadline:
                         time.sleep(0.02)
-                    assert Path(hold_comment_until).exists(), "Owned original comment gate was not released"
+                    assert Path(hold_comment_until).exists(), "Owned original dispatch gate was not released"
                 matches = (fault == "text" and comment) or (
                     fault == "group" and frame.get("type") == "photo_album_forward_response") or (
                     fault == "scalar" and frame.get("type") == "message_deliver" and bool(payload.get("source_conversation_id")))
@@ -226,12 +267,13 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
 @contextmanager
 def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[str, ...] = (),
             drop_index: int = 0, hold_comment_until: str = "", redacted_contact: bool = False,
-            clock_file: str = "", checklist_fixture: bool = False, without_silent_album_capability: bool = False):
+            clock_file: str = "", checklist_fixture: bool = False,
+            without_silent_album_capability: bool = False, gate_forward: bool = False):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=serve, args=(child, str(database), port, fault, source_keys,
                                                 drop_index, hold_comment_until, redacted_contact, clock_file,
-                                                checklist_fixture, without_silent_album_capability))
+                                                checklist_fixture, without_silent_album_capability, gate_forward))
     process.start()
     child.close()
     state = {}
@@ -262,6 +304,7 @@ def service(database: Path, port: int = 0, fault: str = "", source_keys: tuple[s
 
 
 def verify(args: argparse.Namespace) -> dict:
+    without_comment = getattr(args, "without_comment", False)
     binary = args.binary.resolve()
     evidence = args.evidence_dir.resolve()
     qt_bin = args.qt_bin.resolve()
@@ -404,6 +447,9 @@ def verify(args: argparse.Namespace) -> dict:
                 "independent_source": False, "expect_rejected": rejected, "first_only": first_only,
                 "capture_pending": case in {"mixed", "singleton", "scalar-text", "scalar-photo", "scalar-direct-photo", "mixed-last-loss",
                     "file", "files", "file-caption", "file-names", "file-mixed", "file-last-loss"}}
+            if without_comment:
+                config.update(without_comment=True, comment="",
+                              capture_pending=not rejected and scenario != "cache")
             if poll:
                 config["poll_form"] = poll
                 config["poll_configuration"] = configuration or ""
@@ -494,7 +540,8 @@ def verify(args: argparse.Namespace) -> dict:
             with service(database, fault=fault, source_keys=seed_keys, drop_index=drop_index,
                          hold_comment_until=gate, redacted_contact=contact == "redacted-contact",
                          clock_file=str(clock_file), checklist_fixture=(case == "unsupported"),
-                         without_silent_album_capability=args.without_silent_album_capability) as first:
+                         without_silent_album_capability=args.without_silent_album_capability,
+                         gate_forward=without_comment) as first:
                 first["evidence"] = folder / "first-service.json"
                 with Peer(("127.0.0.1", first["port"])) as actor:
                     actor.login("alice")
@@ -692,6 +739,15 @@ def verify(args: argparse.Namespace) -> dict:
                             **{name: rows[0][name] for name in ("attachment_id", "filename", "mime_type", "size_bytes", "feedback_photo_id")}}
                            if rows[0].get("poll") else {})} for rows in partitions]
                     pixels = next((group for group in reversed(source_groups) if any(identifier in wanted for identifier in group)), [])
+                    if without_comment:
+                        snapshot = actor.request(MessageType.CONVERSATION_SYNC,
+                                                 {"conversation_ids": [destination]})
+                        assert snapshot["type"] == "conversation_sync", snapshot
+                        target = next(peer for peer in snapshot["payload"]["conversations"]
+                                      if peer["conversation_id"] == destination)
+                        baseline = target_snapshot(target["messages"])
+                        config["baseline_target_ids"] = list(baseline)
+                        seed_session_hash = hashlib.sha256(actor.credential.encode("utf-8")).hexdigest()
                     config.update(source=saved, destination=destination, source_groups=source_groups,
                         ordered_ids=[row["id"] for row in selected_rows], ids=list(reversed(selected)),
                         count=len(selected), expected_operations=expected, pixel_ids=pixels)
@@ -702,6 +758,10 @@ def verify(args: argparse.Namespace) -> dict:
                         config.update(silent_group_refusal=True, first_only=True)
                 sent = launch("first", first["port"])
             observed = first["result"]
+            if without_comment:
+                assert not observed["text"] and not observed["text_options"]
+                assert all(row["session_hash"] == seed_session_hash
+                           for row in observed["all_text_requests"]), "Native no-comment flow attempted a text RPC"
             assert observed["new_uploads"] == 0
             assert not observed["inline_file_fetches"], "Explicit File was automatically fetched as inline media"
             traced_keys = {}
@@ -722,11 +782,22 @@ def verify(args: argparse.Namespace) -> dict:
             if rejected or scenario == "cache":
                 assert not observed["requests"] and not observed["groups"] and not observed["scalars"] and not observed["text"]
                 assert sent["rejected_before_transport"] if rejected else sent["cache_refused"]
+                if without_comment:
+                    with service(database, source_keys=seed_keys, clock_file=str(clock_file)) as audit:
+                        with Peer(("127.0.0.1", audit["port"])) as recipient:
+                            recipient.login("bob")
+                            response = recipient.request(MessageType.CONVERSATION_SYNC,
+                                                         {"conversation_ids": [destination]})
+                            assert response["type"] == "conversation_sync", response
+                            target = next(peer for peer in response["payload"]["conversations"]
+                                          if peer["conversation_id"] == destination)
+                            assert not no_comment_copies(target["messages"], baseline, [])
                 records.append({"case": record_case, "passed": True, "no_forward_rpc": True})
             else:
                 expected_final = expected[1:] if scenario == "cancel-first" else expected[:-1] if scenario == "cancel-last" else expected
                 if first_only:
-                    assert sent["resolved"] and len(observed["text"]) == 1
+                    assert sent["resolved"] and len(observed["text"]) == (0 if without_comment else 1)
+                    assert not without_comment or sent["without_comment"]
                     assert len(observed["groups"]) == sum(row["kind"] == "group" for row in expected_final) + (
                         1 if scenario == "modal-retry" and fault == "group" else 0)
                     assert len(observed["scalars"]) == sum(row["kind"] == "scalar" for row in expected_final) + (
@@ -741,6 +812,7 @@ def verify(args: argparse.Namespace) -> dict:
                     assert [row["source_ids"] for row in originals] == [row["ids"] for row in expected]
                     keys = [row["request_id"] for row in originals]
                     assert len(set(keys)) == len(keys) and sent["comment_key"] not in keys
+                    assert not without_comment or (sent["without_comment"] and not sent["comment_key"])
                     config["pending_requests"] = sent["pending_requests"]
                     assert config["pending_requests"] and set(config["pending_requests"]) <= set(keys)
                     actual = observed["scalars"] if fault == "scalar" else observed["groups"]
@@ -795,6 +867,8 @@ def verify(args: argparse.Namespace) -> dict:
                     assert [key for kind, key in restored["result"]["requests"]
                         if kind in {"message_forward", "message_forward_with_options", "photo_album_forward_request"}] == config["pending_requests"]
                     assert len(restored["result"]["text"]) == (1 if fault == "text" else 0)
+                    if without_comment:
+                        assert recovered["without_comment"] and not restored["result"]["all_text_requests"]
                     assert first["pid"] != restored["pid"] and sent["client_pid"] != recovered["client_pid"]
                     canonical = recovered["message_ids"]
                     records.append({"case": record_case, "passed": True, "original_keys": keys,
@@ -809,11 +883,16 @@ def verify(args: argparse.Namespace) -> dict:
                         assert response["type"] == "conversation_sync", response
                         messages = response["payload"]["conversations"][0]["messages"]
                         comments = [message for message in messages if message["text"] == "Original forward comment"]
-                        assert len(comments) == 1 and comments[0]["formatting"] == {
-                            "spans": [{"offset": 0, "length": 8, "tags": "**"}], "blocks": []}
-                        assert comments[0]["silent"] is getattr(args, "silent", False)
-                        comment_position = messages.index(comments[0])
-                        copies = [message for message in messages[comment_position + 1:] if message["sender_user_id"] == "u_alice"]
+                        if without_comment:
+                            assert not comments
+                            copies = no_comment_copies(messages, baseline, canonical)
+                        else:
+                            assert len(comments) == 1 and comments[0]["formatting"] == {
+                                "spans": [{"offset": 0, "length": 8, "tags": "**"}], "blocks": []}
+                            assert comments[0]["silent"] is getattr(args, "silent", False)
+                            comment_position = messages.index(comments[0])
+                            copies = [message for message in messages[comment_position + 1:]
+                                      if message["sender_user_id"] == "u_alice"]
                         assert [message["message_id"] for message in copies] == canonical
                         expected_rows = [row for operation in expected_final for row in selected_rows if row["id"] in operation["ids"]]
                         assert len(copies) == len(expected_rows)
@@ -896,6 +975,9 @@ def verify(args: argparse.Namespace) -> dict:
                         assert len(receipt.message_ids) == len(operation["ids"]) if operation["kind"] == "group" else bool(receipt.message_id) and not receipt.message_ids
                 records[-1].update(recipient_original_bytes_and_order=True, newer_input_preserved=True)
             records[-1]["qt_versions"] = versions
+            if without_comment:
+                records[-1].update(without_comment=True, native_text_requests=0,
+                                   baseline_target_ids=list(baseline), no_extra_target_rows=True)
             if decoder:
                 records[-1]["actual_source_decoder_checked"] = True
                 records[-1]["actual_target_decoder_checked"] = (folder / ("album-" + decoder + "-target.png")).is_file()
@@ -903,8 +985,9 @@ def verify(args: argparse.Namespace) -> dict:
             print("[ok] native original scalar/group references", case, config["count"], flush=True)
     assert inputs == {n: sha(ROOT / n) for n in sources} and sha(binary) == digest
     return {"passed": True, "cases": records, "source_sha256": inputs, "binary_sha256": digest,
+        "without_comment": without_comment,
         "validation_type": "real-product-path native/Core/SDK/authenticated durable Python/recipient order/bytes",
-        "fixtures": "Owned PNG/text, indexed committed reply loss, held original comment and owned cache failure",
+        "fixtures": "Owned PNG/text, initial target IDs, indexed committed reply loss, held original dispatch and owned cache failure",
         "whole_stage_accepted": False, "other_platforms_accepted": False}
 
 
@@ -923,6 +1006,7 @@ def main() -> None:
     parser.add_argument("--expire-poll-on-loss", action="store_true")
     parser.add_argument("--append-poll-on-loss", action="store_true")
     parser.add_argument("--silent", action="store_true")
+    parser.add_argument("--without-comment", action="store_true")
     parser.add_argument("--without-silent-album-capability", action="store_true")
     args = parser.parse_args()
     if args.silent:
@@ -932,6 +1016,12 @@ def main() -> None:
         if unsupported:
             parser.error("--silent requires the ordinary Send without sound menu; "
                          "stash and recipient batch entries use their own ordinary Send action: "
+                         + ", ".join(unsupported))
+    if args.without_comment:
+        unsupported = [case for case in (args.case or CASES) if case not in NO_COMMENT_CASES]
+        if unsupported:
+            parser.error("--without-comment covers only explicit ordinary base cases; "
+                         "stash/batch, comment-loss, cancellation and other shapes are unverified: "
                          + ", ".join(unsupported))
     report = verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

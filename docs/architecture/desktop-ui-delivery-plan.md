@@ -5093,3 +5093,61 @@ AV/WASAPI root causes remain open. Continue the authorized desktop/Python work;
 mobile and Wallet remain deferred.
 
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-372/`.
+
+## TASK-373 / REQ-127: bounded no-comment native forwarding acceptance
+
+The maintained native validator now exercises the existing ordinary forwarding
+path with an empty composer, using explicit pre-send target IDs instead of a
+manufactured comment marker. It checks absent linked comments, text outbox and
+comment keys, audits every text RPC including unkeyed attempts, and independently
+checks unchanged initial recipient history and exactly the canonical new rows.
+The existing bounded reply hook holds the actual forward response for pending
+capture; default comment-mode assertions remain strict.
+
+Separate actual and isolated-candidate Qt 6.11.3 applications passed 35 no-comment
+cases each, including two initial-selection rejection controls. Covered workflows
+include primary Send and supported Send without sound actions, scalar text,
+standalone photo, groups of two and ten, multiple groups, mixed scalar/group and
+singleton album fragments, committed group/scalar reply loss, original-key retry
+after new GUI/service instances, source removal, closed owner and protected-cache
+failure. Receiver order, original bytes/privacy, quiet choice and newer draft
+are asserted through actual Core/SDK and authenticated durable Python service.
+Each root also passed 11 retained-comment controls, including the original cache
+failure path, and the final 130 light plus 130 dark UI scenarios with the original
+per-condition deadlines and native-audio checks, with an explicitly revised
+360-second aggregate application budget. Twenty-four exact original images were individually
+inspected, twelve per root; transport and settlement are proved separately from
+visible glyphs. Viewport observations do not imply complete-page acceptance.
+
+The first native attempt passed seven cases, then exposed an impossible old
+literal-comment predicate in the Main validation callback. Its failure is retained.
+Only that existing validation setup/callback was made fixture-mode aware, retaining
+Forward state, selection count and the default literal; cache memory, disk and
+draft checks are separate. All other Main production bytes, Core, API and schema
+remain unchanged. No product/cache defect is established. The earlier owned
+TCP/SQLite reply-gate/session audit and direct JSON/SQLite four-case runs per root
+retain their original source lineage, with exact unchanged Python inputs; they
+are not reported as fresh later runs. The final documentation-only snapshot
+preserves tested runtime bytes, 2,741 equal tracked files and all 1,241 protected
+executable subjects. The subject count records preservation, not passing tests.
+
+Both candidate light overall attempts hit the original 300-second application
+limit at different final stages and remain recorded failures. The independent dark
+control passed in 294 seconds. A separate extended-observation diagnostic recorded
+continuous progress and normal completion, with its native smoke marker at 300.687
+seconds from wrapper start (the native process began at 4.665 seconds); all service
+postchecks finished in about 309 seconds. It does not establish original-300-second
+acceptance or resolve the timeout root cause. Under a renewed visible plan and
+original-case amendments, fresh actual/candidate light and dark runs then passed
+the explicit 360-second aggregate application budget. Per-condition deadlines,
+native audio, assertions and normal exit were retained. No production/security
+setting or source validation logic was changed to obtain those results.
+
+This supersedes the temporary no-comment-native gap in TASK-371/372 only for the
+supported ordinary workflows above. No-comment cancellation, comment-loss,
+stash/recipient-batch, scheduling and other media shapes remain unverified or
+outside this slice. Full pages, other platforms, packages/providers and complete
+stage acceptance, plus earlier sign-in/AV/WASAPI root causes remain open. Continue
+the authorized desktop/Python work; mobile and Wallet remain deferred.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-373/`.

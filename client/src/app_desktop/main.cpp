@@ -51969,6 +51969,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     throw std::runtime_error(message);
                 }
             };
+            QFile forward_fixture(QDir(qstr(args_.smoke_save_dir)).filePath("album-forward-input.json"));
+            const bool without_forward_comment = forward_fixture.open(QIODevice::ReadOnly)
+                && QJsonDocument::fromJson(forward_fixture.readAll()).object().value("without_comment").toBool();
+            forward_fixture.close();
             desktop_ui::PhotoAlbumForwardSmokeActions actions;
             actions.host = this;
             actions.evidence = qstr(args_.smoke_save_dir);
@@ -51989,9 +51993,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 render_store();
             };
             actions.idle = [this] { return !forward_inflight_; };
-            actions.draft_kept = [this] {
+            actions.draft_kept = [this, without_forward_comment] {
+                const auto expected = without_forward_comment ? QString() : QStringLiteral("Original forward comment");
                 return composer_reply_mode_ == "Forward" && composer_forward_targets_.size() >= 2
-                    && composer_->text() == "Original forward comment";
+                    && composer_->text() == expected;
             };
             actions.newer_draft = [this] { composer_->setText("Newer forward draft"); };
             actions.composer_text = [this] { return composer_->text(); };

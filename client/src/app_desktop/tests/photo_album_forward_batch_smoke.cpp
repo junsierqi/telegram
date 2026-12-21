@@ -132,6 +132,26 @@ QJsonArray ids(const std::vector<ObservedForward>& groups) {
     return result;
 }
 
+
+void assert_no_forward_comment(const chat::ChatStore& store, const QJsonObject& config) {
+    if (!config.value("without_comment").toBool()) {
+        return;
+    }
+    for (const auto& operation : pending_operations(store)) {
+        require(!operation.comment, "Comment-free forwarding acquired a linked comment");
+    }
+    const auto target = config.value("destination").toString().toStdString();
+    for (const auto& peer : store.conversation_view()) {
+        if (peer.conversation_id != target) {
+            continue;
+        }
+        for (const auto& message : peer.messages) {
+            require(!store.pending_text_send(target, message.message_id),
+                "Comment-free forwarding created a text outbox operation");
+        }
+    }
+}
+
 std::optional<media::DocumentMedia> expected_document(const QJsonObject& operation) {
     if (!operation.contains("document_media") || operation.value("document_media").isNull()) {
         return std::nullopt;
@@ -373,17 +393,23 @@ QAction* action(QMenu* menu, const QString& name) {
 QJsonArray canonical_ids(const PhotoAlbumForwardSmokeActions& actions, const QJsonObject& config) {
     QJsonArray result;
     std::vector<const chat::Message*> copies;
+    const bool without_comment = config.value("without_comment").toBool();
+    const auto baseline = config.value("baseline_target_ids").toArray();
+    require(!without_comment || config.value("baseline_target_ids").isArray(),
+        "Comment-free canonical selection needs its initial target IDs");
     for (const auto& peer : actions.store().conversation_view()) {
         if (peer.conversation_id != config.value("destination").toString().toStdString()) {
             continue;
         }
-        bool comment_seen = false;
+        bool comment_seen = without_comment;
         for (const auto& message : peer.messages) {
-            if (!message.deleted && message.text == "Original forward comment" && message.sender_user_id == "u_alice") {
+            if (!without_comment && !message.deleted && message.text == "Original forward comment"
+                    && message.sender_user_id == "u_alice") {
                 comment_seen = true;
                 continue;
             }
-            if (comment_seen && !message.deleted && !message.send_forward_source && message.sender_user_id == "u_alice") {
+            if (comment_seen && !message.deleted && !message.send_forward_source && message.sender_user_id == "u_alice"
+                    && (!without_comment || !baseline.contains(QString::fromStdString(message.message_id)))) {
                 copies.push_back(&message);
                 result.push_back(QString::fromStdString(message.message_id));
             }
@@ -580,6 +606,9 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
     const auto scenario = config.value("scenario").toString(config.value("record_case").toString());
     const auto source_groups = config.value("source_groups").toArray();
     const auto expected = expected_operations(config);
+    const bool without_comment = config.value("without_comment").toBool();
+    require(!without_comment || (config.value("comment").toString().isEmpty()
+        && config.value("baseline_target_ids").isArray()), "Invalid comment-free fixture configuration");
     require(!expected.empty(), "Reference fixture needs original operations");
     if (phase == "first") {
         actions.sign_in();
@@ -686,6 +715,8 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             require(actions.composer_text() == config.value("comment").toString(),
                 "Unsupported silent grouped selection discarded its comment");
             capture(actions, folder, "scalar-silent-group-refused.png");
+            assert_no_forward_comment(actions.store(), config);
+            assert_no_forward_comment(disk(actions), config);
             write(folder, phase, {{"rejected_before_transport", true}});
             return;
         }
@@ -722,13 +753,19 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
 #else
             throw std::runtime_error("Owned batch cache refusal requires Windows");
 #endif
-            require(pending_operations(actions.store()).empty() && read(actions.cache_path()) == before
-                && actions.draft_kept(), "Batch cache refusal partially admitted work or lost draft");
-            write(folder, phase, {{"cache_refused", true}});
+            require(pending_operations(actions.store()).empty(), "Batch cache refusal retained pending operations");
+            require(read(actions.cache_path()) == before, "Batch cache refusal changed the protected snapshot");
+            require(actions.draft_kept() && actions.composer_text() == config.value("comment").toString(),
+                "Batch cache refusal lost the original forwarding draft");
+            assert_no_forward_comment(actions.store(), config);
+            assert_no_forward_comment(disk(actions), config);
+            write(folder, phase, {{"cache_refused", true}, {"without_comment", without_comment}});
             return;
         }
         actions.send(config);
         auto original = pending_operations(actions.store());
+        assert_no_forward_comment(actions.store(), config);
+        assert_no_forward_comment(disk(actions), config);
         if (config.value("silent").toBool()) {
             for (const auto& operation : original) {
                 std::visit([&](const auto& intent) {
@@ -762,7 +799,10 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
         actions.newer_draft();
         const bool cancel = scenario == "cancel-first" || scenario == "cancel-last";
         if (config.value("capture_pending").toBool()) {
-            assert_pending_author_roles(actions, config, true);
+            const bool has_scalar = std::any_of(expected.begin(), expected.end(), [](const auto& value) {
+                return value.toObject().value("kind").toString() == "scalar";
+            });
+            assert_pending_author_roles(actions, config, has_scalar);
             capture(actions, folder, "album-batch-pending-initial.png");
             if (!cancel) {
                 QFile release(folder.filePath("album-batch-comment-release"));
@@ -792,6 +832,8 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             return closed ? pending_operations(actions.store()).empty() : actions.idle();
         }, [&] { return pending_operations(actions.store()).size(); }),
             "Batch account-domain sequence did not finish");
+        assert_no_forward_comment(actions.store(), config);
+        assert_no_forward_comment(disk(actions), config);
         if (cancel || closed || scenario == "modal-retry" || config.value("first_only").toBool()) {
             require(pending_operations(actions.store()).empty() && pending_operations(disk(actions)).empty(),
                 "Resolved batch remained pending");
@@ -805,7 +847,8 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
             require(!cancel || !toast || !toast->text().contains("Could not confirm"),
                 "Removed batch member published a stale Retry error");
             write(folder, phase, {{"resolved", true}, {"removed_request", removed}, {"message_ids", canonical},
-                {"closed_owner", closed}, {"same_process_modal_retry", scenario == "modal-retry"}});
+                {"closed_owner", closed}, {"same_process_modal_retry", scenario == "modal-retry"},
+                {"without_comment", without_comment}});
             return;
         }
         const auto pending = pending_operations(actions.store());
@@ -819,12 +862,16 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
         require(actions.composer_text() == "Newer forward draft", "Batch completion replaced newer input");
         capture(actions, folder, "album-batch-pending.png");
         write(folder, phase, {{"original_groups", original_groups(original)}, {"pending_requests", ids(pending)},
-            {"comment_key", QString::fromStdString(original.front().comment->request_id)},
+            {"comment_key", original.front().comment
+                ? QString::fromStdString(original.front().comment->request_id) : QString()},
+            {"without_comment", without_comment},
             {"protected_complete_admission", true},
             {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
         return;
     }
     const auto originals = pending_operations(actions.store());
+    assert_no_forward_comment(actions.store(), config);
+    assert_no_forward_comment(disk(actions), config);
     require(ids(originals) == config.value("pending_requests").toArray(), "Fresh GUI changed pending batch keys");
     for (const auto& original : originals) {
         auto* menu = actions.open_menu(original.parts.front().local_message_id);
@@ -841,6 +888,8 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
     }
     require(pending_operations(actions.store()).empty() && pending_operations(disk(actions)).empty(),
         "Restored batch left original pending groups");
+    assert_no_forward_comment(actions.store(), config);
+    assert_no_forward_comment(disk(actions), config);
     require(actions.composer_text() == "Newer forward draft", "Restored batch replaced newer input");
     const auto canonical = canonical_ids(actions, config);
     require(canonical.size() == config.value("count").toInt(), "Restored batch canonical count changed");
@@ -862,6 +911,7 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
     capture(actions, folder, "album-batch-restored.png");
     write(folder, phase, {{"retried_requests", ids(originals)}, {"message_ids", canonical},
         {"original_group_retry", true}, {"canonical_pixels_verified", !visible.empty()},
+        {"without_comment", without_comment},
         {"no_photo_preview", visible.empty()},
         {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
 }
