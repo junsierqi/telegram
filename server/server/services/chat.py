@@ -158,14 +158,16 @@ class _UploadSession(BufferedUpload):
 
 
 class _PhotoAlbumUpload(BufferedUpload):
-    __slots__ = ("conversation_id", "parts", "options")
+    __slots__ = ("conversation_id", "parts", "options", "media_album")
 
     def __init__(self, actor: str, conversation_id: str, request_id: str,
-                 parts: list[dict], options: dict) -> None:
-        super().__init__(actor, request_id, "chat_photo_album", sum(part["size_bytes"] for part in parts))
+                 parts: list[dict], options: dict, *, media_album: bool = False) -> None:
+        purpose = "chat_media_album" if media_album else "chat_photo_album"
+        super().__init__(actor, request_id, purpose, sum(part["size_bytes"] for part in parts))
         self.conversation_id = conversation_id
         self.parts = deepcopy(parts)
         self.options = deepcopy(options)
+        self.media_album = media_album
 
 
 class ChatService:
@@ -2270,6 +2272,14 @@ class ChatService:
 
     def init_photo_album_upload(self, *, conversation_id: str, user_id: str, request_id: str,
                                 files: list[dict], options: dict | None = None) -> tuple[str, int]:
+        return self._init_album_upload(conversation_id, user_id, request_id, files, options, media_album=False)
+
+    def init_media_album_upload(self, *, conversation_id: str, user_id: str, request_id: str,
+                                files: list[dict], options: dict | None = None) -> tuple[str, int]:
+        return self._init_album_upload(conversation_id, user_id, request_id, files, options, media_album=True)
+
+    def _init_album_upload(self, conversation_id: str, user_id: str, request_id: str,
+                           files: list[dict], options: dict | None, *, media_album: bool) -> tuple[str, int]:
         if (not isinstance(conversation_id, str) or not validate_send_request_id(request_id)
                 or not isinstance(files, list) or not 2 <= len(files) <= MEDIA_GROUP_MAX_ITEMS):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
@@ -2286,15 +2296,42 @@ class ChatService:
                               "reply_to_message_id": options.get("reply_to_message_id", ""),
                               "clear_draft": False}
         scheduled_at = options.get("scheduled_at_ms", 0)
+        if media_album and scheduled_at:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         if scheduled_at:
             normalized_options["scheduled_at_ms"] = scheduled_at
         parts = []
+        video_count = 0
         for item in files:
+            allowed = {"filename", "mime_type", "size_bytes", "text", "formatting"}
+            if media_album:
+                allowed.add("document_media")
             if (not isinstance(item, dict)
-                    or set(item) - {"filename", "mime_type", "size_bytes", "text", "formatting"}
+                    or set(item) - allowed
                     or {"filename", "mime_type", "size_bytes"} - set(item)):
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-            validate_photo_metadata(item["filename"], item["mime_type"], item["size_bytes"])
+            if media_album and item["mime_type"] == "video/mp4":
+                name, size = item["filename"], item["size_bytes"]
+                if (not isinstance(name, str) or not name.strip() or len(name) > 255
+                        or any(character in name for character in ("\0", "/", "\\"))
+                        or type(size) is not int or size <= 0):
+                    raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+                try:
+                    name.encode("utf-8")
+                except UnicodeError:
+                    raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from None
+                document = validate_document_media(item.get("document_media"), "video/mp4")
+                if (document["kind"] != "regular" or not document["width"]
+                        or not document["height"] or not document["duration_ms"]):
+                    raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+                item = {**item, "document_media": document}
+                video_count += 1
+            else:
+                validate_photo_metadata(item["filename"], item["mime_type"], item["size_bytes"])
+                if media_album and item.get("document_media") is not None:
+                    raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+                if media_album:
+                    item = {key: value for key, value in item.items() if key != "document_media"}
             text = item.get("text", "")
             if (not isinstance(text, str) or len(text) > 4096
                     or any(0xD800 <= ord(character) <= 0xDFFF for character in text)):
@@ -2303,6 +2340,8 @@ class ChatService:
             if formatting is None:
                 formatting = {"spans": [], "blocks": []}
             parts.append({**item, "text": text, "formatting": message_formatting(text, formatting)})
+        if media_album and not video_count:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         with self.message_mutation():
             conversation = self.require_message_delivery(conversation_id, user_id)
             if (scheduled_at and scheduled_at <= self._now_ms()
@@ -2315,17 +2354,26 @@ class ChatService:
                     ).get("deleted")):
                 raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
             return self.uploads.create(_PhotoAlbumUpload(
-                user_id, conversation_id, request_id, parts, normalized_options,
+                user_id, conversation_id, request_id, parts, normalized_options, media_album=media_album,
             ), now_seconds=self._upload_now_seconds())
 
     def complete_photo_album_upload(self, *, upload_id: str, user_id: str,
                                     request_id: str) -> tuple[str, list[str], list[MessageDeliverPayload], bool]:
+        return self._complete_album_upload(upload_id, user_id, request_id, media_album=False)
+
+    def complete_media_album_upload(self, *, upload_id: str, user_id: str,
+                                    request_id: str) -> tuple[str, list[str], list[MessageDeliverPayload], bool]:
+        return self._complete_album_upload(upload_id, user_id, request_id, media_album=True)
+
+    def _complete_album_upload(self, upload_id: str, user_id: str, request_id: str,
+                               *, media_album: bool) -> tuple[str, list[str], list[MessageDeliverPayload], bool]:
         if not validate_send_request_id(request_id):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         with (self.message_mutation(), self.uploads.completing(
-                upload_id, user_id, request_id, purpose="chat_photo_album",
+                upload_id, user_id, request_id, purpose="chat_media_album" if media_album else "chat_photo_album",
                 now_seconds=self._upload_now_seconds()) as session):
             assert isinstance(session, _PhotoAlbumUpload)
+            assert session.media_album == media_album
             conversation = self.require_message_delivery(session.conversation_id, user_id)
             if len(session.buffer) != session.total_size_bytes:
                 raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
@@ -2333,11 +2381,13 @@ class ChatService:
             offset = 0
             for part in session.parts:
                 body = bytes(session.buffer[offset:offset + part["size_bytes"]])
-                validate_photo_contents(body)
+                if part["mime_type"] == "image/png":
+                    validate_photo_contents(body)
                 contents.append(body)
                 offset += part["size_bytes"]
             fingerprint = intent_fingerprint({
-                "kind": "chat_photo_album", "conversation_id": session.conversation_id,
+                "kind": "chat_media_album" if media_album else "chat_photo_album",
+                "conversation_id": session.conversation_id,
                 "options": session.options,
                 "files": [{**part, "sha256": hashlib.sha256(body).hexdigest()}
                           for part, body in zip(session.parts, contents)],
@@ -2400,6 +2450,8 @@ class ChatService:
                         "silent": session.options["silent"], "reply_to_message_id": reply,
                         "send_request_id": request_id,
                     })
+                    if "document_media" in part:
+                        messages[-1]["document_media"] = deepcopy(part["document_media"])
                 identifiers = tuple(message["message_id"] for message in messages)
                 receipt = MessageSendReceipt(
                     user_id, request_id, session.conversation_id, identifiers[0], fingerprint, identifiers,

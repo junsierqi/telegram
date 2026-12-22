@@ -5336,11 +5336,18 @@ class ServerApplication:
                 )
 
         if message_type in (MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST,
-                            MessageType.PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST):
+                            MessageType.PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST,
+                            MessageType.MEDIA_ALBUM_UPLOAD_INIT_REQUEST,
+                            MessageType.MEDIA_ALBUM_UPLOAD_COMPLETE_REQUEST):
             try:
-                if message_type == MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST:
+                media_album = message_type in (MessageType.MEDIA_ALBUM_UPLOAD_INIT_REQUEST,
+                                               MessageType.MEDIA_ALBUM_UPLOAD_COMPLETE_REQUEST)
+                if message_type in (MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST,
+                                    MessageType.MEDIA_ALBUM_UPLOAD_INIT_REQUEST):
                     assert isinstance(payload, PhotoAlbumUploadInitRequestPayload)
-                    upload_id, chunk_size = self.chat_service.init_photo_album_upload(
+                    initialize = (self.chat_service.init_media_album_upload if media_album
+                                  else self.chat_service.init_photo_album_upload)
+                    upload_id, chunk_size = initialize(
                         conversation_id=payload.conversation_id, user_id=session.user_id,
                         request_id=payload.request_id, files=payload.files, options=payload.options,
                     )
@@ -5352,7 +5359,9 @@ class ServerApplication:
                                  "request_id": payload.request_id},
                     ).to_dict()
                 assert isinstance(payload, PhotoAlbumUploadCompleteRequestPayload)
-                conversation_id, identifiers, messages, replayed = self.chat_service.complete_photo_album_upload(
+                complete = (self.chat_service.complete_media_album_upload if media_album
+                            else self.chat_service.complete_photo_album_upload)
+                conversation_id, identifiers, messages, replayed = complete(
                     upload_id=payload.upload_id, user_id=session.user_id, request_id=payload.request_id,
                 )
                 if not replayed and messages and messages[0].scheduled:
@@ -5371,7 +5380,7 @@ class ServerApplication:
                                                            messages[0].formatting),
                         )
                 return make_response(
-                    MessageType.PHOTO_ALBUM_SEND_RESPONSE,
+                    MessageType.MEDIA_ALBUM_SEND_RESPONSE if media_album else MessageType.PHOTO_ALBUM_SEND_RESPONSE,
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
                     payload=PhotoAlbumSendResponsePayload(
                         conversation_id, payload.request_id, identifiers, messages, replayed,
@@ -6221,6 +6230,7 @@ class ServerApplication:
                 media_send_once_supported=True,
                 photo_album_send_supported=True,
                 photo_album_send_schedule_supported=True,
+                media_album_send_supported=True,
                 photo_album_forward_supported=True,
                 message_forward_silent_supported=True,
                 photo_album_forward_silent_supported=True,

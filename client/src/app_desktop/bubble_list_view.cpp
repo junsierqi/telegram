@@ -850,12 +850,13 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
             for (std::size_t first = 0; first < visible.size();) {
                 const auto* source = visible[first];
                 std::size_t end = first + 1;
-                if (!source->grouped_id.empty() && source->mime_type == "image/png"
+                if (!source->grouped_id.empty() && media::is_album_member(source->document_media, source->mime_type)
                         && !source->attachment_id.empty()) {
                     while (end < visible.size() && end - first < 10) {
                         const auto* next = visible[end];
                         if (next->grouped_id != source->grouped_id || next->sender_user_id != source->sender_user_id
-                                || next->created_at_ms != source->created_at_ms || next->mime_type != "image/png"
+                                || next->created_at_ms != source->created_at_ms
+                                || !media::is_album_member(next->document_media, next->mime_type)
                                 || next->attachment_id.empty() || next->reply_to_message_id != source->reply_to_message_id
                                 || next->forwarded_from_conversation_id != source->forwarded_from_conversation_id) {
                             break;
@@ -1407,9 +1408,17 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
                         ? QStringLiteral("pending-photo-album:") + QString::fromStdString(member.send_body_key)
                         : QString::fromStdString(member.attachment_id);
                     const auto frame = thumbnails_.value(key);
-                    result.push_back(QVariantMap{{"id", QString::fromStdString(member.message_id)},
+                    const bool video = media::is_regular_album_video(member.document_media, member.mime_type);
+                    auto cell = QVariantMap{{"id", QString::fromStdString(member.message_id)},
                         {"attachment", QString::fromStdString(member.attachment_id)}, {"frame", frame},
-                        {"size", frame.isNull() ? QSize(4, 3) : frame.size()}});
+                        {"size", frame.isNull() ? video
+                            ? QSize(member.document_media->width, member.document_media->height) : QSize(4, 3)
+                            : frame.size()}};
+                    if (video) {
+                        cell.insert("video", true);
+                        cell.insert("duration_ms", member.document_media->duration_ms);
+                    }
+                    result.push_back(std::move(cell));
                 }
             }
             return result;
@@ -1429,7 +1438,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             if(m.deleted) return QVariant::fromValue(QPixmap());
             if (m.attachment_id.empty()) return QVariant::fromValue(QPixmap());
             const QString key = m.attachment_id == "pending" && !m.send_body_key.empty()
-                    && m.mime_type == "image/png" && !m.document_media
+                    && media::is_album_member(m.document_media, m.mime_type)
                 ? QStringLiteral("pending-photo-album:") + QString::fromStdString(m.send_body_key)
                 : QString::fromStdString(m.attachment_id);
             if(media::is_sticker(m.document_media,m.mime_type))return QVariant::fromValue(sticker_frames_.value(QString::fromStdString(m.message_id)).image);
@@ -2415,6 +2424,42 @@ void BubbleDelegate::paint(QPainter* painter,
                 }
                 paint_native_photo_group(*painter, photo_group_tiles(index, media), frames,
                     member_selection, selection_palette_.overlay);
+                const auto tiles = photo_group_tiles(index, media);
+                for (int position = 0; position < group_members.size() && position < tiles.size(); ++position) {
+                    const auto member = group_members[position].toMap();
+                    if (!member.value("video").toBool()) {
+                        continue;
+                    }
+                    using Info = design::NativeImageInfoColor;
+                    const auto foreground = design::native_image_info_color(Info::Foreground);
+                    const auto background = design::native_image_info_color(member_selection[position]
+                        ? Info::SelectedBackground : Info::Background);
+                    const auto tile = tiles[position];
+                    const int diameter = std::min(44, std::min(tile.width(), tile.height()));
+                    const QRect play(tile.center().x() - diameter / 2, tile.center().y() - diameter / 2,
+                        diameter, diameter);
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(background);
+                    painter->drawEllipse(play);
+                    desktop_assets::application_grayscale_icon(":/controls/history_file_play", foreground)
+                        .paint(painter, play.adjusted(6, 6, -6, -6));
+                    const auto seconds = member.value("duration_ms").toLongLong() / 1000;
+                    auto status = seconds >= 3600
+                        ? QString("%1:%2:%3").arg(seconds / 3600)
+                            .arg(seconds / 60 % 60, 2, 10, QLatin1Char('0'))
+                            .arg(seconds % 60, 2, 10, QLatin1Char('0'))
+                        : QString("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
+                    painter->setFont(base_font(13));
+                    const auto metrics = painter->fontMetrics();
+                    status = metrics.elidedText(status, Qt::ElideRight, std::max(0, tile.width() - 24));
+                    const QRect badge(tile.left() + 4, tile.top() + 4,
+                        metrics.horizontalAdvance(status) + 16, metrics.height() + 4);
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(background);
+                    painter->drawRoundedRect(badge, 4, 4);
+                    painter->setPen(foreground);
+                    painter->drawText(badge.adjusted(8, 2, -8, -2), Qt::AlignLeft | Qt::AlignVCenter, status);
+                }
             } else if(thumb.isNull()&&sticker){
                 painter->setPen(QColor(palette_.text_muted));painter->setFont(base_font(13));
                 const auto error=index.data(BubbleMessageModel::StickerErrorRole).toString();
@@ -2433,7 +2478,7 @@ void BubbleDelegate::paint(QPainter* painter,
             if(sticker)imageInfoBounds=QRect(bubbleRect.left(),media.bottom()+2,bubbleRect.width(),24);
             const bool gifInfo=gif&&(hovered||index.data(BubbleMessageModel::PendingRole).toBool()
                 ||(!embeddedPhoto&&outgoing&&index.row()+1==index.model()->rowCount()));
-            if(video||gif) {
+            if((video||gif) && group_members.size() < 2) {
                 using Info=design::NativeImageInfoColor;
                 auto background=design::native_image_info_color(selected ? Info::SelectedBackground : Info::Background);
                 auto controlBackground=background;if(hovered&&!selected)controlBackground.setAlpha(0x74);

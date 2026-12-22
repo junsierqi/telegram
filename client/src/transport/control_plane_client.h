@@ -680,12 +680,21 @@ public:
         const std::string& request_id, const backend::MessageSendOptions& options = {},
         ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) override;
 
+    [[nodiscard]] backend::PhotoAlbumSendResult send_media_album_once(
+        const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& parts,
+        const std::string& request_id, const backend::MessageSendOptions& options = {},
+        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) override;
+
     [[nodiscard]] backend::PhotoAlbumForwardResult forward_photo_album_once(
         const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
         const std::string& target_conversation_id, const std::string& request_id,
         const backend::MessageForwardOptions& options = {}) override;
 
 private:
+    [[nodiscard]] backend::PhotoAlbumSendResult send_album_once(
+        const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& parts,
+        const std::string& request_id, const backend::MessageSendOptions& options,
+        ChunkedUploadProgressCallback progress, std::size_t chunk_size, bool media_album);
     [[nodiscard]] backend::BusinessBotDeletion request_business_bot_deletion(
         const backend::BusinessBotDeleteRequest& request, std::uint32_t permission,
         const std::string& operation, const std::string& response_type);
@@ -748,7 +757,7 @@ private:
                                           const std::string& text, bool silent, long long scheduled_at_ms,
                                           const backend::TextFormatting* formatting, const std::string& request_id = {},
                                           int schedule_repeat_period = 0, bool clear_draft = true);
-    enum class SendCapabilityMode { RepeatOnly, Text, Media, ReliableMedia, PhotoAlbum };
+    enum class SendCapabilityMode { RepeatOnly, Text, Media, ReliableMedia, PhotoAlbum, MediaAlbum };
     [[nodiscard]] AckResult check_send_support(
         const backend::MessageSendOptions& options, SendCapabilityMode mode);
     [[nodiscard]] MessageResult edit_text(const std::string& conversation_id, const std::string& message_id,

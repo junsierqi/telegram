@@ -757,6 +757,9 @@ class MessageType(StrEnum):
     PHOTO_ALBUM_UPLOAD_INIT_REQUEST = "photo_album_upload_init_request"
     PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST = "photo_album_upload_complete_request"
     PHOTO_ALBUM_SEND_RESPONSE = "photo_album_send_response"
+    MEDIA_ALBUM_UPLOAD_INIT_REQUEST = "media_album_upload_init_request"
+    MEDIA_ALBUM_UPLOAD_COMPLETE_REQUEST = "media_album_upload_complete_request"
+    MEDIA_ALBUM_SEND_RESPONSE = "media_album_send_response"
     PHOTO_ALBUM_FORWARD_REQUEST = "photo_album_forward_request"
     PHOTO_ALBUM_FORWARD_RESPONSE = "photo_album_forward_response"
     # Phone-number + OTP authentication (M90)
@@ -1906,6 +1909,7 @@ class AccountFeaturesResponsePayload:
     message_forward_schedule_supported: bool = False
     photo_album_forward_schedule_supported: bool = False
     photo_album_send_schedule_supported: bool = False
+    media_album_send_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -4465,10 +4469,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return PhotoAlbumForwardRequestPayload(**payload)
     if message_type in (MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST,
-                        MessageType.PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST):
+                        MessageType.PHOTO_ALBUM_UPLOAD_COMPLETE_REQUEST,
+                        MessageType.MEDIA_ALBUM_UPLOAD_INIT_REQUEST,
+                        MessageType.MEDIA_ALBUM_UPLOAD_COMPLETE_REQUEST):
         if not isinstance(payload, dict):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-        if message_type == MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST:
+        if message_type in (MessageType.PHOTO_ALBUM_UPLOAD_INIT_REQUEST,
+                            MessageType.MEDIA_ALBUM_UPLOAD_INIT_REQUEST):
             required = {"conversation_id", "request_id", "files"}
             allowed = required | {"options"}
             valid = (isinstance(payload.get("conversation_id"), str)

@@ -198,6 +198,12 @@ bool frames_match(const PhotoAlbumOutboxSmokeActions& actions, const std::vector
             }
             const auto index = static_cast<int>(found - identifiers.begin());
             const auto image = frame.toImage();
+            if (item.value("video").toBool()) {
+                if (item.value("duration_ms").toLongLong() != 1000 || image.width() <= 0 || image.height() <= 0) {
+                    return false;
+                }
+                continue;
+            }
             if (image.pixelColor(image.width() / 2, image.height() / 2)
                     != QColor((40 + index * 15) % 256, 90 + index * 7, 180 - index * 8)) {
                 return false;
@@ -738,6 +744,35 @@ void verify_photo_album_outbox(const PhotoAlbumOutboxSmokeActions& actions) {
     const auto phase = config.value("phase").toString();
     const auto scenario = config.value("case").toString();
     const int count = config.value("count").toInt();
+    const bool media_album = config.value("media_album").toBool();
+    if (media_album && (scenario == "old-capability" || scenario == "schedule-refusal")) {
+        require(phase == "first", "Unknown media refusal phase");
+        actions.primary_sign_in();
+        require(wait_for([&] { return actions.logged_in() && actions.media_ready()
+            && QFileInfo::exists(actions.cache_path()); }), "Media refusal account/cache unavailable");
+        const auto identifiers = [](const chat::ChatStore& store) {
+            std::unordered_set<std::string> result;
+            for (const auto& room : store.conversation_view()) {
+                for (const auto& message : room.messages) {
+                    result.insert(room.conversation_id + "/" + message.message_id);
+                }
+            }
+            return result;
+        };
+        const auto before = identifiers(disk_store(actions));
+        actions.send(count, false);
+        require(!pending(actions.store()) && actions.sheet_kept()
+            && actions.composer_text() == "Album caption retained"
+            && identifiers(disk_store(actions)) == before,
+            "Refused media group changed admission or discarded prepared input");
+        QDirIterator files(actions.cache_path() + ".pending-media", {"send-*.bin"},
+            QDir::Files, QDirIterator::Subdirectories);
+        require(!files.hasNext(), "Refused media group retained original containers");
+        capture_settled(actions, folder, "photo-album-refusal.png");
+        write_json(folder, "photo-album-first.json", {{"refused", true}, {"prepared_sheet_kept", true},
+            {"case", scenario}, {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+        return;
+    }
     if (config.value("scheduled_at_ms").toVariant().toLongLong()) {
         if (count > 10) {
             verify_scheduled_split(actions, folder, config);
@@ -795,7 +830,8 @@ void verify_photo_album_outbox(const PhotoAlbumOutboxSmokeActions& actions) {
         require(wait_for([&] { return frames_match(actions, local_ids, true); }),
             "Actual pending album previews did not match every original photo pixel");
         for (int index = 0; index < count; ++index) {
-            const auto source = folder.filePath("album-source-" + QString::number(index) + ".png");
+            const bool video = media_album && (config.value("videos_only").toBool() || index % 2 == 1);
+            const auto source = folder.filePath("album-source-" + QString::number(index) + (video ? ".mp4" : ".png"));
             require(QFile::remove(source), "Owned original photo source removal failed");
         }
         require(actions.composer_text() == newer_draft, "Album failure/late completion replaced a newer composer draft");
@@ -876,6 +912,17 @@ void verify_photo_album_outbox(const PhotoAlbumOutboxSmokeActions& actions) {
     if (!remove) {
         require(wait_for([&] { return frames_match(actions, canonical_ids); }),
             "Actual canonical album photo previews changed pixels or remained missing");
+        if (media_album) {
+            require(static_cast<bool>(actions.exercise_video), "Native video action unavailable");
+            for (const auto& room : actions.store().conversation_view()) {
+                for (const auto& message : room.messages) {
+                    if (std::find(canonical_ids.begin(), canonical_ids.end(), message.message_id) != canonical_ids.end()
+                            && media::is_regular_album_video(message.document_media, message.mime_type)) {
+                        actions.exercise_video(message.message_id);
+                    }
+                }
+            }
+        }
     }
     capture_settled(actions, folder, "photo-album-restored.png");
     write_json(folder, "photo-album-restore.json", {{"request_id", QString::fromStdString(original->request_id)},

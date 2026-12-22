@@ -65,6 +65,17 @@ normalized_document_media(std::optional<DocumentMedia> value) {
     return value && value->kind == DocumentMediaKind::Sticker &&
            valid_document_media_for_mime(*value, mime);
 }
+[[nodiscard]] inline bool is_regular_album_video(const std::optional<DocumentMedia>& value,
+                                                 std::string_view mime) {
+    return mime == "video/mp4" && value && value->kind == DocumentMediaKind::Regular
+        && valid_document_media_for_mime(*value, mime)
+        && value->width > 0 && value->height > 0 && value->duration_ms > 0;
+}
+
+[[nodiscard]] inline bool is_album_member(const std::optional<DocumentMedia>& value,
+                                          std::string_view mime) {
+    return (mime == "image/png" && !value) || is_regular_album_video(value, mime);
+}
 [[nodiscard]] constexpr bool is_sent_as_file(const std::optional<DocumentMedia>& value) {
     return value && value->kind == DocumentMediaKind::File && valid_document_media(*value);
 }

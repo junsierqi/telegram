@@ -121,6 +121,8 @@ struct PendingPhotoAlbumPart {
     long long size_bytes{0};
     std::string text;
     backend::TextFormatting formatting;
+    std::string mime_type{"image/png"};
+    std::optional<media::DocumentMedia> document_media;
 };
 
 // Device-local original metadata only; frontends retain protected part bytes.
@@ -321,6 +323,9 @@ public:
     [[nodiscard]] std::optional<PendingPhotoAlbumSend> add_pending_photo_album_send(
         const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& photos,
         const backend::MessageSendOptions& options = {});
+    [[nodiscard]] std::optional<PendingPhotoAlbumSend> add_pending_media_album_send(
+        const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& parts,
+        const backend::MessageSendOptions& options = {});
     [[nodiscard]] std::optional<PendingPhotoAlbumSend> pending_photo_album_send(
         const std::string& conversation_id, const std::string& local_message_id) const;
     [[nodiscard]] std::optional<PendingPhotoAlbumSend> retry_pending_photo_album_send(
@@ -425,6 +430,9 @@ public:
     [[nodiscard]] bool load_from_file(const std::string& path, std::string* error = nullptr);
 
 private:
+    std::optional<PendingPhotoAlbumSend> add_pending_album_send(
+        const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& parts,
+        const backend::MessageSendOptions& options, bool media_album);
     std::optional<PendingMessageForward> add_pending_message_forward_impl(const Message& source,
         const std::string& conversation_id, const backend::MessageForwardOptions& options,
         const std::optional<PendingTextSend>& comment);

@@ -176,6 +176,10 @@ QJsonObject body_identity(const std::string& scope, const chat::PendingAttachmen
 }
 
 QJsonObject album_body_identity(const chat::PendingPhotoAlbumSend& intent) {
+    const bool media_album = std::any_of(intent.parts.begin(), intent.parts.end(), [](const auto& part) {
+        return media::is_regular_album_video(part.document_media, part.mime_type);
+    });
+    const auto kind = media_album ? "prepared_media_album_v1" : "prepared_photo_album_v1";
     QCryptographicHash digest(QCryptographicHash::Sha256);
     // Length framing preserves raw UTF-8 bytes and separates adjacent fields.
     const auto append = [&](std::string_view value) {
@@ -184,7 +188,7 @@ QJsonObject album_body_identity(const chat::PendingPhotoAlbumSend& intent) {
         digest.addData(length);
         digest.addData(QByteArrayView(value.data(), static_cast<qsizetype>(value.size())));
     };
-    append("prepared_photo_album_v1");
+    append(kind);
     append(intent.account_scope);
     append(intent.sender_user_id);
     append(intent.conversation_id);
@@ -204,6 +208,16 @@ QJsonObject album_body_identity(const chat::PendingPhotoAlbumSend& intent) {
         append(part.filename);
         append(std::to_string(part.size_bytes));
         append(part.text);
+        if (media_album) {
+            append(part.mime_type);
+            append(part.document_media ? "1" : "0");
+            if (part.document_media) {
+                append(media::document_media_kind_name(part.document_media->kind));
+                append(std::to_string(part.document_media->width));
+                append(std::to_string(part.document_media->height));
+                append(std::to_string(part.document_media->duration_ms));
+            }
+        }
         append(std::to_string(part.formatting.spans.size()));
         for (const auto& span : part.formatting.spans) {
             append(std::to_string(span.offset));
@@ -218,7 +232,7 @@ QJsonObject album_body_identity(const chat::PendingPhotoAlbumSend& intent) {
             append(std::to_string(block.quote_id));
         }
     }
-    return {{"kind", "prepared_photo_album_v1"},
+    return {{"kind", kind},
         {"intent_sha256", QString::fromLatin1(digest.result().toHex())}};
 }
 

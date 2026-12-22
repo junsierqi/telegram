@@ -693,6 +693,7 @@ struct AccountFeaturesResult {
     bool message_forward_schedule_supported{false};
     bool photo_album_forward_schedule_supported{false};
     bool photo_album_send_schedule_supported{false};
+    bool media_album_send_supported{false};
 };
 
 enum class PresenceApproximation { Unknown, Recently, Week, Month, LongAgo };
@@ -723,6 +724,8 @@ struct PhotoAlbumUploadPart {
     std::string content;
     std::string text;
     TextFormatting formatting;
+    std::string mime_type{"image/png"};
+    std::optional<media::DocumentMedia> document_media;
 };
 
 struct PhotoAlbumSendResult : AckResult {

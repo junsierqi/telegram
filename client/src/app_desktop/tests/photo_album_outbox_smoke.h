@@ -27,6 +27,7 @@ struct PhotoAlbumOutboxSmokeActions {
     std::function<void()> disconnect_provider;
     std::function<QString()> composer_text;
     std::function<QMenu*(const std::string&)> open_menu;
+    std::function<void(const std::string&)> exercise_video;
 };
 void verify_photo_album_outbox(const PhotoAlbumOutboxSmokeActions& actions);
 } // namespace telegram_like::client::app_desktop

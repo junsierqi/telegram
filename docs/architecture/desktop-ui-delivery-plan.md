@@ -5667,3 +5667,72 @@ item. Continue desktop1/Python2, then discuss Android/iOS and Wallet. Local
 milestones only; no push or deployment.
 
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-380/`.
+
+### TASK-381 / REQ-135: ordinary photo/video groups
+
+The pinned Telegram Desktop 7.4.4 preparation path groups ordinary photos and
+videos together, with at most ten members per operation. This item adds one
+ordinary group containing at least one regular MP4 and optional normalized PNG
+photos. Existing photo-only preparation, splitting and scheduling remain separate
+compatible paths. Mixed scheduling, repeating, larger selections, forwarding and
+other media kinds remain outside this item.
+
+The new explicit media-album capability and upload routes reuse the existing
+upload manager, durable atomic publication and receipt storage. Client-probed
+regular-video geometry and duration travel with the original MIME, size, caption
+and formatting through the Qt-free Core, protected local bodies and Python
+service. Python validates typed bounds, current permissions and durable data;
+it does not decode video or derive metadata from video bytes. Historical photo
+body identities and protocol field names are preserved.
+
+The existing protected-original pipeline persists every member before dispatch,
+retains original body identity through Retry and fresh processes, and handles
+current sparse or empty replay receipts without duplication or resurrection.
+Actual grouped member hits open the existing viewer. Video posters, play and
+duration marks reuse the native probe, download policy and group renderer.
+
+A real paused-seek failure exposed coalesced command ordering in the existing
+Qt player worker. Independent buffer/file probes confirmed that pausing before
+setting position delivers the new frame; seeking before pausing can suppress it.
+The worker now applies pause first, then seek, and resumes only when requested.
+No new player, state, forced playback, sleep or relaxed timeout was introduced.
+The native check requires actual playback progress and a newly delivered QImage
+at the original position/frame tolerances. A repeated frame PTS can be valid;
+the earlier PTS-only inference was withdrawn and its counterevidence retained.
+
+Each root passes six portable build targets and three unit suites, 14 real API
+and 24 SDK cases across JSON/SQLite, 30 native media cases and 45 real video
+exercises across light, dark and Windows. Retained checks include five SDK
+suites with 41/91/59/23/12 cases, six scheduled-split API cases, 45 native
+scheduled-split cases, 21 native scheduled-upload cases, Core-outbox 56, desktop
+outbox 8, split 12, group 17, scalar 20 and ordinary 40. Final overall workflows
+pass 130/130 light and 130/130 delayed-dark per root with the original RPC,
+assertion, audio, 360-second primary-app and 3450ms fault bounds preserved.
+
+Actual native validation uses the targeted native8 build with frozen C++ inputs.
+Actual source1 Core/API/SDK evidence is reused explicitly: all portable sources
+and drivers, 2747 other files and Main's product prefix/suffix are unchanged
+across the Qt-only changes. The candidate independently builds and validates
+source3, including a fresh 1526-second desktop build. Final source4 changes only
+this documentation. Final source equality and all registered program-file
+hashes are checked separately; file counts are not test counts.
+
+Thirty exact original PNGs were individually inspected, fifteen per root, with
+original hashes and dimensions. Large groups crop some cells, captions or time;
+Windows high-DPI raster sizes differ from offscreen. Viewer integer time labels
+do not prove millisecond seeks, and refusal filenames do not prove visible toast
+text. Runtime evidence supplies those behavioral boundaries; these images do
+not establish complete-page or cross-platform acceptance.
+
+Seven stable CASE381 objects and fresh evidence for both pre-edit CASE379/380
+authority amendments accompany the twelve-field same-agent quality and
+smaller-alternative review. Original compile/test failures and corrected scroll,
+playback and frame assertions remain recorded. The earlier SDK scheduled-drop-due
+failure and latency roots remain unresolved; early pre-first-frame startup seek
+is a separate unverified candidate. No first-pass-all or general player fix is
+claimed. Broader stage-one/two platform, full-page, provider, system and package
+acceptance remains open. After this verified local milestone, save the visible
+conversation, complete ledger and restart handoff, then stop for the user's
+reboot. Discuss Android/iOS and Wallet later; no push or deployment.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-381/`.

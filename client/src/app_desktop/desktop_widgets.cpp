@@ -5227,8 +5227,18 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
                 const auto accepted=player.playbackRate(); const auto state=shared_from_this();
                 QMetaObject::invokeMethod(qApp,[state,accepted] { if(!state->closed && state->context && state->callbacks.playbackRate) state->callbacks.playbackRate(accepted); },Qt::QueuedConnection);
             }
-            if(seek) player.setPosition(*seek);
-            if(pause!=appliedPause || seek) { appliedPause=pause; if(pause) player.pause(); else player.play(); }
+            // Pause first; a pause after a coalesced seek can suppress its frame.
+            if (pause && !appliedPause) {
+                appliedPause = true;
+                player.pause();
+            }
+            if (seek) {
+                player.setPosition(*seek);
+            }
+            if (!pause && (appliedPause || seek)) {
+                appliedPause = false;
+                player.play();
+            }
         };
         bool readyPosted=false,finishedPosted=false;
         QObject::connect(&player,&QMediaPlayer::mediaStatusChanged,&events,[this,applyCommands,&readyPosted,&finishedPosted](auto status) {

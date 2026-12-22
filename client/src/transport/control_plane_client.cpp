@@ -226,7 +226,8 @@ bool read_grouped_id(const JsonObject& fields, std::string& result) {
 void fill_message_result(MessageResult& result, const JsonObject& payload) {
     if (!valid_pin_action_message(payload) || !read_grouped_id(payload, result.grouped_id)
         || !read_business_bot_author(payload, result.business_bot)
-            || (!result.grouped_id.empty() && (extract_string(payload, "mime_type") != "image/png"
+            || (!result.grouped_id.empty() && (!media::is_album_member(
+                    read_document_media(payload), extract_string(payload, "mime_type"))
                 || extract_string(payload, "attachment_id").empty()))) {
         result = {};
         result.error_code = "bad_response";
@@ -502,7 +503,8 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
         }
     }
     if (!media::valid_media_groups(c.messages, [](const auto& message) {
-            return message.deleted || (message.mime_type == "image/png" && !message.attachment_id.empty());
+            return message.deleted || (!message.attachment_id.empty()
+                && media::is_album_member(message.document_media, message.mime_type));
         })) {
         return std::nullopt;
     }
@@ -1217,9 +1219,11 @@ AckResult ControlPlaneClient::check_send_support(
         const backend::MessageSendOptions& options, const SendCapabilityMode mode) {
     const bool text_policy = mode == SendCapabilityMode::Text && !options.clear_draft;
     const bool album = mode == SendCapabilityMode::PhotoAlbum;
-    const bool media_policy = (mode == SendCapabilityMode::Media || mode == SendCapabilityMode::ReliableMedia || album)
+    const bool media_album = mode == SendCapabilityMode::MediaAlbum;
+    const bool media_policy = (mode == SendCapabilityMode::Media || mode == SendCapabilityMode::ReliableMedia
+        || album || media_album)
         && options.media_clear_draft.has_value();
-    const bool reliable_media = mode == SendCapabilityMode::ReliableMedia || album;
+    const bool reliable_media = mode == SendCapabilityMode::ReliableMedia || album || media_album;
     if (!options.schedule_repeat_period && !text_policy && !media_policy && !reliable_media) {
         return {true, {}, {}};
     }
@@ -1249,6 +1253,9 @@ AckResult ControlPlaneClient::check_send_support(
     }
     if (album && !features.photo_album_send_supported) {
         return {false, "unsupported_provider", "This server does not support photo album sends."};
+    }
+    if (media_album && !features.media_album_send_supported) {
+        return {false, "unsupported_provider", "This server does not support media album sends."};
     }
     if (album && options.scheduled_at_ms && !features.photo_album_send_schedule_supported) {
         return {false, "unsupported_provider", "This server does not support scheduled photo albums."};
@@ -2930,6 +2937,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.media_send_once_supported = extract_bool(*payload_obj, "media_send_once_supported");
     result.photo_album_send_supported = extract_bool(*payload_obj, "photo_album_send_supported");
     result.photo_album_send_schedule_supported = extract_bool(*payload_obj, "photo_album_send_schedule_supported");
+    result.media_album_send_supported = extract_bool(*payload_obj, "media_album_send_supported");
     result.photo_album_forward_supported = extract_bool(*payload_obj, "photo_album_forward_supported");
     result.message_forward_silent_supported = extract_bool(*payload_obj, "message_forward_silent_supported");
     result.photo_album_forward_silent_supported = extract_bool(*payload_obj, "photo_album_forward_silent_supported");
@@ -10533,7 +10541,7 @@ namespace {
 std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
         const JsonObject& body, const std::string& peer, const std::string& key,
         const std::string& actor, std::size_t expected_count, long long scheduled_at_ms = 0,
-        bool allow_initial_due = false) {
+        bool allow_initial_due = false, bool media_album = false) {
     backend::PhotoAlbumSendResult result;
     const auto* replayed_value = find_member(body, "replayed");
     const auto* replayed = replayed_value ? std::get_if<bool>(&replayed_value->storage) : nullptr;
@@ -10579,7 +10587,8 @@ std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
         }
         const auto identifier = extract_string(*fields, "message_id");
         const auto found = std::find(result.message_ids.begin() + next_position, result.message_ids.end(), identifier);
-        const auto size = read_nonnegative_integer(*fields, "size_bytes", media::photo_max_bytes);
+        const auto size = read_nonnegative_integer(*fields, "size_bytes", media_album
+            ? static_cast<long long>(backend::attachment_upload_max_bytes) : media::photo_max_bytes);
         const auto created = read_nonnegative_integer(*fields, "created_at_ms");
         const auto scheduled_at = read_nonnegative_integer(*fields, "scheduled_at_ms");
         const auto period = read_nonnegative_integer(*fields, "schedule_repeat_period");
@@ -10603,7 +10612,11 @@ std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
             return std::nullopt;
         }
         initially_scheduled = *scheduled;
-        for (const auto* name : {"contact_card", "poll", "checklist", "document_media",
+        const auto* document = find_member(*fields, "document_media");
+        if (!media_album && document && !std::holds_alternative<std::nullptr_t>(document->storage)) {
+            return std::nullopt;
+        }
+        for (const auto* name : {"contact_card", "poll", "checklist",
                                  "call_action", "pin_action", "business_bot"}) {
             const auto* field = find_member(*fields, name);
             if (field && !std::holds_alternative<std::nullptr_t>(field->storage)) {
@@ -10614,11 +10627,18 @@ std::optional<backend::PhotoAlbumSendResult> read_photo_album_receipt(
         next_position = position + 1;
         MessageResult message;
         fill_message_result(message, *fields);
+        if (document && !std::holds_alternative<std::nullptr_t>(document->storage)
+                && !message.document_media) {
+            return std::nullopt;
+        }
         if (!message.ok || message.conversation_id != peer || message.sender_user_id != actor
-                || message.mime_type != "image/png" || message.attachment_id.empty() || message.attachment_id == "pending"
+                || (media_album ? !media::is_album_member(message.document_media, message.mime_type)
+                    : message.mime_type != "image/png" || message.document_media.has_value())
+                || (message.mime_type == "image/png" && *size > media::photo_max_bytes)
+                || message.attachment_id.empty() || message.attachment_id == "pending"
                 || message.filename.empty() || message.grouped_id.empty()
                 || (!group.empty() && message.grouped_id != group)
-                || message.contact_card || message.poll || message.checklist || message.document_media
+                || message.contact_card || message.poll || message.checklist
                 || message.call_action || message.pin_action || message.business_bot
                 || (!scheduled_at_ms && message.scheduled_at_ms) || message.schedule_repeat_period
                 || !message.story_reply_to_id.empty()) {
@@ -10654,6 +10674,20 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
         const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& photos,
         const std::string& request_id, const backend::MessageSendOptions& options,
         ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    return send_album_once(conversation_id, photos, request_id, options, std::move(progress), chunk_size, false);
+}
+
+backend::PhotoAlbumSendResult ControlPlaneClient::send_media_album_once(
+        const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& parts,
+        const std::string& request_id, const backend::MessageSendOptions& options,
+        ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    return send_album_once(conversation_id, parts, request_id, options, std::move(progress), chunk_size, true);
+}
+
+backend::PhotoAlbumSendResult ControlPlaneClient::send_album_once(
+        const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& photos,
+        const std::string& request_id, const backend::MessageSendOptions& options,
+        ChunkedUploadProgressCallback progress, std::size_t chunk_size, bool media_album) {
     backend::PhotoAlbumSendResult result;
     if (conversation_id.empty() || !backend::valid_send_request_id(request_id)
             || photos.size() < 2 || photos.size() > media::media_group_max_items
@@ -10664,9 +10698,20 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
         result.error_message = "Choose a photo album that preserves the chat draft.";
         return result;
     }
+    const bool has_video = std::any_of(photos.begin(), photos.end(), [](const auto& part) {
+        return media::is_regular_album_video(part.document_media, part.mime_type);
+    });
+    if (has_video != media_album || (media_album && options.scheduled_at_ms)) {
+        result.error_code = "invalid_attachment_payload";
+        return result;
+    }
     std::size_t total = 0;
     for (const auto& photo : photos) {
-        if (photo.content.empty() || photo.content.size() > static_cast<std::size_t>(media::photo_max_bytes)
+        const bool video = media::is_regular_album_video(photo.document_media, photo.mime_type);
+        if ((media_album ? !media::is_album_member(photo.document_media, photo.mime_type)
+                : photo.mime_type != "image/png" || photo.document_media.has_value())
+                || photo.content.empty() || photo.content.size() > (video
+                    ? backend::attachment_upload_max_bytes : static_cast<std::size_t>(media::photo_max_bytes))
                 || photo.content.size() > backend::attachment_upload_max_bytes - total
                 || photo.filename.empty() || photo.filename.find('\0') != std::string::npos
                 || photo.filename.find_first_of("/\\") != std::string::npos) {
@@ -10692,6 +10737,8 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
         std::size_t size_bytes;
         std::string text;
         std::string formatting;
+        std::string mime_type;
+        std::optional<media::DocumentMedia> document_media;
     };
     std::vector<ExpectedPhoto> expected;
     std::string content;
@@ -10702,28 +10749,31 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
             manifest += ',';
         }
         auto formatting = formatting_json(photo.formatting);
-        manifest += "{\"filename\":" + quote(photo.filename) + ",\"mime_type\":\"image/png\""
+        manifest += "{\"filename\":" + quote(photo.filename) + ",\"mime_type\":" + quote(photo.mime_type)
             + ",\"size_bytes\":" + std::to_string(photo.content.size())
-            + ",\"text\":" + quote(photo.text) + ",\"formatting\":" + formatting + '}';
-        expected.push_back({photo.filename, photo.content.size(), photo.text, std::move(formatting)});
+            + ",\"text\":" + quote(photo.text) + ",\"formatting\":" + formatting
+            + (photo.document_media ? ",\"document_media\":" + document_media_json(*photo.document_media) : "") + '}';
+        expected.push_back({photo.filename, photo.content.size(), photo.text, std::move(formatting),
+            photo.mime_type, photo.document_media});
         content += photo.content;
     }
     manifest += ']';
-    const auto support = check_send_support(original_options, SendCapabilityMode::PhotoAlbum);
+    const auto support = check_send_support(original_options,
+        media_album ? SendCapabilityMode::MediaAlbum : SendCapabilityMode::PhotoAlbum);
     if (!support.ok) {
         result.error_code = support.error_code;
         result.error_message = support.error_message;
         return result;
     }
     ChunkedUploadRequest request;
-    request.init_type = "photo_album_upload_init_request";
+    request.init_type = media_album ? "media_album_upload_init_request" : "photo_album_upload_init_request";
     request.init_payload = "{\"conversation_id\":" + quote(peer) + ",\"request_id\":" + quote(key)
         + ",\"files\":" + manifest + ",\"options\":{\"clear_draft\":false,\"silent\":"
         + (original_options.silent ? "true" : "false") + ",\"reply_to_message_id\":"
         + quote(original_options.reply_to_message_id)
         + (original_options.scheduled_at_ms ? ",\"scheduled_at_ms\":"
             + std::to_string(original_options.scheduled_at_ms) : "") + "}}";
-    request.complete_type = "photo_album_upload_complete_request";
+    request.complete_type = media_album ? "media_album_upload_complete_request" : "photo_album_upload_complete_request";
     request.request_id = key;
     request.expected_actor = actor;
     request.expected_session = session;
@@ -10732,7 +10782,8 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
     if (!response) {
         return result;
     }
-    const auto body = parse_domain_response(response, "photo_album_send_response", result);
+    const auto body = parse_domain_response(response,
+        media_album ? "media_album_send_response" : "photo_album_send_response", result);
     if (!body) {
         if (result.error_code.empty()) {
             result.error_code = "bad_response";
@@ -10752,15 +10803,17 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_photo_album_once(
         return invalid();
     }
     auto receipt = read_photo_album_receipt(*body, peer, key, actor, expected.size(),
-        original_options.scheduled_at_ms, true);
+        original_options.scheduled_at_ms, true, media_album);
     if (!receipt) {
         return invalid();
     }
     for (std::size_t position = 0; position != receipt->messages.size(); ++position) {
         const auto& message = receipt->messages[position];
-        const auto& original = expected[position];
+        const auto found = std::find(receipt->message_ids.begin(), receipt->message_ids.end(), message.message_id);
+        const auto& original = expected[static_cast<std::size_t>(found - receipt->message_ids.begin())];
         if (!message.forwarded_from_message_id.empty() || !message.forwarded_from_conversation_id.empty()
                 || !message.forwarded_from_sender_user_id.empty() || !message.forwarded_from_name.empty()
+                || message.mime_type != original.mime_type || message.document_media != original.document_media
                 || (!receipt->replayed && (message.filename != original.filename
                     || message.size_bytes != static_cast<long long>(original.size_bytes)
                     || message.text != original.text || formatting_json(message.formatting) != original.formatting

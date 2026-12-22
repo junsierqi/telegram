@@ -73,7 +73,8 @@ backend::PhotoAlbumSendResult acknowledgement(const chat::PendingPhotoAlbumSend&
         message.message_id = "msg_album_" + std::to_string(index);
         message.attachment_id = "att_album_" + std::to_string(index);
         message.filename = part.filename;
-        message.mime_type = "image/png";
+        message.mime_type = part.mime_type;
+        message.document_media = part.document_media;
         message.size_bytes = part.size_bytes;
         message.text = part.text;
         message.formatting = part.formatting;
@@ -85,6 +86,50 @@ backend::PhotoAlbumSendResult acknowledgement(const chat::PendingPhotoAlbumSend&
         result.messages.push_back(std::move(message));
     }
     return result;
+}
+
+void media_album_checks() {
+    namespace media = telegram_like::client::media;
+    auto input = parts();
+    input[1].filename = "second.mp4";
+    input[1].mime_type = "video/mp4";
+    input[1].document_media = media::DocumentMedia{media::DocumentMediaKind::Regular, 128, 72, 1000};
+    auto store = owned_store();
+    const auto before = snapshot(store);
+    require(!store.add_pending_photo_album_send(peer, input, options()), "Photo entry accepted video");
+    auto scheduled = options();
+    scheduled.scheduled_at_ms = 4102444800000LL;
+    require(!store.add_pending_media_album_send(peer, input, scheduled), "Media entry accepted schedule");
+    auto invalid = input;
+    invalid[1].document_media->duration_ms = 0;
+    require(!store.add_pending_media_album_send(peer, invalid, options()), "Media entry accepted missing duration");
+    invalid[1].document_media = media::DocumentMedia{media::DocumentMediaKind::Animation, 128, 72, 1000};
+    require(!store.add_pending_media_album_send(peer, invalid, options()), "Media entry accepted animation");
+    require(!store.add_pending_media_album_send(peer, parts(), options()), "Media entry accepted photo-only batch");
+    require(snapshot(store) == before, "Rejected media admission changed state");
+    const auto intent = store.add_pending_media_album_send(peer, input, options());
+    require(intent.has_value(), "Mixed media admission failed");
+    auto restored = owned_store();
+    std::istringstream saved(snapshot(store));
+    require(restored.load_from_stream(saved), "Mixed media cache failed to restore");
+    const auto original = restored.pending_photo_album_send(peer, intent->parts.front().local_message_id);
+    require(original && original->parts[1].document_media == input[1].document_media
+        && original->parts[1].mime_type == "video/mp4", "Mixed media cache lost typed original");
+    auto changed = *intent;
+    changed.parts[1].document_media->duration_ms += 1;
+    require(!restored.fail_pending_photo_album_send(changed, "offline"), "Changed metadata matched original");
+    require(restored.fail_pending_photo_album_send(*intent, "offline"), "Mixed media failure was not retained");
+    require(restored.retry_pending_photo_album_send(peer, intent->parts.front().local_message_id).has_value(),
+        "Mixed media retry failed");
+    auto receipt = acknowledgement(*intent);
+    receipt.messages[1].document_media->duration_ms += 1;
+    require(!restored.resolve_pending_photo_album_send(*intent, receipt), "Changed receipt metadata accepted");
+    receipt = acknowledgement(*intent);
+    require(restored.resolve_pending_photo_album_send(*intent, receipt), "Mixed media receipt failed");
+    std::istringstream canonical(snapshot(restored));
+    auto reopened = owned_store();
+    require(reopened.load_from_stream(canonical), "Canonical mixed media cache failed");
+    std::cout << "[ok] mixed media admission, original metadata, cache, retry and bound receipt\n";
 }
 
 void scheduled_checks() {
@@ -450,6 +495,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 1) {
             state_checks();
+            media_album_checks();
             scheduled_checks();
             scheduled_split_checks();
         } else if (argc == 3 && std::string(argv[1]) == "emit") {

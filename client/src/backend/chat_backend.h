@@ -1183,6 +1183,15 @@ public:
         result.error_message = "Sending photo albums is unavailable for this provider.";
         return result;
     }
+    virtual PhotoAlbumSendResult send_media_album_once(
+            const std::string&, const std::vector<PhotoAlbumUploadPart>&, const std::string&,
+            const MessageSendOptions& = {}, ChunkedUploadProgressCallback = {},
+            std::size_t = 256 * 1024) {
+        PhotoAlbumSendResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Sending media albums is unavailable for this provider.";
+        return result;
+    }
     virtual PhotoAlbumForwardResult forward_photo_album_once(
             const std::string&, const std::vector<std::string>&, const std::string&,
             const std::string&, const MessageForwardOptions& = {}) {

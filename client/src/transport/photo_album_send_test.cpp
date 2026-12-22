@@ -52,6 +52,89 @@ int main(int argc, char** argv) {
         options.silent = true;
         options.reply_to_message_id = "msg_1";
         options.media_clear_draft = false;
+        if (mode.starts_with("media-")) {
+            namespace media = telegram_like::client::media;
+            photos[1].filename = "second.mp4";
+            photos[1].mime_type = "video/mp4";
+            photos[1].document_media = media::DocumentMedia{media::DocumentMediaKind::Regular, 128, 72, 1000};
+            if (mode == "media-videos") {
+                photos[0] = photos[1];
+                photos[0].filename = "first.mp4";
+            }
+            if (mode == "media-ten") {
+                while (photos.size() < 10) {
+                    photos.push_back(photos[photos.size() % 2]);
+                }
+            }
+            if (mode == "media-invalid") {
+                require(!client.send_photo_album_once(peer, photos, key, options).ok,
+                    "Photo route accepted mixed media");
+                auto invalid = photos;
+                invalid[1].document_media->duration_ms = 0;
+                require(!client.send_media_album_once(peer, invalid, key, options).ok,
+                    "Media route accepted absent duration");
+                auto date = options;
+                date.scheduled_at_ms = 4102444800000LL;
+                require(!client.send_media_album_once(peer, photos, key, date).ok,
+                    "Media route accepted scheduled operation");
+                std::cout << "[ok] media SDK typed input refusals\n";
+                return 0;
+            }
+            if (mode == "media-drop") {
+                client.set_timeout_ms(300);
+            }
+            auto result = client.send_media_album_once(peer, photos, key, options, {}, 65536);
+            if (mode.starts_with("media-cap-")) {
+                require(!result.ok && result.error_code == "unsupported_provider"
+                    && result.messages.empty() && result.message_ids.empty(), "Old provider accepted new media");
+                std::cout << "[ok] media SDK explicit capability refusal\n";
+                return 0;
+            }
+            if (mode.starts_with("media-bad-")) {
+                require(!result.ok && result.error_code == "bad_response"
+                    && result.messages.empty() && result.message_ids.empty(), "Malformed media receipt accepted");
+                std::cout << "[ok] media SDK malformed receipt refused\n";
+                return 0;
+            }
+            if (mode == "media-drop") {
+                require(!result.ok && result.error_code == "transport_error", "Owned dropped media ACK not observed");
+                client.disconnect();
+                client.set_timeout_ms(3000);
+                require(client.connect("127.0.0.1", static_cast<unsigned short>(port))
+                    && client.login("alice", "alice_pw", "media-resume").ok, "Media reconnect failed");
+                result = client.send_media_album_once(peer, photos, key, options, {}, 65536);
+            }
+            require(result.ok && result.messages.size() == photos.size()
+                && result.message_ids.size() == photos.size(), "Media receipt missing members");
+            require(result.replayed == (mode == "media-drop"), "Media replay flag changed");
+            for (std::size_t index = 0; index < photos.size(); ++index) {
+                const auto& row = result.messages[index];
+                const auto& original = photos[index];
+                require(row.message_id == result.message_ids[index] && row.mime_type == original.mime_type
+                    && row.document_media == original.document_media && row.text == original.text
+                    && row.filename == original.filename && row.silent && row.reply_to_message_id == "msg_1"
+                    && row.grouped_id == result.messages.front().grouped_id && !row.grouped_id.empty(),
+                    "Media member changed original typed identity");
+                const auto fetched = client.fetch_attachment(row.attachment_id);
+                require(fetched.ok && fetched.content == original.content, "Media member original bytes changed");
+            }
+            const auto ids = result.message_ids;
+            auto replay = client.send_media_album_once(peer, photos, key, options, {}, 65536);
+            require(replay.ok && replay.replayed && replay.message_ids == ids, "Media retry duplicated IDs");
+            if (mode == "media-normal") {
+                require(client.delete_message(peer, ids.front()).ok, "Media first delete failed");
+                replay = client.send_media_album_once(peer, photos, key, options, {}, 65536);
+                require(replay.ok && replay.replayed && replay.message_ids == ids && replay.messages.size() == 1
+                    && replay.messages.front().message_id == ids.back(), "Media partial replay order failed");
+                require(client.delete_message(peer, ids.back()).ok, "Media second delete failed");
+                replay = client.send_media_album_once(peer, photos, key, options, {}, 65536);
+                require(replay.ok && replay.replayed && replay.message_ids == ids && replay.messages.empty(),
+                    "Media deleted replay resurrected members");
+            }
+            require(client.conversation_sync().ok, "Media SDK canonical sync failed");
+            std::cout << "[ok] media SDK " << mode << '\n';
+            return 0;
+        }
         const bool scheduled = mode.starts_with("scheduled-");
         if (scheduled) {
             options.scheduled_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
