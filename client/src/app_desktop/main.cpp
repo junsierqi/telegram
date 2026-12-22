@@ -1,4 +1,5 @@
 #include "chat/mark_all_read.h"
+#include "async/qt_request_context.h"
 #include "presentation/message_media_summary.h"
 
 #include "contacts/vcard.h"
@@ -8932,6 +8933,10 @@ public:
     explicit DesktopWindow(const Args& args, QWidget* parent = nullptr, DesktopWindow* account_owner = nullptr,
             DesktopWindow* domain_owner = nullptr)
         : QMainWindow(parent, Qt::Window), args_(args), account_owner_(account_owner), domain_owner_(domain_owner) {
+        if (is_account_domain()) {
+            QObject::connect(qApp, &QCoreApplication::aboutToQuit, this,
+                [this] { stop_thumbnail_requests(); });
+        }
         if (domain_owner_) {
             account_runtimes_ = domain_owner_->account_runtimes_;
             download_registry_ = domain_owner_->download_registry();
@@ -11321,6 +11326,9 @@ public:
     }
 
     ~DesktopWindow() override {
+        if (is_account_domain()) {
+            stop_thumbnail_requests();
+        }
         shutting_down_ = true;
         if (is_account_domain()) {
             const auto windows = primary_windows_;
@@ -11368,6 +11376,33 @@ public:
     }
 
 private:
+    void stop_thumbnail_requests() {
+        if (thumbnail_requests_stopped_->exchange(true)) {
+            return;
+        }
+        const auto views = account_views();
+        for (auto* view : views) {
+            view->shutting_down_ = true;
+        }
+        thumbnail_requests_.invalidate();
+        const auto pending_before = thumbnail_requests_.pending();
+        // Video probes own Qt multimedia objects. Finish workers while Qt,
+        // account providers and all account views still have valid lifetimes.
+        while (thumbnail_requests_.pending()) {
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 10);
+            QThread::msleep(1);
+        }
+        if (thumbnail_exit_fixture_ && args_.ui_photo_album_outbox_smoke) {
+            const QJsonObject report{{"pending_before", int(pending_before)},
+                {"pending_after", int(thumbnail_requests_.pending())},
+                {"held_fetched_jobs", int(thumbnail_exit_fixture_->load())}};
+            QFile file(QDir(qstr(args_.smoke_save_dir)).filePath("media-batch-thumbnail-exit.json"));
+            if (file.open(QIODevice::WriteOnly)) {
+                file.write(QJsonDocument(report).toJson());
+            }
+        }
+    }
+
     bool is_account_domain() const {
         return !account_owner_ && !domain_owner_;
     }
@@ -17273,15 +17308,16 @@ private:
     }
 
     void request_pending_photo_thumbnails() {
-        if (!client_ || local_desktop_locked_ || active_cache_file_.empty() || account_cache_key().size() != 32) {
+        auto* domain = account_domain();
+        if (shutting_down_ || domain->thumbnail_requests_stopped_->load()
+                || !client_ || local_desktop_locked_ || active_cache_file_.empty() || account_cache_key().size() != 32) {
             return;
         }
         const auto prefix = QStringLiteral("pending-photo-album:");
         const auto is_pending_photo = [](const auto& message) {
             return !message.deleted && message.attachment_id == "pending" && !message.send_body_key.empty()
                 && ((message.mime_type == "image/png" && !message.document_media)
-                    || (message.send_album_size > 0
-                        && client_media::is_regular_album_video(message.document_media, message.mime_type)));
+                    || client_media::is_regular_album_video(message.document_media, message.mime_type));
         };
         const auto* peer = store_.selected_conversation();
         const bool selected_pending = peer && std::any_of(peer->messages.begin(), peer->messages.end(), is_pending_photo);
@@ -17345,8 +17381,13 @@ private:
             const auto conversation = peer->conversation_id;
             const auto local = message.message_id;
             const auto request = message.send_request_id;
-            std::thread([guard = QPointer<DesktopWindow>(this), album, singleton, marker, ticket, path,
+            const auto token = domain->thumbnail_requests_.capture();
+            domain->thumbnail_requests_.run([guard = QPointer<DesktopWindow>(this), album, singleton, marker, ticket, path,
+                    token, stopped = domain->thumbnail_requests_stopped_,
                     key, provider, generation, scope, actor, conversation, local, request, body_keys] {
+                if (stopped->load()) {
+                    return;
+                }
                 std::optional<std::vector<QByteArray>> bodies;
                 if (album) {
                     bodies = desktop_ui::read_prepared_photo_album_bodies(path, scope, *album, key);
@@ -17355,6 +17396,9 @@ private:
                 }
                 QVector<QPair<QString, QImage>> frames;
                 for (std::size_t index = 0; index < body_keys.size(); ++index) {
+                    if (stopped->load()) {
+                        break;
+                    }
                     QImage image;
                     if (bodies) {
                         {
@@ -17380,7 +17424,7 @@ private:
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
                         const auto& document = album ? album->parts[index].document_media : singleton->document_media;
                         const auto& mime = album ? album->parts[index].mime_type : singleton->mime_type;
-                        if (image.isNull() && client_media::is_regular_album_video(document, mime)) {
+                        if (!stopped->load() && image.isNull() && client_media::is_regular_album_video(document, mime)) {
                             const auto& filename = album ? album->parts[index].filename : singleton->filename;
                             const auto details = desktop_ui::probe_video_details(
                                 client_files::PreparedFileContent::fromBytes((*bodies)[index]), qstr(filename));
@@ -17396,7 +17440,12 @@ private:
                     }
                     frames.push_back({body_keys[index], std::move(image)});
                 }
-                QMetaObject::invokeMethod(qApp, [guard, marker, ticket, provider, generation, scope, actor,
+                if (bodies) {
+                    for (auto& body : *bodies) {
+                        desktop_ui::clear_local_passcode_key(body);
+                    }
+                }
+                telegram_like::client::async::QtRequestContext::post(token, [guard, marker, ticket, provider, generation, scope, actor,
                         conversation, local, request, frames = std::move(frames)] {
                     if (!guard || guard->thumbnail_inflight_.value(marker) != ticket) {
                         return;
@@ -17424,13 +17473,17 @@ private:
                     }
                     guard->messages_->setThumbnailCache(guard->thumbnail_cache_,
                         guard->video_preview_durations_, guard->gif_preview_infos_);
-                }, Qt::QueuedConnection);
-            }).detach();
+                });
+            });
         }
     }
 
     void request_thumbnails_for_visible_messages(const desktop_ui::DesktopConversation* source = nullptr,
             std::function<bool()> source_current = {}, QSet<QString> protected_keys = {}) {
+        auto* domain = account_domain();
+        if (shutting_down_ || domain->thumbnail_requests_stopped_->load()) {
+            return;
+        }
         if(!client_)return;const auto* conv=source ? source : store_.selected_conversation();if(!conv)return;
         QSet<QString> visible;
         if (!source && messages_ && messages_->model()) {
@@ -17457,10 +17510,10 @@ private:
             if(aid.empty()||thumbnail_inflight_.size()>=8)return;
             const auto key=qstr(aid);const bool gif=!option_photo&&client_media::is_animation(m.document_media,m.mime_type);
             const bool typedAnimation=!option_photo&&m.document_media&&m.document_media->kind==client_media::DocumentMediaKind::Animation;
-            const bool grouped_video = !option_photo && !m.grouped_id.empty()
+            const bool regular_video = !option_photo
                 && client_media::is_regular_album_video(m.document_media, m.mime_type);
             const auto type = gif ? desktop_ui::NativeAutoDownloadType::Gif
-                : grouped_video ? desktop_ui::NativeAutoDownloadType::Video : desktop_ui::NativeAutoDownloadType::Photo;
+                : regular_video ? desktop_ui::NativeAutoDownloadType::Video : desktop_ui::NativeAutoDownloadType::Photo;
             const bool manual=!option_photo&&manual_gif_pending_.contains(qstr(m.message_id));
             if(!manual&&!preferences.allows(desktop_ui::native_auto_download_source(qstr(conv->peer_kind)),type,
                 option_photo ? 0 : m.size_bytes,qstr(conv->conversation_id)))return;
@@ -17468,9 +17521,23 @@ private:
             const auto ticket=++thumbnail_request_ticket_;thumbnail_inflight_.insert(key,ticket);
             const auto messageId=m.message_id,sourcePeer=conv->conversation_id,filename=m.filename;
             const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto generation=session_generation_;const auto client=client_;
-            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,typedAnimation,grouped_video,option_photo,source_current,protected_keys]{
+            const auto token = domain->thumbnail_requests_.capture();
+            domain->thumbnail_requests_.run([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,typedAnimation,regular_video,option_photo,source_current,protected_keys,
+                    token, stopped = domain->thumbnail_requests_stopped_, held = domain->thumbnail_exit_fixture_] {
+                if (stopped->load()) {
+                    return;
+                }
                 const auto fetched=client->fetch_attachment(aid);QImage image;desktop_ui::NativeGifPreviewInfo info;
                 std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset;const auto bytes=qint64(fetched.content.size());
+                if (held && fetched.ok && !fetched.content.empty()) {
+                    held->fetch_add(1);
+                    while (!stopped->load()) {
+                        QThread::msleep(1);
+                    }
+                }
+                if (stopped->load()) {
+                    return;
+                }
                 if(fetched.ok&&!fetched.content.empty()&&bytes<=32*1024*1024){
                     QByteArray data(fetched.content.data(),int(bytes));QBuffer buffer(&data);buffer.open(QIODevice::ReadOnly);
                     QImageReader reader(&buffer);const auto dimensions=reader.size();
@@ -17482,7 +17549,7 @@ private:
                         if(gif&&info.kind==1&&!image.isNull())asset=std::make_shared<const desktop_ui::NativeStoryVideoAsset>(client_files::PreparedFileContent::fromBytes(std::move(data)),qstr(filename));
                     }
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
-                    if((typedAnimation || grouped_video)&&image.isNull()){
+                    if(!stopped->load()&&(typedAnimation || regular_video)&&image.isNull()){
                         PreparedDesktopFile video;video.path=qstr(filename);video.name=qstr(filename);video.mime=qstr(fetched.mime_type);video.content=client_files::PreparedFileContent::fromBytes(data);
                         prepare_desktop_video_details(video);
                         if(video.video&&!video.thumbnail.isNull()&&qint64(video.dimensions.width())*video.dimensions.height()<=client_media::maximum_decoded_document_pixels){
@@ -17494,7 +17561,7 @@ private:
                     }
 #endif
                 }
-                QMetaObject::invokeMethod(qApp,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,option_photo,aid,source_current,protected_keys,image=std::move(image),info,asset=std::move(asset)]()mutable{
+                telegram_like::client::async::QtRequestContext::post(token,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,option_photo,aid,source_current,protected_keys,image=std::move(image),info,asset=std::move(asset)]()mutable{
                     if(!guard||thumbnail_inflight_.value(key)!=ticket)return;thumbnail_inflight_.remove(key);
                     if(shutting_down_||client_!=client||session_generation_!=generation||store_.current_user_id()!=actor||store_.account_scope()!=scope)return;
                     const auto preferences = native_auto_download_preferences();
@@ -17579,8 +17646,8 @@ private:
                     if (thumbnail_cache_.size() < 64) {
                         request_more();
                     }
-                },Qt::QueuedConnection);
-            }).detach();
+                });
+            });
         };
         const auto request_message = [&](const auto& m) {
             if (m.deleted) {
@@ -17588,7 +17655,7 @@ private:
             }
             if(!client_media::is_sticker(m.document_media,m.mime_type)
                 && (m.inline_mime().rfind("image/",0)==0 || client_media::is_animation(m.document_media,m.mime_type)
-                    || (!m.grouped_id.empty() && client_media::is_regular_album_video(m.document_media,m.mime_type))))
+                    || client_media::is_regular_album_video(m.document_media,m.mime_type)))
                 request(m,m.attachment_id,false);
             if(m.poll)for(const auto& option:m.poll->options)
                 request(m,option.photo_attachment_id,true);
@@ -53564,7 +53631,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.cache_key = [this] { return account_cache_key(); };
             actions.media_ready = [this] {
                 const auto* features = accepted_send_features();
-                return features && features->photo_album_send_supported && features->media_send_once_supported
+                QFile input(QDir(qstr(args_.smoke_save_dir)).filePath("photo-album-input.json"));
+                const bool batch = input.open(QIODevice::ReadOnly)
+                    && QJsonDocument::fromJson(input.readAll()).object().value("media_batch").toBool();
+                return features && (batch || features->photo_album_send_supported) && features->media_send_once_supported
                     && features->media_send_clear_draft_supported && account_cache_key().size() == 32;
             };
             actions.disconnect_provider = [this] { client_->disconnect(); };
@@ -53585,7 +53655,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 composer_->setText("Album caption retained");
                 std::vector<PreparedDesktopFile> files;
                 for (int index = 0; index < count; ++index) {
-                    if (media_album && (input_config.value("videos_only").toBool() || index % 2 == 1)) {
+                    const bool video = input_config.contains("video_indices")
+                        ? input_config.value("video_indices").toArray().contains(index)
+                        : input_config.value("videos_only").toBool() || index % 2 == 1;
+                    if (media_album && video) {
                         const auto path = QDir(qstr(args_.smoke_save_dir)).filePath(
                             "album-source-" + QString::number(index) + ".mp4");
                         require(QFile::copy(input_config.value("video_fixture").toString(), path),
@@ -53599,7 +53672,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             && file->dimensions == QSize(128, 72), "Actual native video probe changed fixture metadata");
                         file->as_document = false;
                         file->group_files = true;
-                        file->silent_draft = true;
+                        file->silent_draft = input_config.value("media_batch").toBool()
+                            ? input_config.value("silent").toBool() : true;
                         file->caption = index == 0 ? "First album caption" : "Photo " + QString::number(index);
                         file->caption_rich.text = file->caption;
                         if (index == 0) {
@@ -53618,7 +53692,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(file.has_value(), "Actual native photo preparation failed");
                     file->as_document = false;
                     file->group_files = true;
-                    file->silent_draft = true;
+                    file->silent_draft = input_config.value("media_batch").toBool()
+                        ? input_config.value("silent").toBool() : true;
                     file->caption = index == 0 ? "First album caption" : "Photo " + QString::number(index);
                     file->caption_rich.text = file->caption;
                     if (index == 0) {
@@ -53760,7 +53835,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             member_index = position;
                         }
                     }
-                    if (member_index < 0) {
+                    const bool singleton = members.empty()
+                        && index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == qstr(identifier);
+                    if (member_index < 0 && !singleton) {
                         continue;
                     }
                     album_members = static_cast<int>(members.size());
@@ -53770,21 +53847,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     option.initFrom(messages_);
                     option.rect = messages_->visualRect(index);
                     const auto bounds = delegate->photoRect(option, index);
-                    const auto layout = desktop_ui::native_photo_group_layout(sizes, bounds.width());
-                    require(member_index < layout.tiles.size(), "Actual video member tile missing");
-                    QPointF point = layout.tiles[member_index].center() + bounds.topLeft();
+                    const auto member_point = [&](const QRect& rectangle) -> QPointF {
+                        if (singleton) {
+                            require(!rectangle.isEmpty(), "Actual singleton video rectangle missing");
+                            return rectangle.center();
+                        }
+                        const auto layout = desktop_ui::native_photo_group_layout(sizes, rectangle.width());
+                        require(member_index < layout.tiles.size(), "Actual video member tile missing");
+                        return layout.tiles[member_index].center() + rectangle.topLeft();
+                    };
+                    QPointF point = member_point(bounds);
                     if (!messages_->viewport()->rect().contains(point.toPoint())) {
                         auto* scroll = messages_->verticalScrollBar();
                         scroll->setValue(scroll->value() + qRound(point.y()) - messages_->viewport()->height() / 2);
                         qApp->processEvents(QEventLoop::AllEvents, 20);
                         option.rect = messages_->visualRect(index);
                         const auto visible_bounds = delegate->photoRect(option, index);
-                        const auto visible_layout = desktop_ui::native_photo_group_layout(sizes, visible_bounds.width());
-                        require(member_index < visible_layout.tiles.size(), "Scrolled video member tile missing");
-                        point = visible_layout.tiles[member_index].center() + visible_bounds.topLeft();
+                        point = member_point(visible_bounds);
                     }
                     require(messages_->viewport()->rect().contains(point.toPoint()), "Actual video tile outside viewport");
-                    require(delegate->photo_member_at(option, index, point.toPoint()) == qstr(identifier),
+                    require(singleton ? messages_->message_id_at_position(point.toPoint()) == qstr(identifier)
+                        : delegate->photo_member_at(option, index, point.toPoint()) == qstr(identifier),
                         "Actual video hit target changed after scrolling");
                     const QPointF global = messages_->viewport()->mapToGlobal(point.toPoint());
                     QMouseEvent press(QEvent::MouseButtonPress, point, global,
@@ -53805,7 +53888,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(forward && viewer->currentItem()->canForward == !queue_context
                     && forward->isEnabled() == !queue_context, "Viewer Forward did not match its queue context");
                 if (queue_context) {
-                    require(viewer->item_count() == album_members,
+                    QFile input(QDir(qstr(args_.smoke_save_dir)).filePath("photo-album-input.json"));
+                    require(input.open(QIODevice::ReadOnly), "Owned gallery selection fixture unavailable");
+                    const auto config = QJsonDocument::fromJson(input.readAll()).object();
+                    const int expected_members = config.value("media_batch").toBool()
+                        ? config.value("count").toInt() : album_members;
+                    require(viewer->item_count() == expected_members,
                         "Private queue gallery included ordinary seeded media");
                     const QPointer<NativePhotoViewer> original(viewer);
                     viewer->shareRequested(viewer->currentIndex());
@@ -53938,6 +54026,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
             };
             desktop_ui::verify_photo_album_outbox(actions);
+            QFile input(QDir(qstr(args_.smoke_save_dir)).filePath("photo-album-input.json"));
+            if (input.open(QIODevice::ReadOnly)
+                    && QJsonDocument::fromJson(input.readAll()).object().value("hold_thumbnails_until_quit").toBool()) {
+                auto* domain = account_domain();
+                domain->thumbnail_exit_fixture_ = std::make_shared<std::atomic<unsigned>>(0);
+                const auto source = inline_media_source();
+                const auto* peer = source.conversation ? source.conversation : store_.selected_conversation();
+                require(peer, "Exit fixture has no real thumbnail source");
+                for (const auto& message : peer->messages) {
+                    if (!message.deleted && !message.attachment_id.empty() && message.attachment_id != "pending"
+                            && client_media::is_regular_album_video(message.document_media, message.mime_type)) {
+                        thumbnail_cache_.remove(qstr(message.attachment_id));
+                    }
+                }
+                request_thumbnails_for_visible_messages(peer, source.current);
+                QElapsedTimer timer;
+                timer.start();
+                while (!domain->thumbnail_exit_fixture_->load() && timer.elapsed() < 30000) {
+                    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 10);
+                    QThread::msleep(1);
+                }
+                require(domain->thumbnail_exit_fixture_->load() && domain->thumbnail_requests_.pending(),
+                    "Exit fixture did not retain a fetched real thumbnail worker");
+            }
             std::cout << "[ok] actual native ordinary/stash photo-album protected outbox workflow\n";
             qApp->exit(0);
         } catch (const std::exception& error) {
@@ -74469,13 +74581,39 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     int attachment_uploads_=0;
+    bool prepared_album_capabilities_supported(const std::vector<PreparedDesktopFile>& files,
+            bool scheduled) const {
+        const auto* features = accepted_send_features();
+        if (!features || !client_) {
+            return false;
+        }
+        for (std::size_t offset = 0; offset < files.size(); offset += client_media::media_group_max_items) {
+            const auto count = std::min(client_media::media_group_max_items, files.size() - offset);
+            if (count == 1) {
+                if (files[offset].video && !client_->capabilities().document_media_upload) {
+                    return false;
+                }
+                continue;
+            }
+            const bool video = std::any_of(files.begin() + offset, files.begin() + offset + count,
+                [](const auto& file) { return file.video; });
+            if (video ? !features->media_album_send_supported
+                    || (scheduled && !features->media_album_send_schedule_supported)
+                : !features->photo_album_send_supported
+                    || (scheduled && !features->photo_album_send_schedule_supported)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool can_upload_prepared_media_album(const std::vector<PreparedDesktopFile>& files) const {
         const auto* features = accepted_send_features();
         return client_ && args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_)
-            && features && features->media_album_send_supported && features->media_send_once_supported
+            && features && features->media_send_once_supported
             && features->media_send_clear_draft_supported && !active_cache_file_.empty()
             && account_cache_key().size() == 32 && !cache_writes_blocked_ && files.size() >= 2
-            && files.size() <= client_media::media_group_max_items
+            && files.size() <= 20 && prepared_album_capabilities_supported(files, false)
             && std::any_of(files.begin(), files.end(), [](const auto& file) { return file.video; })
             && std::all_of(files.begin(), files.end(), [](const auto& file) {
                 return !file.as_document && !file.animated && !file.video_gifv
@@ -74509,19 +74647,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const std::string& conversation, const backend::MessageSendOptions& options,
             const NativeRichTextState& caption_state,
             const std::function<void(std::vector<PreparedDesktopFile>, QString)>& completed) {
-        const bool media_album = can_upload_prepared_media_album(files);
         if (!can_upload_prepared_album(files) || !backend::valid_message_send_options(options)
                 || options.schedule_repeat_period || !options.clear_draft
                 || options.media_clear_draft.value_or(false)) {
             show_native_toast("These grouped send options aren't available. Your files have been kept.");
             return false;
         }
-        if (options.scheduled_at_ms && (media_album
-                ? !accepted_send_features()->media_album_send_schedule_supported
-                : !accepted_send_features()->photo_album_send_schedule_supported)) {
-            show_native_toast(media_album
-                ? "Scheduled media albums aren't available for this selection. Your files have been kept."
-                : "Scheduled photo albums aren't available for this selection. Your files have been kept.");
+        if (!prepared_album_capabilities_supported(files, options.scheduled_at_ms != 0)) {
+            show_native_toast("Grouped sending isn't available for this selection. Your files have been kept.");
             return false;
         }
         std::vector<backend::PhotoAlbumUploadPart> photos;
@@ -74598,7 +74731,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto scalar_options = options;
                 scalar_options.media_clear_draft = false;
                 singleton_local = store_.add_pending_attachment_send(conversation, photo.text, photo.filename,
-                    "image/png", static_cast<long long>(photo.content.size()), scalar_options, photo.formatting);
+                    photo.mime_type, static_cast<long long>(photo.content.size()), scalar_options,
+                    photo.formatting, photo.document_media);
                 singleton = store_.pending_attachment_send(conversation, singleton_local);
                 if (singleton) {
                     saved = desktop_ui::save_prepared_attachment_body(path, scope, *singleton, bodies[offset], key);
@@ -74607,7 +74741,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             } else {
                 const std::vector<backend::PhotoAlbumUploadPart> group(photos.begin() + offset,
                     photos.begin() + offset + count);
-                const auto intent = media_album ? store_.add_pending_media_album_send(conversation, group, options)
+                const bool video = std::any_of(group.begin(), group.end(), [](const auto& part) {
+                    return client_media::is_regular_album_video(part.document_media, part.mime_type);
+                });
+                const auto intent = video ? store_.add_pending_media_album_send(conversation, group, options)
                     : store_.add_pending_photo_album_send(conversation, group, options);
                 if (intent) {
                     albums.push_back(*intent);
@@ -77562,6 +77699,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     // bytes get decoded into a QPixmap and BubbleListView::setThumbnailCache
     // refreshes. Sized cap is enforced at decode time (240×240).
     QHash<QString, QPixmap> thumbnail_cache_;
+    telegram_like::client::async::QtRequestContext thumbnail_requests_{this};
+    std::shared_ptr<std::atomic_bool> thumbnail_requests_stopped_ = std::make_shared<std::atomic_bool>(false);
+    // Owned native smoke only: hold fetched bytes before decode until shutdown.
+    std::shared_ptr<std::atomic<unsigned>> thumbnail_exit_fixture_;
     QHash<QString,qint64> video_preview_durations_;
     QHash<QString,quint64> thumbnail_inflight_;
     quint64 thumbnail_request_ticket_=0;

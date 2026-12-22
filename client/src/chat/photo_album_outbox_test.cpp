@@ -50,6 +50,17 @@ std::string snapshot(const chat::ChatStore& store) {
     return output.str();
 }
 
+bool formatting_matches(const backend::TextFormatting& first, const backend::TextFormatting& second) {
+    return first.spans.size() == second.spans.size() && first.blocks.size() == second.blocks.size()
+        && std::equal(first.spans.begin(), first.spans.end(), second.spans.begin(), [](const auto& left, const auto& right) {
+            return left.offset == right.offset && left.length == right.length && left.tags == right.tags;
+        })
+        && std::equal(first.blocks.begin(), first.blocks.end(), second.blocks.begin(), [](const auto& left, const auto& right) {
+            return left.position == right.position && left.length == right.length
+                && left.tag == right.tag && left.quote_id == right.quote_id;
+        });
+}
+
 std::size_t count(const chat::ChatStore& store, const std::string& identifier) {
     std::size_t result = 0;
     for (const auto& conversation : store.conversation_view()) {
@@ -238,6 +249,106 @@ void scheduled_checks(bool media_album = false, bool videos_only = false) {
     }
     std::cout << "[ok] scheduled original album cache and strict temporal receipt fixtures"
         << (media_album ? (videos_only ? " all-video" : " mixed-media") : " photo") << '\n';
+}
+
+void media_split_checks() {
+    namespace media = telegram_like::client::media;
+    for (const int total : {11, 12, 20}) {
+        for (const int shape : {0, 1, 2, 3}) {
+            for (const bool scheduled : {false, true}) {
+                auto store = owned_store();
+                auto original_options = options();
+                original_options.scheduled_at_ms = scheduled ? 4102444800000LL : 0;
+                std::vector<chat::PendingPhotoAlbumSend> albums;
+                std::optional<chat::PendingAttachmentSend> singleton;
+                for (int offset = 0; offset < total; offset += 10) {
+                    std::vector<backend::PhotoAlbumUploadPart> group;
+                    for (int index = offset; index < (std::min)(offset + 10, total); ++index) {
+                        auto part = parts().front();
+                        const bool video = shape == 0 ? index >= 10 : shape == 1 ? index < 10
+                            : shape == 2 ? true : index % 2 == 0;
+                        part.filename = std::to_string(index) + (video ? ".mp4" : ".png");
+                        part.content = "Explicit opaque Core fixture " + std::to_string(index);
+                        if (video) {
+                            part.mime_type = "video/mp4";
+                            part.document_media = media::DocumentMedia{media::DocumentMediaKind::Regular, 128, 72, 1000};
+                        }
+                        group.push_back(std::move(part));
+                    }
+                    if (group.size() == 1) {
+                        const auto& part = group.front();
+                        const auto local = store.add_pending_attachment_send(peer, part.text, part.filename,
+                            part.mime_type, static_cast<long long>(part.content.size()), original_options,
+                            part.formatting, part.document_media);
+                        singleton = store.pending_attachment_send(peer, local);
+                        require(singleton && singleton->mime_type == part.mime_type
+                            && singleton->document_media == part.document_media,
+                            "Media split scalar tail lost original type/attributes");
+                    } else {
+                        const bool video = std::any_of(group.begin(), group.end(), [](const auto& part) {
+                            return media::is_regular_album_video(part.document_media, part.mime_type);
+                        });
+                        const auto intent = video ? store.add_pending_media_album_send(peer, group, original_options)
+                            : store.add_pending_photo_album_send(peer, group, original_options);
+                        require(intent.has_value(), "Typed media split group admission failed");
+                        albums.push_back(*intent);
+                    }
+                }
+                require(albums.size() + (singleton ? 1 : 0) == 2, "Media split changed operation count");
+                auto restored = owned_store();
+                std::istringstream input(snapshot(store));
+                require(restored.load_from_stream(input), "Media split cache restore failed");
+                for (std::size_t operation = 0; operation < albums.size(); ++operation) {
+                    const auto& original = albums[operation];
+                    const auto local = original.parts.front().local_message_id;
+                    const auto intent = restored.pending_photo_album_send(peer, local);
+                    require(intent && intent->request_id == original.request_id && intent->options == original_options
+                        && intent->parts.size() == original.parts.size(), "Media split original metadata changed on restore");
+                    for (std::size_t index = 0; index < original.parts.size(); ++index) {
+                        const auto& part = intent->parts[index];
+                        const auto& expected = original.parts[index];
+                        require(part.local_message_id == expected.local_message_id && part.body_key == expected.body_key
+                            && part.filename == expected.filename && part.mime_type == expected.mime_type
+                            && part.document_media == expected.document_media && part.size_bytes == expected.size_bytes
+                            && part.text == expected.text && formatting_matches(part.formatting, expected.formatting),
+                            "Media split restored member changed original fields");
+                    }
+                    require(restored.fail_pending_photo_album_send(original, "Owned committed ACK loss"),
+                        "Media split original failure was not retained");
+                    const auto retry = restored.retry_pending_photo_album_send(peer, local);
+                    require(retry && retry->request_id == original.request_id && retry->options == original_options,
+                        "Media split original Retry changed key/options");
+                    auto receipt = acknowledgement(original);
+                    for (auto& row : receipt.messages) {
+                        row.message_id += "_operation_" + std::to_string(operation);
+                        row.attachment_id += "_operation_" + std::to_string(operation);
+                        row.grouped_id = "media_group_" + std::string(32, static_cast<char>('a' + operation));
+                        row.scheduled = scheduled;
+                        row.scheduled_at_ms = original_options.scheduled_at_ms;
+                        row.created_at_ms = scheduled ? original_options.scheduled_at_ms : row.created_at_ms;
+                    }
+                    for (std::size_t index = 0; index < receipt.messages.size(); ++index) {
+                        receipt.message_ids[index] = receipt.messages[index].message_id;
+                    }
+                    require(restored.resolve_pending_photo_album_send(original, receipt),
+                        "Media split original receipt failed to settle");
+                }
+                if (singleton) {
+                    const auto retained = restored.pending_attachment_send(peer, singleton->local_message_id);
+                    require(retained && retained->request_id == singleton->request_id
+                        && retained->mime_type == singleton->mime_type
+                        && retained->document_media == singleton->document_media
+                        && retained->options == original_options,
+                        "Other group completion changed scalar tail original");
+                    restored.fail_pending_message(peer, singleton->local_message_id, "Owned scalar failure");
+                    const auto retry = restored.retry_pending_attachment_send(peer, singleton->local_message_id);
+                    require(retry && retry->request_id == singleton->request_id
+                        && retry->document_media == singleton->document_media, "Scalar tail Retry lost video metadata");
+                }
+            }
+        }
+    }
+    std::cout << "[ok] 24typed11/12/20media composition/cache/failure/retry/partial-settlement fixtures\n";
 }
 
 void scheduled_split_checks() {
@@ -557,6 +668,7 @@ int main(int argc, char** argv) {
             scheduled_checks(true);
             scheduled_checks(true, true);
             scheduled_split_checks();
+            media_split_checks();
         } else if (argc == 3 && std::string(argv[1]) == "emit") {
             emit_fixtures(argv[2]);
         } else if (argc == 4 && std::string(argv[1]) == "decode") {

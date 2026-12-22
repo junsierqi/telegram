@@ -182,7 +182,9 @@ bool frames_match(const PhotoAlbumOutboxSmokeActions& actions, const std::vector
         auto group = model_index.data(BubbleMessageModel::PhotoGroupRole).toList();
         if (group.empty()) {
             group.push_back(QVariantMap{{"id", model_index.data(BubbleMessageModel::MessageIdRole)},
-                {"frame", model_index.data(BubbleMessageModel::ThumbnailRole)}});
+                {"frame", model_index.data(BubbleMessageModel::ThumbnailRole)},
+                {"video", model_index.data(BubbleMessageModel::AttachmentMimeRole).toString() == "video/mp4"},
+                {"duration_ms", model_index.data(BubbleMessageModel::VideoDurationRole)}});
         }
         for (const auto& value : group) {
             const auto item = value.toMap();
@@ -267,6 +269,70 @@ std::vector<chat::Message> split_rows(const chat::ChatStore& store, bool pending
     return result;
 }
 
+bool fixture_video(const QJsonObject& config, int index) {
+    return config.value("media_album").toBool() && (config.contains("video_indices")
+        ? config.value("video_indices").toArray().contains(index)
+        : config.value("videos_only").toBool() || index % 2 == 1);
+}
+
+void verify_batch_member(const chat::Message& row, const QJsonObject& config) {
+    if (!config.value("media_batch").toBool()) {
+        return;
+    }
+    const int index = QString::fromStdString(row.filename).mid(13).section('.', 0, 0).toInt();
+    const bool video = fixture_video(config, index);
+    require(row.mime_type == (video ? "video/mp4" : "image/png"), "Batch member MIME changed");
+    require(video ? media::is_regular_album_video(row.document_media, row.mime_type)
+            && row.document_media->width == 128 && row.document_media->height == 72
+            && row.document_media->duration_ms == 1000 : !row.document_media,
+        "Batch member document attributes changed");
+}
+
+void remove_split_sources(const QDir& folder, const QJsonObject& config, int count) {
+    for (int index = 0; index < count; ++index) {
+        require(QFile::remove(folder.filePath("album-source-" + QString::number(index)
+            + (fixture_video(config, index) ? ".mp4" : ".png"))), "Split original source removal failed");
+    }
+}
+
+void exercise_batch_videos(const PhotoAlbumOutboxSmokeActions& actions,
+        const std::vector<chat::Message>& rows, const QJsonObject& config) {
+    if (!config.value("media_batch").toBool()) {
+        return;
+    }
+    std::vector<const chat::Message*> videos;
+    for (const auto& row : rows) {
+        verify_batch_member(row, config);
+        if (media::is_regular_album_video(row.document_media, row.mime_type)) {
+            videos.push_back(&row);
+        }
+    }
+    std::sort(videos.begin(), videos.end(), [](const auto* first, const auto* second) {
+        const auto index = [](const auto* row) {
+            return QString::fromStdString(row->filename).mid(13).section('.', 0, 0).toInt();
+        };
+        return index(first) < index(second);
+    });
+    require(!videos.empty() && static_cast<bool>(actions.exercise_video), "Batch video/player action missing");
+    std::vector<const chat::Message*> selected{videos.front(), videos.back()};
+    const auto boundary = std::find_if(videos.begin(), videos.end(), [](const auto* row) {
+        return QString::fromStdString(row->filename).mid(13).section('.', 0, 0).toInt() >= 10;
+    });
+    if (boundary != videos.end()) {
+        selected.push_back(*boundary);
+    }
+    std::unordered_set<std::string> exercised;
+    QJsonArray ids;
+    for (const auto* row : selected) {
+        if (exercised.insert(row->message_id).second) {
+            actions.exercise_video(row->message_id);
+            ids.push_back(QString::fromStdString(row->message_id));
+        }
+    }
+    write_json(QDir(actions.evidence), "media-batch-playback-samples.json", {{"message_ids", ids},
+        {"video_count", static_cast<int>(videos.size())}, {"sampling", "first,last,first-at-or-after10"}});
+}
+
 void verify_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folder,
         const QJsonObject& config) {
     const auto phase = config.value("phase").toString();
@@ -315,6 +381,7 @@ void verify_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folde
         std::map<std::string, std::vector<QByteArray>> album_bodies;
         std::map<std::string, int> sizes;
         for (const auto& row : rows) {
+            verify_batch_member(row, config);
             QByteArray body;
             if (row.send_album_size > 0) {
                 const auto intent = actions.store().pending_photo_album_send(peer, row.message_id);
@@ -328,7 +395,9 @@ void verify_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folde
                 body = album_bodies.at(intent->request_id).at(row.send_album_index);
             } else {
                 const auto intent = actions.store().pending_attachment_send(peer, row.message_id);
-                require(intent && row.mime_type == "image/png" && row.grouped_id.empty(), "Split tail is not an independent photo");
+                require(intent && row.grouped_id.empty()
+                    && (config.value("media_batch").toBool() || row.mime_type == "image/png"),
+                    "Split tail is not an independent typed attachment");
                 const auto original = read_prepared_attachment_body(actions.cache_path(),
                     actions.store().account_scope(), *intent, actions.cache_key());
                 require(original.has_value(), "Split tail protected original bytes unavailable");
@@ -340,6 +409,8 @@ void verify_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folde
                 {"request_id", QString::fromStdString(row.send_request_id)},
                 {"grouped_id", QString::fromStdString(row.grouped_id)},
                 {"filename", QString::fromStdString(row.filename)},
+                {"mime_type", QString::fromStdString(row.mime_type)},
+                {"text", QString::fromStdString(row.text)}, {"bold", !row.formatting.spans.empty()},
                 {"body_sha256", QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex())}});
             clear_local_passcode_key(body);
         }
@@ -354,10 +425,7 @@ void verify_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folde
         }
         require(wait_for([&] { return frames_match(actions, local_ids, true); }),
             "Split pending original frames, including independent tail, differ");
-        for (int index = 0; index < count; ++index) {
-            require(QFile::remove(folder.filePath("album-source-" + QString::number(index) + ".png")),
-                "Split original source removal failed");
-        }
+        remove_split_sources(folder, config, count);
         require(actions.composer_text() == newer_draft, "Split admission replaced newer draft");
         if (direct) {
             require(wait_for([&] {
@@ -419,7 +487,7 @@ void verify_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folde
         keys.push_back(QString::fromStdString(row.send_request_id));
     }
     const auto remaining = split_rows(actions.store(), true);
-    if (phase == "restore") {
+    if (phase == "restore" && config.value("expect_lost_first").toBool(true)) {
         require(remaining.size() == 10 && split_rows(disk_store(actions), true).size() == 10,
             "Lost first album reply did not preserve only its original pending group");
         require(std::all_of(remaining.begin(), remaining.end(), [&](const auto& row) {
@@ -439,6 +507,7 @@ void verify_split(const PhotoAlbumOutboxSmokeActions& actions, const QDir& folde
         require(ids.size() == static_cast<std::size_t>(count)
             && std::unordered_set<std::string>(ids.begin(), ids.end()).size() == ids.size(), "Split canonical mapping duplicated or incomplete");
         require(wait_for([&] { return frames_match(actions, ids); }), "Canonical split/tail original pixels differ");
+        exercise_batch_videos(actions, complete, config);
         QDirIterator files(actions.cache_path() + ".pending-media", {"send-*.bin"}, QDir::Files, QDirIterator::Subdirectories);
         require(!files.hasNext(), "Completed split retained original body containers");
         capture_settled(actions, folder, "photo-album-split-complete.png");
@@ -506,6 +575,14 @@ void verify_scheduled_split(const PhotoAlbumOutboxSmokeActions& actions, const Q
             actions.send(count, scenario == "stash");
         }
         if (scenario == "cache" || scenario == "old-cap" || scenario == "cancel") {
+            const bool media_cancel = config.value("media_batch").toBool() && scenario == "cancel";
+            if (media_cancel) {
+                require(wait_for([&] {
+                    const auto* draft = actions.store().local_draft(peer);
+                    return draft && !draft->dirty && draft->draft.text == "Album caption retained"
+                        && draft->draft.reply_to_message_id == "msg_1";
+                }), "Cancelled media split did not acknowledge its exact retained draft");
+            }
             std::ostringstream after_model;
             require(disk_store(actions).save_to_stream(after_model), "Refused split cache diagnostic unavailable");
             write_json(folder, "photo-album-refusal-diagnostic.json", {
@@ -529,10 +606,17 @@ void verify_scheduled_split(const PhotoAlbumOutboxSmokeActions& actions, const Q
                     const auto entries = current_drafts.toObject().value("entries").toArray();
                     require(entries.size() == 1, "Refused split changed unrelated local drafts");
                     const auto draft = entries.first().toObject();
-                    require(draft.value("conversation_id").toString() == peer
-                        && draft.value("text").toString() == "Album caption retained"
-                        && draft.value("reply_to_message_id").toString() == "msg_1"
-                        && draft.value("dirty").toBool(), "Refused split failed to preserve prepared local draft");
+                    if (media_cancel) {
+                        require(draft.value("conversation_id").toString() == peer
+                            && draft.value("text").toString() == "Album caption retained"
+                            && draft.value("reply_to_message_id").toString() == "msg_1"
+                            && !draft.value("dirty").toBool(), "Cancelled media split lost its acknowledged local draft");
+                    } else {
+                        require(draft.value("conversation_id").toString() == peer
+                            && draft.value("text").toString() == "Album caption retained"
+                            && draft.value("reply_to_message_id").toString() == "msg_1"
+                            && draft.value("dirty").toBool(), "Refused split failed to preserve prepared local draft");
+                    }
                 }
             }
             QDirIterator containers(actions.cache_path() + ".pending-media", {"send-*.bin"},
@@ -550,6 +634,7 @@ void verify_scheduled_split(const PhotoAlbumOutboxSmokeActions& actions, const Q
         std::unordered_set<std::string> keys;
         QJsonArray members;
         for (const auto& row : rows) {
+            verify_batch_member(row, config);
             QByteArray body;
             backend::MessageSendOptions options;
             if (row.send_album_size) {
@@ -579,16 +664,14 @@ void verify_scheduled_split(const PhotoAlbumOutboxSmokeActions& actions, const Q
             members.push_back(QJsonObject{{"local_id", QString::fromStdString(row.message_id)},
                 {"request_id", QString::fromStdString(row.send_request_id)},
                 {"filename", QString::fromStdString(row.filename)}, {"text", QString::fromStdString(row.text)},
+                {"mime_type", QString::fromStdString(row.mime_type)},
                 {"bold", !row.formatting.spans.empty()}, {"group_size", row.send_album_size},
                 {"scheduled_at_ms", due}, {"singleton_scheduled", row.scheduled},
                 {"body_sha256", QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex())}});
         }
         require(keys.size() == 2, "Scheduled split did not use two independent operations");
         write_json(folder, "photo-album-split-original.json", {{"members", members}, {"scheduled_at_ms", due}});
-        for (int index = 0; index < count; ++index) {
-            require(QFile::remove(folder.filePath("album-source-" + QString::number(index) + ".png")),
-                    "Scheduled split original source removal failed");
-        }
+        remove_split_sources(folder, config, count);
         require(wait_for([&] {
             const auto pending = originals();
             return std::all_of(pending.begin(), pending.end(), [](const auto& row) { return row.delivery_state == "failed"; });
@@ -641,6 +724,7 @@ void verify_scheduled_split(const PhotoAlbumOutboxSmokeActions& actions, const Q
         ids.push_back(row.message_id);
     }
     require(wait_for([&] { return frames_match(actions, ids); }), "Scheduled split canonical original frames missing");
+    exercise_batch_videos(actions, canonical(), config);
     capture_settled(actions, folder, phase == "due" ? "photo-album-split-due.png" : "photo-album-split-queue.png");
     write_json(folder, "photo-album-" + phase + ".json", {{"message_ids", identifiers},
         {"remaining_count", 0}, {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});

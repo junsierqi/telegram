@@ -351,7 +351,7 @@ def sdk_checks(binary: Path, records: list[dict], evidence: Path) -> None:
 
 def native_serve(pipe, database: str, port: int, drop: bool, old_capability: bool,
                  clock_offset: float = 0, old_schedule_capability: bool = False,
-                 drop_excluded_request_id: str = "") -> None:
+                 drop_excluded_request_id: str = "", feature_overrides: dict | None = None) -> None:
     try:
         clock = lambda: time.time() + clock_offset
         app = ServerApplication(db_file=database, clock=clock)
@@ -373,6 +373,11 @@ def native_serve(pipe, database: str, port: int, drop: bool, old_capability: boo
                     response["payload"].pop("media_album_send_supported", None)
                 if old_schedule_capability:
                     response["payload"].pop("media_album_send_schedule_supported", None)
+                for name, value in (feature_overrides or {}).items():
+                    if value is None:
+                        response["payload"].pop(name, None)
+                    else:
+                        response["payload"][name] = value
             if response.get("type") == "media_album_send_response":
                 observations["replays"].append(response["payload"]["replayed"])
             return response
@@ -401,12 +406,13 @@ def native_serve(pipe, database: str, port: int, drop: bool, old_capability: boo
 @contextmanager
 def native_service(database: Path, port: int = 0, *, drop: bool = False,
                    old_capability: bool = False, clock_offset: float = 0,
-                   old_schedule_capability: bool = False, drop_excluded_request_id: str = ""):
+                   old_schedule_capability: bool = False, drop_excluded_request_id: str = "",
+                   feature_overrides: dict | None = None):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=native_serve,
         args=(child, str(database), port, drop, old_capability, clock_offset,
-              old_schedule_capability, drop_excluded_request_id))
+              old_schedule_capability, drop_excluded_request_id, feature_overrides))
     process.start()
     child.close()
     state = {}

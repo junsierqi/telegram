@@ -5813,3 +5813,51 @@ fixture; the actual feature acknowledgement must still be dropped once. Back
 and reentry prove independent queue/regular drafts without changing the normal
 newer-draft assertion. The first real viewer exclusion failure and original
 source/build/frame evidence remain recorded before this controlled repair.
+
+### Ordinary larger media selections (TASK-384 / REQ-138)
+
+The existing prepared selection path accepts up to twenty eligible PNG/Regular
+MP4 members containing video. It partitions in selection order into operations
+of at most ten members. Each operation uses the existing photo or media route;
+a genuine single tail keeps its MIME type and document attributes through the
+existing once-attachment route. Required group and scheduling capabilities are
+checked per operation before any pending write. A photo group followed by a
+single video does not require media-group support; a media group followed by a
+single video does not require photo-group support. Capabilities remain separate
+from current Python permissions.
+
+All original bodies and metadata are durable before the existing ordered worker
+dispatches the first operation. Admission and recovery are per operation, with
+the original request key, captured member captions/formatting, reply, quiet flag
+and schedule time. Partial success, committed reply loss and later Retry do not
+turn the selection into one atomic server transaction. The service retains its
+ten-member group limit and per-message due behavior, using existing APIs and
+storage. Core remains Qt-free. A typed single video uses the existing preview,
+Video download policy and player with account/peer/session checks.
+
+`validate_media_album_batches.py` composes real JSON/SQLite API prerequisites and
+native preparation, protected originals, process reconstruction, Retry, private
+queue and due receiver-byte checks. Larger native playback explicitly samples
+the first/last/boundary videos; all member bodies and metadata are checked.
+Synthetic PNG/H264-AAC, captured Stash, owned clock, capability overrides and
+response loss are fixtures. Current validation evidence is recorded under
+`.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-384/`; this section alone
+does not claim accepted runtime results or overall stage completion. Existing
+photo and two/ten-member media tests retain their original assertions and bounds.
+
+Thumbnail workers use the existing optional Qt request context owned by the
+account domain, including workers started by primary and archive views. Application
+quit stops new thumbnail work, invalidates result callbacks and drains owned jobs
+before accounts, providers, widgets and Qt multimedia retire. Cancellation skips
+remaining probes and clears protected pending-body buffers. Existing ownership,
+session, peer and source checks remain. A named native fixture holds fetched real
+thumbnail bytes before decoding until quit; its pending count must reach zero
+before teardown within the unchanged process deadline. This controlled boundary
+does not reconstruct the stack of the preserved earlier intermittent exit timeout.
+Failure snapshots explicitly close both SQLite backup connections.
+
+Selections above twenty, repeats, forwarding, new formats/TTL/encoding/covers
+and a separate common-caption-anchor inquiry remain outside this milestone.
+No original pending operation is rewritten. Full-page/platform/provider/system/
+package acceptance and stages one/two remain separate open checkpoints; mobile
+and Wallet remain later stages.
