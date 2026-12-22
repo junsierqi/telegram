@@ -45,6 +45,7 @@
 #include <algorithm>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <set>
 #include <stdexcept>
 
@@ -973,7 +974,8 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         }
         return count;
     };
-    const auto context_menu = [&](const QString& message) {
+    // Event delivery can replace the history snapshot; retain the requested ID.
+    const auto context_menu = [&](const QString message) {
         const int pending_before = closed_confirmations();
         // Complete the previous action's deferred widget cleanup before the next user event.
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -1261,7 +1263,25 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         const auto text = std::find_if(history->messages().begin(), history->messages().end(),
             [](const auto& item) { return !item.sticker; });
         require(text != history->messages().end(), "the non-sticker context fixture is missing");
+        const auto expected_id = text->id;
+        const auto previous_storage = reinterpret_cast<quintptr>(history->messages().constData());
+        auto replacement = history->messages();
+        replacement.detach();
+        const auto refresh_done = std::make_shared<bool>(false);
+        QTimer::singleShot(0, history,
+            [history, messages = std::move(replacement), previous_storage, refresh_done]() mutable {
+                *refresh_done = history->setMessages(std::move(messages))
+                    && reinterpret_cast<quintptr>(history->messages().constData()) != previous_storage;
+            });
         QPointer<QMenu> menu = context_menu(text->id);
+        const auto retained_id = context_lifecycle.last().toObject().value("message").toString();
+        require(*refresh_done && retained_id == expected_id,
+            "the template context lost its requested ID across an actual history replacement");
+        QFile refresh_proof(QDir(actions.output_directory).filePath("quick-reply-sticker-context-set-refresh.json"));
+        require(refresh_proof.open(QIODevice::WriteOnly)
+                && refresh_proof.write(QJsonDocument(QJsonObject{{"snapshot_replaced", *refresh_done},
+                    {"expected_id", expected_id}, {"retained_id", retained_id}}).toJson()) > 0,
+            "the template context refresh proof could not save");
         require(!menu->findChild<QAction*>("businessTemplateStickerSet"),
             "a non-sticker template context exposed a sticker set");
         menu->close();

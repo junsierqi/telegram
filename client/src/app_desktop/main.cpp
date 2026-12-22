@@ -53813,6 +53813,57 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     QApplication::sendEvent(viewer, &press);
                     QApplication::sendEvent(viewer, &release);
                 };
+                viewer->setVideoMenuPaused(true);
+                const auto verify_cold_seek = [&](bool gated) {
+                    QObject context;
+                    const auto asset = viewer->videoAsset();
+                    require(static_cast<bool>(asset), "Actual video asset unavailable for cold seek");
+                    const auto gate = std::make_shared<std::atomic_bool>(false);
+                    QImage decoded;
+                    qint64 frame_position = -1;
+                    qint64 position = -1;
+                    bool played = false;
+                    QString error;
+                    desktop_ui::NativeCachedVideoPlayer::Callbacks callbacks;
+                    callbacks.frame = [&](QImage image, qint64 start, qint64) {
+                        decoded = std::move(image);
+                        frame_position = start;
+                    };
+                    callbacks.position = [&](qint64 value) { position = value; };
+                    callbacks.playing = [&](bool playing) { played = played || playing; };
+                    callbacks.error = [&](QString value) { error = std::move(value); };
+                    desktop_ui::NativeCachedVideoPlayer player(asset->content, asset->filename, &context,
+                        std::move(callbacks), false, true, gate, false, 0.);
+                    if (gated) {
+                        player.setPaused(false);
+                        player.setPaused(true);
+                    }
+                    const auto target = viewer->videoDuration() / 2;
+                    player.seek(target);
+                    gate->store(true, std::memory_order_release);
+                    const bool sought = wait([&] {
+                        return !decoded.isNull() && std::abs(position - target) <= 150
+                            && std::abs(frame_position - target) <= 250;
+                    });
+                    playback_trace.push_back(QJsonObject{
+                        {"phase", gated ? "cold-gated-pause-seek" : "cold-initial-pause-seek"},
+                        {"message_id", qstr(identifier)}, {"position_ms", position},
+                        {"decoded_frame_ms", frame_position}, {"decoded", !decoded.isNull()},
+                        {"decoded_image_key", QString::number(decoded.cacheKey())},
+                        {"played", played}, {"error", error}, {"target_ms", target}});
+                    require(sought && !played && error.isEmpty(), "Cold paused seek did not decode without playing");
+                    const auto before = decoded.cacheKey();
+                    const auto latest = viewer->videoDuration() / 4;
+                    player.seek(viewer->videoDuration() * 3 / 4);
+                    player.seek(latest);
+                    require(wait([&] {
+                        return decoded.cacheKey() != before && std::abs(position - latest) <= 150
+                            && std::abs(frame_position - latest) <= 250;
+                    }) && !played && error.isEmpty(), "Cold paused latest seek lost its target or pause");
+                };
+                verify_cold_seek(false);
+                verify_cold_seek(true);
+                viewer->setVideoMenuPaused(false);
                 if (!viewer->videoRunning()) {
                     key(Qt::Key_Space);
                 }

@@ -5185,7 +5185,9 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
         QEventLoop events; QVideoSink sink; QMediaPlayer player;
         std::unique_ptr<QAudioOutput> audio;
         if(audioEnabled)audio=std::make_unique<QAudioOutput>();
-        bool failed=false,appliedPause=true; qreal appliedVolume=-1.,appliedRate=-1.;
+        bool failed = false;
+        std::optional<bool> appliedPause;
+        qreal appliedVolume=-1.,appliedRate=-1.;
         QObject::connect(&sink,&QVideoSink::videoFrameChanged,&events,[this](const QVideoFrame& frame) {
             if(closed) return;
             auto image=native_video_frame_image(frame); if(!image.isNull()) postFrame(image.copy(),frame.startTime()/1000,std::max<qint64>(0,(frame.endTime()-frame.startTime())/1000));
@@ -5228,14 +5230,14 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
                 QMetaObject::invokeMethod(qApp,[state,accepted] { if(!state->closed && state->context && state->callbacks.playbackRate) state->callbacks.playbackRate(accepted); },Qt::QueuedConnection);
             }
             // Pause first; a pause after a coalesced seek can suppress its frame.
-            if (pause && !appliedPause) {
+            if (pause && appliedPause != true) {
                 appliedPause = true;
                 player.pause();
             }
             if (seek) {
                 player.setPosition(*seek);
             }
-            if (!pause && (appliedPause || seek)) {
+            if (!pause && (appliedPause != false || seek)) {
                 appliedPause = false;
                 player.play();
             }
@@ -5307,7 +5309,16 @@ NativeCachedVideoPlayer::NativeCachedVideoPlayer(PreparedFileContent content,QSt
 NativeCachedVideoPlayer::~NativeCachedVideoPlayer() { state_->closed=true; QMutexLocker lock(&state_->mutex); if(state_->wake) state_->wake(); }
 void NativeCachedVideoPlayer::start() { if(state_->started) return; state_->started=true; NativeCachedVideoRegistry::instance().add(state_); }
 void NativeCachedVideoPlayer::setPaused(bool paused) { { QMutexLocker lock(&state_->mutex); if(state_->paused!=paused) { state_->paused=paused; if(state_->wake) state_->wake(); } } if(!paused) start(); }
-void NativeCachedVideoPlayer::seek(qint64 position) { QMutexLocker lock(&state_->mutex); state_->pendingSeek=std::max<qint64>(0,position); if(state_->wake) state_->wake(); }
+void NativeCachedVideoPlayer::seek(qint64 position) {
+    {
+        QMutexLocker lock(&state_->mutex);
+        state_->pendingSeek = std::max<qint64>(0, position);
+        if (state_->wake) {
+            state_->wake();
+        }
+    }
+    start();
+}
 void NativeCachedVideoPlayer::setVolume(qreal volume) {QMutexLocker lock(&state_->mutex);state_->volume=std::clamp(std::isfinite(volume)?volume:1.,0.,1.);if(state_->wake)state_->wake();}
 void NativeCachedVideoPlayer::setPlaybackRate(qreal rate) {QMutexLocker lock(&state_->mutex);state_->playbackRate=std::clamp(std::isfinite(rate)?rate:1.,.5,2.5);if(state_->wake)state_->wake();}
 

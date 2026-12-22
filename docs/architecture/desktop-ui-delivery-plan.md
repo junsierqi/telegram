@@ -5736,3 +5736,36 @@ conversation, complete ledger and restart handoff, then stop for the user's
 reboot. Discuss Android/iOS and Wallet later; no push or deployment.
 
 Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-381/`.
+
+### TASK-382 / REQ-136: cold paused video seeking
+
+The resumed session independently reproduced two narrower cached-player paths:
+seek on an initially paused player did not start its decoder; start followed by
+pause before loading left Qt in StoppedState, so seek changed position without
+producing a frame. The existing worker now treats its first playback command as
+unapplied and sends the requested pause before seeking. Explicit seek starts the
+same worker without changing the requested pause. It does not force playback or
+introduce another decoder, public API, Core dependency or service contract.
+
+The existing native album exercise checks both cold paths with immutable video
+bytes fetched through the real service, then retains actual member hit,
+play/pause/fullscreen/seek and receiver-byte/recovery checks. Deterministic gate
+and extracted-component controls are fixture evidence; they do not establish
+all rapid viewer gestures. Original five-second seek and three-second RPC bounds,
+native audio and the overall 360-second application budget remain unchanged.
+
+This is a bounded player repair within concurrent desktop1/Python2 development.
+Full-page, platform, provider, system and package acceptance and earlier timing
+failures remain open. The user has resumed development after the TASK-381 reboot
+handoff; continue verified local milestones without push or deployment. Mobile3
+and Wallet4 remain later discussions.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-382/`.
+
+The original overall regression also exposed a pre-existing test helper borrowing
+a history message ID across Qt event delivery. Its private context-menu helper
+now retains an owned ID; a queued same-data history replacement verifies that
+the original non-sticker menu and lifecycle evidence still use that ID. This is
+a verification lifetime repair, with original assertions and deadlines retained.
+The original failed binary, dump and matching-code symbol map remain in the
+evidence directory; they are not overwritten by a later successful run.
