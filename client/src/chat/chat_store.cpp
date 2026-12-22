@@ -80,11 +80,9 @@ bool valid_pending_photo_album_send(const PendingPhotoAlbumSend& intent) {
     }
     std::unordered_set<std::string> locals;
     long long total = 0;
-    bool has_video = false;
     for (std::size_t index = 0; index < intent.parts.size(); ++index) {
         const auto& part = intent.parts[index];
         const bool video = media::is_regular_album_video(part.document_media, part.mime_type);
-        has_video = has_video || video;
         if (!part.local_message_id.starts_with("local_") || part.local_message_id.size() <= 6
                 || !locals.insert(part.local_message_id).second || part.filename.empty()
                 || part.filename.find('\0') != std::string::npos || part.filename.find_first_of("/\\") != std::string::npos
@@ -108,8 +106,7 @@ bool valid_pending_photo_album_send(const PendingPhotoAlbumSend& intent) {
         }
         total += part.size_bytes;
     }
-    return total <= static_cast<long long>(backend::attachment_upload_max_bytes)
-        && (!has_video || !intent.options.scheduled_at_ms);
+    return total <= static_cast<long long>(backend::attachment_upload_max_bytes);
 }
 
 bool valid_pending_photo_album_forward(const PendingPhotoAlbumForward& intent) {
@@ -1719,7 +1716,7 @@ std::optional<PendingPhotoAlbumSend> ChatStore::add_pending_album_send(
     const bool has_video = std::any_of(photos.begin(), photos.end(), [](const auto& part) {
         return media::is_regular_album_video(part.document_media, part.mime_type);
     });
-    if (has_video != media_album || (media_album && options.scheduled_at_ms)
+    if (has_video != media_album
             || std::any_of(photos.begin(), photos.end(), [&](const auto& part) {
                 return media_album ? !media::is_album_member(part.document_media, part.mime_type)
                     : part.mime_type != "image/png" || part.document_media.has_value();

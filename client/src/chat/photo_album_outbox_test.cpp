@@ -98,8 +98,8 @@ void media_album_checks() {
     const auto before = snapshot(store);
     require(!store.add_pending_photo_album_send(peer, input, options()), "Photo entry accepted video");
     auto scheduled = options();
-    scheduled.scheduled_at_ms = 4102444800000LL;
-    require(!store.add_pending_media_album_send(peer, input, scheduled), "Media entry accepted schedule");
+    scheduled.scheduled_at_ms = -1;
+    require(!store.add_pending_media_album_send(peer, input, scheduled), "Media entry accepted invalid schedule");
     auto invalid = input;
     invalid[1].document_media->duration_ms = 0;
     require(!store.add_pending_media_album_send(peer, invalid, options()), "Media entry accepted missing duration");
@@ -132,13 +132,28 @@ void media_album_checks() {
     std::cout << "[ok] mixed media admission, original metadata, cache, retry and bound receipt\n";
 }
 
-void scheduled_checks() {
+void scheduled_checks(bool media_album = false, bool videos_only = false) {
     constexpr long long due = 4102444800000LL;
     auto original_options = options();
     original_options.scheduled_at_ms = due;
+    auto members = parts();
+    if (media_album) {
+        namespace media = telegram_like::client::media;
+        for (std::size_t index = 0; index < members.size(); ++index) {
+            if (videos_only || index == 1) {
+                members[index].filename = std::to_string(index) + ".mp4";
+                members[index].mime_type = "video/mp4";
+                members[index].document_media = media::DocumentMedia{media::DocumentMediaKind::Regular, 128, 72, 1000};
+            }
+        }
+    }
+    const auto admit = [&](chat::ChatStore& store) {
+        return media_album ? store.add_pending_media_album_send(peer, members, original_options)
+            : store.add_pending_photo_album_send(peer, members, original_options);
+    };
     for (const bool elapsed : {false, true}) {
         auto store = owned_store();
-        const auto intent = store.add_pending_photo_album_send(peer, parts(), original_options);
+        const auto intent = admit(store);
         require(intent.has_value(), "Valid scheduled album refused");
         const auto local = intent->parts.front().local_message_id;
         const auto saved = snapshot(store);
@@ -149,6 +164,22 @@ void scheduled_checks() {
         const auto recovered = restored.pending_photo_album_send(peer, local);
         require(recovered && recovered->options.scheduled_at_ms == due
             && recovered->request_id == intent->request_id, "Original album date/key changed");
+        for (std::size_t index = 0; index < members.size(); ++index) {
+            require(recovered->parts[index].mime_type == members[index].mime_type
+                && recovered->parts[index].document_media == members[index].document_media,
+                "Scheduled original cache changed typed media");
+        }
+        if (media_album) {
+            auto changed = *recovered;
+            changed.options.scheduled_at_ms += 1;
+            require(!restored.fail_pending_photo_album_send(changed, "offline"),
+                "Changed scheduled original matched pending identity");
+            require(restored.fail_pending_photo_album_send(*recovered, "offline"),
+                "Scheduled media failure was not retained");
+            const auto retried = restored.retry_pending_photo_album_send(peer, local);
+            require(retried && retried->request_id == intent->request_id
+                && retried->options.scheduled_at_ms == due, "Scheduled media Retry changed original intent");
+        }
         const auto recovered_snapshot = snapshot(restored);
         auto ack = acknowledgement(*intent);
         for (auto& message : ack.messages) {
@@ -156,7 +187,7 @@ void scheduled_checks() {
             message.scheduled_at_ms = elapsed ? 0 : due;
             message.created_at_ms = elapsed ? due + 1 : due;
         }
-        for (int corruption = 0; corruption < 5; ++corruption) {
+        for (int corruption = 0; corruption < (media_album ? 6 : 5); ++corruption) {
             auto invalid = ack;
             auto& message = invalid.messages.front();
             if (corruption == 0) {
@@ -169,8 +200,10 @@ void scheduled_checks() {
                 message.created_at_ms = due;
             } else if (corruption == 3) {
                 message.schedule_repeat_period = 86400;
-            } else {
+            } else if (corruption == 4) {
                 message.scheduled_at_ms = -1;
+            } else {
+                invalid.messages.back().document_media->duration_ms += 1;
             }
             require(!restored.resolve_pending_photo_album_send(*recovered, invalid)
                 && snapshot(restored) == recovered_snapshot, "Malformed scheduled receipt changed original cache");
@@ -180,7 +213,31 @@ void scheduled_checks() {
         require(!restored.pending_photo_album_send(peer, local), "Settled scheduled intent retained");
         require(count(restored, ack.message_ids.front()) == 1, "Canonical album duplicated");
     }
-    std::cout << "[ok] scheduled original album cache and strict temporal receipt fixtures\n";
+    if (media_album) {
+        for (int variant = 0; variant != 3; ++variant) {
+            auto store = owned_store();
+            const auto intent = admit(store);
+            require(intent.has_value(), "Current scheduled media admission failed");
+            auto current = acknowledgement(*intent);
+            current.replayed = true;
+            current.messages.front().scheduled = true;
+            current.messages.front().scheduled_at_ms = due + 60000;
+            current.messages.front().created_at_ms = due + 60000;
+            current.messages.back().created_at_ms = due + 1;
+            if (variant == 1) {
+                current.messages.erase(current.messages.begin());
+            } else if (variant == 2) {
+                current.messages.clear();
+            }
+            require(store.resolve_pending_photo_album_send(*intent, current),
+                "Current rescheduled/delivered/sparse scheduled media receipt refused");
+            require(count(store, current.message_ids.front()) == (variant == 0 ? 1 : 0)
+                && count(store, current.message_ids.back()) == (variant == 2 ? 0 : 1),
+                "Current scheduled media receipt duplicated or resurrected a member");
+        }
+    }
+    std::cout << "[ok] scheduled original album cache and strict temporal receipt fixtures"
+        << (media_album ? (videos_only ? " all-video" : " mixed-media") : " photo") << '\n';
 }
 
 void scheduled_split_checks() {
@@ -497,6 +554,8 @@ int main(int argc, char** argv) {
             state_checks();
             media_album_checks();
             scheduled_checks();
+            scheduled_checks(true);
+            scheduled_checks(true, true);
             scheduled_split_checks();
         } else if (argc == 3 && std::string(argv[1]) == "emit") {
             emit_fixtures(argv[2]);

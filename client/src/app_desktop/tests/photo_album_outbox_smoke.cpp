@@ -651,11 +651,15 @@ void verify_scheduled_album(const PhotoAlbumOutboxSmokeActions& actions, const Q
     const auto phase = config.value("phase").toString();
     const auto due = config.value("scheduled_at_ms").toVariant().toLongLong();
     const auto count = config.value("count").toInt();
+    const bool media_album = config.value("media_album").toBool();
+    const bool recovering = phase == "recover";
+    const bool pending_restart = config.value("pending_restart").toBool();
     require(due > 0 && (count == 2 || count == 10), "Invalid scheduled native album configuration");
     if (phase == "first") {
         actions.primary_sign_in();
     } else {
-        require(phase == "due", "Unknown scheduled album phase");
+        require(phase == "due" || (media_album && pending_restart && recovering),
+            "Unknown scheduled album phase");
         actions.restore();
     }
     require(wait_for([&] { return actions.logged_in() && actions.media_ready()
@@ -672,56 +676,135 @@ void verify_scheduled_album(const PhotoAlbumOutboxSmokeActions& actions, const Q
         }
         return result;
     };
+    const auto source_path = [&](int index) {
+        const bool video = media_album && (config.value("videos_only").toBool() || index % 2 == 1);
+        return folder.filePath("album-source-" + QString::number(index) + (video ? ".mp4" : ".png"));
+    };
+    QJsonObject saved_original;
     std::string key;
-    if (phase == "first") {
-        actions.send(count, config.value("case").toString() == "stash");
-        const auto control = config.value("schedule_control").toString();
-        if (control == "cancel" || control == "old-capability") {
-            require(!pending(actions.store()) && rows().empty() && actions.sheet_kept(),
+    if (media_album && phase != "first") {
+        saved_original = QJsonDocument::fromJson(read(folder.filePath("photo-album-original.json"))).object();
+        key = saved_original.value("request_id").toString().toStdString();
+        require(!key.empty() && saved_original.value("scheduled_at_ms").toVariant().toLongLong() == due,
+            "Restored scheduled media lost original request or time");
+        for (int index = 0; index < count; ++index) {
+            require(!QFileInfo::exists(source_path(index)), "Restored scheduled media still has its source file");
+        }
+    }
+    if (phase == "first" || recovering) {
+        if (phase == "first") {
+            actions.send(count, config.value("case").toString() == "stash");
+            const auto control = config.value("schedule_control").toString();
+            if (control == "cancel" || control == "old-capability") {
+                require(!pending(actions.store()) && rows().empty() && actions.sheet_kept(),
                     "Refused scheduled album changed original selection or sent rows");
-            capture_settled(actions, folder, "photo-album-scheduled-refusal.png");
-            write_json(folder, "photo-album-first.json", {{"refused", true}, {"control", control}});
-            return;
+                capture_settled(actions, folder, "photo-album-scheduled-refusal.png");
+                write_json(folder, "photo-album-first.json", {{"refused", true}, {"control", control}});
+                return;
+            }
         }
         const auto original = pending(actions.store());
         require(original && original->options.scheduled_at_ms == due
             && original->parts.size() == static_cast<std::size_t>(count),
             "Scheduled album original intent/date was not captured");
+        if (recovering) {
+            require(failed(actions.store()) && original->request_id == key,
+                "Fresh client did not retain the original failed scheduled media operation");
+        }
         key = original->request_id;
         const auto hashes = body_hashes(actions, *original);
+        if (recovering) {
+            require(hashes == saved_original.value("body_sha256").toArray()
+                && saved_original.value("first_client_pid").toDouble() != QCoreApplication::applicationPid(),
+                "Fresh client changed original scheduled bodies or reused the old process");
+            std::vector<std::string> locals;
+            for (const auto& part : original->parts) {
+                locals.push_back(part.local_message_id);
+            }
+            require(wait_for([&] { return frames_match(actions, locals, true); }),
+                "Fresh client failed to decode protected scheduled media previews");
+        }
         require(wait_for([&] { return !pending(actions.store()) || failed(actions.store()); }),
-                "Scheduled album did not settle or retain failure");
+            "Scheduled album did not settle or retain failure");
+        if (media_album && phase == "first") {
+            if (pending_restart) {
+                require(failed(actions.store()), "Owned lost scheduled acknowledgement did not retain failure");
+                std::vector<std::string> locals;
+                for (const auto& part : original->parts) {
+                    locals.push_back(part.local_message_id);
+                }
+                require(wait_for([&] { return frames_match(actions, locals, true); }),
+                    "Original scheduled pending media previews unavailable");
+            }
+            for (int index = 0; index < count; ++index) {
+                require(QFile::remove(source_path(index)), "Scheduled media source removal failed");
+            }
+        }
+        if (media_album && pending_restart && phase == "first") {
+            const auto on_disk = pending(disk_store(actions));
+            require(on_disk && on_disk->request_id == key && on_disk->options.scheduled_at_ms == due
+                && on_disk->parts.size() == original->parts.size(),
+                "Failed scheduled original/time was not durable before process replacement");
+            for (std::size_t index = 0; index < original->parts.size(); ++index) {
+                require(on_disk->parts[index].mime_type == original->parts[index].mime_type
+                    && on_disk->parts[index].document_media == original->parts[index].document_media
+                    && on_disk->parts[index].body_key == original->parts[index].body_key,
+                    "Protected scheduled original changed typed identity on disk");
+            }
+            require(actions.composer_text() == newer_draft, "Scheduled failure replaced newer composer draft");
+            capture_settled(actions, folder, "photo-album-scheduled-pending.png");
+            auto* menu = actions.open_menu(original->parts.back().local_message_id);
+            require(action(menu, "retryPhotoAlbumSendAction")->isEnabled()
+                && menu->grab().save(folder.filePath("photo-album-retry-menu.png")),
+                "Failed scheduled media Retry menu unavailable");
+            menu->close();
+            write_json(folder, "photo-album-original.json", {{"request_id", QString::fromStdString(key)},
+                {"scheduled_at_ms", due}, {"body_sha256", hashes}, {"newer_composer_kept", true},
+                {"first_client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+            write_json(folder, "photo-album-first.json", {{"request_id", QString::fromStdString(key)},
+                {"pending_restart", true}, {"protected_cache_verified", true}, {"original_sources_removed", true},
+                {"body_sha256", hashes}, {"scheduled_at_ms", due},
+                {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+            return;
+        }
         if (pending(actions.store())) {
-            require(config.value("lost_reply").toBool(), "Unexpected scheduled album failure");
+            require(recovering || config.value("lost_reply").toBool(), "Unexpected scheduled album failure");
             capture_settled(actions, folder, "photo-album-scheduled-retry.png");
             auto* menu = actions.open_menu(original->parts.back().local_message_id);
             auto* retry = action(menu, "retryPhotoAlbumSendAction");
             require(retry->isEnabled() && menu->grab().save(folder.filePath("photo-album-retry-menu.png")),
-                    "Scheduled album Retry action unavailable");
+                "Scheduled album Retry action unavailable");
             retry->trigger();
             menu->close();
             require(wait_for([&] { return !pending(actions.store()); }), "Original scheduled Retry failed");
         }
         require(!pending(disk_store(actions)) && actions.composer_text() == newer_draft,
-                "Scheduled settlement lost newer composer or retained pending metadata");
-        write_json(folder, "photo-album-original.json", {{"request_id", QString::fromStdString(key)},
-            {"scheduled_at_ms", due}, {"body_sha256", hashes}, {"newer_composer_kept", true}});
+            "Scheduled settlement lost newer composer or retained pending metadata");
+        if (!recovering) {
+            write_json(folder, "photo-album-original.json", {{"request_id", QString::fromStdString(key)},
+                {"scheduled_at_ms", due}, {"body_sha256", hashes}, {"newer_composer_kept", true},
+                {"first_client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+        }
     }
     require(wait_for([&] {
         const auto current = rows();
         return current.size() == static_cast<std::size_t>(count)
             && std::all_of(current.begin(), current.end(), [&](const auto& row) {
-                return phase == "first" ? row.scheduled && row.scheduled_at_ms == due
+                return phase != "due" ? row.scheduled && row.scheduled_at_ms == due
                     : !row.scheduled && !row.scheduled_at_ms;
             });
     }), "Canonical scheduled album queue/due state missing");
     std::vector<std::string> ids;
     QJsonArray identifiers;
+    std::vector<std::string> videos;
     for (const auto& row : rows()) {
         ids.push_back(row.message_id);
         identifiers.push_back(QString::fromStdString(row.message_id));
+        if (media::is_regular_album_video(row.document_media, row.mime_type)) {
+            videos.push_back(row.message_id);
+        }
     }
-    if (phase == "first") {
+    if (phase != "due") {
         auto* scheduled = actions.host->findChild<QAbstractButton*>("composerScheduled");
         require(scheduled && scheduled->isVisible(), "Scheduled album history entry unavailable");
         scheduled->click();
@@ -731,10 +814,21 @@ void verify_scheduled_album(const PhotoAlbumOutboxSmokeActions& actions, const Q
         }), "Scheduled album history did not open");
     }
     require(wait_for([&] { return frames_match(actions, ids); }), "Scheduled album decoded frames missing");
-    capture_settled(actions, folder, phase == "first" ? "photo-album-queue.png" : "photo-album-due.png");
+    if (media_album) {
+        require(!videos.empty() && static_cast<bool>(actions.exercise_video), "Scheduled video action unavailable");
+        const auto queued_draft = actions.composer_text();
+        // Own the IDs while the viewer pumps events and refreshes the history.
+        for (const auto& identifier : videos) {
+            actions.exercise_video(identifier);
+        }
+        require(actions.composer_text() == queued_draft, "Scheduled viewer changed its independent queue draft");
+    }
+    capture_settled(actions, folder, phase == "due" ? "photo-album-due.png" : "photo-album-queue.png");
     write_json(folder, "photo-album-" + phase + ".json", {{"message_ids", identifiers},
         {"scheduled_at_ms", due}, {"request_id", QString::fromStdString(key)},
-        {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+        {"client_pid", static_cast<double>(QCoreApplication::applicationPid())},
+        {"video_exercises", static_cast<int>(videos.size())}, {"original_sources_removed", media_album},
+        {"pending_process_recovered", recovering}});
 }
 } // namespace
 

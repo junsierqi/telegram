@@ -2296,8 +2296,6 @@ class ChatService:
                               "reply_to_message_id": options.get("reply_to_message_id", ""),
                               "clear_draft": False}
         scheduled_at = options.get("scheduled_at_ms", 0)
-        if media_album and scheduled_at:
-            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         if scheduled_at:
             normalized_options["scheduled_at_ms"] = scheduled_at
         parts = []

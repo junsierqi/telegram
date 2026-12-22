@@ -1257,6 +1257,9 @@ AckResult ControlPlaneClient::check_send_support(
     if (media_album && !features.media_album_send_supported) {
         return {false, "unsupported_provider", "This server does not support media album sends."};
     }
+    if (media_album && options.scheduled_at_ms && !features.media_album_send_schedule_supported) {
+        return {false, "unsupported_provider", "This server does not support scheduled media albums."};
+    }
     if (album && options.scheduled_at_ms && !features.photo_album_send_schedule_supported) {
         return {false, "unsupported_provider", "This server does not support scheduled photo albums."};
     }
@@ -2938,6 +2941,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.photo_album_send_supported = extract_bool(*payload_obj, "photo_album_send_supported");
     result.photo_album_send_schedule_supported = extract_bool(*payload_obj, "photo_album_send_schedule_supported");
     result.media_album_send_supported = extract_bool(*payload_obj, "media_album_send_supported");
+    result.media_album_send_schedule_supported = extract_bool(*payload_obj, "media_album_send_schedule_supported");
     result.photo_album_forward_supported = extract_bool(*payload_obj, "photo_album_forward_supported");
     result.message_forward_silent_supported = extract_bool(*payload_obj, "message_forward_silent_supported");
     result.photo_album_forward_silent_supported = extract_bool(*payload_obj, "photo_album_forward_silent_supported");
@@ -10701,7 +10705,7 @@ backend::PhotoAlbumSendResult ControlPlaneClient::send_album_once(
     const bool has_video = std::any_of(photos.begin(), photos.end(), [](const auto& part) {
         return media::is_regular_album_video(part.document_media, part.mime_type);
     });
-    if (has_video != media_album || (media_album && options.scheduled_at_ms)) {
+    if (has_video != media_album) {
         result.error_code = "invalid_attachment_payload";
         return result;
     }

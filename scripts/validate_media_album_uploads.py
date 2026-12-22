@@ -159,7 +159,7 @@ def api_checks(records: list[dict], evidence: Path) -> None:
                 photos = parts("mixed", 2)
                 photos[1] = {**photos[0], "filename": "other.png"}
                 invalid.append(payload("invalid.media.photos.only", photos))
-                for option in ({"scheduled_at_ms": 4102444800000}, {"scheduled_at_ms": True},
+                for option in ({"scheduled_at_ms": -1}, {"scheduled_at_ms": True},
                                {"schedule_repeat_period": 86400}, {"clear_draft": True}):
                     invalid.append(payload(f"invalid.media.option.{len(invalid)}", parts("mixed", 2), **option))
                 for request in invalid:
@@ -349,9 +349,15 @@ def sdk_checks(binary: Path, records: list[dict], evidence: Path) -> None:
                 print("[ok] media SDK", backend, mode, flush=True)
 
 
-def native_serve(pipe, database: str, port: int, drop: bool, old_capability: bool) -> None:
+def native_serve(pipe, database: str, port: int, drop: bool, old_capability: bool,
+                 clock_offset: float = 0, old_schedule_capability: bool = False,
+                 drop_excluded_request_id: str = "") -> None:
     try:
-        app = ServerApplication(db_file=database)
+        clock = lambda: time.time() + clock_offset
+        app = ServerApplication(db_file=database, clock=clock)
+        app.chat_service._now_ms = lambda: int(clock() * 1000)
+        if clock_offset:
+            app.chat_service.release_due_scheduled(now_ms=int(clock() * 1000))
         original = app.dispatch
         observations = {"init_keys": [], "replays": [], "scalar_init": 0}
 
@@ -362,8 +368,11 @@ def native_serve(pipe, database: str, port: int, drop: bool, old_capability: boo
             elif kind in ("attachment_upload_init_once_request", "photo_album_upload_init_request"):
                 observations["scalar_init"] += 1
             response = original(message, **options)
-            if old_capability and response.get("type") == "account_features_response":
-                response["payload"].pop("media_album_send_supported", None)
+            if response.get("type") == "account_features_response":
+                if old_capability:
+                    response["payload"].pop("media_album_send_supported", None)
+                if old_schedule_capability:
+                    response["payload"].pop("media_album_send_schedule_supported", None)
             if response.get("type") == "media_album_send_response":
                 observations["replays"].append(response["payload"]["replayed"])
             return response
@@ -372,6 +381,8 @@ def native_serve(pipe, database: str, port: int, drop: bool, old_capability: boo
         with ThreadedControlPlaneServer(("127.0.0.1", port), app) as server:
             dropped = drop_first_reply(server, lambda frame: (
                 frame.get("type") == "media_album_send_response"
+                and (not drop_excluded_request_id
+                     or frame.get("payload", {}).get("request_id") != drop_excluded_request_id)
                 and not frame.get("correlation_id", "").startswith("push_")), "request_id") if drop else []
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
@@ -388,10 +399,14 @@ def native_serve(pipe, database: str, port: int, drop: bool, old_capability: boo
 
 
 @contextmanager
-def native_service(database: Path, port: int = 0, *, drop: bool = False, old_capability: bool = False):
+def native_service(database: Path, port: int = 0, *, drop: bool = False,
+                   old_capability: bool = False, clock_offset: float = 0,
+                   old_schedule_capability: bool = False, drop_excluded_request_id: str = ""):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
-    process = context.Process(target=native_serve, args=(child, str(database), port, drop, old_capability))
+    process = context.Process(target=native_serve,
+        args=(child, str(database), port, drop, old_capability, clock_offset,
+              old_schedule_capability, drop_excluded_request_id))
     process.start()
     child.close()
     state = {}
@@ -471,7 +486,8 @@ def native_checks(args, records: list[dict], evidence: Path) -> None:
                 return json.loads((ui / f"photo-album-{phase}.json").read_text(encoding="utf-8"))
 
             lost = case in {"ordinary", "stash", "corrupt-body"}
-            with native_service(database, drop=lost, old_capability=case == "old-capability") as first:
+            with native_service(database, drop=lost, old_capability=case == "old-capability",
+                    old_schedule_capability=case == "schedule-refusal") as first:
                 sent = launch("first", first["port"])
             assert first["observed"]["scalar_init"] == 0
             if case == "cache-save-failure":

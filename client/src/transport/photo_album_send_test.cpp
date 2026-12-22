@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
@@ -29,7 +30,9 @@ int main(int argc, char** argv) {
         require(argc == 5, "Expected port, mode and two owned PNG files");
         const int port = std::stoi(argv[1]);
         require(port > 0 && port <= 65535, "Invalid owned port");
-        const std::string mode = argv[2];
+        const std::string requested_mode = argv[2];
+        const bool scheduled_media = requested_mode.starts_with("media-scheduled-");
+        const auto mode = scheduled_media ? requested_mode.substr(6) : requested_mode;
         namespace backend = telegram_like::client::backend;
         telegram_like::client::transport::ControlPlaneClient client;
         require(client.connect("127.0.0.1", static_cast<unsigned short>(port))
@@ -41,6 +44,18 @@ int main(int argc, char** argv) {
         std::vector<backend::PhotoAlbumUploadPart> photos{
             {"first.png", first, "First", bold}, {"second.png", second, "Second", {}},
         };
+        if (scheduled_media) {
+            namespace media = telegram_like::client::media;
+            photos[1].filename = "second.mp4";
+            photos[1].mime_type = "video/mp4";
+            photos[1].document_media = media::DocumentMedia{media::DocumentMediaKind::Regular, 128, 72, 1000};
+            if (mode == "scheduled-videos") {
+                photos[0].filename = "first.mp4";
+                photos[0].content = second;
+                photos[0].mime_type = photos[1].mime_type;
+                photos[0].document_media = photos[1].document_media;
+            }
+        }
         if (mode == "ten" || mode == "scheduled-ten") {
             while (photos.size() < 10) {
                 photos.push_back(photos[photos.size() % 2]);
@@ -74,9 +89,9 @@ int main(int argc, char** argv) {
                 require(!client.send_media_album_once(peer, invalid, key, options).ok,
                     "Media route accepted absent duration");
                 auto date = options;
-                date.scheduled_at_ms = 4102444800000LL;
+                date.scheduled_at_ms = -1;
                 require(!client.send_media_album_once(peer, photos, key, date).ok,
-                    "Media route accepted scheduled operation");
+                    "Media route accepted invalid schedule");
                 std::cout << "[ok] media SDK typed input refusals\n";
                 return 0;
             }
@@ -135,6 +150,13 @@ int main(int argc, char** argv) {
             std::cout << "[ok] media SDK " << mode << '\n';
             return 0;
         }
+        const auto send_album = [&](const std::vector<backend::PhotoAlbumUploadPart>& members,
+                const std::string& identifier, const backend::MessageSendOptions& send_options,
+                std::function<void(std::size_t, std::size_t)> callback = {}, std::size_t chunk_size = 31) {
+            return scheduled_media
+                ? client.send_media_album_once(peer, members, identifier, send_options, callback, chunk_size)
+                : client.send_photo_album_once(peer, members, identifier, send_options, callback, chunk_size);
+        };
         const bool scheduled = mode.starts_with("scheduled-");
         if (scheduled) {
             options.scheduled_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -143,20 +165,20 @@ int main(int argc, char** argv) {
         if (mode == "invalid-input") {
             auto one = photos;
             one.pop_back();
-            require(!client.send_photo_album_once(peer, one, key, options).ok, "Single member accepted");
+            require(!send_album(one, key, options).ok, "Single member accepted");
             auto empty = photos;
             empty[1].content.clear();
-            require(!client.send_photo_album_once(peer, empty, key, options).ok, "Empty photo accepted");
+            require(!send_album(empty, key, options).ok, "Empty photo accepted");
             auto path = photos;
             path[0].filename = "../outside.png";
-            require(!client.send_photo_album_once(peer, path, key, options).ok, "Parent filename accepted");
+            require(!send_album(path, key, options).ok, "Parent filename accepted");
             auto clear = options;
             clear.media_clear_draft = true;
-            require(!client.send_photo_album_once(peer, photos, key, clear).ok, "Cloud draft clearing accepted");
+            require(!send_album(photos, key, clear).ok, "Cloud draft clearing accepted");
             auto schedule = options;
             schedule.scheduled_at_ms = -1;
-            require(!client.send_photo_album_once(peer, photos, key, schedule).ok, "Negative album date accepted");
-            require(!client.send_photo_album_once(peer, photos, "bad key", options).ok, "Invalid operation key accepted");
+            require(!send_album(photos, key, schedule).ok, "Negative album date accepted");
+            require(!send_album(photos, "bad key", options).ok, "Invalid operation key accepted");
             std::cout << "[ok] ordinary album invalid input\n";
             return 0;
         }
@@ -181,7 +203,7 @@ int main(int argc, char** argv) {
         if (mode == "drop" || mode == "scheduled-drop" || mode == "scheduled-drop-due") {
             client.set_timeout_ms(300);
         }
-        auto result = client.send_photo_album_once(peer, photos, key, options, progress, 31);
+        auto result = send_album(photos, key, options, progress, 31);
         if (mode.starts_with("cap-") || mode == "scheduled-old-capability") {
             require(!result.ok && result.messages.empty() && result.message_ids.empty(), "Unsupported album succeeded");
             require(result.error_code == (mode == "cap-foreign" ? "invalid_session" : "unsupported_provider"),
@@ -199,7 +221,7 @@ int main(int argc, char** argv) {
                 client.set_timeout_ms(3000);
                 require(client.connect("127.0.0.1", static_cast<unsigned short>(port))
                     && client.login("alice", "alice_pw", "ordinary-photo-resume").ok, "Owner reconnect failed");
-                result = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+                result = send_album(photos, key, options, {}, 31);
             }
             const std::size_t count = mode == "ten" || mode == "scheduled-ten" ? 10 : 2;
             require(result.ok && result.request_id == "sdk.ordinary.album"
@@ -210,7 +232,9 @@ int main(int argc, char** argv) {
             for (std::size_t index = 0; index < count; ++index) {
                 const auto& message = result.messages[index];
                 require(message.message_id == result.message_ids[index] && message.sender_user_id == "u_alice"
-                    && message.mime_type == "image/png" && message.silent && message.reply_to_message_id == "msg_1"
+                    && message.mime_type == (scheduled_media ? photos[index].mime_type : "image/png")
+                    && (!scheduled_media || message.document_media == photos[index].document_media)
+                    && message.silent && message.reply_to_message_id == "msg_1"
                     && !message.grouped_id.empty() && message.grouped_id == result.messages.front().grouped_id,
                     "Wrong album member identity or options");
                 require(message.text == (index % 2 ? "Second" : "First"), "Album caption changed");
@@ -223,31 +247,51 @@ int main(int argc, char** argv) {
                         "Scheduled album receipt changed original time or exposed premature release");
                 }
                 const auto fetched = client.fetch_attachment(message.attachment_id);
-                require(fetched.ok && fetched.content == (index % 2 ? second : first), "Album original bytes changed");
+                require(fetched.ok && fetched.content == (scheduled_media ? photos[index].content
+                    : (index % 2 ? second : first)), "Album original bytes changed");
             }
-            if (mode == "scheduled-normal" || mode == "scheduled-ten" || mode == "scheduled-elapsed") {
-                const auto replay = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+            if (mode == "scheduled-normal" || mode == "scheduled-ten" || mode == "scheduled-elapsed"
+                    || mode == "scheduled-videos") {
+                const auto replay = send_album(photos, key, options, {}, 31);
                 require(replay.ok && replay.replayed && replay.message_ids == result.message_ids,
                         "Original scheduled upload retry changed canonical IDs");
             }
+            if (scheduled_media && mode == "scheduled-current") {
+                const auto ids = result.message_ids;
+                require(client.reschedule_pending_message(peer, ids.front(), options.scheduled_at_ms + 60000).ok
+                    && client.send_pending_message_now(peer, ids.back()).ok, "Current scheduled actions failed");
+                auto replay = send_album(photos, key, options);
+                require(replay.ok && replay.replayed && replay.message_ids == ids && replay.messages.size() == 2
+                    && replay.messages.front().scheduled_at_ms == options.scheduled_at_ms + 60000
+                    && !replay.messages.back().scheduled, "Current media receipt lost reschedule/send-now");
+                require(client.delete_message(peer, ids.front()).ok, "Current scheduled member delete failed");
+                replay = send_album(photos, key, options);
+                require(replay.ok && replay.replayed && replay.message_ids == ids && replay.messages.size() == 1
+                    && replay.messages.front().message_id == ids.back(), "Current media sparse replay failed");
+                require(client.delete_message(peer, ids.back()).ok, "Current delivered member delete failed");
+                replay = send_album(photos, key, options);
+                require(replay.ok && replay.replayed && replay.message_ids == ids && replay.messages.empty(),
+                    "Deleted scheduled media resurrected on retry");
+            }
             if (mode == "normal") {
                 const auto ids = result.message_ids;
-                auto replay = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+                auto replay = send_album(photos, key, options, {}, 31);
                 require(replay.ok && replay.replayed && replay.message_ids == ids, "Committed retry changed IDs");
                 require(client.edit_message(peer, ids[0], "Edited caption").ok, "Owned caption edit failed");
-                replay = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+                replay = send_album(photos, key, options, {}, 31);
                 require(replay.ok && replay.replayed && replay.messages[0].text == "Edited caption", "Replay lost current edit");
                 require(client.delete_message(peer, ids[0]).ok, "Owned first delete failed");
-                replay = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+                replay = send_album(photos, key, options, {}, 31);
                 require(replay.ok && replay.replayed && replay.message_ids == ids && replay.messages.size() == 1
                     && replay.messages[0].message_id == ids[1], "Partial deletion lost full receipt");
                 require(client.delete_message(peer, ids[1]).ok, "Owned second delete failed");
-                replay = client.send_photo_album_once(peer, photos, key, options, {}, 31);
+                replay = send_album(photos, key, options, {}, 31);
                 require(replay.ok && replay.replayed && replay.message_ids == ids && replay.messages.empty(),
                         "Deleted album resurrected or lost receipt");
             }
         }
-        std::cout << "[ok] ordinary album SDK " << mode << '\n';
+        std::cout << "[ok] " << (scheduled_media ? "scheduled media album SDK " : "ordinary album SDK ")
+            << mode << '\n';
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "ordinary album SDK: " << error.what() << '\n';

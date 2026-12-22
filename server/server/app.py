@@ -6231,6 +6231,7 @@ class ServerApplication:
                 photo_album_send_supported=True,
                 photo_album_send_schedule_supported=True,
                 media_album_send_supported=True,
+                media_album_send_schedule_supported=True,
                 photo_album_forward_supported=True,
                 message_forward_silent_supported=True,
                 photo_album_forward_silent_supported=True,

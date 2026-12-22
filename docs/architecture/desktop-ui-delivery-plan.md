@@ -5769,3 +5769,47 @@ the original non-sticker menu and lifecycle evidence still use that ID. This is
 a verification lifetime repair, with original assertions and deadlines retained.
 The original failed binary, dump and matching-code symbol map remain in the
 evidence directory; they are not overwritten by a later successful run.
+
+
+### TASK-383 / REQ-137: ordinary scheduled photo/video groups
+
+Ordinary two-to-ten PNG/Regular-MP4 groups containing video use the existing
+prepared date/quiet controls, protected original queue, media upload operation
+and durable scheduled receipt. A separate default-false
+`media_album_send_schedule_supported` capability preserves the photo-specific
+flag and rejects unsupported clients before upload. Python retains current
+per-member permissions, atomic admission, owner-private queue/body access and
+existing per-message due/reschedule/send-now/delete behavior. This does not add
+an all-member atomic due transaction or server-side video metadata decoding.
+
+Original requested time, media metadata and protected bytes bind Retry and
+current canonical receipts. Existing new-past-date refusal remains; admitted
+completion and exact committed replay may return current delivered/rescheduled
+or deleted state without changing the original intent. No new scheduler, schema,
+cache, upload manager or player is introduced. Core remains independent of Qt.
+
+Acceptance covers real API/SDK/native preparation, private queue, pending process
+recovery, due receiver bytes and existing member playback, with independent
+working-tree and full-index candidates and original bounds. Synthetic media,
+captured Stash, controlled clock and owned faults are explicit fixtures. Repeat,
+larger media splits, forwarding, new formats/TTL/encoding/edits/covers and whole
+page/platform/provider/system/package/stage acceptance remain open. Desktop1 and
+Python2 continue together; Android/iOS3 and Wallet4 remain later discussions.
+
+Evidence: `.idea-to-code/tdesktop-ui-backend-parity/artifacts/resume-383/` and
+`artifacts/scheduled-media-exploration-v1/` within the same bundle.
+
+
+The scheduled owner pane uses the existing media viewer with a matching queued
+gallery and current actor/peer/membership context; ordinary galleries keep
+excluding queued rows. Leaving the queue retires its viewer. Queued Forward is
+disabled in toolbar/menu/captured callback, drawing stays ordinary-only, and
+queued deletion uses the existing scheduled controller. Save/copy still use
+owner-private service byte authority. Show-in-chat returns to the queued row.
+Native verification retains the actual member hit/player/cold-seek oracles and
+adds an explicitly real ordinary-media seed to detect gallery mixing. Its seed
+request is observed separately and excluded only from the owned reply-drop
+fixture; the actual feature acknowledgement must still be dropped once. Back
+and reentry prove independent queue/regular drafts without changing the normal
+newer-draft assertion. The first real viewer exclusion failure and original
+source/build/frame evidence remain recorded before this controlled repair.
