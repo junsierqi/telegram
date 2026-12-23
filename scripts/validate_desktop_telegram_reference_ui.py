@@ -150,10 +150,20 @@ def main() -> int:
     require('setObjectName("contactsSearchInput")' in main_cpp, "contacts modal search/add input missing")
     require("client->list_contacts()" in main_cpp and "client->add_contact(user_id)" in main_cpp,
             "contacts modal must use real contact RPCs")
-    require('target.rfind("u_", 0) != 0' in main_cpp
-            and "client->search_users(target, explicitHandle ? 50 : 1)" in main_cpp
-            and "qstr(user.username).compare(qstr(target).mid(1), Qt::CaseInsensitive)==0" in main_cpp,
+    contacts = re.search(r"^    void show_contacts_dialog\(\)\s*\{(?P<body>.*?)^    \}",
+                         main_cpp, re.DOTALL | re.MULTILINE)
+    require(contacts is not None, "contacts modal owner body missing")
+    contacts_body = contacts.group("body")
+    require('target.rfind("u_", 0) != 0' in contacts_body
+            and "client->search_users(target, explicitHandle ? 50 : 1)" in contacts_body
+            and re.search(r"qstr\(user\.username\)\.compare\(qstr\(target\)\.mid\(1\), "
+                          r"Qt::CaseInsensitive\)\s*==\s*0\b", contacts_body),
             "contacts modal should resolve usernames/display names before add_contact")
+    require("std::find_if(found.results.begin(), found.results.end()" in contacts_body
+            and "!found.ok || match == found.results.end()" in contacts_body
+            and re.search(r"if \(result\.error_code\.empty\(\)\)\s*\{\s*"
+                          r"result = client->add_contact_with_alias\(user_id, alias\);", contacts_body),
+            "contacts modal must reject failed lookup before submitting the resolved contact and alias")
     require("--smoke-two-client-flow" in main_cpp, "desktop binary must expose two-client real-backend smoke")
     two_client = REPO / "scripts" / "validate_desktop_two_client_flow.py"
     require(two_client.exists(), "two-client backend flow validator missing")
@@ -190,7 +200,22 @@ def main() -> int:
             "remembered-login no-network state should mirror reference-25 with a sidebar loading indicator")
     require("void show_login_dialog()" in main_cpp and 'setObjectName("loginModal")' in main_cpp,
             "first-run startup must show a Telegram-style login prompt")
-    require("QTimer::singleShot(180, this, [this] { show_login_dialog(); })" in main_cpp,
+    constructor = main_cpp.split("explicit DesktopWindow(", 1)[1].split("~DesktopWindow() override", 1)[0]
+    startup = re.search(r"^    void start_saved_account_or_login\(\)\s*\{(?P<body>.*?)^    \}",
+                        main_cpp, re.DOTALL | re.MULTILINE)
+    require(startup is not None, "saved-account startup owner body missing")
+    startup_body = startup.group("body")
+    require("if (!account_owner_ && !domain_owner_)" in constructor
+            and re.search(r"else if \(!args_\.gui_smoke\)\s*\{\s*"
+                          r"QTimer::singleShot\(180, this, \[this\] \{ start_saved_account_or_login\(\); \}\);",
+                          constructor)
+            and "if (local_desktop_locked_ || logged_in_ || connecting_)" in startup_body
+            and "if (load_saved_accounts() && !saved_accounts_.active.isEmpty())" in startup_body
+            and "restore_saved_account(saved_accounts_.active);" in startup_body
+            and "if (runtime->session()->valid())" in startup_body
+            and "restore_saved_account(qstr(runtime->session()->key()));" in startup_body
+            and re.search(r"show_login_dialog\(\);\s*\}\s*else\s*\{\s*show_login_dialog\(\);",
+                          startup_body),
             "first-run login prompt should open automatically")
     require('conversations_->setStatus(QStringLiteral("Log in to Telegram-like"))' in main_cpp and "Log in to start messaging" in main_cpp,
             "logged-out startup must visibly explain how to log in")
