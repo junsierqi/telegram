@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -77,6 +78,17 @@ def verify_factory(root: Path, decoder: str, content: bytes) -> None:
     print("[ok ] factory preserves explicitly unavailable decoder capability")
 
 
+def cli_command(root: Path, storage: str, port: int = 0) -> list[str]:
+    return [
+        sys.executable, "-u", "-m", "server.main", "--tcp-server", "--host", "127.0.0.1",
+        "--port", str(port), "--state-file", str(root / "state.json"),
+        "--db-file", str(root / "state.sqlite3") if storage == "sqlite" else "",
+        "--pg-dsn", "", "--attachment-dir", str(root / "blobs"),
+        "--udp-port", "0", "--web-port", "0", "--metrics-port", "0",
+        "--redis-url", "", "--redis-token", "", "--tls-cert-file", "", "--tls-key-file", "",
+    ]
+
+
 @contextmanager
 def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str | None,
                *, no_seed: bool = False,
@@ -84,15 +96,7 @@ def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str
                generic_catalog: bool = False, collectibles_file: Path | None = None,
                collectibles_environment: bool = False, bots_file: Path | None = None,
                bots_environment: bool = False) -> Iterator[tuple[subprocess.Popen, tuple[str, int]]]:
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
-    command = [sys.executable, "-u", "-m", "server.main", "--tcp-server", "--host", "127.0.0.1",
-               "--port", str(port), "--state-file", str(root / "state.json"),
-               "--db-file", str(root / "state.sqlite3") if storage == "sqlite" else "",
-               "--pg-dsn", "", "--attachment-dir", str(root / "blobs"),
-               "--udp-port", "0", "--web-port", "0", "--metrics-port", "0",
-               "--redis-url", "", "--redis-token", "", "--tls-cert-file", "", "--tls-key-file", ""]
+    command = cli_command(root, storage)
     if decoder is not None:
         command += ["--notification-audio-decoder", decoder]
     if no_seed:
@@ -123,13 +127,24 @@ def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str
             while True:
                 assert child.poll() is None, f"CLI exited before listening; see {log_path.name}"
                 assert time.monotonic() < deadline, f"CLI startup deadline exceeded; see {log_path.name}"
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=.2):
+                marker = re.search(
+                    r"^\[server\] listening on 127\.0\.0\.1:(\d+)$",
+                    log_path.read_text(encoding="utf-8", errors="replace"), re.MULTILINE,
+                )
+                if marker:
+                    port = int(marker.group(1))
+                    assert 0 < port < 65536, "CLI did not report its actual assigned port"
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=.2):
+                            pass
+                        break
+                    except OSError:
                         pass
-                    assert f"[server] listening on 127.0.0.1:{port}" in log_path.read_text(encoding="utf-8")
-                    break
-                except OSError:
-                    time.sleep(.02)
+                time.sleep(.02)
+            (evidence / (name + "-endpoint.json")).write_text(json.dumps({
+                "pid": child.pid, "host": "127.0.0.1", "port": port,
+                "requested_port": 0, "startup_deadline_seconds": 15, "log": log_path.name,
+            }, indent=2) + "\n", encoding="utf-8")
             yield child, ("127.0.0.1", port)
         finally:
             if child.poll() is None:
@@ -139,6 +154,22 @@ def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait(timeout=5)
+
+
+def verify_cli_bind_failure(root: Path, evidence: Path) -> None:
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("TELEGRAM_")}
+    log_path = evidence / "occupied-bind.log"
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        command = cli_command(root, "json", occupied.getsockname()[1]) + ["--no-seed-data"]
+        with log_path.open("wb") as log:
+            result = subprocess.run(command, cwd=ROOT, env=environment, stdout=log,
+                                    stderr=subprocess.STDOUT, timeout=15)
+    assert result.returncode != 0, "CLI unexpectedly accepted an occupied listening port"
+    assert "[server] listening on " not in log_path.read_text(encoding="utf-8"), \
+        "Failed CLI bind announced readiness"
+    print("[ok ] actual CLI occupied bind fails without a misleading listening marker")
 
 
 def verify_cli_storage(root: Path, evidence: Path, storage: str, decoder: str, content: bytes) -> dict:
@@ -346,6 +377,7 @@ def main() -> int:
     content = (ROOT / "scripts/fixtures/notification-tone-short.mp3").read_bytes()
     with tempfile.TemporaryDirectory(prefix="owned-real-service-entrypoint-") as temporary:
         root = Path(temporary)
+        verify_cli_bind_failure(root / "occupied", evidence)
         verify_factory(root, decoder, content)
         cases = {storage: verify_cli_storage(root / storage, evidence, storage, decoder, content)
                  for storage in ("json", "sqlite")}
@@ -376,6 +408,7 @@ def main() -> int:
     (evidence / "proof.json").write_text(json.dumps({"passed": True, "cli_storage": cases,
         "factory_defaults_and_explicit_limits": True, "missing_decoder": True,
         "no_seed_default_decoder": True, "startup_deadline_seconds": 15,
+        "occupied_bind_no_ready_marker": True, "actual_assigned_cli_endpoints": True,
         "socket_deadline_seconds": 5, "owned_processes_only": True,
         "status_source": source_cases, "generic_source": generic_cases,
         "collectible_source": collectible_cases, "business_bot_source": bots_cases}, indent=2) + "\n", encoding="utf-8")

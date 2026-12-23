@@ -212,7 +212,6 @@ def serve_tcp(
             attachment_dir=attachment_dir,
         )
     print("[server] control plane starting")
-    print(f"[server] listening on {host}:{port}")
     print(f"[server] tls={'enabled' if tls_cert_file else 'disabled'}")
     print(f"[server] {app.auth_service.describe()}")
     print(f"[server] {app.chat_service.describe()}")
@@ -225,4 +224,5 @@ def serve_tcp(
         tls_cert_file=tls_cert_file,
         tls_key_file=tls_key_file,
     ) as server:
+        print(f"[server] listening on {server.server_address[0]}:{server.server_address[1]}")
         server.serve_forever()
