@@ -48,6 +48,7 @@ class ValidatorSweepTest(unittest.TestCase):
         self.args = argparse.Namespace(
             build_dir=[self.root], qt_bin=self.root / "qt", reference_root=self.root / "ref",
             typing_renderer=self.root / "renderer", evidence_root=self.root / "evidence",
+            source_manifest=None,
         )
 
     def binary(self, stem: str, relative: str = "") -> Path:
@@ -136,6 +137,48 @@ class ValidatorSweepTest(unittest.TestCase):
         self.assertEqual(failure["returncode"], 7)
         self.assertIn("owned failure details", Path(failure["stderr"]).read_text())
         self.assertEqual(result["results"][2]["reason"], plans[2].skip)
+
+    def test_source_manifest_routes_only_to_existing_consumers(self) -> None:
+        manifest = self.root / "source.json"
+        manifest.write_text('{"frozen_inputs": {}}\n', encoding="utf-8")
+        self.args.source_manifest = manifest
+        routed = set()
+        for path in (sweep.REPO / "scripts").glob("validate_*.py"):
+            plan = self.plan(path.name)
+            if "--source-manifest" in plan.command:
+                routed.add(path.name)
+                self.assertEqual(plan.command[plan.command.index("--source-manifest") + 1], str(manifest))
+        self.assertEqual(routed, {
+            "validate_media_album_uploads.py", "validate_scheduled_media_albums.py",
+        })
+
+    def test_missing_source_manifest_is_rejected(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            sweep.main(["--only", "validate_ci_workflow.py",
+                        "--source-manifest", str(self.root / "missing.json")])
+        self.assertEqual(error.exception.code, 2)
+
+    def test_scheduled_splits_selects_native_only_with_binary_and_qt(self) -> None:
+        name = "validate_scheduled_photo_splits.py"
+        self.args.qt_bin = None
+        without_both = self.plan(name)
+        self.assertFalse(without_both.skip)
+        self.assertIn("--api-only", without_both.command)
+        binary = self.binary("app_desktop")
+        without_qt = self.plan(name)
+        self.assertIn("--api-only", without_qt.command)
+        self.assertNotIn("--binary", without_qt.command)
+        self.assertNotIn(str(binary), without_qt.command)
+        self.args.qt_bin = self.root / "qt"
+        native = self.plan(name)
+        self.assertFalse(native.skip)
+        self.assertNotIn("--api-only", native.command)
+        self.assertEqual(native.command[native.command.index("--binary") + 1], str(binary))
+        self.assertEqual(native.command[native.command.index("--qt-bin") + 1], str(self.args.qt_bin))
+        binary.unlink()
+        without_binary = self.plan(name)
+        self.assertIn("--api-only", without_binary.command)
+        self.assertNotIn("--qt-bin", without_binary.command)
 
     def test_result_report_survives_interruption_and_preserves_timeout_output(self) -> None:
         report = self.root / "interrupted.json"

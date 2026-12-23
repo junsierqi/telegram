@@ -280,7 +280,19 @@ def verify_postgres_mapping() -> None:
 
         def fetchall(self):
             if self.last.endswith("FROM users"):
-                return [("u_alice", "alice", "unused", "Alice", "", "", "", "", None, "[]", 0, "", 0)]
+                user = {
+                    "user_id": "u_alice", "username": "alice", "password_hash": "unused",
+                    "display_name": "Alice Fixture", "two_fa_secret": "",
+                    "avatar_attachment_id": "", "email": "", "bio": "",
+                    "profile_username": None, "profile_photos": "[]",
+                    "profile_photo_revision": 0, "personal_channel_id": "",
+                    "personal_channel_revision": 0, "first_name": "Alice", "last_name": "Fixture",
+                }
+                assert self.last.startswith("SELECT ")
+                columns = self.last.removeprefix("SELECT ").removesuffix(" FROM users")
+                columns = [column.strip() for column in columns.split(",")]
+                assert len(columns) == len(user) and set(columns) == set(user)
+                return [tuple(user[column] for column in columns)]
             if "FROM story_source_orders" in self.last:
                 return [("u_alice", 5)]
             if "FROM story_read_boundaries" in self.last:
@@ -312,6 +324,8 @@ def verify_postgres_mapping() -> None:
         assert any(sql.startswith("INSERT INTO schema_migrations ")
                    and rows[0] == POSTGRES_SCHEMA_VERSION for sql, rows in cursor.commands)
         assert loaded["story_source_orders"] == {"u_alice": 5}
+        assert loaded["users"][0]["first_name"] == "Alice"
+        assert loaded["users"][0]["last_name"] == "Fixture"
         assert loaded["story_read_boundaries"] == [
             {"viewer_user_id": "u_bob", "owner_user_id": "u_alice", "last_order": 3},
         ]
@@ -367,6 +381,7 @@ def verify_sdk(root: Path, binary: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sdk-exe", type=Path)
+    parser.add_argument("--pg-dsn", help="Owned PostgreSQL connection; creates and cleans its own schema")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="story-read-state-") as directory:
         root = Path(directory)
@@ -376,9 +391,17 @@ def main() -> None:
             verify_legacy(root, kind)
             print("[ok] actual TCP " + kind + " read/view/privacy/rollback/migration/high-water/delete/reload", flush=True)
         verify_postgres_mapping()
+        if args.pg_dsn:
+            from scripts.validate_message_send_idempotency import disposable_pg_schema
+
+            with disposable_pg_schema(args.pg_dsn) as scoped_dsn:
+                verify({"pg_dsn": scoped_dsn}, root / "media-postgres")
+            print("[ok] actual TCP PostgreSQL read/view/privacy/rollback/high-water/delete/reload; owned schema cleaned", flush=True)
+        else:
+            print("[unverified] physical PostgreSQL was not requested; use --pg-dsn", flush=True)
         if args.sdk_exe:
             verify_sdk(root, args.sdk_exe)
-    print("Story read-state requested local checks passed; full playback and physical PostgreSQL remain separate")
+    print("Story read-state requested checks passed; full playback remains separate")
 
 
 if __name__ == "__main__":

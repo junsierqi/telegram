@@ -49,7 +49,7 @@ def _t2():
     doc = _load()
     text = doc.get("_raw") or WORKFLOW.read_text(encoding="utf-8")
     for job in ("validators:", "linux-cpp:", "linux-desktop:", "macos-build:",
-                "windows-build:", "android-build:"):
+                "windows-build:", "android-build:", "postgres-service:"):
         assert job in text, f"workflow missing job: {job}"
 
 
@@ -147,6 +147,32 @@ def _t12():
         if job != "linux-cpp":
             assert "lottie_animation_test" in block and "validate_desktop_prepared_archive.py" in block
             assert "lottie-frames" in block and "archive-fixtures" in block
+
+
+@scenario("owned_postgres_job_runs_real_repository_and_story_checks")
+def _t13():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    block = text.split("  postgres-service:\n", 1)[1]
+    for command in ("python scripts/validate_postgres_repository.py",
+                    'python scripts/validate_story_read_state.py --pg-dsn "$TELEGRAM_TEST_PG_DSN"'):
+        assert command in block, f"physical PostgreSQL job must execute {command}"
+    assert "postgres:16-alpine" in block
+    assert "job.services.postgres.ports[5432]" in block
+    assert "pg_isready" in block
+    assert '"psycopg[binary]>=3.2,<4"' in block
+    assert block.count("set -o pipefail") == 2
+    assert "tee artifacts/postgres/repository.log" in block
+    assert "tee artifacts/postgres/story.log" in block
+    assert "if: always()" in block and "actions/upload-artifact@v4" in block
+    doc = _load()
+    if "_raw" not in doc:
+        job = doc["jobs"]["postgres-service"]
+        assert job["services"]["postgres"]["ports"] == ["5432/tcp"]
+        assert "TELEGRAM_TEST_PG_DSN" not in job.get("env", {})
+        checks = [step for step in job["steps"] if "scripts/validate_" in step.get("run", "")]
+        assert len(checks) == 2
+        for step in checks:
+            assert "job.services.postgres.ports[5432]" in step["env"]["TELEGRAM_TEST_PG_DSN"]
 
 
 def main() -> int:

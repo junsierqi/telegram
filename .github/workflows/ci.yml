@@ -711,3 +711,50 @@ jobs:
           name: telegram-like-android-arm64-v8a
           path: build-android/**/*.apk
           if-no-files-found: error
+
+  postgres-service:
+    name: Python service with owned PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: telegram_ci
+          POSTGRES_PASSWORD: ci_owned_test_password
+          POSTGRES_DB: telegram_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U telegram_ci -d telegram_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install existing service dependencies
+        run: python -m pip install "psycopg[binary]>=3.2,<4" cryptography tzdata
+      - name: Verify actual PostgreSQL repository persistence
+        env:
+          TELEGRAM_TEST_PG_DSN: postgresql://telegram_ci:ci_owned_test_password@127.0.0.1:${{ job.services.postgres.ports[5432] }}/telegram_ci
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/postgres
+          python scripts/validate_postgres_repository.py 2>&1 | tee artifacts/postgres/repository.log
+      - name: Verify actual Story TCP and PostgreSQL reload
+        if: success() || failure()
+        env:
+          TELEGRAM_TEST_PG_DSN: postgresql://telegram_ci:ci_owned_test_password@127.0.0.1:${{ job.services.postgres.ports[5432] }}/telegram_ci
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/postgres
+          python scripts/validate_story_read_state.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" 2>&1 | tee artifacts/postgres/story.log
+      - name: Retain physical PostgreSQL results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-service-results
+          path: artifacts/postgres
+          if-no-files-found: warn

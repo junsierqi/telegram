@@ -135,13 +135,19 @@ BINARY_ARGUMENTS = {
 }
 
 
-# These consumers always run their Python service checks; SDK coverage is optional.
+# These consumers can run real Python service checks without a compiled client.
 OPTIONAL_BINARY_ARGUMENTS = {
     "validate_call_messages.py": "call_message_test",
     "validate_notification_tones.py": "notification_tones_test",
     "validate_session_resume.py": "session_resume_test",
     "validate_support_chat.py": "support_chat_test",
     "validate_service_commands.py": "service_commands_test",
+    "validate_scheduled_photo_splits.py": "app_desktop",
+}
+
+SOURCE_MANIFEST_CONSUMERS = {
+    "validate_media_album_uploads.py",
+    "validate_scheduled_media_albums.py",
 }
 
 # Named baseline variants; their other modes remain separate acceptance cases.
@@ -510,7 +516,12 @@ def plan_validator(
     optional_stem = OPTIONAL_BINARY_ARGUMENTS.get(name)
     if optional_stem:
         binary = find_built_binary(optional_stem, roots)
-        if binary:
+        if name == "validate_scheduled_photo_splits.py":
+            if binary and args.qt_bin:
+                command.extend(("--binary", str(binary.resolve()), "--qt-bin", str(args.qt_bin)))
+            else:
+                command.append("--api-only")
+        elif binary:
             command.extend(("--binary", str(binary.resolve())))
     if name in REQUIRED_QT and args.qt_bin is None:
         return ValidationPlan(name, skip="SKIP_NO_QT (use --qt-bin or TELEGRAM_QT_BIN)")
@@ -531,6 +542,9 @@ def plan_validator(
         ))
     if name == "validate_attachment_fixture_ready.py":
         command.extend(("--source", str(REPO)))
+    source_manifest = getattr(args, "source_manifest", None)
+    if name in SOURCE_MANIFEST_CONSUMERS and source_manifest:
+        command.extend(("--source-manifest", str(source_manifest)))
     evidence_option = EVIDENCE_ARGUMENTS.get(name)
     if evidence_option:
         command.extend((evidence_option, str(args.evidence_root / path.stem)))
@@ -625,6 +639,8 @@ def main(argv: list[str] | None = None) -> int:
                         default=os.environ.get("TELEGRAM_QT_BIN") or None)
     parser.add_argument("--reference-root", type=Path)
     parser.add_argument("--typing-renderer", type=Path)
+    parser.add_argument("--source-manifest", type=Path,
+                        help="Explicit frozen source manifest for consumers that verify its hashes")
     parser.add_argument("--only", action="append", default=[], metavar="VALIDATOR.py",
                         help="Run only this exact validator filename; can be repeated")
     parser.add_argument("--evidence-root", type=Path,
@@ -634,6 +650,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--result-json", type=Path,
                         help="Write per-check status and complete stdout/stderr logs during execution")
     args = parser.parse_args(argv)
+    if args.source_manifest:
+        args.source_manifest = args.source_manifest.resolve()
+        if not args.source_manifest.is_file():
+            parser.error(f"--source-manifest is not a file: {args.source_manifest}")
     for directory in args.build_dir:
         if not directory.is_dir():
             parser.error(f"--build-dir is not a directory: {directory}")
