@@ -140,7 +140,8 @@ OPTIONAL_BINARY_ARGUMENTS = {
     "validate_call_messages.py": "call_message_test",
     "validate_notification_tones.py": "notification_tones_test",
     "validate_session_resume.py": "session_resume_test",
-    "validate_support_chat.py": "support_chat_test"
+    "validate_support_chat.py": "support_chat_test",
+    "validate_service_commands.py": "service_commands_test",
 }
 
 # Named baseline variants; their other modes remain separate acceptance cases.

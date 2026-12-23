@@ -1894,6 +1894,20 @@ class ChatService:
         sender_user_id: str,
         command: str,
     ) -> MessageDeliverPayload:
+        with self.message_mutation():
+            return self._service_command_locked(
+                conversation_id=conversation_id,
+                sender_user_id=sender_user_id,
+                command=command,
+            )
+
+    def _service_command_locked(
+        self,
+        *,
+        conversation_id: str,
+        sender_user_id: str,
+        command: str,
+    ) -> MessageDeliverPayload:
         conversation = self._state.conversations.get(conversation_id)
         if conversation is None:
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
@@ -1925,33 +1939,39 @@ class ChatService:
             "created_at_ms": now_ms + 1,
             "reply_to_message_id": user_message["message_id"],
         }
-        conversation.messages.append(user_message)
-        conversation.messages.append(service_message)
-        self._record_change(
-            conversation,
-            kind="message_deliver",
-            message_id=str(user_message["message_id"]),
-            sender_user_id=sender_user_id,
-            text=normalized,
-        )
-        self._record_change(
-            conversation,
-            kind="message_deliver",
-            message_id=str(service_message["message_id"]),
-            sender_user_id="telegram",
-            text=reply_text,
-            reply_to_message_id=str(user_message["message_id"]),
-        )
-        self._state.save_runtime_state()
-        return MessageDeliverPayload(
+        result = MessageDeliverPayload(
             conversation_id=conversation_id,
             message_id=str(service_message["message_id"]),
-            grouped_id=optional_media_group_id(message.get("grouped_id", "")),
             sender_user_id="telegram",
             text=reply_text,
             created_at_ms=int(service_message["created_at_ms"]),
             reply_to_message_id=str(user_message["message_id"]),
         )
+        previous_message_count = len(conversation.messages)
+        previous_sequence = conversation.change_seq
+        previous_changes = list(conversation.changes)
+        try:
+            conversation.messages.extend((user_message, service_message))
+            for message in (user_message, service_message):
+                self._record_change(
+                    conversation,
+                    kind="message_deliver",
+                    message_id=str(message["message_id"]),
+                    sender_user_id=message["sender_user_id"],
+                    text=message["text"],
+                    reply_to_message_id=str(message.get("reply_to_message_id", "")),
+                )
+            self._save_message_batch()
+        except Exception as exc:
+            del conversation.messages[previous_message_count:]
+            conversation.change_seq = previous_sequence
+            conversation.changes = previous_changes
+            if isinstance(exc, ServiceError):
+                raise
+            raise ServiceError(
+                ErrorCode.UNKNOWN, "Could not save the message. Try again."
+            ) from None
+        return result
 
     def _require_schedule_repeat(self, actor: str, value: object) -> int:
         period = validate_schedule_repeat_period(value)
