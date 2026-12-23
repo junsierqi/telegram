@@ -36,9 +36,19 @@ def main() -> int:
     require(re.search(r'setObjectName\([^;\n]*"drawerArchiveContextMenu"', main_cpp),
             "the drawer archive menu must have a distinct object name")
     scale_recovery = main_cpp.partition("bool restart_with_default_scale(")[2].partition("\n    }")[0]
-    require(re.search(r"prefs\.setValue\(scaleKey,\s*100\)", scale_recovery)
-            or 'prefs.setValue(QStringLiteral("appearance/interface_scale"), 100)' in main_cpp,
+    require(re.search(r"return\s+apply_interface_scale_settings\(\s*\{\s*true\s*,\s*100\s*\}\s*,\s*true\s*\)",
+                      scale_recovery),
             "the drawer must restore the default scale")
+    scale_apply = main_cpp.partition("bool apply_interface_scale_settings(")[2].partition("\n    }")[0]
+    for token in (
+        'mode_key = "appearance/default_interface_scale"',
+        'scale_key = "appearance/interface_scale"',
+        "selection.automatic ? 100 : std::clamp(selection.percent, 100, 400)",
+        "settings.setValue(mode_key, selection.automatic)",
+        "settings.setValue(scale_key, percent)",
+        "settings.sync()",
+    ):
+        require(token in scale_apply, f"missing shared scale persistence token: {token}")
     print("[ok ] drawer account/storage/scale buttons no longer stop at inert rows")
 
     print("[scenario] drawer layout follows tdesktop interaction details")
