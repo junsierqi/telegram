@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -53,7 +54,24 @@ int main(int argc,char** argv) {
         require(nested.archive.content && nested.name=="Native folder.zip" && nested.files.size()==size_t(folderFiles.size()),"folder preparation failed or symlink included");
         require(prepare_folder_archive(folder,100).archive.error==PreparedArchiveError::TooLarge,"folder archive size cap ignored");
         require(prepare_folder_archive(folder,8*1024*1024,[](qint64,qint64) { return false; }).archive.error==PreparedArchiveError::Cancelled,"folder cancellation ignored");
-        for(const auto& file:nested.files) require(file.unpackable==(file.name=="root.txt" || file.name=="empty.txt" || file.name=="one.txt"),"cached folder unpack eligibility differs from native media paths");
+        for (const auto& file : nested.files) {
+            const bool expected_unpackable = file.name == "root.txt" || file.name == "empty.txt" || file.name == "one.txt";
+            if (file.unpackable != expected_unpackable) {
+                const QFileInfo info(file.path);
+                const QJsonObject diagnostic{
+                    {"name", file.name},
+                    {"path", file.path},
+                    {"relative_path", QDir(folder).relativeFilePath(file.path)},
+                    {"unpackable", file.unpackable},
+                    {"expected_unpackable", expected_unpackable},
+                    {"media_member", media.contains(file.path)},
+                    {"hidden", info.isHidden()},
+                    {"parent_hidden", QFileInfo(info.absolutePath()).isHidden()}
+                };
+                std::cerr << QJsonDocument(diagnostic).toJson(QJsonDocument::Compact).constData() << std::endl;
+            }
+            require(file.unpackable == expected_unpackable, "cached folder unpack eligibility differs from native media paths");
+        }
         require(QDir(folder).removeRecursively(),"fixture folder deletion failed");
         exportContent("folder-archive.zip",*nested.archive.content);
         QJsonArray folderExpected;
