@@ -312,10 +312,30 @@ jobs:
   #    This job uses the desktop SDK, so it builds desktop macOS .app
   #    bundles only — iOS remains a hand-off (see deploy/ios/README.md).
   macos-build:
-    name: macOS Qt desktop + mobile build
-    runs-on: macos-latest
+    name: macOS Qt desktop + mobile build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-latest
+            arch: arm64
     steps:
       - uses: actions/checkout@v4
+
+      - name: Record macOS build environment
+        run: |
+          set -euo pipefail
+          {
+            printf 'runner=%s expected_arch=%s\n' '${{ matrix.runner }}' '${{ matrix.arch }}'
+            uname -a
+            sw_vers
+            xcodebuild -version
+            xcrun --show-sdk-version
+            test "$(uname -m)" = "${{ matrix.arch }}"
+          } 2>&1 | tee platform-environment.log
 
       - uses: actions/setup-python@v5
         with:
@@ -363,6 +383,19 @@ jobs:
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke \
             app_desktop app_mobile 2>&1 | tee platform-build.log
+
+      - name: Verify macOS binary architectures
+        run: |
+          set -euo pipefail
+          {
+            for binary in \
+              build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop \
+              build-macos/client/src/app_mobile.app/Contents/MacOS/app_mobile; do
+              file "$binary"
+              lipo -archs "$binary"
+              lipo -verify_arch "${{ matrix.arch }}" "$binary"
+            done
+          } 2>&1 | tee platform-architecture.log
 
       - name: Verify native compression and service SDK
         env:
@@ -420,7 +453,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-qt6113-build-runtime
+          name: macos-qt6113-build-runtime-${{ matrix.arch }}
           path: |
             platform-*.log
             build-macos/CMakeCache.txt

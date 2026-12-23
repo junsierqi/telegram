@@ -15,8 +15,11 @@ in `client/src/CMakeLists.txt` set the bundle properties + point at
 
 ## What CI verifies automatically
 
-`.github/workflows/ci.yml` includes a `macos-build` job that runs on
-`macos-latest`, installs the official Qt 6.11.3 desktop SDK, verifies
+`.github/workflows/ci.yml` includes a `macos-build` matrix using the standard
+`macos-15-intel` (`x86_64`) and `macos-latest` (`arm64`) runners. The two jobs
+run independently with `fail-fast: false`, so one runner's availability or
+build failure does not cancel the other. Each installs the official Qt 6.11.3
+desktop SDK, verifies
 `qmake -query QT_VERSION`, configures CMake with
 `-DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"`, and builds:
 
@@ -33,6 +36,13 @@ Qt versions must be 6.11.3. Build/runtime logs and smoke artifacts are retained
 even when a step fails. CI results must be inspected before claiming macOS
 build/runtime acceptance; this does not establish physical system integration,
 installer, signing or notarization acceptance.
+
+Each job records its actual host architecture, macOS, Xcode and SDK versions,
+then checks both `.app` executable slices with `lipo` before running them.
+Evidence is uploaded as `macos-qt6113-build-runtime-<architecture>`; results
+must be assessed separately for Intel and ARM. A queued or canceled job is
+unverified. These native builds do not establish a universal package or iOS
+acceptance; `app_mobile` here is the existing macOS preview bundle.
 
 The native renderer and prepared archives share one compression dependency.
 SDKs exporting `Qt6::ZlibPrivate` use it; otherwise CMake requires the system
