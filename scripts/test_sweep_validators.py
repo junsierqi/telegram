@@ -102,9 +102,70 @@ class ValidatorSweepTest(unittest.TestCase):
         for path in paths:
             targets.update(re.findall(r"add_executable\(\s*([\w_]+)", path.read_text()))
         routed = set(sweep.BINARY_ARGUMENTS.values())
+        routed.update(sweep.OPTIONAL_BINARY_ARGUMENTS.values())
         for mapping in sweep.EXECUTABLE_ARGUMENTS.values():
             routed.update(mapping.values())
         self.assertFalse(routed - targets, routed - targets)
+
+    def test_optional_sdk_does_not_skip_real_service_checks(self) -> None:
+        for name, target in sweep.OPTIONAL_BINARY_ARGUMENTS.items():
+            with self.subTest(consumer=name):
+                without_sdk = self.plan(name)
+                self.assertFalse(without_sdk.skip)
+                self.assertNotIn("--binary", without_sdk.command)
+                binary = self.binary(target)
+                with_sdk = self.plan(name)
+                self.assertEqual(with_sdk.command[with_sdk.command.index("--binary") + 1], str(binary))
+                binary.unlink()
+
+    def test_result_report_keeps_failure_logs_and_skips_separate(self) -> None:
+        good = self.root / "good.py"
+        good.write_text('print("real owned child success")\n')
+        bad = self.root / "bad.py"
+        bad.write_text('import sys\nprint("owned failure details", file=sys.stderr)\nsys.exit(7)\n')
+        report = self.root / "results.json"
+        plans = [sweep.ValidationPlan("good.py", (sys.executable, str(good))),
+                 sweep.ValidationPlan("bad.py", (sys.executable, str(bad))),
+                 sweep.ValidationPlan("missing.py", skip="SKIP_NO_BINARY (owned fixture)")]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sweep.run_plans(plans, os.environ.copy(), result_path=report), 1)
+        result = json.loads(report.read_text())
+        self.assertTrue(result["completed"])
+        self.assertEqual((result["passed"], result["failed"], result["skipped"]), (1, 1, 1))
+        failure = result["results"][1]
+        self.assertEqual(failure["returncode"], 7)
+        self.assertIn("owned failure details", Path(failure["stderr"]).read_text())
+        self.assertEqual(result["results"][2]["reason"], plans[2].skip)
+
+    def test_result_report_survives_interruption_and_preserves_timeout_output(self) -> None:
+        report = self.root / "interrupted.json"
+        timeout = subprocess.TimeoutExpired(["owned"], 200, output=b"partial output", stderr=b"partial error")
+        plans = [sweep.ValidationPlan("timeout.py", ("owned",)),
+                 sweep.ValidationPlan("interrupted.py", ("owned",))]
+        with patch.object(sweep.subprocess, "run", side_effect=[timeout, KeyboardInterrupt]), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            sweep.run_plans(plans, {}, result_path=report)
+        result = json.loads(report.read_text())
+        self.assertFalse(result["completed"])
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(Path(result["results"][0]["stdout"]).read_text(), "partial output")
+        self.assertEqual(Path(result["results"][0]["stderr"]).read_text(), "partial error")
+
+    def test_sdk_only_optional_cli_consumers_require_actual_binary(self) -> None:
+        names = (
+            "validate_call_replacement.py",
+            "validate_conference_invitation_replacement.py",
+            "validate_conference_replacement.py",
+        )
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn("SKIP_NO_BINARY", self.plan(name).skip)
+        binary = self.binary("core_service_chain_test")
+        for name in names:
+            with self.subTest(name=name):
+                plan = self.plan(name)
+                self.assertFalse(plan.skip)
+                self.assertEqual(plan.command[plan.command.index("--binary") + 1], str(binary))
 
     def test_flat_nested_and_standalone_outputs(self) -> None:
         for relative in ("", "Release", "client/src/Release", "client/src/core/Debug"):
@@ -201,12 +262,14 @@ class ValidatorSweepTest(unittest.TestCase):
         self.assertEqual(marker.read_text(), "selected")
 
     def test_explicit_build_clears_inherited_core_override_for_optional_consumers(self) -> None:
-        with patch.dict(os.environ, {"TELEGRAM_CORE_SERVICE_CHAIN_BINARY": "other-build"}), \
+        with patch.dict(os.environ, {"TELEGRAM_CORE_SERVICE_CHAIN_BINARY": "other-build",
+                                     "TELEGRAM_NOTIFICATION_TONES_TEST_BINARY": "other-tone-build"}), \
                 patch.object(sweep, "run_plans", return_value=0) as run:
             self.assertEqual(sweep.main([
                 "--only", "validate_call_busy.py", "--build-dir", str(self.root),
             ]), 0)
         self.assertNotIn("TELEGRAM_CORE_SERVICE_CHAIN_BINARY", run.call_args.args[1])
+        self.assertNotIn("TELEGRAM_NOTIFICATION_TONES_TEST_BINARY", run.call_args.args[1])
 
     def test_real_subprocess_failure_is_not_hidden_by_pass_or_skip(self) -> None:
         good = self.root / "good.py"

@@ -50,7 +50,18 @@ jobs:
         run: python scripts/validate_notification_tones.py
 
       - name: Run validator sweep
-        run: python scripts/_sweep_validators.py
+        run: python scripts/_sweep_validators.py --evidence-root artifacts/service-sweep --result-json artifacts/service-results.json
+
+      - name: Retain service validation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-service-validation
+          path: |
+            artifacts/service-results.json
+            artifacts/service-results-logs
+            artifacts/service-sweep
+          if-no-files-found: warn
 
   # 2. Linux C++ build of the portable targets (no Qt required).
   #    Validates that client_core compiles under POSIX libc — the same
@@ -65,6 +76,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Install Python service dependencies before integration tests
+        run: python -m pip install --upgrade pip cryptography "tzdata>=2024.1"
 
       - name: Install build deps
         run: |
@@ -149,10 +163,10 @@ jobs:
           python scripts/validate_session_resume.py --binary build-linux/client/src/core/session_resume_test --sdk-only
           python scripts/_sweep_validators.py
 
-  # 3. Linux desktop build — pulls Qt 6 from apt and builds app_desktop
+  # 3. Linux desktop build — uses the same Qt acceptance version as Windows.
   #    + app_mobile (Qt Widgets + Qt Quick) plus all portable targets.
   #    Verifies the same source tree we ship for Windows + Android also
-  #    builds on Ubuntu's packaged Qt; Windows pins the acceptance SDK.
+  #    Build/runtime feedback does not replace physical platform acceptance.
   linux-desktop:
     name: Linux Qt desktop + mobile build
     runs-on: ubuntu-latest
@@ -171,27 +185,52 @@ jobs:
         with:
           toolchain: "1.96.0"
 
-      - name: Install build deps + Qt 6 + Qt Quick from apt
+      - name: Install native build and runtime dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential cmake ninja-build \
-            qt6-base-dev qt6-base-private-dev qt6-tools-dev libgl1-mesa-dev \
-            libqt6svg6-dev qt6-multimedia-dev zlib1g-dev \
-            qt6-declarative-dev \
-            qml6-module-qtquick qml6-module-qtquick-controls \
-            qml6-module-qtquick-window qml6-module-qtquick-layouts
+            build-essential cmake ninja-build ffmpeg libgl1-mesa-dev \
+            zlib1g-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-keysyms1 libxcb-xinerama0 libxcb-xkb1 libxcb-render-util0
+
+      - name: Install acceptance Qt 6.11.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.11.3"
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: "qtmultimedia qtshadertools qtimageformats"
+          setup-python: false
+          cache: true
+
+      - name: Verify installed Qt version
+        run: test "$(qmake -query QT_VERSION)" = "6.11.3"
 
       - name: Configure
-        run: cmake -S . -B build-linux -GNinja -DCMAKE_BUILD_TYPE=Release
+        run: |
+          set -o pipefail
+          cmake -S . -B build-linux -GNinja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" 2>&1 | tee platform-configure.log
 
       - name: Build Qt desktop + mobile + portable targets
         run: |
-          cmake --build build-linux --target \
+          set -o pipefail
+          cmake --build build-linux --parallel 2 --target \
             app_desktop app_mobile mobile_request_lifecycle_test \
             local_download_index_test file_launch_policy_test download_history_test download_tasks_test \
             client_core json_parser_test app_desktop_store_test \
-            app_chat telegram_like_client remote_session_smoke
+            app_chat telegram_like_client remote_session_smoke 2>&1 | tee platform-build.log
+
+      - name: Verify compiled and loaded Qt with native GUI
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          ./build-linux/client/src/app_desktop --gui-smoke --cache-file "" \
+            --smoke-theme light --smoke-reference-map docs/architecture/desktop-reference-map.json \
+            --smoke-save-dir artifacts/platform-smoke 2>&1 | tee platform-runtime.log
+          grep -F "[qt-version] compile=6.11.3 runtime=6.11.3" platform-runtime.log
 
       - name: Run portable C++ tests
         run: |
@@ -242,9 +281,19 @@ jobs:
       - name: Verify mobile request lifetime with actual Qt bridge
         run: python scripts/validate_mobile_request_lifecycle.py --binary build-linux/client/src/mobile_request_lifecycle_test
 
-  # 4. macOS desktop + mobile-preview build via Homebrew Qt 6.
-  #    Qt for iOS is NOT in Homebrew (it's only in the official Qt online
-  #    installer for macOS hosts), so this job builds desktop macOS .app
+      - name: Retain Linux build and runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-qt6113-build-runtime
+          path: |
+            platform-*.log
+            build-linux/CMakeCache.txt
+            artifacts/platform-smoke
+          if-no-files-found: warn
+
+  # 4. macOS desktop + mobile-preview build with acceptance Qt 6.11.3.
+  #    This job uses the desktop SDK, so it builds desktop macOS .app
   #    bundles only — iOS remains a hand-off (see deploy/ios/README.md).
   macos-build:
     name: macOS Qt desktop + mobile build
@@ -264,24 +313,50 @@ jobs:
         with:
           toolchain: "1.96.0"
 
-      - name: Install Qt 6 via Homebrew
+      - name: Install native build and validator tools
         run: |
           brew update
-          brew install qt@6 cmake ninja
+          brew install cmake ninja ffmpeg
+
+      - name: Install acceptance Qt 6.11.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.11.3"
+          host: mac
+          target: desktop
+          arch: clang_64
+          modules: "qtmultimedia qtshadertools qtimageformats"
+          setup-python: false
+          cache: true
+
+      - name: Verify installed Qt version
+        run: test "$(qmake -query QT_VERSION)" = "6.11.3"
 
       - name: Configure
         run: |
-          export PATH="$(brew --prefix qt@6)/bin:$PATH"
+          set -o pipefail
           cmake -S . -B build-macos -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6)"
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" 2>&1 | tee platform-configure.log
 
       - name: Build Qt desktop + mobile + portable targets
         run: |
-          cmake --build build-macos --target \
+          set -o pipefail
+          cmake --build build-macos --parallel 2 --target \
             client_core json_parser_test app_desktop_store_test \
             app_chat telegram_like_client remote_session_smoke \
-            app_desktop app_mobile
+            app_desktop app_mobile 2>&1 | tee platform-build.log
+
+      - name: Verify compiled and loaded Qt with native GUI
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          ./build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop \
+            --gui-smoke --cache-file "" --smoke-theme light \
+            --smoke-reference-map docs/architecture/desktop-reference-map.json \
+            --smoke-save-dir artifacts/platform-smoke 2>&1 | tee platform-runtime.log
+          grep -F "[qt-version] compile=6.11.3 runtime=6.11.3" platform-runtime.log
 
       - name: Run portable C++ tests
         run: |
@@ -315,6 +390,17 @@ jobs:
           test -d build-macos/client/src/app_desktop.app
           test -d build-macos/client/src/app_mobile.app
 
+      - name: Retain macOS build and runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-qt6113-build-runtime
+          path: |
+            platform-*.log
+            build-macos/CMakeCache.txt
+            artifacts/platform-smoke
+          if-no-files-found: warn
+
   # 6. Windows desktop + mobile build (M130). Pulls Qt 6 via aqtinstall and
   #    builds every C++ target the Windows installer ships, then runs the
   #    portable C++ tests + the validator sweep with built binaries.
@@ -323,6 +409,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Install pinned Rust compiler for the shared animation renderer
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
@@ -342,6 +432,10 @@ jobs:
           target: desktop
           arch: win64_msvc2022_64
           modules: "qtmultimedia qtshadertools qtimageformats"
+          setup-python: false
+          # Qt 6.11 Windows metadata is split by compiler; aqt 3.3 predates this layout.
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4
+          cache: true
 
       - name: Install validator deps
         shell: cmd
@@ -439,7 +533,18 @@ jobs:
 
       - name: Validator sweep with built binaries
         shell: cmd
-        run: python scripts\_sweep_validators.py
+        run: python scripts\_sweep_validators.py --build-dir build --qt-bin "%QT_ROOT_DIR%\bin" --evidence-root artifacts\windows-sweep --result-json artifacts\windows-results.json
+
+      - name: Retain Windows validator results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-validator-results
+          path: |
+            artifacts/windows-results.json
+            artifacts/windows-results-logs
+            artifacts/windows-sweep
+          if-no-files-found: warn
 
   # 7. Android APK build (M130). Uses Qt for Android via aqtinstall + the
   #    Android NDK + JDK 21. The build happens on ubuntu (where Qt for

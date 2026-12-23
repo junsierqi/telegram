@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,10 +34,12 @@ SOURCE_REFERENCE = {
 REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
+    "validate_call_replacement.py": "core_service_chain_test",
+    "validate_conference_invitation_replacement.py": "core_service_chain_test",
+    "validate_conference_replacement.py": "core_service_chain_test",
     "validate_account_session.py": "account_session_test",
     "validate_archive_search.py": "archive_search_test",
     "validate_archive_windows.py": "app_desktop",
-    "validate_call_messages.py": "call_message_test",
     "validate_channel_creation.py": "app_desktop",
     "validate_contact_details_sdk.py": "contact_details_test",
     "validate_contact_selection_sdk.py": "contact_selection_test",
@@ -47,6 +50,27 @@ BINARY_ARGUMENTS = {
     "validate_desktop_account_recovery.py": "app_desktop",
     "validate_desktop_account_runtime.py": "app_desktop",
     "validate_desktop_account_sign_out.py": "app_desktop",
+    "validate_desktop_business_bot_animation.py": "app_desktop",
+    "validate_desktop_business_bot_bio.py": "app_desktop",
+    "validate_desktop_business_bot_chats.py": "app_desktop",
+    "validate_desktop_business_bot_deletion.py": "app_desktop",
+    "validate_desktop_business_bot_deletion_events.py": "app_desktop",
+    "validate_desktop_business_bot_edits.py": "app_desktop",
+    "validate_desktop_business_bot_execution.py": "app_desktop",
+    "validate_desktop_business_bot_files.py": "app_desktop",
+    "validate_desktop_business_bot_media.py": "app_desktop",
+    "validate_desktop_business_bot_media_deletion_events.py": "app_desktop",
+    "validate_desktop_business_bot_media_read.py": "app_desktop",
+    "validate_desktop_business_bot_music.py": "app_desktop",
+    "validate_desktop_business_bot_name.py": "app_desktop",
+    "validate_desktop_business_bot_photo.py": "app_desktop",
+    "validate_desktop_business_bot_received_deletion.py": "app_desktop",
+    "validate_desktop_business_bot_sticker.py": "app_desktop",
+    "validate_desktop_business_bot_username.py": "app_desktop",
+    "validate_desktop_business_bot_video.py": "app_desktop",
+    "validate_desktop_business_bot_video_note.py": "app_desktop",
+    "validate_desktop_business_bot_voice.py": "app_desktop",
+    "validate_desktop_business_bots.py": "app_desktop",
     "validate_desktop_cache_storage.py": "app_desktop",
     "validate_desktop_call_authorization.py": "app_desktop",
     "validate_desktop_call_history.py": "app_desktop",
@@ -57,6 +81,7 @@ BINARY_ARGUMENTS = {
     "validate_desktop_contact_updates.py": "app_desktop",
     "validate_desktop_conversation_calls.py": "app_desktop",
     "validate_desktop_custom_notification_tones.py": "app_desktop",
+    "validate_desktop_custom_status.py": "app_desktop",
     "validate_desktop_download.py": "staged_attachment_download_test",
     "validate_desktop_download_transfer.py": "app_desktop",
     "validate_desktop_folder_badges.py": "app_desktop",
@@ -71,10 +96,15 @@ BINARY_ARGUMENTS = {
     "validate_desktop_notification_sound.py": "app_desktop",
     "validate_desktop_notification_tones.py": "app_desktop",
     "validate_desktop_notification_volume.py": "app_desktop",
+    "validate_desktop_photo_album_forward.py": "app_desktop",
+    "validate_desktop_photo_album_forward_batches.py": "app_desktop",
+    "validate_desktop_photo_album_outbox.py": "app_desktop",
+    "validate_desktop_photo_album_split.py": "app_desktop",
     "validate_desktop_pinned_messages.py": "app_desktop",
     "validate_desktop_prepared_archive.py": "app_desktop_prepared_archive_test",
     "validate_desktop_preview_ui.py": "app_desktop",
     "validate_desktop_private_pins.py": "app_desktop",
+    "validate_desktop_profile_names.py": "app_desktop",
     "validate_desktop_reaction_settings.py": "app_desktop",
     "validate_desktop_recurring_schedule.py": "app_desktop",
     "validate_desktop_saved_groups.py": "app_desktop",
@@ -82,27 +112,86 @@ BINARY_ARGUMENTS = {
     "validate_desktop_secondary_sign_in.py": "app_desktop",
     "validate_desktop_smoke.py": "app_desktop",
     "validate_desktop_support_chat.py": "app_desktop",
+    "validate_desktop_template_photo_albums.py": "app_desktop",
+    "validate_desktop_template_photo_batch.py": "app_desktop",
+    "validate_desktop_template_video_note.py": "app_desktop",
+    "validate_desktop_template_voice.py": "app_desktop",
     "validate_desktop_text_outbox.py": "app_desktop",
     "validate_desktop_two_client_flow.py": "app_desktop",
     "validate_desktop_ui_workflows.py": "app_desktop",
     "validate_group_pin_notify_sdk.py": "group_pin_notify_test",
+    "validate_message_forward_once.py": "message_forward_test",
+    "validate_message_forward_outbox.py": "message_forward_outbox_test",
     "validate_message_media_read_sdk.py": "message_media_read_test",
     "validate_message_mentions_sdk.py": "message_mentions_transport_test",
     "validate_message_pin_scope_sdk.py": "message_pin_scope_test",
     "validate_message_pins_sdk.py": "pinned_messages_test",
     "validate_mobile_request_lifecycle.py": "mobile_request_lifecycle_test",
-    "validate_notification_tones.py": "notification_tones_test",
     "validate_preview_document_media.py": "app_desktop",
     "validate_profile_stories.py": "app_desktop",
+    "validate_quick_reply_late_ack.py": "quick_reply_late_ack_sdk_test",
     "validate_session_call_settings_sdk.py": "session_call_settings_test",
-    "validate_session_resume.py": "session_resume_test",
-    "validate_support_chat.py": "support_chat_test",
     "validate_user_avatar_sdk.py": "user_avatar_test",
+}
+
+
+# These consumers always run their Python service checks; SDK coverage is optional.
+OPTIONAL_BINARY_ARGUMENTS = {
+    "validate_call_messages.py": "call_message_test",
+    "validate_notification_tones.py": "notification_tones_test",
+    "validate_session_resume.py": "session_resume_test",
+    "validate_support_chat.py": "support_chat_test"
+}
+
+# Named baseline variants; their other modes remain separate acceptance cases.
+EXTRA_ARGUMENTS = {
+    "validate_desktop_business_bot_media_deletion_events.py": [
+        "--media-kind",
+        "photo"
+    ],
+    "validate_desktop_business_bot_media_read.py": [
+        "--media-kind",
+        "photo"
+    ],
+    "validate_desktop_custom_status.py": [
+        "--theme",
+        "light"
+    ],
+    "validate_desktop_template_video_note.py": [
+        "--theme",
+        "light"
+    ],
+    "validate_desktop_template_voice.py": [
+        "--theme",
+        "light"
+    ]
 }
 
 # Additional executables use their validators' established option names.
 EXECUTABLE_ARGUMENTS = {
+    "validate_desktop_business_bot_animation.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_bio.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_deletion.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_deletion_events.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_edits.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_execution.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_files.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_media.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_media_deletion_events.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_media_read.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_music.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_name.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_photo.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_received_deletion.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_sticker.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_username.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_video.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_video_note.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
+    "validate_desktop_business_bot_voice.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
     "validate_desktop_call_authorization.py": {"--controller-binary": "call_control_test"},
+    "validate_photo_album_forward_comments.py": {"--core-binary": "photo_album_forward_comment_test"},
+    "validate_photo_album_forward_outbox.py": {"--core-binary": "photo_album_forward_outbox_test"},
+    "validate_photo_album_outbox.py": {"--core-binary": "photo_album_outbox_test"},
     "validate_recurring_schedule.py": {"--sdk-binary": "recurring_schedule_test"},
     "validate_text_outbox.py": {"--executable": "text_outbox_test"},
     "validate_text_send_sdk.py": {"--executable": "text_send_operation_test"},
@@ -110,35 +199,106 @@ EXECUTABLE_ARGUMENTS = {
 
 EVIDENCE_ARGUMENTS = {
     "validate_archive_windows.py": "--evidence-dir",
+    "validate_attachment_draft_policy.py": "--evidence-dir",
     "validate_attachment_fixture_ready.py": "--evidence-dir",
+    "validate_attachment_send_once.py": "--evidence-dir",
+    "validate_business_bot_animation.py": "--evidence-dir",
+    "validate_business_bot_bio.py": "--evidence-dir",
+    "validate_business_bot_deletion.py": "--evidence-dir",
+    "validate_business_bot_deletion_events.py": "--evidence-dir",
+    "validate_business_bot_edits.py": "--evidence-dir",
+    "validate_business_bot_execution.py": "--evidence-dir",
+    "validate_business_bot_files.py": "--evidence-dir",
+    "validate_business_bot_media.py": "--evidence-dir",
+    "validate_business_bot_media_deletion_events.py": "--evidence-dir",
+    "validate_business_bot_media_read.py": "--evidence-dir",
+    "validate_business_bot_music.py": "--evidence-dir",
+    "validate_business_bot_name.py": "--evidence-dir",
+    "validate_business_bot_photo.py": "--evidence-dir",
+    "validate_business_bot_read.py": "--evidence-dir",
+    "validate_business_bot_received_deletion.py": "--evidence-dir",
+    "validate_business_bot_sticker.py": "--evidence-dir",
+    "validate_business_bot_username.py": "--evidence-dir",
+    "validate_business_bot_video.py": "--evidence-dir",
+    "validate_business_bot_video_note.py": "--evidence-dir",
+    "validate_business_bot_voice.py": "--evidence-dir",
     "validate_channel_creation.py": "--evidence-dir",
+    "validate_chat_photo_album_forwards.py": "--evidence-dir",
+    "validate_chat_photo_albums.py": "--evidence-dir",
     "validate_contact_details_sdk.py": "--evidence-dir",
     "validate_contact_selection_sdk.py": "--evidence-dir",
     "validate_desktop_account_runtime.py": "--evidence-dir",
+    "validate_desktop_business_bot_animation.py": "--evidence-dir",
+    "validate_desktop_business_bot_bio.py": "--evidence-dir",
+    "validate_desktop_business_bot_chats.py": "--evidence-dir",
+    "validate_desktop_business_bot_deletion.py": "--evidence-dir",
+    "validate_desktop_business_bot_deletion_events.py": "--evidence-dir",
+    "validate_desktop_business_bot_edits.py": "--evidence-dir",
+    "validate_desktop_business_bot_execution.py": "--evidence-dir",
+    "validate_desktop_business_bot_files.py": "--evidence-dir",
+    "validate_desktop_business_bot_media.py": "--evidence-dir",
+    "validate_desktop_business_bot_media_deletion_events.py": "--evidence-dir",
+    "validate_desktop_business_bot_media_read.py": "--evidence-dir",
+    "validate_desktop_business_bot_music.py": "--evidence-dir",
+    "validate_desktop_business_bot_name.py": "--evidence-dir",
+    "validate_desktop_business_bot_photo.py": "--evidence-dir",
+    "validate_desktop_business_bot_received_deletion.py": "--evidence-dir",
+    "validate_desktop_business_bot_sticker.py": "--evidence-dir",
+    "validate_desktop_business_bot_username.py": "--evidence-dir",
+    "validate_desktop_business_bot_video.py": "--evidence-dir",
+    "validate_desktop_business_bot_video_note.py": "--evidence-dir",
+    "validate_desktop_business_bot_voice.py": "--evidence-dir",
+    "validate_desktop_business_bots.py": "--evidence-dir",
     "validate_desktop_cache_storage.py": "--evidence-dir",
     "validate_desktop_call_authorization.py": "--evidence-dir",
     "validate_desktop_contact_selection.py": "--evidence-dir",
     "validate_desktop_contact_stories.py": "--evidence-dir",
     "validate_desktop_contact_updates.py": "--evidence-dir",
     "validate_desktop_conversation_calls.py": "--evidence-dir",
+    "validate_desktop_custom_status.py": "--evidence-dir",
     "validate_desktop_download.py": "--evidence-dir",
     "validate_desktop_download_transfer.py": "--evidence-dir",
     "validate_desktop_folder_badges.py": "--evidence-dir",
     "validate_desktop_gif_runtime.py": "--evidence-dir",
     "validate_desktop_group_pins.py": "--evidence-dir",
+    "validate_desktop_photo_album_forward.py": "--evidence-dir",
+    "validate_desktop_photo_album_forward_batches.py": "--evidence-dir",
+    "validate_desktop_photo_album_outbox.py": "--evidence-dir",
+    "validate_desktop_photo_album_split.py": "--evidence-dir",
     "validate_desktop_pinned_messages.py": "--evidence",
     "validate_desktop_private_pins.py": "--evidence-dir",
+    "validate_desktop_profile_names.py": "--evidence-dir",
     "validate_desktop_recurring_schedule.py": "--evidence-dir",
     "validate_desktop_saved_groups.py": "--evidence-dir",
     "validate_desktop_scheduled_snapshot.py": "--evidence-dir",
+    "validate_desktop_template_photo_albums.py": "--evidence-dir",
+    "validate_desktop_template_photo_batch.py": "--evidence-dir",
+    "validate_desktop_template_video_note.py": "--evidence-dir",
+    "validate_desktop_template_voice.py": "--evidence-dir",
     "validate_desktop_text_outbox.py": "--evidence-dir",
     "validate_group_pin_notify_sdk.py": "--evidence-dir",
+    "validate_media_album_batches.py": "--evidence-dir",
+    "validate_media_album_forwards.py": "--evidence-dir",
+    "validate_media_album_uploads.py": "--evidence-dir",
+    "validate_message_forward_once.py": "--evidence-dir",
+    "validate_message_forward_outbox.py": "--evidence-dir",
     "validate_message_media_read_sdk.py": "--evidence-dir",
     "validate_message_pin_scope_sdk.py": "--evidence-dir",
     "validate_message_pins_sdk.py": "--evidence",
     "validate_message_send_idempotency.py": "--evidence-dir",
+    "validate_photo_album_forward_comments.py": "--evidence-dir",
+    "validate_photo_album_forward_outbox.py": "--evidence-dir",
+    "validate_photo_album_outbox.py": "--evidence-dir",
+    "validate_profile_names.py": "--evidence-dir",
     "validate_profile_stories.py": "--evidence-dir",
+    "validate_quick_reply_late_ack.py": "--evidence-dir",
     "validate_recurring_schedule.py": "--evidence-dir",
+    "validate_scheduled_forward.py": "--evidence-dir",
+    "validate_scheduled_media_albums.py": "--evidence-dir",
+    "validate_scheduled_photo_album_forward.py": "--evidence-dir",
+    "validate_scheduled_photo_albums.py": "--evidence-dir",
+    "validate_scheduled_photo_splits.py": "--evidence-dir",
+    "validate_server_entrypoint.py": "--evidence-dir",
     "validate_session_call_settings_sdk.py": "--evidence-dir",
     "validate_text_outbox.py": "--evidence-dir",
     "validate_user_avatar.py": "--evidence-dir",
@@ -149,20 +309,47 @@ REQUIRED_QT = {
     "validate_archive_windows.py",
     "validate_channel_creation.py",
     "validate_desktop_account_runtime.py",
+    "validate_desktop_business_bot_animation.py",
+    "validate_desktop_business_bot_bio.py",
+    "validate_desktop_business_bot_chats.py",
+    "validate_desktop_business_bot_deletion.py",
+    "validate_desktop_business_bot_deletion_events.py",
+    "validate_desktop_business_bot_edits.py",
+    "validate_desktop_business_bot_execution.py",
+    "validate_desktop_business_bot_files.py",
+    "validate_desktop_business_bot_media.py",
+    "validate_desktop_business_bot_media_deletion_events.py",
+    "validate_desktop_business_bot_media_read.py",
+    "validate_desktop_business_bot_music.py",
+    "validate_desktop_business_bot_name.py",
+    "validate_desktop_business_bot_photo.py",
+    "validate_desktop_business_bot_received_deletion.py",
+    "validate_desktop_business_bot_sticker.py",
+    "validate_desktop_business_bot_username.py",
+    "validate_desktop_business_bot_video.py",
+    "validate_desktop_business_bot_video_note.py",
+    "validate_desktop_business_bot_voice.py",
     "validate_desktop_cache_storage.py",
     "validate_desktop_call_authorization.py",
     "validate_desktop_contact_selection.py",
     "validate_desktop_contact_stories.py",
     "validate_desktop_contact_updates.py",
     "validate_desktop_conversation_calls.py",
+    "validate_desktop_custom_status.py",
     "validate_desktop_download_transfer.py",
     "validate_desktop_folder_badges.py",
     "validate_desktop_gif_runtime.py",
     "validate_desktop_group_pins.py",
+    "validate_desktop_photo_album_forward.py",
+    "validate_desktop_photo_album_forward_batches.py",
+    "validate_desktop_photo_album_outbox.py",
+    "validate_desktop_photo_album_split.py",
     "validate_desktop_private_pins.py",
     "validate_desktop_recurring_schedule.py",
     "validate_desktop_saved_groups.py",
     "validate_desktop_scheduled_snapshot.py",
+    "validate_desktop_template_video_note.py",
+    "validate_desktop_template_voice.py",
     "validate_desktop_text_outbox.py",
     "validate_profile_stories.py",
 }
@@ -173,6 +360,27 @@ QT_ARGUMENTS = {
     "validate_desktop_account_recovery.py",
     "validate_desktop_account_runtime.py",
     "validate_desktop_account_sign_out.py",
+    "validate_desktop_business_bot_animation.py",
+    "validate_desktop_business_bot_bio.py",
+    "validate_desktop_business_bot_chats.py",
+    "validate_desktop_business_bot_deletion.py",
+    "validate_desktop_business_bot_deletion_events.py",
+    "validate_desktop_business_bot_edits.py",
+    "validate_desktop_business_bot_execution.py",
+    "validate_desktop_business_bot_files.py",
+    "validate_desktop_business_bot_media.py",
+    "validate_desktop_business_bot_media_deletion_events.py",
+    "validate_desktop_business_bot_media_read.py",
+    "validate_desktop_business_bot_music.py",
+    "validate_desktop_business_bot_name.py",
+    "validate_desktop_business_bot_photo.py",
+    "validate_desktop_business_bot_received_deletion.py",
+    "validate_desktop_business_bot_sticker.py",
+    "validate_desktop_business_bot_username.py",
+    "validate_desktop_business_bot_video.py",
+    "validate_desktop_business_bot_video_note.py",
+    "validate_desktop_business_bot_voice.py",
+    "validate_desktop_business_bots.py",
     "validate_desktop_cache_storage.py",
     "validate_desktop_call_authorization.py",
     "validate_desktop_call_history.py",
@@ -183,6 +391,7 @@ QT_ARGUMENTS = {
     "validate_desktop_contact_updates.py",
     "validate_desktop_conversation_calls.py",
     "validate_desktop_custom_notification_tones.py",
+    "validate_desktop_custom_status.py",
     "validate_desktop_download_transfer.py",
     "validate_desktop_folder_badges.py",
     "validate_desktop_gif_runtime.py",
@@ -197,15 +406,24 @@ QT_ARGUMENTS = {
     "validate_desktop_notification_sound.py",
     "validate_desktop_notification_tones.py",
     "validate_desktop_notification_volume.py",
+    "validate_desktop_photo_album_forward.py",
+    "validate_desktop_photo_album_forward_batches.py",
+    "validate_desktop_photo_album_outbox.py",
+    "validate_desktop_photo_album_split.py",
     "validate_desktop_prepared_archive.py",
     "validate_desktop_preview_ui.py",
     "validate_desktop_private_pins.py",
+    "validate_desktop_profile_names.py",
     "validate_desktop_reaction_settings.py",
     "validate_desktop_recurring_schedule.py",
     "validate_desktop_saved_groups.py",
     "validate_desktop_scheduled_snapshot.py",
     "validate_desktop_secondary_sign_in.py",
     "validate_desktop_support_chat.py",
+    "validate_desktop_template_photo_albums.py",
+    "validate_desktop_template_photo_batch.py",
+    "validate_desktop_template_video_note.py",
+    "validate_desktop_template_voice.py",
     "validate_desktop_text_outbox.py",
     "validate_desktop_ui_workflows.py",
     "validate_preview_document_media.py",
@@ -288,6 +506,11 @@ def plan_validator(
         if not binary or not binary.is_file():
             return ValidationPlan(name, skip=f"SKIP_NO_BINARY ({stem})")
         command.extend((option, str(binary.resolve())))
+    optional_stem = OPTIONAL_BINARY_ARGUMENTS.get(name)
+    if optional_stem:
+        binary = find_built_binary(optional_stem, roots)
+        if binary:
+            command.extend(("--binary", str(binary.resolve())))
     if name in REQUIRED_QT and args.qt_bin is None:
         return ValidationPlan(name, skip="SKIP_NO_QT (use --qt-bin or TELEGRAM_QT_BIN)")
     if name in QT_ARGUMENTS and args.qt_bin:
@@ -310,19 +533,50 @@ def plan_validator(
     evidence_option = EVIDENCE_ARGUMENTS.get(name)
     if evidence_option:
         command.extend((evidence_option, str(args.evidence_root / path.stem)))
+    command.extend(EXTRA_ARGUMENTS.get(name, ()))
     return ValidationPlan(name, tuple(command))
 
 
-def run_plans(plans: list[ValidationPlan], env: dict[str, str]) -> int:
+def run_plans(
+    plans: list[ValidationPlan], env: dict[str, str], result_path: Path | None = None,
+) -> int:
     passed = failed = skipped = 0
     fail_names = []
+    results = []
+
+    def record(
+        row: dict | None = None, stdout: str | bytes = "", stderr: str | bytes = "",
+    ) -> None:
+        if row is not None:
+            results.append(row)
+        if result_path is None:
+            return
+        log_folder = result_path.parent / (result_path.stem + "-logs")
+        if row is not None and "command" in row:
+            log_folder.mkdir(parents=True, exist_ok=True)
+            for label, content in (("stdout", stdout), ("stderr", stderr)):
+                path = log_folder / (Path(row["name"]).stem + "." + label + ".log")
+                if isinstance(content, bytes):
+                    content = content.decode("utf-8", errors="replace")
+                path.write_text(content, encoding="utf-8")
+                row[label] = str(path.resolve())
+        result_path.write_text(json.dumps({
+            "completed": len(results) == len(plans), "planned": len(plans),
+            "passed": passed, "failed": failed, "skipped": skipped, "results": results,
+        }, indent=2) + "\n", encoding="utf-8")
+
+    if result_path is not None:
+        result_path.parent.mkdir(parents=True, exist_ok=True)
+        record()
     print(f"running {len(plans)} validators (skipping {len(EXTERNAL_ONLY)} external-only)")
     print("-" * 78)
     for plan in plans:
         if plan.skip:
             print(f"[--] {plan.name:46s} {plan.skip}")
             skipped += 1
+            record({"name": plan.name, "status": "skipped", "reason": plan.skip})
             continue
+        started = time.monotonic()
         try:
             result = subprocess.run(
                 plan.command, cwd=str(REPO), env=env,
@@ -330,24 +584,31 @@ def run_plans(plans: list[ValidationPlan], env: dict[str, str]) -> int:
                 timeout=COMMAND_TIMEOUTS.get(plan.name, 200),
                 encoding="utf-8", errors="replace",
             )
-            output = result.stdout.strip().splitlines()
-            last = output[-1] if output else ""
-            if result.returncode == 0:
-                print(f"[OK] {plan.name:46s} {last[:50]}")
-                passed += 1
-            else:
-                print(f"[!!] {plan.name:46s} rc={result.returncode}  {last[:50]}")
-                for label, content in (("stdout", result.stdout), ("stderr", result.stderr)):
-                    if content:
-                        print(f"    --- {label} ---")
-                        for line in content.rstrip().splitlines():
-                            print(f"    {line}")
-                failed += 1
-                fail_names.append(plan.name)
         except (OSError, subprocess.SubprocessError) as error:
             print(f"[!!] {plan.name:46s} ERROR  {error}")
             failed += 1
             fail_names.append(plan.name)
+            record({"name": plan.name, "status": "failed", "command": list(plan.command),
+                    "seconds": time.monotonic() - started, "error": str(error)},
+                   getattr(error, "stdout", "") or "", getattr(error, "stderr", "") or "")
+            continue
+        output = result.stdout.strip().splitlines()
+        last = output[-1] if output else ""
+        if result.returncode == 0:
+            print(f"[OK] {plan.name:46s} {last[:50]}")
+            passed += 1
+        else:
+            print(f"[!!] {plan.name:46s} rc={result.returncode}  {last[:50]}")
+            for label, content in (("stdout", result.stdout), ("stderr", result.stderr)):
+                if content:
+                    print(f"    --- {label} ---")
+                    for line in content.rstrip().splitlines():
+                        print(f"    {line}")
+            failed += 1
+            fail_names.append(plan.name)
+        record({"name": plan.name, "status": "passed" if result.returncode == 0 else "failed",
+                "command": list(plan.command), "returncode": result.returncode,
+                "seconds": time.monotonic() - started}, result.stdout, result.stderr)
     print("-" * 78)
     print(f"summary: {passed} passed | {failed} failed | {skipped} skipped")
     if fail_names:
@@ -369,6 +630,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="New directory for this run's per-validator evidence")
     parser.add_argument("--plan-json", type=Path,
                         help="Write commands/skips to this file without running checks")
+    parser.add_argument("--result-json", type=Path,
+                        help="Write per-check status and complete stdout/stderr logs during execution")
     args = parser.parse_args(argv)
     for directory in args.build_dir:
         if not directory.is_dir():
@@ -401,11 +664,19 @@ def main(argv: list[str] | None = None) -> int:
     ).resolve()
     if args.evidence_root.exists():
         parser.error(f"Evidence root already exists: {args.evidence_root}")
+    if args.result_json:
+        args.result_json = args.result_json.resolve()
+        if args.result_json.exists():
+            parser.error(f"Result file already exists: {args.result_json}")
+        log_folder = args.result_json.parent / (args.result_json.stem + "-logs")
+        if log_folder.exists():
+            parser.error(f"Result log directory already exists: {log_folder}")
     env = os.environ.copy()
     if args.build_dir:
         # Optional SDK checks also consume this variable inside their own
         # parsers; an explicit build selection must not inherit another build.
         env.pop("TELEGRAM_CORE_SERVICE_CHAIN_BINARY", None)
+        env.pop("TELEGRAM_NOTIFICATION_TONES_TEST_BINARY", None)
     if args.qt_bin:
         env["TELEGRAM_QT_BIN"] = str(args.qt_bin)
         env["PATH"] = os.pathsep.join((str(args.qt_bin), env.get("PATH", "")))
@@ -426,7 +697,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if any(EVIDENCE_ARGUMENTS.get(plan.name) for plan in plans if not plan.skip):
         args.evidence_root.mkdir(parents=True, exist_ok=False)
-    return run_plans(plans, env)
+    return run_plans(plans, env, result_path=args.result_json)
 
 
 if __name__ == "__main__":

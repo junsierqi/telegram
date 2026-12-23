@@ -95,6 +95,47 @@ def _t7():
     assert "SKIP_NO_BINARY" in sweep, "sweep should report SKIP_NO_BINARY when binaries absent"
 
 
+@scenario("platform_jobs_pin_and_verify_acceptance_qt")
+def _t8():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for job, following in (("linux-desktop", "macos-build"), ("macos-build", "windows-build")):
+        block = text.split(f"  {job}:\n", 1)[1].split(f"  {following}:\n", 1)[0]
+        assert 'version: "6.11.3"' in block, f"{job} must pin acceptance Qt"
+        assert 'setup-python: false' in block, f"{job} installer must keep the configured Python"
+        assert 'qmake -query QT_VERSION' in block, f"{job} must check installed Qt"
+        assert '--gui-smoke' in block, f"{job} must run the compiled desktop"
+        assert '[qt-version] compile=6.11.3 runtime=6.11.3' in block, f"{job} must check loaded Qt"
+        assert 'set -o pipefail' in block, f"{job} build/runtime logs must retain exit status"
+        assert 'if: always()' in block and 'actions/upload-artifact@v4' in block
+        assert 'brew install qt@6' not in block and 'qt6-base-dev' not in block
+
+
+@scenario("linux_service_dependencies_precede_cpp_integration")
+def _t9():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    block = text.split("  linux-cpp:\n", 1)[1].split("  linux-desktop:\n", 1)[0]
+    assert block.index('pip install --upgrade pip cryptography') < block.index('python scripts/validate_mark_all_read.py')
+
+
+@scenario("service_sweep_retains_per_consumer_results")
+def _t10():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    block = text.split("  validators:\n", 1)[1].split("  linux-cpp:\n", 1)[0]
+    assert '--result-json artifacts/service-results.json' in block
+    assert 'artifacts/service-results-logs' in block
+    assert 'if: always()' in block
+
+
+@scenario("windows_qt_installer_supports_compiler_specific_metadata")
+def _t11():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    block = text.split("  windows-build:\n", 1)[1].split("  android-build:\n", 1)[0]
+    assert 'python-version: "3.12"' in block
+    assert 'setup-python: false' in block
+    assert 'aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4' in block
+    assert 'arch: win64_msvc2022_64' in block
+
+
 def main() -> int:
     failed = 0
     for name, fn in SCENARIOS:

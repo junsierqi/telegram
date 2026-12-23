@@ -14,7 +14,7 @@ Scenarios:
      app_mobile that set MACOSX_BUNDLE_INFO_PLIST.
   5. CMakeLists.txt has an if(IOS) block on app_mobile pointing at the
      iOS Info.plist + setting XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY.
-  6. ci.yml has a macos-build job using macos-latest + Homebrew qt@6.
+  6. ci.yml has a macos-build job using macos-latest + exact Qt 6.11.3.
   7. The Apple blocks DON'T leak property names outside the if-guards
      (i.e. no top-level MACOSX_BUNDLE_INFO_PLIST that fires on every host).
   8. No new Apple-only includes leaked into shared client source files
@@ -78,7 +78,9 @@ def _t3():
     macos = MACOS_README.read_text(encoding="utf-8")
     ios = IOS_README.read_text(encoding="utf-8")
     assert "macos-build" in macos, "macOS README should reference the macos-build CI job"
-    assert "brew install qt@6" in macos, "macOS README should show the brew install"
+    assert "aqt install-qt mac desktop 6.11.3 clang_64" in macos, \
+        "macOS README should install the acceptance SDK"
+    assert 'qmake -query QT_VERSION' in macos, "macOS README should verify the selected SDK"
     # Be honest with future readers about the iOS situation.
     assert "untested" in ios.lower() or "not been verified" in ios.lower(), \
         "iOS README should disclose that the path hasn't been built locally / in CI"
@@ -155,12 +157,19 @@ def _t5():
 def _t6():
     text = CI.read_text(encoding="utf-8")
     assert "macos-build:" in text, "CI must declare a macos-build job"
-    assert "macos-latest" in text, "macos-build job should use macos-latest runner"
-    assert "brew install qt@6" in text or "qt@6" in text, \
-        "macos-build should install Qt 6 via Homebrew"
-    assert "app_desktop.app" in text, \
+    job = text.split("  macos-build:\n", 1)[1].split("\n  windows-build:", 1)[0]
+    assert "macos-latest" in job, "macos-build job should use macos-latest runner"
+    assert 'version: "6.11.3"' in job and "host: mac" in job, \
+        "macos-build should install the exact macOS acceptance SDK"
+    assert 'test "$(qmake -query QT_VERSION)" = "6.11.3"' in job, \
+        "macos-build should reject a different selected SDK"
+    assert '-DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"' in job, \
+        "macos-build must configure against the installed SDK"
+    assert "compile=6.11.3 runtime=6.11.3" in job, \
+        "macos-build must verify both compiled and loaded Qt versions"
+    assert "app_desktop.app" in job, \
         "macos-build should confirm .app bundle materialised"
-    assert "app_mobile.app" in text, \
+    assert "app_mobile.app" in job, \
         "macos-build should confirm app_mobile.app materialised"
 
 

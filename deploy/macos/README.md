@@ -16,8 +16,9 @@ in `client/src/CMakeLists.txt` set the bundle properties + point at
 ## What CI verifies automatically
 
 `.github/workflows/ci.yml` includes a `macos-build` job that runs on
-`macos-latest`, installs Qt 6 via Homebrew, configures CMake with
-`-DCMAKE_PREFIX_PATH=$(brew --prefix qt@6)`, and builds:
+`macos-latest`, installs the official Qt 6.11.3 desktop SDK, verifies
+`qmake -query QT_VERSION`, configures CMake with
+`-DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"`, and builds:
 
   * `client_core` (Qt-free portable library — same source the
     Windows / Linux / Android builds compile)
@@ -26,15 +27,25 @@ in `client/src/CMakeLists.txt` set the bundle properties + point at
   * `app_desktop` (Qt Widgets) — packaged as `app_desktop.app`
   * `app_mobile` (Qt Quick) — packaged as `app_mobile.app`
 
-Then runs the same `_sweep_validators.py` + the two C++ test binaries.
+It runs the portable C++ tests and selected service integrations, then checks
+the native GUI smoke path with offscreen rendering. Both compiled and loaded
+Qt versions must be 6.11.3. Build/runtime logs and smoke artifacts are retained
+even when a step fails. CI results must be inspected before claiming macOS
+build/runtime acceptance; this does not establish physical system integration,
+installer, signing or notarization acceptance.
 
 ## One-shot manual build
 
 ```bash
-brew install qt@6 cmake ninja
-export PATH="$(brew --prefix qt@6)/bin:$PATH"
+brew install cmake ninja
+python3 -m pip install aqtinstall
+python3 -m aqt install-qt mac desktop 6.11.3 clang_64 --outputdir "$PWD/Qt" \
+    --modules qtmultimedia qtshadertools qtimageformats
+export QT_ROOT_DIR="$PWD/Qt/6.11.3/macos"
+export PATH="$QT_ROOT_DIR/bin:$PATH"
+test "$(qmake -query QT_VERSION)" = "6.11.3"
 cmake -S . -B build-macos -GNinja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6)"
+    -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
 cmake --build build-macos --target \
     client_core app_desktop app_mobile \
     app_chat telegram_like_client \
@@ -81,6 +92,5 @@ toggle that off and ship ATS-compliant pinned roots.
 - `.dmg` packaging — `macdeployqt -dmg` produces it once Qt is embedded.
 - Notarization via `xcrun notarytool` — requires an Apple Developer
   account, also PA-005.
-- Universal binary (`-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`) — currently
-  the CI runner builds for whichever arch it happens to be on (macos-latest
-  is now Apple Silicon, so the bundle is arm64-only).
+- Universal binary (`-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`) — acceptance
+  must record the actual runner architecture and produced binary slices.
