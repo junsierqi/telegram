@@ -393,7 +393,7 @@ jobs:
               build-macos/client/src/app_mobile.app/Contents/MacOS/app_mobile; do
               file "$binary"
               lipo -archs "$binary"
-              lipo -verify_arch "${{ matrix.arch }}" "$binary"
+              lipo "$binary" -verify_arch "${{ matrix.arch }}"
             done
           } 2>&1 | tee platform-architecture.log
 
