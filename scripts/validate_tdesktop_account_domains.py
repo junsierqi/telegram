@@ -7,7 +7,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from server.server.app import ServerApplication  # noqa: E402
-from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from server.server.protocol import ErrorCode, MessageType, make_envelope  # noqa: E402
+
+
+EMOJI_STATUS = "\U0001f319"
+
+
+def enable_premium_fixture(app: ServerApplication, session: dict) -> None:
+    """Grant entitlement in owned test state, never through a client request."""
+    with app.state.account_settings_lock, app.state.persistence_guard():
+        app.state.account_features.setdefault(session["user_id"], {})["premium"] = True
+        app.state.save_runtime_state()
 
 
 def login(app: ServerApplication) -> dict:
@@ -68,32 +78,46 @@ def scenario_account_settings_roundtrip() -> None:
 
 
 def scenario_account_features_roundtrip() -> None:
-    print("[scenario] premium/wallet/stories/emoji/gift feature state is real")
+    print("[scenario] legacy account metadata and permitted emoji status roundtrip")
     app = ServerApplication()
     alice = login(app)
     initial = dispatch(app, alice, MessageType.ACCOUNT_FEATURES_GET_REQUEST, {}, 4)
     assert initial["type"] == "account_features_response", initial
+    assert initial["payload"]["premium"] is False, initial
+    for index, (payload, code) in enumerate((
+        ({"emoji_status": "star"}, ErrorCode.INVALID_INPUT_PAYLOAD),
+        ({"emoji_status": "fixture"}, ErrorCode.INVALID_INPUT_PAYLOAD),
+        ({"emoji_status": EMOJI_STATUS}, ErrorCode.CONVERSATION_PERMISSION_DENIED),
+        ({"emoji_status": EMOJI_STATUS, "premium": True}, ErrorCode.CONVERSATION_PERMISSION_DENIED),
+    )):
+        sequence = 5 + index * 2
+        rejected = dispatch(app, alice, MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST, payload, sequence)
+        assert rejected["type"] == "error" and rejected["payload"]["code"] == code.value, rejected
+        unchanged = dispatch(app, alice, MessageType.ACCOUNT_FEATURES_GET_REQUEST, {}, sequence + 1)
+        assert unchanged["payload"] == initial["payload"], unchanged
+    print("[ok ] invalid words, non-Premium status and forged entitlement leave features unchanged")
+    enable_premium_fixture(app, alice)
     update = dispatch(
         app,
         alice,
         MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST,
         {
-            "emoji_status": "star",
+            "emoji_status": EMOJI_STATUS,
             "story_title": "Desktop Story",
             "story_text": "hello",
             "gift_title": "Telegram Gift",
             "gift_recipient_user_id": "u_bob",
         },
-        5,
+        13,
     )
     assert update["type"] == "account_features_response", update
-    assert update["payload"]["emoji_status"] == "star", update
+    assert update["payload"]["emoji_status"] == EMOJI_STATUS, update
     assert update["payload"]["stories_count"] == 1, update
     assert update["payload"]["last_story_title"] == "Desktop Story", update
     assert update["payload"]["last_gift_title"] == "Telegram Gift", update
-    fetched = dispatch(app, alice, MessageType.ACCOUNT_FEATURES_GET_REQUEST, {}, 6)
+    fetched = dispatch(app, alice, MessageType.ACCOUNT_FEATURES_GET_REQUEST, {}, 14)
     assert fetched["payload"] == update["payload"], fetched
-    print("[ok ] account feature domains persist and fetch through backend")
+    print("[ok ] legacy metadata and permitted status persist; no publishing/payment/Wallet claim")
 
 
 def main() -> int:
@@ -109,8 +133,9 @@ def main() -> int:
             actor = login(app)
             settings = dispatch(app, actor, MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST,
                                 {"notifications_enabled": False}, 2)
+            enable_premium_fixture(app, actor)
             features = dispatch(app, actor, MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST,
-                                {"emoji_status": "fixture"}, 3)
+                                {"emoji_status": EMOJI_STATUS}, 3)
             assert settings["type"] == "account_settings_response" and features["type"] == "account_features_response"
             assert contact_dispatch(app, actor, MessageType.CONTACT_ADD, {"target_user_id": "u_bob"}, 4)["type"] == "contact_list_response"
             contact_dispatch(app, actor, MessageType.CONTACT_EDIT, {"target_user_id": "u_bob", "display_name": "Fixture alias"}, 5)
