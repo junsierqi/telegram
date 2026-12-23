@@ -54,9 +54,17 @@ else()
     endif()
 endif()
 
-# Reuse the compression dependency already used by native prepared archives.
+# Qt SDKs built with system zlib do not export the bundled private package.
+# Keep renderer and archive callers on the same available dependency.
 if(NOT TARGET Qt6::ZlibPrivate)
-    find_package(Qt6ZlibPrivate REQUIRED)
+    find_package(Qt6ZlibPrivate QUIET)
+endif()
+add_library(chat_client_zlib INTERFACE)
+if(TARGET Qt6::ZlibPrivate)
+    target_link_libraries(chat_client_zlib INTERFACE Qt6::ZlibPrivate)
+else()
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(chat_client_zlib INTERFACE ZLIB::ZLIB)
 endif()
 get_filename_component(_ffmpeg_headers "${CMAKE_CURRENT_LIST_DIR}/../../third_party/ffmpeg" ABSOLUTE)
 set(_ffmpeg_config "${CMAKE_CURRENT_BINARY_DIR}/animation-engine/include")
@@ -82,9 +90,9 @@ add_library(chat_client_animation STATIC
 target_include_directories(chat_client_animation PRIVATE "${_ffmpeg_config}" "${_ffmpeg_headers}")
 target_include_directories(chat_client_animation PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(chat_client_animation PUBLIC cxx_std_20)
-target_link_libraries(chat_client_animation PUBLIC Qt6::Gui PRIVATE Qt6::ZlibPrivate client_animation_engine)
+target_link_libraries(chat_client_animation PUBLIC Qt6::Gui PRIVATE chat_client_zlib client_animation_engine)
 add_executable(lottie_animation_test animation/lottie_animation_test.cpp)
-target_link_libraries(lottie_animation_test PRIVATE chat_client_animation Qt6::ZlibPrivate)
+target_link_libraries(lottie_animation_test PRIVATE chat_client_animation chat_client_zlib)
 target_compile_definitions(lottie_animation_test PRIVATE
     ANIMATION_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/animation/tests/fixtures")
 add_executable(webm_animation_test animation/webm_animation_test.cpp)

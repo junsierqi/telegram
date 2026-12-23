@@ -8,7 +8,7 @@
 #include <QSet>
 #include <QScopeGuard>
 #include <QTemporaryFile>
-#include <QtZlib/zlib.h>
+#include <zlib.h>
 #include <algorithm>
 #include <limits>
 

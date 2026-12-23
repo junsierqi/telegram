@@ -2,7 +2,7 @@
 #include "animation/frame_geometry.h"
 #include "media/document_media.h"
 
-#include <QtZlib/zlib.h>
+#include <zlib.h>
 #include <tlottie.h>
 #include <algorithm>
 #include <cmath>

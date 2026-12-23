@@ -34,6 +34,11 @@ even when a step fails. CI results must be inspected before claiming macOS
 build/runtime acceptance; this does not establish physical system integration,
 installer, signing or notarization acceptance.
 
+The native renderer and prepared archives share one compression dependency.
+SDKs exporting `Qt6::ZlibPrivate` use it; otherwise CMake requires the system
+`ZLIB::ZLIB` supplied by the macOS SDK. Existing gzip and independent ZIP
+interoperability checks run in CI as well.
+
 ## One-shot manual build
 
 ```bash

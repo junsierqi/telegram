@@ -7,7 +7,7 @@ attempt the actual Qt build — that's the linux-desktop CI job's job.
   2. deploy/linux/telegram-like.desktop is a valid XDG entry.
   3. CMakeLists.txt gates qt_policy on COMMAND existence (Qt 6.4 compat).
   4. app_mobile main.cpp falls back to engine.load on Qt < 6.5.
-  5. ci.yml has a linux-desktop job that installs qt6-base-dev/declarative.
+  5. ci.yml installs exact Qt 6.11.3 and checks compiled/loaded versions.
 """
 from __future__ import annotations
 
@@ -39,8 +39,9 @@ def scenario(name):
 @scenario("linux_readme_exists_and_documents_build")
 def _t1():
     text = LINUX_README.read_text(encoding="utf-8")
-    for needle in ("qt6-base-dev", "qt6-declarative-dev", "cmake -S . -B build-linux",
-                   "app_desktop app_mobile"):
+    for needle in ("aqt install-qt linux desktop 6.11.3 linux_gcc_64", "zlib1g-dev",
+                   "cmake -S . -B build-linux", "app_desktop app_mobile",
+                   'qmake -query QT_VERSION', 'CMAKE_PREFIX_PATH="$QT_ROOT_DIR"'):
         assert needle in text, f"Linux README missing: {needle}"
 
 
@@ -71,9 +72,15 @@ def _t4():
 def _t5():
     text = CI.read_text(encoding="utf-8")
     assert "linux-desktop:" in text, "CI workflow missing linux-desktop job"
-    assert "qt6-declarative-dev" in text, "CI must install Qt Quick packages"
+    job = text.split("  linux-desktop:\n", 1)[1].split("  macos-build:\n", 1)[0]
+    assert 'version: "6.11.3"' in job and "host: linux" in job, \
+        "CI must install the exact Linux acceptance SDK"
+    assert 'test "$(qmake -query QT_VERSION)" = "6.11.3"' in job
+    assert 'CMAKE_PREFIX_PATH="$QT_ROOT_DIR"' in job
+    assert "compile=6.11.3 runtime=6.11.3" in job
+    assert "zlib1g-dev" in job, "CI must provide the SDK's system compression dependency"
     for target in ("app_desktop", "app_mobile"):
-        assert target in text, f"linux-desktop job should build {target}"
+        assert target in job, f"linux-desktop job should build {target}"
 
 
 def main() -> int:

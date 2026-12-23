@@ -134,6 +134,19 @@ def _t11():
     assert 'setup-python: false' in block
     assert 'aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4' in block
     assert 'arch: win64_msvc2022_64' in block
+    assert 'runs-on: windows-2022' in block, "VS17 generator requires the VS2022 runner"
+
+
+@scenario("workflow_executes_native_compression_and_service_sdk")
+def _t12():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for job, following in (("linux-cpp", "linux-desktop"), ("linux-desktop", "macos-build"),
+                           ("macos-build", "windows-build"), ("windows-build", "android-build")):
+        block = text.split(f"  {job}:\n", 1)[1].split(f"  {following}:\n", 1)[0]
+        assert "service_commands_test" in block and "validate_service_commands.py" in block
+        if job != "linux-cpp":
+            assert "lottie_animation_test" in block and "validate_desktop_prepared_archive.py" in block
+            assert "lottie-frames" in block and "archive-fixtures" in block
 
 
 def main() -> int:

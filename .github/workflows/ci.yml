@@ -106,6 +106,7 @@ jobs:
             client_core \
             telegram_like_client \
             app_chat \
+            service_commands_test \
             core_service_chain_test \
             chat_store_core_test \
             chat_folder_membership_test \
@@ -149,6 +150,9 @@ jobs:
           ./build-linux/client/src/core/notification_tones_test
           ./build-linux/client/src/core/reaction_notifications_test
           ./build-linux/client/src/core/notification_activity_test
+
+      - name: Verify service commands through the Qt-free SDK
+        run: python scripts/validate_service_commands.py --binary build-linux/client/src/core/service_commands_test
 
       - name: Re-run validator sweep with built C++ binaries
         env:
@@ -219,8 +223,18 @@ jobs:
           cmake --build build-linux --parallel 2 --target \
             app_desktop app_mobile mobile_request_lifecycle_test \
             local_download_index_test file_launch_policy_test download_history_test download_tasks_test \
-            client_core json_parser_test app_desktop_store_test \
+            client_core json_parser_test app_desktop_store_test service_commands_test \
+            lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke 2>&1 | tee platform-build.log
+
+      - name: Verify native compression and service SDK
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          mkdir -p artifacts/lottie-frames
+          ./build-linux/client/src/lottie_animation_test artifacts/lottie-frames
+          python scripts/validate_desktop_prepared_archive.py --binary build-linux/client/src/app_desktop_prepared_archive_test --output-dir artifacts/archive-fixtures
+          python scripts/validate_service_commands.py --binary build-linux/client/src/core/service_commands_test
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -290,6 +304,8 @@ jobs:
             platform-*.log
             build-linux/CMakeCache.txt
             artifacts/platform-smoke
+            artifacts/lottie-frames
+            artifacts/archive-fixtures
           if-no-files-found: warn
 
   # 4. macOS desktop + mobile-preview build with acceptance Qt 6.11.3.
@@ -343,9 +359,19 @@ jobs:
         run: |
           set -o pipefail
           cmake --build build-macos --parallel 2 --target \
-            client_core json_parser_test app_desktop_store_test \
+            client_core json_parser_test app_desktop_store_test service_commands_test \
+            lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke \
             app_desktop app_mobile 2>&1 | tee platform-build.log
+
+      - name: Verify native compression and service SDK
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          mkdir -p artifacts/lottie-frames
+          ./build-macos/client/src/lottie_animation_test artifacts/lottie-frames
+          python scripts/validate_desktop_prepared_archive.py --binary build-macos/client/src/app_desktop_prepared_archive_test --output-dir artifacts/archive-fixtures
+          python scripts/validate_service_commands.py --binary build-macos/client/src/core/service_commands_test
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -399,6 +425,8 @@ jobs:
             platform-*.log
             build-macos/CMakeCache.txt
             artifacts/platform-smoke
+            artifacts/lottie-frames
+            artifacts/archive-fixtures
           if-no-files-found: warn
 
   # 6. Windows desktop + mobile build (M130). Pulls Qt 6 via aqtinstall and
@@ -406,7 +434,7 @@ jobs:
   #    portable C++ tests + the validator sweep with built binaries.
   windows-build:
     name: Windows Qt desktop + mobile build
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 
@@ -457,6 +485,17 @@ jobs:
           cmake --build build --config Release --target client_core mark_all_read_test chat_folder_membership_test notification_policy_test message_mentions_test message_mentions_transport_test conversation_preferences_test read_acknowledgement_queue_test snapshot_read_state_test account_session_test notification_tones_test reaction_notifications_test notification_activity_test session_end_test session_resume_test json_parser_test app_desktop_store_test
           app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
+          service_commands_test lottie_animation_test app_desktop_prepared_archive_test
+
+      - name: Verify native compression and service SDK
+        shell: cmd
+        run: |
+          set QT_QPA_PLATFORM=offscreen
+          if not exist artifacts\lottie-frames mkdir artifacts\lottie-frames
+          if not exist artifacts\lottie-frames exit /b 1
+          build\client\src\Release\lottie_animation_test.exe artifacts\lottie-frames || exit /b 1
+          python scripts\validate_desktop_prepared_archive.py --binary build\client\src\Release\app_desktop_prepared_archive_test.exe --output-dir artifacts\archive-fixtures || exit /b 1
+          python scripts\validate_service_commands.py --binary build\client\src\core\Release\service_commands_test.exe || exit /b 1
 
       - name: Run portable C++ tests
         shell: cmd
@@ -544,6 +583,8 @@ jobs:
             artifacts/windows-results.json
             artifacts/windows-results-logs
             artifacts/windows-sweep
+            artifacts/lottie-frames
+            artifacts/archive-fixtures
           if-no-files-found: warn
 
   # 7. Android APK build (M130). Uses Qt for Android via aqtinstall + the

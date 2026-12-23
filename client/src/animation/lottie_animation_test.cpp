@@ -7,7 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QtZlib/zlib.h>
+#include <zlib.h>
 #include <future>
 #include <iostream>
 #include <stdexcept>

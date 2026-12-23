@@ -293,8 +293,7 @@ qt_add_resources(app_desktop desktop_sticker_assets
 target_link_libraries(app_desktop PRIVATE Qt6::Svg chat_client_emoji chat_client_presentation)
 target_compile_definitions(app_desktop PRIVATE
     STICKER_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/animation/tests/fixtures")
-find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate)
-target_link_libraries(app_desktop PRIVATE Qt6::ZlibPrivate)
+target_link_libraries(app_desktop PRIVATE chat_client_zlib)
 add_executable(app_desktop_animation_policy_test
     app_desktop/desktop_animation_policy.cpp app_desktop/desktop_animation_policy.h
     app_desktop/desktop_animation_policy_test.cpp)
@@ -319,7 +318,7 @@ target_compile_features(app_desktop_rich_text_test PRIVATE cxx_std_20)
 add_executable(app_desktop_prepared_archive_test
     app_desktop/prepared_archive.cpp
     app_desktop/prepared_archive_test.cpp)
-target_link_libraries(app_desktop_prepared_archive_test PRIVATE chat_client_files Qt6::Core Qt6::ZlibPrivate)
+target_link_libraries(app_desktop_prepared_archive_test PRIVATE chat_client_files Qt6::Core chat_client_zlib)
 target_compile_features(app_desktop_prepared_archive_test PRIVATE cxx_std_20)
 add_executable(app_desktop_native_media_layout_test
     app_desktop/native_media_layout.cpp app_desktop/native_media_layout_test.cpp)
