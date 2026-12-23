@@ -42,7 +42,14 @@ void verify_scheduled(telegram_like::client::transport::ControlPlaneClient& clie
         const std::string& key, const telegram_like::client::backend::MessageForwardOptions& options,
         const std::string& first, const std::string& second) {
     require(mode.starts_with("scheduled-"), "Scheduled manifest needs an explicit scheduled mode");
-    auto result = client.forward_photo_album_once(source, identifiers, target, key, options);
+    const auto* media_value = telegram_like::client::transport::find_member(fields, "media_album");
+    const bool media_album = media_value && std::get_if<bool>(&media_value->storage)
+        && *std::get_if<bool>(&media_value->storage);
+    const auto forward = [&] {
+        return media_album ? client.forward_media_album_once(source, identifiers, target, key, options)
+            : client.forward_photo_album_once(source, identifiers, target, key, options);
+    };
+    auto result = forward();
     if (mode == "scheduled-old-capability" || mode == "scheduled-revoked" || mode == "scheduled-conflict") {
         require(!result.ok && result.message_ids.empty() && result.messages.empty(), "Scheduled refusal exposed a group");
         if (mode == "scheduled-old-capability") {
@@ -56,7 +63,7 @@ void verify_scheduled(telegram_like::client::transport::ControlPlaneClient& clie
         require(!result.ok && result.message_ids.empty() && result.messages.empty()
             && result.error_code == (malformed ? "bad_response" : "transport_error"),
             "Uncertain or malformed scheduled receipt was exposed");
-        result = client.forward_photo_album_once(source, identifiers, target, key, options);
+        result = forward();
     }
     const bool replayed = lost || malformed || mode.starts_with("scheduled-current-");
     require(result.ok && result.replayed == replayed && result.request_id == key
@@ -89,6 +96,18 @@ void verify_scheduled(telegram_like::client::transport::ControlPlaneClient& clie
             "Scheduled group caption changed");
         const auto bytes = client.fetch_attachment(message.attachment_id);
         require(bytes.ok && bytes.content == (index % 2 ? second : first), "Scheduled original photo bytes changed");
+        if (media_album) {
+            const auto* videos_value = telegram_like::client::transport::find_member(fields, "videos_only");
+            const bool videos_only = videos_value && std::get_if<bool>(&videos_value->storage)
+                && *std::get_if<bool>(&videos_value->storage);
+            const bool video = videos_only || index % 2 == 1;
+            require(video ? message.mime_type == "video/mp4" && message.document_media
+                    && message.document_media->kind == telegram_like::client::media::DocumentMediaKind::Regular
+                    && message.document_media->width == 128 && message.document_media->height == 72
+                    && message.document_media->duration_ms == 1000
+                    : message.mime_type == "image/png" && !message.document_media,
+                "Scheduled original media taxonomy changed");
+        }
     }
     const auto* canonical_value = telegram_like::client::transport::find_member(fields, "canonical_ids");
     if (canonical_value) {
@@ -99,7 +118,7 @@ void verify_scheduled(telegram_like::client::transport::ControlPlaneClient& clie
                 "Current replay recreated original group IDs");
         }
     }
-    const auto repeat = client.forward_photo_album_once(source, identifiers, target, key, options);
+    const auto repeat = forward();
     require(repeat.ok && repeat.replayed && repeat.message_ids == result.message_ids
         && repeat.messages.size() == result.messages.size(), "Exact scheduled retry changed canonical receipt");
 }
@@ -122,7 +141,7 @@ void verify_media(telegram_like::client::transport::ControlPlaneClient& client,
     if (mode == "media-old-capability" || mode == "media-schedule-refused" || mode == "media-revoked") {
         require(!result.ok && result.messages.empty() && result.message_ids.empty(), "Media refusal exposed messages");
         if (mode != "media-revoked") {
-            require(result.error_code == (mode == "media-schedule-refused" ? "invalid_input_payload" : "unsupported_provider"),
+            require(result.error_code == "unsupported_provider",
                 "Media forwarding ignored explicit capability/date boundary");
         } else {
             require(result.error_code == transport::string_or_empty(fields, "expected_error"),

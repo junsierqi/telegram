@@ -2945,6 +2945,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.photo_album_forward_supported = extract_bool(*payload_obj, "photo_album_forward_supported");
     result.media_album_forward_supported = extract_bool(*payload_obj, "media_album_forward_supported");
     result.media_album_forward_silent_supported = extract_bool(*payload_obj, "media_album_forward_silent_supported");
+    result.media_album_forward_schedule_supported = extract_bool(*payload_obj, "media_album_forward_schedule_supported");
     result.message_forward_silent_supported = extract_bool(*payload_obj, "message_forward_silent_supported");
     result.photo_album_forward_silent_supported = extract_bool(*payload_obj, "photo_album_forward_silent_supported");
     result.message_forward_schedule_supported = extract_bool(*payload_obj, "message_forward_schedule_supported");
@@ -10857,8 +10858,7 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_album_once(
     };
     if (!valid_identifier(source_conversation_id, 128) || !valid_identifier(target_conversation_id, 128)
             || !backend::valid_send_request_id(request_id) || !options.valid()
-            || source_message_ids.size() < 2 || source_message_ids.size() > media::media_group_max_items
-            || (media_album && options.scheduled_at_ms)) {
+            || source_message_ids.size() < 2 || source_message_ids.size() > media::media_group_max_items) {
         result.error_code = "invalid_input_payload";
         return result;
     }
@@ -10892,7 +10892,8 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_album_once(
     if (!(media_album ? features.media_album_forward_supported : features.photo_album_forward_supported)
             || (original_options.silent && !(media_album ? features.media_album_forward_silent_supported
                 : features.photo_album_forward_silent_supported))
-            || (original_options.scheduled_at_ms && !features.photo_album_forward_schedule_supported)) {
+            || (original_options.scheduled_at_ms && !(media_album ? features.media_album_forward_schedule_supported
+                : features.photo_album_forward_schedule_supported))) {
         result.error_code = "unsupported_provider";
         return result;
     }

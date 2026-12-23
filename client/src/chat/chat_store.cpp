@@ -116,7 +116,7 @@ bool valid_pending_photo_album_forward(const PendingPhotoAlbumForward& intent) {
     if (intent.account_scope.empty() || !valid_id(intent.sender_user_id, 128)
             || !valid_id(intent.conversation_id, 128) || !valid_id(intent.source_conversation_id, 128)
             || !backend::valid_send_request_id(intent.request_id) || !intent.options.valid()
-            || (intent.options.scheduled_at_ms && (intent.comment || intent.media_album))
+            || (intent.options.scheduled_at_ms && intent.comment)
             || intent.grouped_id != "media_group_" + intent.request_id
             || !media::valid_media_group_id(intent.grouped_id)
             || intent.parts.size() < 2 || intent.parts.size() > media::media_group_max_items) {
@@ -318,7 +318,7 @@ bool canonical_comment_id(const std::string& value) {
 bool photo_album_forward_member_metadata(const Message& message) {
     return message.send_forward_source && message.send_forward_source->options.valid()
         && (!message.send_forward_source->options.scheduled_at_ms
-            || (!message.send_forward_source->comment && !message.send_forward_source->media_album))
+            || !message.send_forward_source->comment)
         && message.silent == message.send_forward_source->options.silent
         && (message.send_forward_source->comment
             ? (message.send_forward_source->confirmed_comment_message_id.empty()
@@ -4121,7 +4121,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                         const auto* comment_value = fields ? find_member(*fields, "comment") : nullptr;
                         if (!fields || fields->size() != 4 + (comment_value ? 1 : 0)
                                     + (silent_value ? 1 : 0) + (date_value ? 1 : 0) + (media_value ? 1 : 0)
-                                || (media_value && (!media_album || !*media_album || date_value))
+                                || (media_value && (!media_album || !*media_album))
                                 || (date_value && (!date || !std::isfinite(*date) || *date <= 0
                                     || *date > 253402300799999.0 || std::floor(*date) != *date || comment_value))
                                 || (silent_value && (!silent || !*silent)) || !source || !source->as_string()

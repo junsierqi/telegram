@@ -310,7 +310,8 @@ QJsonArray original_groups(const std::vector<ObservedForward>& groups) {
     return result;
 }
 
-bool frames_match(const PhotoAlbumForwardSmokeActions& actions, const QJsonArray& identifiers) {
+bool frames_match(const PhotoAlbumForwardSmokeActions& actions, const QJsonArray& identifiers,
+        bool media_album = false, bool videos_only = false) {
     auto* view = actions.host->findChild<BubbleListView*>("chatMessages");
     if (!view || !view->model()) {
         return false;
@@ -328,7 +329,10 @@ bool frames_match(const PhotoAlbumForwardSmokeActions& actions, const QJsonArray
             const auto image = frame.toImage();
             const auto expected = (scalar_position - identifiers.begin()) % 2 == 0
                 ? QColor(220, 40, 60) : QColor(20, 100, 210);
-            if (image.pixelColor(image.width() / 2, image.height() / 2) != expected) {
+            const bool video = media_album && (videos_only || (scalar_position - identifiers.begin()) % 2 == 1);
+            if (video ? index.data(BubbleMessageModel::AttachmentMimeRole).toString() != "video/mp4"
+                    || index.data(BubbleMessageModel::VideoDurationRole).toLongLong() != 1000
+                    : image.pixelColor(image.width() / 2, image.height() / 2) != expected) {
                 return false;
             }
             seen.insert(scalar_id.toStdString());
@@ -348,7 +352,10 @@ bool frames_match(const PhotoAlbumForwardSmokeActions& actions, const QJsonArray
             const auto image = frame.toImage();
             const auto expected = (position - identifiers.begin()) % 2 == 0
                 ? QColor(220, 40, 60) : QColor(20, 100, 210);
-            if (image.pixelColor(image.width() / 2, image.height() / 2) != expected) {
+            const bool video = media_album && (videos_only || (position - identifiers.begin()) % 2 == 1);
+            if (item.value("video").toBool() != video
+                    || (video ? item.value("duration_ms").toLongLong() != 1000
+                        : image.pixelColor(image.width() / 2, image.height() / 2) != expected)) {
                 return false;
             }
             seen.insert(id.toStdString());
@@ -587,7 +594,9 @@ void assert_pending_author_roles(const PhotoAlbumForwardSmokeActions& actions,
 
 void write(const QDir& folder, const QString& phase, const QJsonObject& proof) {
     QFile file(folder.filePath("album-batch-" + phase + ".json"));
-    const auto bytes = QJsonDocument(proof).toJson(QJsonDocument::Indented);
+    auto result = proof;
+    result.insert("client_pid", static_cast<double>(QCoreApplication::applicationPid()));
+    const auto bytes = QJsonDocument(result).toJson(QJsonDocument::Indented);
     require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "Batch proof write failed");
 }
 
@@ -601,6 +610,8 @@ void capture(const PhotoAlbumForwardSmokeActions& actions, const QDir& folder, c
 
 void verify_scheduled_forward(const PhotoAlbumForwardSmokeActions& actions,
         const QDir& folder, const QJsonObject& config) {
+    const bool media_album = config.value("media_album").toBool();
+    const bool videos_only = config.value("videos_only").toBool();
     const auto phase = config.value("phase").toString();
     require(phase == "first" || phase == "due", "Unknown scheduled native phase");
     if (phase == "first") {
@@ -629,10 +640,14 @@ void verify_scheduled_forward(const PhotoAlbumForwardSmokeActions& actions,
             return found.size() == canonical.size();
         }), "Due original did not appear in actual ordinary history");
         require(!config.value("photo").toBool()
-            || wait_for([&] { return frames_match(actions, canonical); }),
+            || wait_for([&] { return frames_match(actions, canonical, media_album, videos_only); }),
             "Due original photo frame unavailable");
         require(actions.composer_text() == "Newer forward draft", "Due delivery replaced newer ordinary input");
         capture(actions, folder, "scheduled-forward-due.png");
+        if (media_album) {
+            require(actions.exercise_video && canonical.size() >= 2, "Due media group player unavailable");
+            actions.exercise_video(canonical[1].toString().toStdString());
+        }
         write(folder, phase, {{"canonical_id", identifier}, {"canonical_ids", canonical}, {"due_ordinary_history", true},
             {"newer_input_preserved", true}});
         return;
@@ -681,6 +696,10 @@ void verify_scheduled_forward(const PhotoAlbumForwardSmokeActions& actions,
     require(options.scheduled_at_ms == config.value("scheduled_at_ms").toVariant().toLongLong()
         && options.silent == config.value("silent").toBool()
         && pending_operations(disk(actions)) == pending, "Protected original date/quiet/key differs from admission");
+    if (media_album) {
+        require(group && std::get<chat::PendingPhotoAlbumForward>(original.intent).media_album,
+            "Scheduled protected original lost media kind");
+    }
     QFile original_file(folder.filePath("scheduled-forward-original-cache.bin"));
     const auto sealed = read(actions.cache_path());
     require(original_file.open(QIODevice::WriteOnly) && original_file.write(sealed) == sealed.size(),
@@ -728,7 +747,7 @@ void verify_scheduled_forward(const PhotoAlbumForwardSmokeActions& actions,
             && !scheduled->isVisible();
     }), "Actual scheduled history did not open");
     require(!config.value("photo").toBool()
-        || wait_for([&] { return frames_match(actions, canonical); }),
+        || wait_for([&] { return frames_match(actions, canonical, media_album, videos_only); }),
         "Queued original photo frame unavailable");
     capture(actions, folder, "scheduled-forward-queue.png");
     require(back && back->isVisible(), "Scheduled history Back unavailable");

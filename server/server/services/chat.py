@@ -4446,7 +4446,6 @@ class ChatService:
                 or type(drop_author) is not bool or type(drop_media_captions) is not bool
                 or type(silent) is not bool
                 or type(scheduled_at_ms) is not int or not 0 <= scheduled_at_ms <= 253_402_300_799_999
-                or (media_album and scheduled_at_ms)
                 or (drop_media_captions and not drop_author)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose an ordered photo album and valid forwarding options.")
         original_intent = {

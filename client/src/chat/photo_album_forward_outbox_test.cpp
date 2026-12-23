@@ -127,7 +127,7 @@ backend::PhotoAlbumForwardResult acknowledgement(const chat::PendingPhotoAlbumFo
     return result;
 }
 
-void verify_media_state() {
+void verify_media_state(bool scheduled = false) {
     namespace media = telegram_like::client::media;
     for (const auto count : {2U, 10U}) {
         for (const bool videos_only : {false, true}) {
@@ -147,6 +147,7 @@ void verify_media_state() {
                     && snapshot(store) == unchanged, "Photo API accepted a media group");
                 backend::MessageForwardOptions options;
                 options.silent = silent;
+                options.scheduled_at_ms = scheduled ? 1900000000000LL : 0;
                 const auto intent = store.add_pending_media_album_forward(captured, target, options);
                 require(intent && intent->media_album && intent->parts.size() == count,
                     "Typed media original was refused");
@@ -226,12 +227,6 @@ void verify_media_state() {
                     std::istringstream invalid(changed);
                     require(!rejected.load_from_stream(invalid), "Malformed photo document became absent metadata");
                 }
-                auto scheduled = options;
-                scheduled.scheduled_at_ms = 1900000000000LL;
-                auto denied = owned_store();
-                const auto before = snapshot(denied);
-                require(!denied.add_pending_media_album_forward(captured, target, scheduled)
-                    && snapshot(denied) == before, "Unaccepted media forward schedule was admitted");
             }
         }
     }
@@ -804,6 +799,7 @@ int main(int argc, char** argv) {
             verify_silent_state();
             verify_scheduled_state();
             verify_media_state();
+            verify_media_state(true);
         } else if (argc == 3 && std::string(argv[1]) == "emit") {
             emit_fixtures(argv[2]);
         } else if (argc == 4 && std::string(argv[1]) == "decode") {

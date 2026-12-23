@@ -223,6 +223,7 @@ def verify(args: argparse.Namespace) -> dict:
                     config["media_forward_refusal"] = True
                     fault = ""
                     if media_control == "schedule":
+                        feature_overrides["media_album_forward_schedule_supported"] = False
                         config.update(scheduled=True, schedule_control="group", comment="", without_comment=True,
                                       scheduled_at_ms=(int(time.time() * 1000) // 60000 + 10) * 60000)
                     else:

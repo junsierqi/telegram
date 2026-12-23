@@ -147,7 +147,7 @@ def api_checks(evidence: Path) -> list[dict]:
                     ({"source_message_ids": source["message_ids"][:1]}, ErrorCode.INVALID_INPUT_PAYLOAD),
                     ({"silent": 1}, ErrorCode.INVALID_INPUT_PAYLOAD),
                     ({"drop_media_captions": True}, ErrorCode.INVALID_INPUT_PAYLOAD),
-                    ({"scheduled_at_ms": app.chat_service._now_ms() + 600000}, ErrorCode.INVALID_INPUT_PAYLOAD),
+                    ({"scheduled_at_ms": app.chat_service._now_ms() - 1}, ErrorCode.INVALID_INPUT_PAYLOAD),
                 ):
                     snapshot = deepcopy(app.state._runtime_payload())
                     denied(alice, {**data, **changes}, code)
@@ -273,6 +273,8 @@ def sdk_checks(binary: Path, evidence: Path) -> list[dict]:
                             response["payload"].pop(name, None)
                         else:
                             response["payload"][name] = value
+                    if response.get("type") == "account_features_response" and mode == "media-schedule-refused":
+                        response["payload"].pop("media_album_forward_schedule_supported", None)
                     if response.get("type") == RESPONSE and mode.startswith("media-bad-") and not mutated:
                         response = deepcopy(response)
                         body = response["payload"]

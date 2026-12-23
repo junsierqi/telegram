@@ -290,7 +290,7 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
                     "session_hash": hashlib.sha256(message.get("session_id", "").encode("utf-8")).hexdigest(),
                 })
             scalar = kind in {"message_forward", "message_forward_with_options"}
-            group = kind == "photo_album_forward_request"
+            group = kind in {"photo_album_forward_request", "media_album_forward_request"}
             if kind == "attachment_fetch_request" and payload.get("attachment_id") in file_attachments:
                 observed["inline_file_fetches"].append(payload["attachment_id"])
             if keyed_text or scalar or group:
@@ -298,7 +298,8 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
             if keyed_text:
                 observed["text_options"].append({name: payload.get(name)
                     for name in ("request_id", "clear_draft", "formatting")})
-            if kind in {"photo_album_upload_init_request", "attachment_upload_init_once_request"}:
+            if kind in {"photo_album_upload_init_request", "media_album_upload_init_request",
+                        "attachment_upload_init_once_request"}:
                 if payload.get("request_id") not in source_keys:
                     observed["new_uploads"] += 1
             audit_draft = audit_stash_drafts and (keyed_text or scalar or group)
@@ -323,6 +324,7 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
             if without_schedule_capability and response.get("type") == "account_features_response":
                 delivered.pop("message_forward_schedule_supported", None)
                 delivered.pop("photo_album_forward_schedule_supported", None)
+                delivered.pop("media_album_forward_schedule_supported", None)
             if response.get("type") == "message_deliver" and (delivered.get("document_media") or {}).get("kind") == "file":
                 file_attachments.add(delivered["attachment_id"])
             if keyed_text or scalar or group:
@@ -341,7 +343,7 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
                     return False
                 comment = (frame.get("type") == "message_deliver" and not payload.get("source_conversation_id")
                            and not payload.get("contact_card"))
-                forward = frame.get("type") == "photo_album_forward_response" or (
+                forward = frame.get("type") in {"photo_album_forward_response", "media_album_forward_response"} or (
                     frame.get("type") == "message_deliver" and bool(payload.get("source_conversation_id")))
                 if hold_comment_until and (forward if gate_forward else comment):
                     deadline = time.monotonic() + 15
@@ -349,7 +351,7 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
                         time.sleep(0.02)
                     assert Path(hold_comment_until).exists(), "Owned original dispatch gate was not released"
                 matches = (fault == "text" and comment) or (
-                    fault == "group" and frame.get("type") == "photo_album_forward_response") or (
+                    fault == "group" and frame.get("type") in {"photo_album_forward_response", "media_album_forward_response"}) or (
                     fault == "scalar" and frame.get("type") == "message_deliver" and bool(payload.get("source_conversation_id")))
                 if not matches:
                     return False
@@ -439,6 +441,9 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
     environment["PATH"] = str(qt_bin) + os.pathsep + environment.get("PATH", "")
     environment["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
     environment["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
+    media_shape = getattr(args, "media_shape", None)
+    if media_shape:
+        from scripts.validate_media_album_forwards import owned_directory, parts, send_source
     control = args.schedule_control
     refused = control not in ("normal", "lost-ack")
     records = []
@@ -446,7 +451,9 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
         grouped = case in {"normal", "large", "mixed", "three"}
         folder = evidence / case
         folder.mkdir()
-        with tempfile.TemporaryDirectory(prefix="owned-native-scheduled-original-") as temporary:
+        context = (owned_directory(folder, "runtime") if media_shape
+                   else tempfile.TemporaryDirectory(prefix="owned-native-scheduled-original-"))
+        with context as temporary:
             root = Path(temporary).resolve()
             ui = root / "ui"
             preferences = ui / "Telegram-like"
@@ -466,6 +473,9 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
                 "comment": "Original forward comment" if control == "comment" else "",
                 "photo": case != "scalar-text"}
 
+            if media_shape:
+                config.update(media_album=True, videos_only=media_shape == "videos")
+
             def launch(phase: str, port: int) -> dict:
                 config["phase"] = phase
                 (ui / "album-forward-input.json").write_bytes(json.dumps(config).encode("utf-8"))
@@ -475,7 +485,8 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
                 with (folder / (phase + ".log")).open("w", encoding="utf-8") as stream:
                     result = subprocess.run(command, cwd=ROOT, env=environment, stdout=stream,
                         stderr=subprocess.STDOUT, timeout=90)
-                for path in (*ui.glob("scheduled-forward-*"), *ui.glob("album-batch-*.json")):
+                for path in (*ui.glob("scheduled-forward-*"), *ui.glob("album-batch-*.json"),
+                             *ui.glob("album-forward-*"), *ui.glob("media-album-video-*")):
                     if path.is_file():
                         shutil.copy2(path, folder / path.name)
                 (folder / (phase + "-status.json")).write_bytes(json.dumps({"exit": result.returncode,
@@ -494,9 +505,11 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
                     bob.login("bob")
                     source = open_chat(alice, alice.actor)["conversation_id"]
                     if grouped:
-                        album = send_album(alice, seed_keys[0],
-                            [PHOTOS[index % 2] for index in range(10 if case == "large" else 2)],
-                            conversation_id=source)
+                        count = 10 if case == "large" else 2
+                        source_members = parts(media_shape, count) if media_shape else None
+                        album = (send_source(alice, seed_keys[0], source_members, source) if media_shape
+                                 else send_album(alice, seed_keys[0],
+                                     [PHOTOS[index % 2] for index in range(count)], conversation_id=source))
                         rows = album["messages"]
                         identifiers = album["message_ids"]
                         config["source_groups"] = [identifiers]
@@ -577,6 +590,15 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
                             assert row["silent"] == args.silent and bool(row.get("grouped_id")) == grouped
                             assert row["text"] == ("" if case == "scalar-photo" else rows[index]["text"])
                             assert row["attachment_id"] == rows[index].get("attachment_id", "")
+                            if media_shape:
+                                assert row["mime_type"] == source_members[index]["mime_type"]
+                                assert row.get("document_media") == source_members[index].get("document_media")
+                                expected_formatting = source_members[index].get("formatting")
+                                if expected_formatting and not (
+                                        expected_formatting["spans"] or expected_formatting["blocks"]):
+                                    expected_formatting = None
+                                assert rows[index].get("formatting") == expected_formatting
+                                assert row.get("formatting") == rows[index].get("formatting")
             if refused:
                 records.append({"case": case, "control": control, "passed": True,
                     "no_forward_or_text_effect": True, "source_cloud_draft_preserved": True})
@@ -605,13 +627,19 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
                         if config["photo"]:
                             body = expect(bob, MessageType.ATTACHMENT_FETCH_REQUEST,
                                 {"attachment_id": row["attachment_id"]}, "attachment_fetch_response")
-                            assert base64.b64decode(body["content_b64"], validate=True) == PHOTOS[index % 2][1]
+                            assert base64.b64decode(body["content_b64"], validate=True) == (
+                                source_members[index]["body"] if media_shape else PHOTOS[index % 2][1])
+                            if media_shape:
+                                assert row["mime_type"] == source_members[index]["mime_type"]
+                                assert row.get("document_media") == source_members[index].get("document_media")
                 due_native = launch("due", released["port"])
                 assert due_native["canonical_id"] == config["canonical_id"] and due_native["newer_input_preserved"]
             records.append({"case": case, "control": control, "passed": True,
                 "request_id": first_native["request_id"], "canonical_id": config["canonical_id"],
                 "recipient_hidden_until_due": True, "exact_once_after_restart": True,
-                "source_cloud_draft_preserved": True, "clock_fixture_seconds": 300})
+                "source_cloud_draft_preserved": True, "clock_fixture_seconds": 300,
+                "media_shape": media_shape, "client_pids": [first_native.get("client_pid"), due_native.get("client_pid")],
+                "service_pids": [first["pid"], audit["pid"], released["pid"]]})
     assert sha(binary) == digest and all(sha(ROOT / name) == value for name, value in inputs.items())
     return {"passed": True, "cases": records, "binary_sha256": digest,
         "inputs_unchanged": True, "boundary": "Actual scheduled native controls and durable Python. Owned generated media/ACK loss/older feature/cache/time fixtures; no full-page/platform/stage acceptance."}
@@ -1438,6 +1466,7 @@ def main() -> None:
     parser.add_argument("--append-poll-on-loss", action="store_true")
     parser.add_argument("--silent", action="store_true")
     parser.add_argument("--scheduled", action="store_true")
+    parser.add_argument("--media-shape", choices=("mixed", "videos"))
     parser.add_argument("--schedule-control", choices=("normal", "lost-ack", "old-capability", "cache",
         "stale", "cancel", "comment", "group"), default="normal")
     parser.add_argument("--without-comment", action="store_true")
@@ -1447,6 +1476,9 @@ def main() -> None:
     parser.add_argument("--stale-stash-menu", action="store_true")
     parser.add_argument("--without-silent-album-capability", action="store_true")
     args = parser.parse_args()
+    if args.media_shape and (not args.scheduled or not args.case
+            or any(case not in {"normal", "large"} for case in args.case)):
+        parser.error("--media-shape requires explicit single-group scheduled normal/large cases")
     if args.schedule_control != "normal" and not args.scheduled:
         parser.error("--schedule-control requires --scheduled")
     if args.scheduled:

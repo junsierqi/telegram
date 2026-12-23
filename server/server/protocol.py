@@ -1915,6 +1915,7 @@ class AccountFeaturesResponsePayload:
     media_album_send_schedule_supported: bool = False
     media_album_forward_supported: bool = False
     media_album_forward_silent_supported: bool = False
+    media_album_forward_schedule_supported: bool = False
 
 
 @dataclass(slots=True)

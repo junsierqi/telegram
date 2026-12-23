@@ -71846,7 +71846,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QObject::connect(recipient,&QPushButton::clicked,dialog,[this,valid,draft,submitted,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } const auto options=*draft; page->accept(); forward_messages(submitted.forward_targets,submitted.forward_source,options,submitted.forward_token,submitted.forward_rows); });
         refresh(); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
         if (std::any_of(items.begin(), items.end(), [](const auto& item) {
-                return !item.attachment_id.empty() && item.inline_mime() == "image/png";
+                return !item.attachment_id.empty() && (item.inline_mime() == "image/png"
+                    || client_media::is_regular_album_video(item.document_media, item.mime_type));
             })) {
             auto* thumbnails = new QTimer(dialog);
             thumbnails->setInterval(60);
@@ -71875,7 +71876,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     requests.messages.clear();
                     QSet<QString> protected_keys;
                     for (const auto& item : items) {
-                        if (requests.messages.size() < 20 && !item.attachment_id.empty() && item.inline_mime() == "image/png"
+                        if (requests.messages.size() < 20 && !item.attachment_id.empty()
+                                && (item.inline_mime() == "image/png"
+                                    || client_media::is_regular_album_video(item.document_media, item.mime_type))
                                 && visible_ids.contains(qstr(item.message_id))) {
                             requests.messages.push_back(item);
                             protected_keys.insert(qstr(item.attachment_id));
@@ -71946,7 +71949,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (group.first == 1) {
                 scalar = true;
             } else if (group.second) {
-                if (!features->media_album_forward_supported || scheduled_at_ms
+                if (!features->media_album_forward_supported
+                        || (scheduled_at_ms && !features->media_album_forward_schedule_supported)
                         || (silent && !features->media_album_forward_silent_supported)) {
                     return false;
                 }
@@ -72545,29 +72549,33 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             const bool scalar = targets.size() == 1 && album_sources.size() == 1;
             const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows);
-            bool photo_group = rows && album_sources.size() >= 2
+            bool single_group = rows && album_sources.size() >= 2
                 && album_sources.size() <= telegram_like::client::media::media_group_max_items;
+            bool media_group = false;
             std::string group;
-            if (photo_group) {
+            if (single_group) {
                 for (const auto& id : album_sources) {
                     const auto found = std::find_if(rows->messages.begin(), rows->messages.end(),
                         [&](const auto& row) { return row.message_id == id; });
                     if (found == rows->messages.end() || found->grouped_id.empty()
                             || (!group.empty() && found->grouped_id != group)) {
-                        photo_group = false;
+                        single_group = false;
                         break;
                     }
                     group = found->grouped_id;
+                    media_group = media_group
+                        || client_media::is_regular_album_video(found->document_media, found->mime_type);
                 }
             }
-            if (has_comment || preserve_destination_draft || consume_stash || (!scalar && !photo_group)) {
-                show_native_toast("Schedule one message or photo group without a comment. Your draft has been kept.");
+            if (has_comment || preserve_destination_draft || consume_stash || (!scalar && !single_group)) {
+                show_native_toast("Schedule one message or media group without a comment. Your draft has been kept.");
                 return false;
             }
             if (!reliable || !can_forward_references() || !features
                     || (scalar && !features->message_forward_schedule_supported)
-                    || (photo_group && (!features->photo_album_forward_supported
-                        || !features->photo_album_forward_schedule_supported))) {
+                    || (single_group && (media_group
+                        ? !features->media_album_forward_supported || !features->media_album_forward_schedule_supported
+                        : !features->photo_album_forward_supported || !features->photo_album_forward_schedule_supported))) {
                 show_native_toast("This account cannot schedule forwarded messages yet. Your draft has been kept.");
                 return false;
             }
