@@ -157,6 +157,7 @@ PreparedFolderResult prepare_folder_archive(const QString& path,qint64 limit,con
         if(info.isDir()) entries.push_back({name+'/',::telegram_like::client::files::PreparedFileContent::fromBytes({}),info.lastModified().toMSecsSinceEpoch(),true});
         else if(info.isFile()) {
             if(!info.isReadable()) return fail(PreparedArchiveError::Read);
+            const bool hidden = QFileInfo(info.absoluteFilePath()).isHidden();
             ::telegram_like::client::files::PreparedFileContent content;
             if(info.size()==0) content=::telegram_like::client::files::PreparedFileContent::fromBytes({});
             else {
@@ -166,7 +167,8 @@ PreparedFolderResult prepare_folder_archive(const QString& path,qint64 limit,con
             }
             const auto modified=info.lastModified().toMSecsSinceEpoch();
             entries.push_back({name,content,modified});
-            const auto parts=relative.split('/'); bool unpackable=parts.size()<=2 && !info.isHidden();
+            const auto parts = relative.split('/');
+            bool unpackable = parts.size() <= 2 && !hidden;
             if(parts.size()==2) unpackable&=!QFileInfo(QDir(folder).filePath(parts.front())).isHidden();
             result.files.push_back({info.absoluteFilePath(),info.fileName(),std::move(content),modified,unpackable});
         }
