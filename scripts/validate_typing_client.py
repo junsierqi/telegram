@@ -99,12 +99,17 @@ def main() -> int:
     assert "apply_frontend_push(type,envelope)" in push_block, \
         "real push handler must enter the shared frontend dispatch"
     normalized = m[m.index("void apply_frontend_push("):m.index("void handle_typing_pulse_push(")]
-    typing_check = normalized.find('if(type=="typing_pulse")')
-    typing_dispatch = normalized.find("handle_typing_pulse_push(envelope)")
-    store_dispatch = normalized.find("store_.apply_push(type,envelope)")
-    assert 0 <= typing_check < typing_dispatch < store_dispatch, \
+    typing_branch = re.search(
+        r'if\s*\(\s*type\s*==\s*"typing_pulse"\s*\)\s*\{(?P<body>.*?)\n {8}\}',
+        normalized, re.DOTALL,
+    )
+    assert typing_branch, "shared push route must contain the typing_pulse branch"
+    typing_body = typing_branch.group("body")
+    typing_dispatch = re.search(r"\n {12}handle_typing_pulse_push\(envelope\);", typing_body)
+    store_dispatch = re.search(r"\bstore_\.apply_push\(\s*type\s*,\s*envelope\s*\)", normalized)
+    assert typing_dispatch and store_dispatch and typing_branch.end() < store_dispatch.start(), \
         "shared push route must intercept typing_pulse before store_.apply_push"
-    assert "return;" in normalized[typing_dispatch:store_dispatch], \
+    assert re.search(r"\n {12}return;\s*$", typing_body[typing_dispatch.end():]), \
         "typing updates must return before mutating the chat store"
     print("[ok ] push handler routes typing_pulse to handle_typing_pulse_push")
 
