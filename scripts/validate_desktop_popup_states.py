@@ -87,7 +87,8 @@ def main() -> int:
     require('menu->setObjectName("messageContextMenu")' in context,
             "message context controller objectName missing")
     require('const bool own=can_modify_message(str(messageId));' in context
-            and 'if(own && !message->contact_card && !message->poll && !message->checklist) add("Edit"' in context
+            and ('if(own && !message->contact_card && !message->poll && !message->checklist'
+                 ' && !message->call_action && !message->pin_action) add("Edit"') in context
             and 'if(canDelete) add("Delete"' in context,
             "native local-delete presentation or own-message Edit boundary missing")
     for label in ("Reply", "Forward", "Pin", "Unpin", "Edit", "Delete", "Copy Text", "Save As...", "Copy Image"):
