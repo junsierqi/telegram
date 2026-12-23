@@ -325,6 +325,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Select Intel C++20 toolchain
+        if: matrix.arch == 'x86_64'
+        run: sudo xcode-select --switch "/Applications/Xcode_26.3.app/Contents/Developer"
+
       - name: Record macOS build environment
         run: |
           set -euo pipefail

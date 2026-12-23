@@ -37,6 +37,10 @@ even when a step fails. CI results must be inspected before claiming macOS
 build/runtime acceptance; this does not establish physical system integration,
 installer, signing or notarization acceptance.
 
+The Intel job selects preinstalled Xcode 26.3 before recording its environment.
+The runner's default Xcode 16.4 failed to compile the existing C++20
+`std::stop_token` interface. Build and runtime results still determine acceptance.
+
 Each job records its actual host architecture, macOS, Xcode and SDK versions,
 then checks both `.app` executable slices with `lipo` before running them.
 Evidence is uploaded as `macos-qt6113-build-runtime-<architecture>`; results
