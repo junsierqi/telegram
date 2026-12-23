@@ -134,7 +134,6 @@ def main() -> int:
         "configure_right_info_sections(QStringLiteral(\"User Info\"), QStringLiteral(\"Shared Media\"), QStringLiteral(\"Contact\"))",
         "set_detail_media_rows(*conv, is_channel, is_group, false)",
         "detail_members_title_->setVisible(false)",
-        "add_detail_notification_row(detail_media_list_, muted_until_ms == 0)",
         "set_selected_conversation_notifications(enabled)",
         'setObjectName("detailNotificationToggle")',
         'QStringLiteral("edit_contact")',
@@ -142,6 +141,10 @@ def main() -> int:
         'QStringLiteral("block_user")',
     ):
         require(token in main_cpp, f"missing user-direct-profile token: {token}")
+    media_rows = main_cpp.partition("void set_detail_media_rows(")[2].partition("\n    }")[0]
+    require("const auto policy = peer_notification_mute_policy(conversation);" in media_rows
+            and "add_detail_notification_row(detail_media_list_, !policy.muted, policy.known);" in media_rows,
+            "profile notifications must use the current peer policy and its known state")
     print("[ok ] user profile avoids extra section navigation and group/channel actions")
 
     print("[scenario] visible right-panel rows are click-responsive")
