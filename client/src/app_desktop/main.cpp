@@ -56131,10 +56131,31 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 show_calls_dialog();
                 return qobject_cast<QDialog*>(first_top_level("callsModal"));
             };
-            const auto saved_store = store_;
-            const auto scope = saved_store.account_scope();
-            actions.invalidate = [this, scope] { store_.set_account_scope(scope + "/stale-call-history"); };
-            actions.restore = [this, saved_store] { store_ = saved_store; };
+            const auto scope = store_.account_scope();
+            std::optional<desktop_ui::DesktopChatStore> retained_view;
+            const auto restore_view = [this, &retained_view] {
+                if (retained_view) {
+                    store_ = std::move(*retained_view);
+                    retained_view.reset();
+                }
+            };
+            const auto restore_guard = qScopeGuard(restore_view);
+            actions.invalidate = [this, scope, &retained_view] {
+                // Forged account state must not clear the retained session's shared data.
+                if (!retained_view) {
+                    retained_view.emplace(std::move(store_));
+                }
+                store_ = *retained_view;
+                store_.set_account_scope(scope + "/stale-call-history");
+            };
+            actions.restore = [this, restore_view] {
+                restore_view();
+                const auto runtime = account_runtimes_ ? account_runtimes_->find(client_) : nullptr;
+                if (!runtime || !runtime->session()->valid()
+                    || &runtime->session()->store().conversation_view() != &store_.conversation_view()) {
+                    throw std::runtime_error("Calls fixture did not restore its canonical account binding");
+                }
+            };
             desktop_ui::verify_call_history_workflow(actions);
             std::cout << "[ok] real Calls grouping, scroll pagination, cancellation, account guard and atomic retry\n";
             QApplication::exit(0);
