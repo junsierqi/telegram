@@ -82,7 +82,7 @@ def main() -> int:
         'BottomForwardsRole',
         'parsed_meta_count',
         'strip_message_markers',
-        'bottom_info_text(formatTime(createdMs)',
+        'message_bottom_info(index, formatTime(createdMs), edited)',
         'imageInfoBounds',
         'native_image_info_color',
         'footerInk',
@@ -97,6 +97,13 @@ def main() -> int:
         'QStringLiteral("Attachment")',
     ):
         require(token in bubble_cpp, f"missing rich bubble rendering token: {token}")
+    footer = bubble_cpp.partition("QString message_bottom_info(")[2].partition("\n}")[0]
+    for token in (
+        "bottom_info_text(time_text, QString(), edited,",
+        "index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt()",
+        "index.data(BubbleMessageModel::BusinessBotAuthorRole).toMap()",
+    ):
+        require(token in footer, f"missing shared message footer token: {token}")
     # These are opt-in sample surfaces. Literal provider message content must
     # not acquire a service/poll role merely by matching a demonstration tag.
     # Actual Qt behavior is covered by the Main literal-marker fixture.
@@ -109,10 +116,19 @@ def main() -> int:
         body = match.group(1)
         require("SampleMetadataRole" in body and "&&" in body and f'"[{kind}]"' in body,
                 f"{kind} content classification must require sample metadata")
+        predicate = "native_service_message" if kind == "system" else "sample_poll_message"
         require(len(re.findall(
-            rf"const bool {kind}Message\s*=\s*sample_{kind}_message\(index\)",
+            rf"const bool {kind}Message\s*=\s*{predicate}\(index\)",
             bubble_cpp,
         )) == 2, f"{kind} measurement and painting must share the sample predicate")
+    service = re.search(
+        r"bool\s+native_service_message\(const QModelIndex& index\)\s*\{([^}]+)\}",
+        bubble_cpp,
+    )
+    require(service is not None
+            and "index.data(BubbleMessageModel::PinServiceRole).toBool()" in service.group(1)
+            and "|| sample_system_message(index)" in service.group(1),
+            "native service messages must use the typed pin role or metadata-gated sample")
     require(re.search(r"if\s*\(\s*sample_metadata\s*&&\s*text\.startsWith",
                       bubble_cpp) is not None,
             "demonstration marker stripping must require sample metadata")
