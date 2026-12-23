@@ -241,6 +241,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           set -o pipefail
+          mkdir -p artifacts/platform-smoke
           ./build-linux/client/src/app_desktop --gui-smoke --cache-file "" \
             --smoke-theme light --smoke-reference-map docs/architecture/desktop-reference-map.json \
             --smoke-save-dir artifacts/platform-smoke 2>&1 | tee platform-runtime.log
