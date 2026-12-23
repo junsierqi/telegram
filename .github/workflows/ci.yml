@@ -349,10 +349,13 @@ jobs:
         with:
           toolchain: "1.96.0"
 
-      - name: Install native build and validator tools
+      - name: Verify runner build tools
         run: |
-          brew update
-          brew install cmake ninja ffmpeg
+          set -euo pipefail
+          {
+            cmake --version
+            ninja --version
+          } 2>&1 | tee platform-tools.log
 
       - name: Install acceptance Qt 6.11.3
         uses: jurplel/install-qt-action@v4
