@@ -3671,7 +3671,25 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     updateTab();
 }
 
-NativeEmojiPanel::~NativeEmojiPanel(){if(qApp)qApp->removeEventFilter(this);}
+NativeEmojiPanel::~NativeEmojiPanel() {
+    if (qApp) {
+        qApp->removeEventFilter(this);
+    }
+    if (tracked_anchor_) {
+        tracked_anchor_->removeEventFilter(this);
+    }
+    if (tracked_window_) {
+        tracked_window_->removeEventFilter(this);
+    }
+    if (parentWidget()) {
+        parentWidget()->removeEventFilter(this);
+    }
+    for (auto* child : findChildren<QObject*>()) {
+        child->removeEventFilter(this);
+    }
+    // Embedded teardown sends events while the panel's guards and anchors must still be alive.
+    embedded_.reset();
+}
 void NativeEmojiPanel::setQrReactions(std::vector<NativeQrReactionItem> items,bool loaded,QString error){if(!qr_)return;qr_->items=std::move(items);qr_->loaded=loaded;qr_->error=std::move(error);qr_->rebuild();}
 void NativeEmojiPanel::setQrPicks(QStringList keys,bool animated){if(qr_)qr_->setPicks(std::move(keys),animated&&isVisible());}
 void NativeEmojiPanel::setQrColors(QColor foreground){if(!qr_||!foreground.isValid())return;qr_->ink=foreground;qr_->refreshColors();}

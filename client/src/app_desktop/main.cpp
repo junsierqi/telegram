@@ -16099,7 +16099,7 @@ private:
             const auto colors=surface->displayColors();close->setColors(colors);copy->setColors(colors);share->setColors(colors);for(const auto& name:{"peerQrTitle","peerQrAbout"})if(auto* label=surface->findChild<QLabel*>(name))label->setStyleSheet(QString("background:transparent;color:%1;font-family:'Open Sans';font-size:%2px;font-weight:%3;").arg(colors.foreground.name()).arg(QString::fromLatin1(name)=="peerQrTitle"?16:13).arg(QString::fromLatin1(name)=="peerQrTitle"?600:400));island->color=colors.control;island->panelShown=blocked;island->update();for(auto* button:{colorsButton,emojiButton,giftsButton}){button->setColors(colors);button->setOpacity(1.-progress);button->setAttribute(Qt::WA_TransparentForMouseEvents,blocked);}
             for(auto* button:{copy,share}){button->setOpacity(1.-progress);button->setVisible(progress<1.);button->setAttribute(Qt::WA_TransparentForMouseEvents,blocked);}
             island->setVisible(model->value().canSave&&progress<1.);island->setAttribute(Qt::WA_TransparentForMouseEvents,blocked);
-            for(auto* panel:panels){const auto height=panel==giftsPanel?gifts->openHeight(surface->width()-20):desktop_ui::NativePeerQrColorsPanel::heightForWidth(surface->width()-20);panel->setGeometry(10,surface->height()-10-height,surface->width()-20,height);panel->setIslandRect(island->geometry());panel->setColors(colors.control,colors.glass);}
+            for(auto* panel:panels){const auto height=panel==giftsPanel?gifts->openHeight(surface->width()-20):desktop_ui::NativePeerQrColorsPanel::height_for_width(surface->width()-20);panel->setGeometry(10,surface->height()-10-height,surface->width()-20,height);panel->setIslandRect(island->geometry());panel->setColors(colors.control,colors.glass);}
             if(active){const auto pillTop=active->y()-12-26;const auto bottom=pillTop-13;auto scaleFor=[&](int top){return std::clamp((bottom-top)/double(card.height()),0.,1.);};auto scale=scaleFor(16);if((surface->width()+card.width()*scale)/2.+12>surface->width()-16-40)scale=scaleFor(16+40+12);const QPointF point((surface->width()-card.width()*scale)/2.,bottom-card.height()*scale);surface->setCardPlacement(QPointF(card.x()+(point.x()-card.x())*progress,card.y()+(point.y()-card.y())*progress),1.+(scale-1.)*progress);pill->setPillPosition(surface->width()/2,qRound(card.bottom()+1+13+(pillTop-(card.bottom()+1+13))*progress));}
             else{surface->resetCardPlacement();pill->setPillPosition(surface->width()/2,card.bottom()+1+13);}
             island->raise();copy->raise();share->raise();
@@ -26698,7 +26698,7 @@ protected:
             error->hide();
             retry->hide();
             run_project_invite_task(page, [](auto& api) { return api.personal_channel(); },
-                [this, page, state, list, empty, status, start, retry, remove](const auto& result) {
+                [this, page, state, list, empty, status, start, retry, remove](const backend::PersonalChannelResult& result) {
                     page->setProperty("personalChannelBusy", false);
                     if (!result.ok || result.user_id != store_.current_user_id()) {
                         empty->show();

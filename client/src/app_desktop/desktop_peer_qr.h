@@ -295,7 +295,7 @@ class NativePeerQrColorsPanel final:public QWidget {
 public:
     explicit NativePeerQrColorsPanel(NativePeerQrPanel* parent);
     ~NativePeerQrColorsPanel()override;
-    static int heightForWidth(int width);
+    static int height_for_width(int width);
     void setSwatches(std::vector<NativeQrSwatch> swatches);
     void setSelected(std::optional<NativeQrThemeKey> key,bool animated=true);
     void scrollToSelected();
