@@ -82,9 +82,26 @@ def main() -> int:
         "send_message(silent,time)",
         "show_schedule_message_dialog()",
         "page->contextValid",
-        "client->send_message(conversation,text,silent,scheduled_at_ms)",
     ):
         require(token in main_cpp, f"missing send option token: {token}")
+    send_method = re.search(r"^    bool send_message\(.*?^    \}", main_cpp,
+                            re.MULTILINE | re.DOTALL)
+    require(send_method is not None, "production send_message method missing")
+    send_body = send_method.group(0)
+    require(re.search(
+        r"\bclient->send_message\(\s*conversation\s*,\s*text\s*,\s*silent\s*,"
+        r"\s*scheduled_at_ms\s*\)", send_body) is not None,
+        "fallback send must preserve conversation/text/silent/scheduled options")
+    require(re.search(
+        r"\bstart_project_text_send\(\s*conversation\s*,\s*text\s*,\s*\{\s*\{\s*\}\s*,"
+        r"\s*silent\s*,\s*scheduled_at_ms\s*,\s*schedule_repeat_period\s*\}",
+        send_body) is not None,
+        "reliable intent must preserve silent/scheduled/repeat options")
+    require(re.search(
+        r"\bclient->send_text_once\(\s*conversation\s*,\s*intent->text\s*,"
+        r"\s*intent->request_id\s*,\s*intent->options\s*,\s*intent->formatting\s*\)",
+        send_body) is not None,
+        "reliable send must forward typed intent identity/options/formatting")
     print("[ok ] silent/scheduled sends still route through backend RPC")
 
     print("\nAll 4/4 desktop composer interaction scenarios passed.")
