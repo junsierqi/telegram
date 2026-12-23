@@ -32,17 +32,45 @@ def scenario_profile_modal_box_shape() -> None:
 def scenario_contacts_peer_list_actions() -> None:
     print("[scenario] Contacts dialog exposes peer_list_box-style actions")
     text = MAIN.read_text(encoding="utf-8")
+    owners = {}
+    for name in ("show_contacts_dialog", "show_peer_contact_form",
+                 "run_detail_contact_action", "show_contact_card_recipient"):
+        match = re.search(r"^    void " + re.escape(name) + r"\(.*?\)\s*\{(?P<body>.*?)^    \}",
+                          text, re.DOTALL | re.MULTILINE)
+        require(match is not None, f"missing Contacts action owner: {name}")
+        owners[name] = match.group("body")
+    contacts = owners["show_contacts_dialog"]
     for token in (
         "QAbstractItemView::SingleSelection",
-        'new QPushButton("Edit", dlg)',
-        'new QPushButton("Share", dlg)',
-        'new QPushButton("Delete", dlg)',
-        "client->edit_contact",
-        "client->share_contact",
-        "client->remove_contact",
+        'new NativeBoxButton("Add Contact", dlg)',
+        'new NativeBoxButton("Close", dlg)',
+        'new NativeBoxButton("Delete", dlg)',
+        'new NativeBoxButton("Cancel", dlg)',
+        "add->setVisible(!selecting)",
+        "refresh->setVisible(!selecting)",
+        "remove->setVisible(selecting)",
+        "cancel->setVisible(selecting)",
+        "remove->setEnabled(!selection->busy() && count > 0)",
+        "selection->blocks_navigation()",
+        "QObject::connect(list, &QListWidget::itemClicked, dlg, open_contact)",
+        "QObject::connect(list, &QListWidget::itemActivated, dlg, open_contact)",
+        "context_valid()",
+        "const auto selected = selection->selected_ids()",
+        "backend.remove_contacts(ids)",
     ):
-        require(token in text, f"missing Contacts action token: {token}")
-    print("[ok ] Contacts dialog owns retained edit/share/delete actions and routes selected peers")
+        require(token in contacts, f"missing Contacts action token: {token}")
+    detail = owners["run_detail_contact_action"]
+    for token in ('action==QLatin1String("edit_contact")',
+                  "show_peer_contact_form(target_user_id,true)",
+                  'action == QLatin1String("share_contact")',
+                  "show_contact_card_recipient(str(target_user_id))",
+                  "client->share_contact(target)", "client->remove_contact(target)"):
+        require(token in detail, f"missing contact detail action route: {token}")
+    require("client->edit_contact(target, display)" in owners["show_peer_contact_form"],
+            "contact edit form must retain the real edit RPC")
+    require("backend.send_contact_card(destination,contact)" in owners["show_contact_card_recipient"],
+            "project contact sharing must submit to the selected recipient")
+    print("[ok ] Contacts list keeps native selection actions and details retain edit/share/delete routes")
 
 
 def scenario_right_panel_backend_actions() -> None:
