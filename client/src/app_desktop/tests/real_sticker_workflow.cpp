@@ -521,7 +521,7 @@ QJsonObject verify_template_photo_copy(const std::shared_ptr<backend::ChatBacken
     const auto index = [&] { return visible_message_index(message.message_id, timeline); };
     require(wait_for([&] {
         const auto current = index();
-        return current.isValid() && !current.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull();
+        return current.isValid() && !current.data(BubbleMessageModel::ThumbnailRole).template value<QPixmap>().isNull();
     }), "the copied photo did not load in the actual message timeline");
     const auto* delegate = dynamic_cast<BubbleDelegate*>(timeline->itemDelegate());
     QStyleOptionViewItem option;
@@ -1108,7 +1108,7 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         require(before.ok && original.ok, "the nested sticker-set choice baseline is unavailable");
         const auto selectors_before = page->findChildren<NativeEmojiPanel*>().size();
         const auto dialog = open(source);
-        auto* install = dialog->findChild<QPushButton*>("stickerSetInstall");
+        auto* install = dialog->template findChild<QPushButton*>("stickerSetInstall");
         require(install && wait_for([&] { return install->isEnabled(); }), "the nested set installation state is unavailable");
         const auto initial_install_label = install->text();
         install->click();

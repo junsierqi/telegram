@@ -39640,7 +39640,7 @@ protected:
             }
             result.ok = true;
             return result;
-        }, [stories, status, save, selected = album.stories](const auto& result) {
+        }, [stories, status, save, selected = album.stories](const backend::StoryListResult& result) {
             if (!result.ok) { status->setText("Could not load your stories."); return; }
             for (const auto& item : result.stories) {
                 const auto caption = item.caption.empty()
