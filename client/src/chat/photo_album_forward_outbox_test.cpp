@@ -127,6 +127,119 @@ backend::PhotoAlbumForwardResult acknowledgement(const chat::PendingPhotoAlbumFo
     return result;
 }
 
+void verify_media_state() {
+    namespace media = telegram_like::client::media;
+    for (const auto count : {2U, 10U}) {
+        for (const bool videos_only : {false, true}) {
+            for (const bool silent : {false, true}) {
+                auto store = owned_store();
+                auto captured = independent_source(count);
+                for (std::size_t index = 0; index != captured.messages.size(); ++index) {
+                    if (videos_only || index % 2 == 1) {
+                        auto& message = captured.messages[index];
+                        message.mime_type = "video/mp4";
+                        message.filename = "video.mp4";
+                        message.document_media = media::DocumentMedia{media::DocumentMediaKind::Regular, 128, 72, 1000};
+                    }
+                }
+                const auto unchanged = snapshot(store);
+                require(!store.add_pending_photo_album_forward(captured, target)
+                    && snapshot(store) == unchanged, "Photo API accepted a media group");
+                backend::MessageForwardOptions options;
+                options.silent = silent;
+                const auto intent = store.add_pending_media_album_forward(captured, target, options);
+                require(intent && intent->media_album && intent->parts.size() == count,
+                    "Typed media original was refused");
+                auto reopened = owned_store();
+                std::istringstream input(snapshot(store));
+                require(reopened.load_from_stream(input), "Media original cache was refused");
+                const auto restored = reopened.pending_photo_album_forward(target, intent->parts.front().local_message_id);
+                require(restored == intent && reopened.retry_pending_photo_album_forward(target,
+                    intent->parts.back().local_message_id) == intent, "Cold Retry lost original media kind or options");
+                auto result = acknowledgement(*intent);
+                for (std::size_t index = 0; index != result.messages.size(); ++index) {
+                    result.messages[index].mime_type = captured.messages[index].mime_type;
+                    result.messages[index].filename = captured.messages[index].filename;
+                    result.messages[index].document_media = captured.messages[index].document_media;
+                }
+                auto bad = result;
+                for (auto& message : bad.messages) {
+                    message.mime_type = "image/png";
+                    message.document_media.reset();
+                }
+                const auto retained = snapshot(reopened);
+                require(!reopened.resolve_pending_photo_album_forward(*intent, bad)
+                    && snapshot(reopened) == retained, "Initial media receipt accepted a photo-only replacement");
+                auto foreign = *intent;
+                foreign.media_album = false;
+                require(!reopened.resolve_pending_photo_album_forward(foreign, result), "Original media kind changed at settlement");
+                require(reopened.resolve_pending_photo_album_forward(*intent, result), "Typed media acknowledgement was refused");
+                require(!reopened.pending_photo_album_forward(target, intent->parts.front().local_message_id),
+                    "Settled media group stayed pending");
+                // A replay may legitimately have no video left, or no visible members.
+                for (const bool empty : {false, true}) {
+                    auto current = owned_store();
+                    const auto pending = current.add_pending_media_album_forward(captured, target, options);
+                    require(pending.has_value(), "Current replay control failed admission");
+                    auto replay = acknowledgement(*pending);
+                    replay.replayed = true;
+                    replay.messages.clear();
+                    if (!empty && !videos_only) {
+                        replay.messages.push_back(acknowledgement(*pending).messages.front());
+                    }
+                    require(current.resolve_pending_photo_album_forward(*pending, replay),
+                        "Current sparse/empty media replay was refused");
+                }
+                const auto serialized = snapshot(store);
+                const auto marker = serialized.find("\"media_album\":true");
+                require(marker != std::string::npos, "Media kind was not persisted");
+                for (const auto& replacement : {"false", "1", "\"true\"", "null"}) {
+                    auto changed = serialized;
+                    changed.replace(marker + std::string("\"media_album\":").size(), 4, replacement);
+                    auto rejected = owned_store();
+                    const auto before = snapshot(rejected);
+                    std::istringstream invalid(changed);
+                    require(!rejected.load_from_stream(invalid) && snapshot(rejected) == before,
+                        "Malformed or mixed-kind media snapshot partially loaded");
+                }
+                const auto document_start = serialized.find("\"document_media\":");
+                require(document_start != std::string::npos, "Original video document metadata missing");
+                const auto value_start = document_start + std::string("\"document_media\":").size();
+                const auto value_end = serialized.find('}', value_start);
+                require(value_end != std::string::npos, "Original video document metadata incomplete");
+                for (const auto& replacement : {"null", "{}", "true", "[]",
+                        "{\"kind\":\"file\",\"width\":128,\"height\":72,\"duration_ms\":1000}"}) {
+                    auto changed = serialized;
+                    changed.replace(value_start, value_end - value_start + 1, replacement);
+                    auto rejected = owned_store();
+                    const auto before = snapshot(rejected);
+                    std::istringstream invalid(changed);
+                    require(!rejected.load_from_stream(invalid) && snapshot(rejected) == before,
+                        "Malformed video document partially loaded as a media original");
+                }
+                if (!videos_only) {
+                    auto changed = serialized;
+                    const auto photo = changed.find("\"mime_type\":\"image/png\"");
+                    require(photo != std::string::npos, "Mixed original photo metadata missing");
+                    changed.insert(photo, "\"document_media\":true,");
+                    auto rejected = owned_store();
+                    std::istringstream invalid(changed);
+                    require(!rejected.load_from_stream(invalid), "Malformed photo document became absent metadata");
+                }
+                auto scheduled = options;
+                scheduled.scheduled_at_ms = 1900000000000LL;
+                auto denied = owned_store();
+                const auto before = snapshot(denied);
+                require(!denied.add_pending_media_album_forward(captured, target, scheduled)
+                    && snapshot(denied) == before, "Unaccepted media forward schedule was admitted");
+            }
+        }
+    }
+    auto store = owned_store();
+    require(!store.add_pending_media_album_forward(independent_source(), target), "Media API admitted a photo-only original");
+    std::cout << "[ok] portable media forward original kind/cache/retry/current receipt boundaries\n";
+}
+
 void verify_independent_source() {
     for (const auto count : {2U, 10U}) {
         auto store = owned_store();
@@ -690,6 +803,7 @@ int main(int argc, char** argv) {
             verify_state();
             verify_silent_state();
             verify_scheduled_state();
+            verify_media_state();
         } else if (argc == 3 && std::string(argv[1]) == "emit") {
             emit_fixtures(argv[2]);
         } else if (argc == 4 && std::string(argv[1]) == "decode") {

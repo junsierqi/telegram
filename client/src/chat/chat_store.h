@@ -31,6 +31,7 @@ struct PendingPhotoAlbumForwardSource {
     backend::MessageForwardOptions options;
     std::optional<PhotoAlbumForwardCommentReference> comment;
     std::string confirmed_comment_message_id;
+    bool media_album = false;
     bool operator==(const PendingPhotoAlbumForwardSource&) const = default;
 };
 
@@ -181,6 +182,7 @@ struct PendingPhotoAlbumForward {
     backend::MessageForwardOptions options;
     std::vector<PendingPhotoAlbumForwardPart> parts;
     std::optional<PhotoAlbumForwardCommentReference> comment;
+    bool media_album = false;
     bool operator==(const PendingPhotoAlbumForward&) const = default;
 };
 
@@ -362,6 +364,10 @@ public:
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward(
         const PhotoAlbumForwardSourceSnapshot& source, const std::string& conversation_id,
         const backend::MessageForwardOptions& options = {}, const std::optional<PendingTextSend>& comment = {});
+    [[nodiscard]] std::optional<PendingPhotoAlbumForward> add_pending_media_album_forward(
+        const PhotoAlbumForwardSourceSnapshot& source, const std::string& conversation_id,
+        const backend::MessageForwardOptions& options = {},
+        const std::optional<PendingTextSend>& comment = {});
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> pending_photo_album_forward(
         const std::string& conversation_id, const std::string& local_message_id) const;
     [[nodiscard]] std::optional<PendingPhotoAlbumForward> retry_pending_photo_album_forward(
@@ -439,10 +445,15 @@ private:
     bool publish_send_receipt(const std::string& conversation_id, const std::string& request_id,
         const std::vector<std::string>& message_ids, const std::vector<backend::MessageResult>& messages,
         const std::string& ordered_after_message_id = {});
+    std::optional<PendingPhotoAlbumForward> add_pending_album_forward_source(
+        const PhotoAlbumForwardSourceSnapshot& source, const std::string& conversation_id,
+        const backend::MessageForwardOptions& options, const std::optional<PendingTextSend>& comment,
+        bool media_album);
     std::optional<PendingPhotoAlbumForward> add_pending_photo_album_forward_impl(
         const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
         const std::string& conversation_id, const backend::MessageForwardOptions& options,
-        const PendingTextSend* comment, const std::vector<Message>* source_preview = nullptr);
+        const PendingTextSend* comment, const std::vector<Message>* source_preview = nullptr,
+        bool media_album = false);
     std::vector<PendingPhotoAlbumForward> unconfirmed_photo_album_forwards(
         const PendingTextSend& comment) const;
     std::vector<PendingMessageForward> unconfirmed_message_forwards(const PendingTextSend& comment) const;

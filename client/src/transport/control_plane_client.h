@@ -690,7 +690,16 @@ public:
         const std::string& target_conversation_id, const std::string& request_id,
         const backend::MessageForwardOptions& options = {}) override;
 
+    [[nodiscard]] backend::PhotoAlbumForwardResult forward_media_album_once(
+        const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
+        const std::string& target_conversation_id, const std::string& request_id,
+        const backend::MessageForwardOptions& options = {}) override;
+
 private:
+    [[nodiscard]] backend::PhotoAlbumForwardResult forward_album_once(
+        const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
+        const std::string& target_conversation_id, const std::string& request_id,
+        const backend::MessageForwardOptions& options, bool media_album);
     [[nodiscard]] backend::PhotoAlbumSendResult send_album_once(
         const std::string& conversation_id, const std::vector<backend::PhotoAlbumUploadPart>& parts,
         const std::string& request_id, const backend::MessageSendOptions& options,

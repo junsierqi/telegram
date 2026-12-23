@@ -1200,6 +1200,14 @@ public:
         result.error_message = "Forwarding photo albums is unavailable for this provider.";
         return result;
     }
+    virtual PhotoAlbumForwardResult forward_media_album_once(
+            const std::string&, const std::vector<std::string>&, const std::string&,
+            const std::string&, const MessageForwardOptions& = {}) {
+        PhotoAlbumForwardResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Forwarding media albums is unavailable for this provider.";
+        return result;
+    }
     virtual MessageResult forward_message_once(
             const std::string&, const std::string&, const std::string&,
             const std::string&, const MessageForwardOptions& = {}) {

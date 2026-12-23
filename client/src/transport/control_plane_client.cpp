@@ -2943,6 +2943,8 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.media_album_send_supported = extract_bool(*payload_obj, "media_album_send_supported");
     result.media_album_send_schedule_supported = extract_bool(*payload_obj, "media_album_send_schedule_supported");
     result.photo_album_forward_supported = extract_bool(*payload_obj, "photo_album_forward_supported");
+    result.media_album_forward_supported = extract_bool(*payload_obj, "media_album_forward_supported");
+    result.media_album_forward_silent_supported = extract_bool(*payload_obj, "media_album_forward_silent_supported");
     result.message_forward_silent_supported = extract_bool(*payload_obj, "message_forward_silent_supported");
     result.photo_album_forward_silent_supported = extract_bool(*payload_obj, "photo_album_forward_silent_supported");
     result.message_forward_schedule_supported = extract_bool(*payload_obj, "message_forward_schedule_supported");
@@ -10833,13 +10835,30 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
         const std::string& target_conversation_id, const std::string& request_id,
         const backend::MessageForwardOptions& options) {
+    return forward_album_once(source_conversation_id, source_message_ids, target_conversation_id,
+        request_id, options, false);
+}
+
+backend::PhotoAlbumForwardResult ControlPlaneClient::forward_media_album_once(
+        const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
+        const std::string& target_conversation_id, const std::string& request_id,
+        const backend::MessageForwardOptions& options) {
+    return forward_album_once(source_conversation_id, source_message_ids, target_conversation_id,
+        request_id, options, true);
+}
+
+backend::PhotoAlbumForwardResult ControlPlaneClient::forward_album_once(
+        const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
+        const std::string& target_conversation_id, const std::string& request_id,
+        const backend::MessageForwardOptions& options, bool media_album) {
     backend::PhotoAlbumForwardResult result;
     const auto valid_identifier = [](const std::string& value, std::size_t maximum) {
         return !value.empty() && value.size() <= maximum && value.find('\0') == std::string::npos;
     };
     if (!valid_identifier(source_conversation_id, 128) || !valid_identifier(target_conversation_id, 128)
             || !backend::valid_send_request_id(request_id) || !options.valid()
-            || source_message_ids.size() < 2 || source_message_ids.size() > media::media_group_max_items) {
+            || source_message_ids.size() < 2 || source_message_ids.size() > media::media_group_max_items
+            || (media_album && options.scheduled_at_ms)) {
         result.error_code = "invalid_input_payload";
         return result;
     }
@@ -10870,8 +10889,9 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         result.error_code = "invalid_session";
         return result;
     }
-    if (!features.photo_album_forward_supported
-            || (original_options.silent && !features.photo_album_forward_silent_supported)
+    if (!(media_album ? features.media_album_forward_supported : features.photo_album_forward_supported)
+            || (original_options.silent && !(media_album ? features.media_album_forward_silent_supported
+                : features.photo_album_forward_silent_supported))
             || (original_options.scheduled_at_ms && !features.photo_album_forward_schedule_supported)) {
         result.error_code = "unsupported_provider";
         return result;
@@ -10884,7 +10904,7 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         manifest += quote(identifier);
     }
     manifest += ']';
-    const auto response = send_and_wait("photo_album_forward_request",
+    const auto response = send_and_wait(media_album ? "media_album_forward_request" : "photo_album_forward_request",
         "{\"source_conversation_id\":" + quote(source) + ",\"source_message_ids\":" + manifest
         + ",\"target_conversation_id\":" + quote(target) + ",\"request_id\":" + quote(key)
         + ",\"drop_author\":" + (original_options.drop_author ? "true" : "false")
@@ -10895,7 +10915,8 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
         result.error_code = "invalid_session";
         return result;
     }
-    const auto body = parse_domain_response(response, "photo_album_forward_response", result);
+    const auto body = parse_domain_response(response,
+        media_album ? "media_album_forward_response" : "photo_album_forward_response", result);
     if (!body) {
         if (result.error_code.empty()) {
             result.error_code = "bad_response";
@@ -10937,8 +10958,12 @@ backend::PhotoAlbumForwardResult ControlPlaneClient::forward_photo_album_once(
             return invalid();
         }
     }
-    auto receipt = read_photo_album_receipt(*body, target, key, actor, identifiers.size(), original_options.scheduled_at_ms);
-    if (!receipt) {
+    auto receipt = read_photo_album_receipt(*body, target, key, actor, identifiers.size(),
+        original_options.scheduled_at_ms, false, media_album);
+    if (!receipt || (media_album && !receipt->replayed
+            && std::none_of(receipt->messages.begin(), receipt->messages.end(), [](const auto& message) {
+                return media::is_regular_album_video(message.document_media, message.mime_type);
+            }))) {
         return invalid();
     }
     for (const auto& identifier : receipt->message_ids) {

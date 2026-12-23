@@ -41,12 +41,16 @@ SOURCES = (
     "client/cmake/DesktopApplication.cmake", "scripts/validate_desktop_photo_album_forward.py",
     "client/src/app_desktop/bubble_list_view.cpp", "client/src/transport/control_plane_client.cpp",
     "server/server/services/chat.py", "server/server/app.py",
+    "server/server/protocol.py", "scripts/validate_media_album_forwards.py",
+    "client/src/backend/backend_models.h", "client/src/backend/chat_backend.h",
+    "client/src/transport/control_plane_client.h",
 )
 
 
 def serve(pipe, database: str, port: int, fault: str, independent_source: bool,
           source_keys: tuple[str, ...] = ("native-forward-source",), drop_group_index: int = 0,
-          hold_comment_until: str = "") -> None:
+          hold_comment_until: str = "", media_album: bool = False,
+          feature_overrides: dict | None = None) -> None:
     try:
         app = ServerApplication(db_file=database)
         dispatch_original = app.dispatch
@@ -62,7 +66,7 @@ def serve(pipe, database: str, port: int, fault: str, independent_source: bool,
                 message = {**message, "payload": payload}
             if kind in {"saved_messages_group_history_request", "conversation_history_request"}:
                 observations["source_history"].append({"type": kind, "payload": payload})
-            if kind == "photo_album_forward_request" or (
+            if kind in {"photo_album_forward_request", "media_album_forward_request"} or (
                     kind in {"message_send", "message_send_formatted"} and payload.get("request_id")):
                 observations["requests"].append([kind, payload.get("request_id")])
             if kind in {"message_send", "message_send_formatted"} and payload.get("request_id"):
@@ -70,11 +74,18 @@ def serve(pipe, database: str, port: int, fault: str, independent_source: bool,
                     for name in ("request_id", "clear_draft", "formatting")})
             if kind in {"message_forward", "message_forward_with_options"}:
                 observations["scalar"] += 1
-            if kind in {"photo_album_upload_init_request", "attachment_upload_init_once_request"}:
+            if kind in {"photo_album_upload_init_request", "media_album_upload_init_request",
+                        "attachment_upload_init_once_request"}:
                 if payload.get("request_id") not in source_keys:
                     observations["new_uploads"] += 1
             response = dispatch_original(message, **options)
-            if response.get("type") == "photo_album_forward_response":
+            if response.get("type") == "account_features_response" and feature_overrides:
+                for name, value in feature_overrides.items():
+                    if value is None:
+                        response["payload"].pop(name, None)
+                    else:
+                        response["payload"][name] = value
+            if response.get("type") in {"photo_album_forward_response", "media_album_forward_response"}:
                 observations["groups"].append(response["payload"])
             elif response.get("type") == "message_deliver" and payload.get("request_id"):
                 observations["text"].append(response["payload"])
@@ -82,7 +93,8 @@ def serve(pipe, database: str, port: int, fault: str, independent_source: bool,
 
         app.dispatch = dispatch
         with ThreadedControlPlaneServer(("127.0.0.1", port), app) as server:
-            expected = "message_deliver" if fault == "text" else "photo_album_forward_response"
+            expected = ("message_deliver" if fault == "text" else
+                        "media_album_forward_response" if media_album else "photo_album_forward_response")
             group_responses = 0
 
             def reply_fault(frame: dict) -> bool:
@@ -121,11 +133,13 @@ def serve(pipe, database: str, port: int, fault: str, independent_source: bool,
 @contextmanager
 def service(database: Path, port: int = 0, fault: str = "", independent_source: bool = False,
             source_keys: tuple[str, ...] = ("native-forward-source",), drop_group_index: int = 0,
-            hold_comment_until: str = ""):
+            hold_comment_until: str = "", media_album: bool = False,
+            feature_overrides: dict | None = None):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=serve, args=(child, str(database), port, fault, independent_source,
-                                               source_keys, drop_group_index, hold_comment_until))
+                                               source_keys, drop_group_index, hold_comment_until,
+                                               media_album, feature_overrides))
     process.start()
     child.close()
     try:
@@ -156,6 +170,11 @@ def service(database: Path, port: int = 0, fault: str = "", independent_source: 
 
 
 def verify(args: argparse.Namespace) -> dict:
+    media_shape = getattr(args, "media_shape", None)
+    media_control = getattr(args, "media_control", "supported")
+    silent = getattr(args, "silent", False)
+    if media_shape:
+        from scripts.validate_media_album_forwards import owned_directory, parts, send_source
     binary = args.binary.resolve()
     evidence = args.evidence_dir.resolve()
     qt_bin = args.qt_bin.resolve()
@@ -181,7 +200,9 @@ def verify(args: argparse.Namespace) -> dict:
             continue
         destination = evidence / f"{case}-{count}"
         destination.mkdir()
-        with tempfile.TemporaryDirectory(prefix="owned-native-album-forward-") as temporary:
+        context = (owned_directory(destination, "runtime") if media_shape
+                   else tempfile.TemporaryDirectory(prefix="owned-native-album-forward-"))
+        with context as temporary:
             directory = Path(temporary).resolve()
             ui = directory / "ui"
             preferences = ui / "Telegram-like"
@@ -195,6 +216,23 @@ def verify(args: argparse.Namespace) -> dict:
                       "entry": "batch" if case.startswith("batch") else "stash" if case in {"stash", "saved-source-stash"} else "saved" if case in {"saved", "private"} else "ordinary",
                       "independent_source": case.startswith("saved-source"),
                       "comment": "" if case in {"saved", "private"} else "Original forward comment"}
+            feature_overrides = {}
+            if media_shape:
+                config.update(media_album=True, videos_only=media_shape == "videos", silent=silent)
+                if media_control != "supported":
+                    config["media_forward_refusal"] = True
+                    fault = ""
+                    if media_control == "schedule":
+                        config.update(scheduled=True, schedule_control="group", comment="", without_comment=True,
+                                      scheduled_at_ms=(int(time.time() * 1000) // 60000 + 10) * 60000)
+                    else:
+                        quiet = media_control.startswith("quiet-")
+                        config["media_quiet_refusal"] = quiet
+                        if quiet:
+                            config["silent"] = True
+                        name = "media_album_forward_silent_supported" if quiet else "media_album_forward_supported"
+                        choice = media_control.removeprefix("quiet-")
+                        feature_overrides[name] = {"missing": None, "false": False, "invalid": "true"}[choice]
             versions = []
 
             def launch(phase: str, port: int) -> dict:
@@ -204,8 +242,9 @@ def verify(args: argparse.Namespace) -> dict:
                            "--cache-file", str(ui / "owned-forward-cache"), "--smoke-save-dir", str(ui)]
                 with (destination / f"{phase}.log").open("w", encoding="utf-8") as log:
                     result = subprocess.run(command, cwd=ROOT, env=environment, stdout=log,
-                                            stderr=subprocess.STDOUT, timeout=120)
-                for path in ui.glob("album-forward-*"):
+                                            stderr=subprocess.STDOUT, timeout=90 if media_shape else 120)
+                for path in [*ui.glob("album-forward-*"), *ui.glob("media-album-video-*"),
+                             *ui.glob("scalar-forward-silent-menu*"), *ui.glob("scheduled-forward-*")]:
                     if path.is_file():
                         shutil.copy2(path, destination / path.name)
                 assert result.returncode == 0, f"Native forward {case}/{phase} failed; see {destination}"
@@ -215,7 +254,8 @@ def verify(args: argparse.Namespace) -> dict:
                 versions.append({"compile": version[1], "runtime": version[2]})
                 return json.loads((ui / f"album-forward-{phase}.json").read_text(encoding="utf-8"))
 
-            with service(database, fault=fault, independent_source=config["independent_source"]) as first:
+            with service(database, fault=fault, independent_source=config["independent_source"],
+                         media_album=bool(media_shape), feature_overrides=feature_overrides) as first:
                 first["evidence"] = destination / "first-service.json"
                 with Peer(("127.0.0.1", first["port"])) as alice, Peer(("127.0.0.1", first["port"])) as bob:
                     alice.login("alice")
@@ -226,9 +266,14 @@ def verify(args: argparse.Namespace) -> dict:
                         privacy = bob.request(MessageType.FORWARD_PRIVACY_UPDATE_REQUEST,
                                               {"revision": 0, "audience": "nobody"})
                         assert privacy["type"] == "forward_privacy_response", privacy
-                    original = send_album(bob if case in {"saved", "private"} else alice, "native-forward-source",
-                                          [PHOTOS[index % len(PHOTOS)] for index in range(count)],
-                                          conversation_id=source)
+                    actor = bob if case in {"saved", "private"} else alice
+                    if media_shape:
+                        source_members = parts(media_shape, count)
+                        original = send_source(actor, "native-forward-source", source_members, source)
+                    else:
+                        original = send_album(actor, "native-forward-source",
+                                              [PHOTOS[index % len(PHOTOS)] for index in range(count)],
+                                              conversation_id=source)
                     config.update(source=source, destination=saved if case in {"saved", "private"} else PEER,
                                   ids=list(reversed(original["message_ids"])) if count == 10 else original["message_ids"],
                                   ordered_ids=original["message_ids"])
@@ -241,6 +286,11 @@ def verify(args: argparse.Namespace) -> dict:
                 sent = launch("first", first["port"])
             observations = first["result"]
             assert observations["scalar"] == 0 and observations["new_uploads"] == 0
+            if media_shape and media_control != "supported":
+                assert sent["media_forward_refused"] and not observations["requests"]
+                records.append(dict(case=case, count=count, media_shape=media_shape,
+                                    control=media_control, passed=True, no_rpc=True))
+                continue
             if config["independent_source"]:
                 assert sent["source_not_imported"]
                 assert len([item for item in observations["source_history"]
@@ -279,7 +329,8 @@ def verify(args: argparse.Namespace) -> dict:
             assert sent["comment_confirmed"] == (not comment_key or fault == "group")
             assert observations["dropped"] == ([comment_key] if fault == "text" else [key] if fault == "group" else [])
             assert len(observations["groups"]) == (1 if fault == "group" else 0)
-            with service(database, first["port"], independent_source=config["independent_source"]) as restored:
+            with service(database, first["port"], independent_source=config["independent_source"],
+                         media_album=bool(media_shape)) as restored:
                 restored["evidence"] = destination / "restore-service.json"
                 visible_ids = list(receipt.message_ids) if receipt else []
                 if case in {"source-gone", "target-partial", "target-empty", "comment-gone", "comment-edited"}:
@@ -333,7 +384,16 @@ def verify(args: argparse.Namespace) -> dict:
                         for index, member in enumerate(members):
                             original_index = list(receipt.message_ids).index(member["message_id"]) if receipt else index
                             photo = PHOTOS[original_index % len(PHOTOS)]
-                            assert member["text"] == ("" if options == 2 else photo[2])
+                            expected = source_members[original_index] if media_shape else {
+                                "text": photo[2], "body": photo[1], "mime_type": "image/png"}
+                            assert member["text"] == ("" if options == 2 else expected["text"])
+                            if media_shape:
+                                assert member["mime_type"] == expected["mime_type"]
+                                assert member["filename"] == expected["filename"]
+                                assert member.get("document_media") == expected.get("document_media")
+                                assert member.get("formatting") == (None if options == 2
+                                    else original["messages"][original_index].get("formatting"))
+                                assert member["silent"] is silent
                             assert bool(member.get("forwarded_from_sender_user_id")) == (options == 0 and case != "private")
                             if case == "private":
                                 assert member["forwarded_from_name"] == "Bob"
@@ -341,7 +401,7 @@ def verify(args: argparse.Namespace) -> dict:
                             fetched = recipient.request(MessageType.ATTACHMENT_FETCH_REQUEST,
                                                         {"attachment_id": member["attachment_id"]})
                             assert fetched["type"] == "attachment_fetch_response", fetched
-                            assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == photo[1]
+                            assert base64.b64decode(fetched["payload"]["content_b64"], validate=True) == expected["body"]
             assert recovered["request_id"] == key and restored["result"]["scalar"] == 0
             if config["independent_source"]:
                 assert recovered["source_not_imported"]
@@ -360,6 +420,8 @@ def verify(args: argparse.Namespace) -> dict:
                 assert response["source_message_ids"] == config["ordered_ids"]
                 assert response["drop_author"] == (options > 0)
                 assert response["drop_media_captions"] == (options == 2)
+                if media_shape:
+                    assert response["silent"] is silent
                 retried_text = restored["result"]["text"]
                 assert len(retried_text) == (1 if comment_key and fault != "group" else 0)
                 assert not retried_text or retried_text[0]["request_id"] == comment_key
@@ -374,7 +436,7 @@ def verify(args: argparse.Namespace) -> dict:
     assert source_hashes == {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in SOURCES}
     return {"passed": True, "cases": records, "source_sha256": source_hashes, "binary_sha256": digest,
             "validation_type": "real-product-path native Qt/Core/SDK/TCP/SQLite/protected cache/processes",
-            "fixtures": "Generated PNGs, committed text/group reply loss, explicit disconnect/cache denial",
+            "fixtures": "Generated PNGs/hash-bound MP4 when selected,committed text/group reply loss,explicit disconnect/cache denial/capability overrides",
             "whole_stage_accepted": False, "other_platforms_accepted": False}
 
 
@@ -390,6 +452,10 @@ def main() -> None:
         "source-gone", "target-partial", "target-empty", "comment-gone", "comment-edited", "cancel", "closed", "batch", "batch-retry", "comment-retry",
         "saved-source", "saved-source-stash"))
     parser.add_argument("--count", action="append", type=int, choices=(2, 10))
+    parser.add_argument("--media-shape", choices=("mixed", "videos"))
+    parser.add_argument("--silent", action="store_true")
+    parser.add_argument("--media-control", choices=("supported", "missing", "false", "invalid",
+        "quiet-missing", "quiet-false", "quiet-invalid", "schedule"), default="supported")
     args = parser.parse_args()
     report = verify(args)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

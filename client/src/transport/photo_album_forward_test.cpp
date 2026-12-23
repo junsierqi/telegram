@@ -104,6 +104,88 @@ void verify_scheduled(telegram_like::client::transport::ControlPlaneClient& clie
         && repeat.messages.size() == result.messages.size(), "Exact scheduled retry changed canonical receipt");
 }
 
+void verify_media(telegram_like::client::transport::ControlPlaneClient& client,
+        const telegram_like::client::transport::JsonObject& fields, const std::string& mode,
+        const std::string& source, const std::vector<std::string>& identifiers, const std::string& target,
+        const std::string& first, const std::string& second, bool silent, unsigned short port) {
+    namespace transport = telegram_like::client::transport;
+    namespace media = telegram_like::client::media;
+    telegram_like::client::backend::MessageForwardOptions options;
+    options.silent = silent;
+    options.drop_author = mode.find("drop-author") != std::string::npos || mode.find("drop-captions") != std::string::npos;
+    options.drop_media_captions = mode.find("drop-captions") != std::string::npos;
+    if (mode == "media-schedule-refused") {
+        options.scheduled_at_ms = 1900000000000LL;
+    }
+    const auto key = transport::string_or_empty(fields, "request_id");
+    auto result = client.forward_media_album_once(source, identifiers, target, key, options);
+    if (mode == "media-old-capability" || mode == "media-schedule-refused" || mode == "media-revoked") {
+        require(!result.ok && result.messages.empty() && result.message_ids.empty(), "Media refusal exposed messages");
+        if (mode != "media-revoked") {
+            require(result.error_code == (mode == "media-schedule-refused" ? "invalid_input_payload" : "unsupported_provider"),
+                "Media forwarding ignored explicit capability/date boundary");
+        } else {
+            require(result.error_code == transport::string_or_empty(fields, "expected_error"),
+                "Media forwarding refused for an unexpected reason");
+        }
+        return;
+    }
+    if (mode.starts_with("media-bad-") || mode == "media-lost") {
+        require(!result.ok && result.messages.empty() && result.message_ids.empty()
+            && result.error_code == (mode == "media-lost" ? "transport_error" : "bad_response"),
+            "Malformed or uncertain media receipt was exposed");
+        if (mode == "media-lost") {
+            client.disconnect();
+            require(client.connect("127.0.0.1", port) && client.login("alice", "alice_pw", "media-forward-retry").ok,
+                "Owned media forward reconnect failed");
+        }
+        result = client.forward_media_album_once(source, identifiers, target, key, options);
+    }
+    require(result.ok && result.request_id == key && result.source_conversation_id == source
+        && result.source_message_ids == identifiers && result.conversation_id == target
+        && result.message_ids.size() == identifiers.size() && result.silent == silent
+        && result.drop_author == options.drop_author && result.drop_media_captions == options.drop_media_captions,
+        "Original media forwarding identity/options changed");
+    require(result.replayed == (mode.starts_with("media-current-") || mode.starts_with("media-bad-")
+        || mode == "media-lost"), "Media current receipt replay flag changed");
+    if (const auto* canonical = transport::find_member(fields, "canonical_ids")) {
+        const auto* ids = canonical->as_array();
+        require(ids && ids->size() == result.message_ids.size(), "Original canonical media IDs missing");
+        for (std::size_t index = 0; index != ids->size(); ++index) {
+            require((*ids)[index].as_string() && *(*ids)[index].as_string() == result.message_ids[index],
+                "Current media replay recreated original IDs");
+        }
+    }
+    const auto* count = transport::find_member(fields, "visible_count");
+    require(count && std::get_if<double>(&count->storage)
+        && result.messages.size() == static_cast<std::size_t>(std::get<double>(count->storage)),
+        "Current media receipt restored deleted members");
+    const auto* videos_value = transport::find_member(fields, "videos_only");
+    const auto* videos = videos_value ? std::get_if<bool>(&videos_value->storage) : nullptr;
+    require(videos, "Missing owned video shape");
+    const bool videos_only = *videos;
+    for (const auto& message : result.messages) {
+        const auto found = std::find(result.message_ids.begin(), result.message_ids.end(), message.message_id);
+        require(found != result.message_ids.end(), "Media current member lost original receipt identity");
+        const auto position = static_cast<std::size_t>(found - result.message_ids.begin());
+        const bool video = videos_only || position % 2 == 1;
+        require(video ? media::is_regular_album_video(message.document_media, message.mime_type)
+            : !message.document_media && message.mime_type == "image/png", "Media member type changed");
+        require(message.silent == silent && !message.scheduled && !message.scheduled_at_ms
+            && !message.schedule_repeat_period && message.grouped_id == result.messages.front().grouped_id,
+            "Media forwarding group/delivery mode changed");
+        const auto bytes = client.fetch_attachment(message.attachment_id);
+        require(bytes.ok && bytes.content == (video ? second : first), "Original forwarded media bytes changed");
+        require(message.text == (options.drop_media_captions ? ""
+            : mode == "media-current-edited" && position == 0 ? "Current forwarded edit"
+                : "Media " + std::to_string(position)),
+            "Original media caption changed");
+    }
+    const auto replay = client.forward_media_album_once(source, identifiers, target, key, options);
+    require(replay.ok && replay.replayed && replay.message_ids == result.message_ids
+        && replay.messages.size() == result.messages.size(), "Media replay duplicated or restored messages");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -144,6 +226,12 @@ int main(int argc, char** argv) {
         std::string key = "sdk.photo.album.forward";
         backend::MessageForwardOptions options;
         options.silent = silent;
+        if (mode.starts_with("media-")) {
+            verify_media(*client, fields, mode, source, identifiers, target, first, second, silent,
+                static_cast<unsigned short>(port));
+            std::cout << "[ok] ordinary media forward SDK " << mode << '\n';
+            return 0;
+        }
         if (const auto* date_value = transport::find_member(fields, "scheduled_at_ms")) {
             const auto* date = std::get_if<double>(&date_value->storage);
             require(date && std::isfinite(*date) && *date > 0 && *date <= 253402300799999.0

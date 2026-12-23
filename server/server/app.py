@@ -2924,10 +2924,13 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type == MessageType.PHOTO_ALBUM_FORWARD_REQUEST:
+        if message_type in (MessageType.PHOTO_ALBUM_FORWARD_REQUEST, MessageType.MEDIA_ALBUM_FORWARD_REQUEST):
             try:
                 assert isinstance(payload, PhotoAlbumForwardRequestPayload)
-                identifiers, messages, replayed = self.chat_service.forward_photo_album_once(
+                media_album = message_type == MessageType.MEDIA_ALBUM_FORWARD_REQUEST
+                forward = (self.chat_service.forward_media_album_once if media_album
+                           else self.chat_service.forward_photo_album_once)
+                identifiers, messages, replayed = forward(
                     source_conversation_id=payload.source_conversation_id,
                     source_message_ids=payload.source_message_ids,
                     target_conversation_id=payload.target_conversation_id,
@@ -2952,7 +2955,8 @@ class ServerApplication:
                                                            messages[0].formatting),
                         )
                 return make_response(
-                    MessageType.PHOTO_ALBUM_FORWARD_RESPONSE, correlation_id=correlation_id,
+                    (MessageType.MEDIA_ALBUM_FORWARD_RESPONSE if media_album
+                     else MessageType.PHOTO_ALBUM_FORWARD_RESPONSE), correlation_id=correlation_id,
                     session_id=session_id, actor_user_id=session.user_id,
                     payload=PhotoAlbumForwardResponsePayload(
                         payload.source_conversation_id, payload.source_message_ids,
@@ -6233,6 +6237,8 @@ class ServerApplication:
                 media_album_send_supported=True,
                 media_album_send_schedule_supported=True,
                 photo_album_forward_supported=True,
+                media_album_forward_supported=True,
+                media_album_forward_silent_supported=True,
                 message_forward_silent_supported=True,
                 photo_album_forward_silent_supported=True,
                 message_forward_schedule_supported=True,

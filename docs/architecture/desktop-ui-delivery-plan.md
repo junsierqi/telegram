@@ -5861,3 +5861,36 @@ and a separate common-caption-anchor inquiry remain outside this milestone.
 No original pending operation is rewritten. Full-page/platform/provider/system/
 package acceptance and stages one/two remain separate open checkpoints; mobile
 and Wallet remain later stages.
+
+## TASK-385 / REQ-139: ordinary media-group reference forwarding
+
+The bounded feature is ordinary and silent forwarding of 2–10 ordered members
+from one visible PNG/RegularMP4
+group containing video. Existing recipient, attribution/caption options, comment
+ordering, Stash, protected pending references and manual Retry are reused through
+the Qt-free Core, typed SDK and authoritative Python service. Old photo-only
+entry points and fingerprints keep their original meaning; media forwarding has
+separate default-false capabilities and request/response names.
+
+The existing source marker and pending group carry an optional true-only media
+discriminator. It survives source deletion and client/service restart. The common
+service transaction still resolves current source content, authorizes each member
+and atomically persists messages and the original receipt. Replay returns stable
+original IDs with current visible destination members. Batch deletion for everyone
+intentionally removes request keys from tombstones; replay checks their retained
+sender and skips their content while still checking request keys on visible rows.
+This also repairs the corresponding photo-only replay boundary.
+
+Acceptance covers JSON/SQLite ordinary/silent mixed/video groups, options,
+exact receiver bytes, save failure, late photo/video permission revocation, kind
+conflicts and sparse/empty replay after deletion. Fresh actual and complete-index
+candidate builds, Core/SDK/native process recovery, grouped video controls,
+exact-original visual review and retained overall regressions are required before
+a local commit. Current evidence belongs to the task ledger and milestone files.
+New native fixtures use a 90-second process limit; existing photo fixtures retain
+their original 120-second limit and default cases. Player/decode/RPC limits remain.
+
+Once-scheduled media forwarding, a single selected grouped video, new media kinds,
+repeat/TTL/encoding/covers, a common-caption-anchor rewrite and broader multi-group
+acceptance remain separate work. Full-page/platform/provider/system/package and
+the first two stages are still open. Android/iOS and Wallet remain later stages.

@@ -4394,6 +4394,47 @@ class ChatService:
         silent: bool = False,
         scheduled_at_ms: int = 0,
     ) -> tuple[list[str], list[MessageDeliverPayload], bool]:
+        return self._forward_album_once(
+            source_conversation_id=source_conversation_id, source_message_ids=source_message_ids,
+            target_conversation_id=target_conversation_id, actor_user_id=actor_user_id,
+            request_id=request_id, drop_author=drop_author, drop_media_captions=drop_media_captions,
+            silent=silent, scheduled_at_ms=scheduled_at_ms, media_album=False,
+        )
+
+    def forward_media_album_once(
+        self,
+        *,
+        source_conversation_id: str,
+        source_message_ids: list[str],
+        target_conversation_id: str,
+        actor_user_id: str,
+        request_id: str,
+        drop_author: bool = False,
+        drop_media_captions: bool = False,
+        silent: bool = False,
+        scheduled_at_ms: int = 0,
+    ) -> tuple[list[str], list[MessageDeliverPayload], bool]:
+        return self._forward_album_once(
+            source_conversation_id=source_conversation_id, source_message_ids=source_message_ids,
+            target_conversation_id=target_conversation_id, actor_user_id=actor_user_id,
+            request_id=request_id, drop_author=drop_author, drop_media_captions=drop_media_captions,
+            silent=silent, scheduled_at_ms=scheduled_at_ms, media_album=True,
+        )
+
+    def _forward_album_once(
+        self,
+        *,
+        source_conversation_id: str,
+        source_message_ids: list[str],
+        target_conversation_id: str,
+        actor_user_id: str,
+        request_id: str,
+        drop_author: bool = False,
+        drop_media_captions: bool = False,
+        silent: bool = False,
+        scheduled_at_ms: int = 0,
+        media_album: bool = False,
+    ) -> tuple[list[str], list[MessageDeliverPayload], bool]:
         request_id = validate_send_request_id(request_id)
         if (not request_id
                 or not all(isinstance(value, str) and value and len(value) <= 128 and "\0" not in value
@@ -4405,10 +4446,12 @@ class ChatService:
                 or type(drop_author) is not bool or type(drop_media_captions) is not bool
                 or type(silent) is not bool
                 or type(scheduled_at_ms) is not int or not 0 <= scheduled_at_ms <= 253_402_300_799_999
+                or (media_album and scheduled_at_ms)
                 or (drop_media_captions and not drop_author)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose an ordered photo album and valid forwarding options.")
         original_intent = {
-            "kind": "photo_album_forward", "source_conversation_id": source_conversation_id,
+            "kind": "media_album_forward" if media_album else "photo_album_forward",
+            "source_conversation_id": source_conversation_id,
             "source_message_ids": source_message_ids, "target_conversation_id": target_conversation_id,
             "drop_author": drop_author, "drop_media_captions": drop_media_captions,
         }
@@ -4439,7 +4482,7 @@ class ChatService:
                             raise
                         continue
                     if (message.get("sender_user_id") != actor_user_id
-                            or message.get("send_request_id") != request_id):
+                            or (not message.get("deleted") and message.get("send_request_id") != request_id)):
                         raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "The stored album identity does not match.")
                     if not message.get("deleted"):
                         current.append(self._message_delivery(target_conversation_id, message))
@@ -4454,16 +4497,30 @@ class ChatService:
             group = optional_media_group_id(originals[0].get("grouped_id", ""))
             if not group or order != sorted(order):
                 raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose photos in their original album order.")
+            video_count = 0
             for message in originals:
                 if message.get("deleted"):
                     raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
                 filename, mime_type, size_bytes = self._attachment_meta(message)
-                validate_photo_metadata(filename, mime_type, size_bytes)
+                if media_album and mime_type == "video/mp4":
+                    document = validate_document_media(message.get("document_media"), mime_type)
+                    if (document["kind"] != "regular" or not document["width"]
+                            or not document["height"] or not document["duration_ms"]
+                            or size_bytes <= 0 or size_bytes > MAX_CHUNKED_UPLOAD_BYTES):
+                        raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+                    video_count += 1
+                else:
+                    validate_photo_metadata(filename, mime_type, size_bytes)
+                    if media_album and message.get("document_media") is not None:
+                        raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
                 if (message.get("scheduled") or message.get("grouped_id") != group
+                        or (not media_album and message.get("document_media"))
                         or not message.get("attachment_id")
                         or any(message.get(name) for name in (
-                            "document_media", "contact_card", "poll", "checklist", "call_action", "pin_action"))):
+                            "contact_card", "poll", "checklist", "call_action", "pin_action"))):
                     raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose visible photos from one album.")
+            if media_album and not video_count:
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
             destination_group = optional_media_group_id(new_media_group_id())
             if (not destination_group or destination_group == group
                     or any(message.get("grouped_id") == destination_group for message in target.messages)):

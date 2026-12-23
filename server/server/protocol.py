@@ -762,6 +762,8 @@ class MessageType(StrEnum):
     MEDIA_ALBUM_SEND_RESPONSE = "media_album_send_response"
     PHOTO_ALBUM_FORWARD_REQUEST = "photo_album_forward_request"
     PHOTO_ALBUM_FORWARD_RESPONSE = "photo_album_forward_response"
+    MEDIA_ALBUM_FORWARD_REQUEST = "media_album_forward_request"
+    MEDIA_ALBUM_FORWARD_RESPONSE = "media_album_forward_response"
     # Phone-number + OTP authentication (M90)
     PHONE_OTP_REQUEST = "phone_otp_request"
     PHONE_OTP_REQUEST_RESPONSE = "phone_otp_request_response"
@@ -1911,6 +1913,8 @@ class AccountFeaturesResponsePayload:
     photo_album_send_schedule_supported: bool = False
     media_album_send_supported: bool = False
     media_album_send_schedule_supported: bool = False
+    media_album_forward_supported: bool = False
+    media_album_forward_silent_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -4457,7 +4461,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.PUSH_TOKEN_LIST_REQUEST:
         return {}
-    if message_type == MessageType.PHOTO_ALBUM_FORWARD_REQUEST:
+    if message_type in (MessageType.PHOTO_ALBUM_FORWARD_REQUEST, MessageType.MEDIA_ALBUM_FORWARD_REQUEST):
         required = {"source_conversation_id", "source_message_ids", "target_conversation_id", "request_id"}
         allowed = required | {"drop_author", "drop_media_captions", "silent", "scheduled_at_ms"}
         if (not isinstance(payload, dict) or required - set(payload) or set(payload) - allowed

@@ -38,6 +38,7 @@ struct PhotoAlbumForwardSmokeActions {
     std::function<void(const QJsonObject&)> verify_video;
     std::function<void(const QJsonObject&)> verify_animation;
     std::function<void(const QJsonObject&)> verify_audio;
+    std::function<void(const std::string&)> exercise_video;
 };
 void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions);
 } // namespace telegram_like::client::app_desktop

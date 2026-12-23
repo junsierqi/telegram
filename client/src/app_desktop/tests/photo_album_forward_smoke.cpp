@@ -93,7 +93,8 @@ bool failed(const chat::ChatStore& store) {
     return count == intent->parts.size();
 }
 bool frames_match(const PhotoAlbumForwardSmokeActions& actions, const std::vector<std::string>& identifiers,
-        int photo_offset = 0, BubbleListView* source_view = nullptr) {
+        int photo_offset = 0, BubbleListView* source_view = nullptr,
+        bool media_album = false, bool videos_only = false) {
     auto* view = source_view ? source_view : actions.host->findChild<BubbleListView*>("chatMessages");
     if (!view || !view->model() || identifiers.empty()) {
         return false;
@@ -104,7 +105,9 @@ bool frames_match(const PhotoAlbumForwardSmokeActions& actions, const std::vecto
         auto group = index.data(BubbleMessageModel::PhotoGroupRole).toList();
         if (group.empty()) {
             group.push_back(QVariantMap{{"id", index.data(BubbleMessageModel::MessageIdRole)},
-                {"frame", index.data(BubbleMessageModel::ThumbnailRole)}});
+                {"frame", index.data(BubbleMessageModel::ThumbnailRole)},
+                {"video", index.data(BubbleMessageModel::AttachmentMimeRole).toString() == "video/mp4"},
+                {"duration_ms", index.data(BubbleMessageModel::VideoDurationRole)}});
         }
         for (const auto& value : group) {
             const auto item = value.toMap();
@@ -119,6 +122,16 @@ bool frames_match(const PhotoAlbumForwardSmokeActions& actions, const std::vecto
             }
             const auto photo_index = static_cast<std::size_t>(found - identifiers.begin()) + photo_offset;
             const auto image = frame.toImage();
+            const bool video = media_album && (videos_only || photo_index % 2 == 1);
+            if (item.value("video").toBool() != video) {
+                return false;
+            }
+            if (video) {
+                if (item.value("duration_ms").toLongLong() != 1000 || image.width() <= 0 || image.height() <= 0) {
+                    return false;
+                }
+                continue;
+            }
             const auto expected = photo_index % 2 == 0 ? QColor(220, 40, 60) : QColor(20, 100, 210);
             if (image.pixelColor(image.width() / 2, image.height() / 2) != expected) {
                 return false;
@@ -170,6 +183,8 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
     const auto config = QJsonDocument::fromJson(read(folder.filePath("album-forward-input.json"))).object();
     const auto phase = config.value("phase").toString();
     const auto scenario = config.value("case").toString();
+    const bool media_album = config.value("media_album").toBool();
+    const bool videos_only = config.value("videos_only").toBool();
     if (phase == "first") {
         actions.sign_in();
     } else {
@@ -190,9 +205,12 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
         }
         require(wait_for([&] {
             return frames_match(actions, source_ids, 0, independent_source
-                ? dynamic_cast<BubbleListView*>(actions.source_view()) : nullptr);
+                ? dynamic_cast<BubbleListView*>(actions.source_view()) : nullptr, media_album, videos_only);
         }),
             "Actual original source photo pixels unavailable before forwarding");
+        if (media_album) {
+            capture(actions, folder, "album-forward-source.png");
+        }
         if (independent_source) {
             auto* view = dynamic_cast<BubbleListView*>(actions.source_view());
             require(view && view->model(), "Independent source view disappeared");
@@ -223,8 +241,23 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
             for (const auto& item : config.value("ordered_ids").toArray()) {
                 sources.push_back(item.toString().toStdString());
             }
-            const auto rollback = independent.add_pending_photo_album_forward(
-                config.value("source").toString().toStdString(), sources, destination, {}, *comment);
+            const auto source = config.value("source").toString().toStdString();
+            chat::PhotoAlbumForwardSourceSnapshot captured{
+                independent.account_scope(), independent.current_user_id(), source, {}};
+            if (media_album) {
+                for (const auto& peer : independent.conversation_view()) {
+                    if (peer.conversation_id == source) {
+                        for (const auto& row : peer.messages) {
+                            if (std::find(sources.begin(), sources.end(), row.message_id) != sources.end()) {
+                                captured.messages.push_back(row);
+                            }
+                        }
+                    }
+                }
+            }
+            const auto rollback = media_album
+                ? independent.add_pending_media_album_forward(captured, destination, {}, *comment)
+                : independent.add_pending_photo_album_forward(source, sources, destination, {}, *comment);
             require(rollback && independent.rollback_pending_photo_album_forward(*rollback),
                 "Group admission rollback failed");
             const auto kept = independent.pending_text_send(destination, local);
@@ -232,6 +265,16 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
                 && kept->options == comment->options
                 && !independent.pending_photo_album_forward(destination, rollback->parts.front().local_message_id),
                 "Group admission rollback changed a pre-existing text operation");
+        }
+        if (config.value("media_forward_refusal").toBool()) {
+            actions.send(config);
+            require(!pending(actions.store()) && !pending(disk(actions)),
+                "Refused media forwarding retained a pending operation");
+            require(!config.value("media_quiet_refusal").toBool() || actions.draft_kept(),
+                "Unsupported quiet media forwarding changed its staged draft");
+            capture(actions, folder, "album-forward-refused.png");
+            write(folder, phase, {{"media_forward_refused", true}});
+            return;
         }
         if (scenario == "offline" || scenario == "remove") {
             actions.disconnect();
@@ -313,14 +356,16 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
         require(intent && pending(disk(actions)) == intent, "Original native group was not durably retained");
         require_independent_source_absent(actions.store(), config);
         require_independent_source_absent(disk(actions), config);
-        require(intent->parts.size() == static_cast<std::size_t>(config.value("count").toInt()),
+        require(intent->media_album == media_album
+            && intent->options.silent == config.value("silent").toBool()
+            && intent->parts.size() == static_cast<std::size_t>(config.value("count").toInt()),
             "Native original member count changed");
         require(actions.composer_text() == "Newer forward draft", "Late failure replaced newer draft");
         std::vector<std::string> local_ids;
         for (const auto& part : intent->parts) {
             local_ids.push_back(part.local_message_id);
         }
-        require(wait_for([&] { return frames_match(actions, local_ids); }),
+        require(wait_for([&] { return frames_match(actions, local_ids, 0, nullptr, media_album, videos_only); }),
             "Native pending reference thumbnails differ from source photo pixels");
         capture(actions, folder, "album-forward-pending.png");
         write(folder, phase, {{"request_id", QString::fromStdString(intent->request_id)},
@@ -333,7 +378,8 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
         return;
     }
     const auto original = pending(actions.store());
-    require(original && failed(actions.store()), "Fresh GUI failed to restore original failed group");
+    require(original && original->media_album == media_album && failed(actions.store()),
+        "Fresh GUI failed to restore original typed failed group");
     const bool retry_comment = scenario == "comment-retry";
     require(!retry_comment || original->comment.has_value(), "Comment Retry control has no original comment");
     auto* menu = actions.open_menu(retry_comment ? original->comment->local_message_id : original->parts.back().local_message_id);
@@ -368,8 +414,27 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
     require(remove ? identifiers.empty() : identifiers.size() == config.value("visible_count").toInt(static_cast<int>(original->parts.size())),
         "Native canonical result group/member mapping changed");
     if (!remove && !canonical_ids.empty()) {
-        require(wait_for([&] { return frames_match(actions, canonical_ids, config.value("photo_offset").toInt()); }),
+        require(wait_for([&] { return frames_match(actions, canonical_ids, config.value("photo_offset").toInt(),
+            nullptr, media_album, videos_only); }),
             "Native canonical forward thumbnails differ from original photo pixels");
+        if (media_album) {
+            std::vector<std::string> videos;
+            for (const auto& peer : actions.store().conversation_view()) {
+                for (const auto& row : peer.messages) {
+                    if (std::find(canonical_ids.begin(), canonical_ids.end(), row.message_id) != canonical_ids.end()
+                            && row.document_media && row.mime_type == "video/mp4") {
+                        videos.push_back(row.message_id);
+                    }
+                }
+            }
+            if (!videos.empty()) {
+                require(static_cast<bool>(actions.exercise_video), "Grouped forwarding player action unavailable");
+                actions.exercise_video(videos.front());
+                if (videos.back() != videos.front()) {
+                    actions.exercise_video(videos.back());
+                }
+            }
+        }
     }
     capture(actions, folder, "album-forward-restored.png");
     write(folder, phase, {{"request_id", QString::fromStdString(original->request_id)},

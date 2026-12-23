@@ -52056,6 +52056,247 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return show_prepared_files({std::move(file)});
     }
 
+    void exercise_owned_album_video(const std::string& identifier, const QString& expected_composer) {
+        const auto require = [](bool condition, const char* message) {
+            if (!condition) {
+                throw std::runtime_error(message);
+            }
+        };
+        const auto wait = [](const std::function<bool()>& predicate) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!predicate() && timer.elapsed() < 5000) {
+                qApp->processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(5);
+            }
+            return predicate();
+        };
+        auto* delegate = dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
+        require(delegate && messages_->model(), "Actual album delegate unavailable");
+        bool clicked = false;
+        int album_members = 0;
+        const bool queue_context = scheduled_history_active();
+        const auto queued_draft = composer_snapshot();
+        const auto regular_draft = scheduled_regular_draft_;
+        const auto same_draft = [this](const auto& left, const auto& right) {
+            return composer_snapshot_state(left) == composer_snapshot_state(right)
+                && left.mode == right.mode && left.target == right.target;
+        };
+        const auto saved_volume = QSettings().value("media/video_volume");
+        const auto restore_volume = qScopeGuard([&] {
+            if (photo_viewer_) {
+                photo_viewer_->close();
+            }
+            if (saved_volume.isValid()) {
+                QSettings().setValue("media/video_volume", saved_volume);
+            } else {
+                QSettings().remove("media/video_volume");
+            }
+        });
+        QSettings().setValue("media/video_volume", 0.);
+        for (int row = 0; row < messages_->model()->rowCount() && !clicked; ++row) {
+            const auto index = messages_->model()->index(row, 0);
+            const auto members = index.data(desktop_ui::BubbleMessageModel::PhotoGroupRole).toList();
+            QVector<QSize> sizes;
+            int member_index = -1;
+            for (int position = 0; position < members.size(); ++position) {
+                const auto member = members[position].toMap();
+                sizes.push_back(member.value("size").toSize());
+                if (member.value("id").toString() == qstr(identifier)) {
+                    member_index = position;
+                }
+            }
+            const bool singleton = members.empty()
+                && index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == qstr(identifier);
+            if (member_index < 0 && !singleton) {
+                continue;
+            }
+            album_members = static_cast<int>(members.size());
+            messages_->scrollTo(index, QAbstractItemView::PositionAtCenter);
+            qApp->processEvents(QEventLoop::AllEvents, 20);
+            QStyleOptionViewItem option;
+            option.initFrom(messages_);
+            option.rect = messages_->visualRect(index);
+            const auto bounds = delegate->photoRect(option, index);
+            const auto member_point = [&](const QRect& rectangle) -> QPointF {
+                if (singleton) {
+                    require(!rectangle.isEmpty(), "Actual singleton video rectangle missing");
+                    return rectangle.center();
+                }
+                const auto layout = desktop_ui::native_photo_group_layout(sizes, rectangle.width());
+                require(member_index < layout.tiles.size(), "Actual video member tile missing");
+                return layout.tiles[member_index].center() + rectangle.topLeft();
+            };
+            QPointF point = member_point(bounds);
+            if (!messages_->viewport()->rect().contains(point.toPoint())) {
+                auto* scroll = messages_->verticalScrollBar();
+                scroll->setValue(scroll->value() + qRound(point.y()) - messages_->viewport()->height() / 2);
+                qApp->processEvents(QEventLoop::AllEvents, 20);
+                option.rect = messages_->visualRect(index);
+                const auto visible_bounds = delegate->photoRect(option, index);
+                point = member_point(visible_bounds);
+            }
+            require(messages_->viewport()->rect().contains(point.toPoint()), "Actual video tile outside viewport");
+            require(singleton ? messages_->message_id_at_position(point.toPoint()) == qstr(identifier)
+                : delegate->photo_member_at(option, index, point.toPoint()) == qstr(identifier),
+                "Actual video hit target changed after scrolling");
+            const QPointF global = messages_->viewport()->mapToGlobal(point.toPoint());
+            QMouseEvent press(QEvent::MouseButtonPress, point, global,
+                Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, point, global,
+                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(messages_->viewport(), &press);
+            QApplication::sendEvent(messages_->viewport(), &release);
+            clicked = true;
+        }
+        require(clicked && wait([&] {
+            return photo_viewer_ && photo_viewer_->currentItem()
+                && photo_viewer_->currentItem()->id == qstr(identifier) && photo_viewer_->videoMode()
+                && !photo_viewer_->currentImage().isNull() && photo_viewer_->videoDuration() > 0;
+        }), "Actual member click did not open and decode the selected video");
+        auto* viewer = photo_viewer_.data();
+        auto* forward = viewer->findChild<QAbstractButton*>("viewerShare");
+        require(forward && viewer->currentItem()->canForward == !queue_context
+            && forward->isEnabled() == !queue_context, "Viewer Forward did not match its queue context");
+        if (queue_context) {
+            QFile input(QDir(qstr(args_.smoke_save_dir)).filePath("photo-album-input.json"));
+            require(input.open(QIODevice::ReadOnly), "Owned gallery selection fixture unavailable");
+            const auto config = QJsonDocument::fromJson(input.readAll()).object();
+            const int expected_members = config.value("media_batch").toBool()
+                ? config.value("count").toInt() : album_members;
+            require(viewer->item_count() == expected_members,
+                "Private queue gallery included ordinary seeded media");
+            const QPointer<NativePhotoViewer> original(viewer);
+            viewer->shareRequested(viewer->currentIndex());
+            require(original && !original->closed() && photo_viewer_ == original
+                && same_draft(composer_snapshot(), queued_draft),
+                "Captured queued Forward callback changed viewer or draft");
+        }
+        QJsonArray playback_trace;
+        const auto trace_state = [&](const QString& phase) {
+            playback_trace.push_back(QJsonObject{{"phase", phase}, {"message_id", qstr(identifier)},
+                {"position_ms", viewer->videoPosition()}, {"duration_ms", viewer->videoDuration()},
+                {"decoded_frame_ms", viewer->videoDecodedFramePosition()},
+                {"decoded_image_key", QString::number(viewer->currentImage().cacheKey())},
+                {"running", viewer->videoRunning()}, {"fullscreen", viewer->isFullScreen()},
+                {"visible", viewer->isVisible()}, {"decoded", !viewer->currentImage().isNull()}});
+        };
+        const auto save_trace = qScopeGuard([&] {
+            QFile file(QDir(qstr(args_.smoke_save_dir)).filePath(
+                "media-album-video-" + qstr(identifier) + "-playback.json"));
+            const auto bytes = QJsonDocument(playback_trace).toJson(QJsonDocument::Indented);
+            if (file.open(QIODevice::WriteOnly)) {
+                file.write(bytes);
+            }
+        });
+        trace_state("ready");
+        const auto key = [&](int value) {
+            QKeyEvent press(QEvent::KeyPress, value, Qt::NoModifier);
+            QKeyEvent release(QEvent::KeyRelease, value, Qt::NoModifier);
+            QApplication::sendEvent(viewer, &press);
+            QApplication::sendEvent(viewer, &release);
+        };
+        viewer->setVideoMenuPaused(true);
+        const auto verify_cold_seek = [&](bool gated) {
+            QObject context;
+            const auto asset = viewer->videoAsset();
+            require(static_cast<bool>(asset), "Actual video asset unavailable for cold seek");
+            const auto gate = std::make_shared<std::atomic_bool>(false);
+            QImage decoded;
+            qint64 frame_position = -1;
+            qint64 position = -1;
+            bool played = false;
+            QString error;
+            desktop_ui::NativeCachedVideoPlayer::Callbacks callbacks;
+            callbacks.frame = [&](QImage image, qint64 start, qint64) {
+                decoded = std::move(image);
+                frame_position = start;
+            };
+            callbacks.position = [&](qint64 value) { position = value; };
+            callbacks.playing = [&](bool playing) { played = played || playing; };
+            callbacks.error = [&](QString value) { error = std::move(value); };
+            desktop_ui::NativeCachedVideoPlayer player(asset->content, asset->filename, &context,
+                std::move(callbacks), false, true, gate, false, 0.);
+            if (gated) {
+                player.setPaused(false);
+                player.setPaused(true);
+            }
+            const auto target = viewer->videoDuration() / 2;
+            player.seek(target);
+            gate->store(true, std::memory_order_release);
+            const bool sought = wait([&] {
+                return !decoded.isNull() && std::abs(position - target) <= 150
+                    && std::abs(frame_position - target) <= 250;
+            });
+            playback_trace.push_back(QJsonObject{
+                {"phase", gated ? "cold-gated-pause-seek" : "cold-initial-pause-seek"},
+                {"message_id", qstr(identifier)}, {"position_ms", position},
+                {"decoded_frame_ms", frame_position}, {"decoded", !decoded.isNull()},
+                {"decoded_image_key", QString::number(decoded.cacheKey())},
+                {"played", played}, {"error", error}, {"target_ms", target}});
+            require(sought && !played && error.isEmpty(), "Cold paused seek did not decode without playing");
+            const auto before = decoded.cacheKey();
+            const auto latest = viewer->videoDuration() / 4;
+            player.seek(viewer->videoDuration() * 3 / 4);
+            player.seek(latest);
+            require(wait([&] {
+                return decoded.cacheKey() != before && std::abs(position - latest) <= 150
+                    && std::abs(frame_position - latest) <= 250;
+            }) && !played && error.isEmpty(), "Cold paused latest seek lost its target or pause");
+        };
+        verify_cold_seek(false);
+        verify_cold_seek(true);
+        viewer->setVideoMenuPaused(false);
+        if (!viewer->videoRunning()) {
+            key(Qt::Key_Space);
+        }
+        require(wait([&] {
+            return viewer->videoRunning() && viewer->videoPosition() > 0
+                && viewer->videoDecodedFramePosition() > 0
+                && viewer->videoPosition() < viewer->videoDuration();
+        }), "Actual video did not advance playback and decoded frames");
+        trace_state("playing");
+        key(Qt::Key_Space);
+        require(wait([&] { return !viewer->videoRunning(); }), "Actual video did not pause");
+        trace_state("paused");
+        key(Qt::Key_F11);
+        require(wait([&] { return viewer->isFullScreen(); }), "Actual video full-screen controls unavailable");
+        trace_state("fullscreen");
+        const auto image_before_seek = viewer->currentImage().cacheKey();
+        const auto seek_target = viewer->videoDuration() / 2;
+        key(Qt::Key_5);
+        trace_state("seek-requested");
+        const bool sought = wait([&] {
+            const auto frame = viewer->videoDecodedFramePosition();
+            return std::abs(viewer->videoPosition() - seek_target) <= 150
+                && std::abs(frame - seek_target) <= 250
+                && viewer->currentImage().cacheKey() != image_before_seek;
+        });
+        trace_state("seek-settled");
+        require(sought, "Actual video numeric-key seek failed");
+        key(Qt::Key_F11);
+        require(save_gui_smoke_capture(viewer, "media-album-video-" + qstr(identifier)),
+            "Actual video playback capture failed");
+        if (!queue_context) {
+            require(composer_->text() == expected_composer, "Video playback replaced composer input");
+        } else {
+            require(same_draft(composer_snapshot(), queued_draft), "Queued viewer changed its independent draft");
+            const QPointer<NativePhotoViewer> original(viewer);
+            require(narrow_back_ && narrow_back_->isVisible(), "Actual scheduled Back control unavailable");
+            narrow_back_->click();
+            require(wait([&] { return !scheduled_history_active() && (!original || original->closed()); }),
+                "Leaving private queue retained its viewer");
+            require(same_draft(composer_snapshot(), regular_draft),
+                "Scheduled Back lost the regular newer draft");
+            auto* scheduled = findChild<QAbstractButton*>("composerScheduled");
+            require(scheduled && scheduled->isVisible(), "Queue reentry control unavailable");
+            scheduled->click();
+            require(wait([&] { return scheduled_history_active()
+                && same_draft(composer_snapshot(), queued_draft); }),
+                "Queue reentry mixed regular and queued drafts");
+        }
+    }
+
     void run_photo_album_forward_workflow_smoke() {
         try {
             const auto require = [](bool condition, const char* message) {
@@ -52073,14 +52314,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.evidence = qstr(args_.smoke_save_dir);
             actions.sign_in = [this] { connect_for_direct_workflow_smoke(); };
             actions.restore = [this] { start_saved_account_or_login(); };
-            actions.ready = [this] {
+            actions.ready = [this, forward_config] {
                 const auto* features = accepted_send_features();
                 return logged_in_ && store_.current_user_id() == "u_alice" && features
-                    && features->photo_album_forward_supported && account_cache_key().size() == 32;
+                    && (forward_config.value("media_album").toBool() || features->photo_album_forward_supported)
+                    && account_cache_key().size() == 32;
             };
             actions.store = [this]() -> const telegram_like::client::chat::ChatStore& { return store_; };
             actions.cache_path = [this] { return qstr(active_cache_file_); };
             actions.cache_key = [this] { return account_cache_key(); };
+            actions.exercise_video = [this](const std::string& identifier) {
+                exercise_owned_album_video(identifier, "Newer forward draft");
+            };
             actions.disconnect = [this] { client_->disconnect(); };
             actions.select_peer = [this](const std::string& peer) {
                 store_.set_selected_conversation(peer);
@@ -53242,7 +53487,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     require(ids == config.value("ordered_ids").toArray(),
                         "Actual grouped preview differs from canonical source/send order");
-                    if (config.contains("source_groups")) {
+                    if (config.contains("source_groups") || config.value("media_album").toBool()) {
                         const auto ready = [view] {
                             bool visible = false;
                             for (int row = 0; row < view->model()->rowCount(); ++row) {
@@ -53290,7 +53535,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     store_.set_selected_conversation(str(source));
                     conversation_->setText(source);
                     render_store();
+                    const auto original_draft = composer_snapshot();
                     forward_messages(identifiers);
+                    if (config.value("media_forward_refusal").toBool()
+                            && !config.value("media_quiet_refusal").toBool()
+                            && !config.value("scheduled").toBool()) {
+                        require(!first_top_level("forwardRecipientModal")
+                            && composer_snapshot_state(composer_snapshot()) == composer_snapshot_state(original_draft)
+                            && store_.selected_conversation_id() == str(source),
+                            "Unsupported media forwarding changed source/draft or opened recipients");
+                        const auto* toast = findChild<QLabel*>("nativeToast");
+                        require(toast && toast->isVisible(), "Unsupported media forwarding gave no feedback");
+                        require(save_gui_smoke_capture(this, "album-forward-capability-refused"),
+                            "Media forward refusal capture failed");
+                        return;
+                    }
                 }
                 auto* chooser = qobject_cast<QDialog*>(first_top_level("forwardRecipientModal"));
                 require(chooser && chooser->isVisible(), "Actual album recipient chooser unavailable");
@@ -53790,240 +54049,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 menu->popup(mapToGlobal(QPoint(440, 220)));
                 return menu;
             };
-            actions.exercise_video = [this, require](const std::string& identifier) {
-                const auto wait = [](const std::function<bool()>& predicate) {
-                    QElapsedTimer timer;
-                    timer.start();
-                    while (!predicate() && timer.elapsed() < 5000) {
-                        qApp->processEvents(QEventLoop::AllEvents, 20);
-                        QThread::msleep(5);
-                    }
-                    return predicate();
-                };
-                auto* delegate = dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
-                require(delegate && messages_->model(), "Actual album delegate unavailable");
-                bool clicked = false;
-                int album_members = 0;
-                const bool queue_context = scheduled_history_active();
-                const auto queued_draft = composer_snapshot();
-                const auto regular_draft = scheduled_regular_draft_;
-                const auto same_draft = [this](const auto& left, const auto& right) {
-                    return composer_snapshot_state(left) == composer_snapshot_state(right)
-                        && left.mode == right.mode && left.target == right.target;
-                };
-                const auto saved_volume = QSettings().value("media/video_volume");
-                const auto restore_volume = qScopeGuard([&] {
-                    if (photo_viewer_) {
-                        photo_viewer_->close();
-                    }
-                    if (saved_volume.isValid()) {
-                        QSettings().setValue("media/video_volume", saved_volume);
-                    } else {
-                        QSettings().remove("media/video_volume");
-                    }
-                });
-                QSettings().setValue("media/video_volume", 0.);
-                for (int row = 0; row < messages_->model()->rowCount() && !clicked; ++row) {
-                    const auto index = messages_->model()->index(row, 0);
-                    const auto members = index.data(desktop_ui::BubbleMessageModel::PhotoGroupRole).toList();
-                    QVector<QSize> sizes;
-                    int member_index = -1;
-                    for (int position = 0; position < members.size(); ++position) {
-                        const auto member = members[position].toMap();
-                        sizes.push_back(member.value("size").toSize());
-                        if (member.value("id").toString() == qstr(identifier)) {
-                            member_index = position;
-                        }
-                    }
-                    const bool singleton = members.empty()
-                        && index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == qstr(identifier);
-                    if (member_index < 0 && !singleton) {
-                        continue;
-                    }
-                    album_members = static_cast<int>(members.size());
-                    messages_->scrollTo(index, QAbstractItemView::PositionAtCenter);
-                    qApp->processEvents(QEventLoop::AllEvents, 20);
-                    QStyleOptionViewItem option;
-                    option.initFrom(messages_);
-                    option.rect = messages_->visualRect(index);
-                    const auto bounds = delegate->photoRect(option, index);
-                    const auto member_point = [&](const QRect& rectangle) -> QPointF {
-                        if (singleton) {
-                            require(!rectangle.isEmpty(), "Actual singleton video rectangle missing");
-                            return rectangle.center();
-                        }
-                        const auto layout = desktop_ui::native_photo_group_layout(sizes, rectangle.width());
-                        require(member_index < layout.tiles.size(), "Actual video member tile missing");
-                        return layout.tiles[member_index].center() + rectangle.topLeft();
-                    };
-                    QPointF point = member_point(bounds);
-                    if (!messages_->viewport()->rect().contains(point.toPoint())) {
-                        auto* scroll = messages_->verticalScrollBar();
-                        scroll->setValue(scroll->value() + qRound(point.y()) - messages_->viewport()->height() / 2);
-                        qApp->processEvents(QEventLoop::AllEvents, 20);
-                        option.rect = messages_->visualRect(index);
-                        const auto visible_bounds = delegate->photoRect(option, index);
-                        point = member_point(visible_bounds);
-                    }
-                    require(messages_->viewport()->rect().contains(point.toPoint()), "Actual video tile outside viewport");
-                    require(singleton ? messages_->message_id_at_position(point.toPoint()) == qstr(identifier)
-                        : delegate->photo_member_at(option, index, point.toPoint()) == qstr(identifier),
-                        "Actual video hit target changed after scrolling");
-                    const QPointF global = messages_->viewport()->mapToGlobal(point.toPoint());
-                    QMouseEvent press(QEvent::MouseButtonPress, point, global,
-                        Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                    QMouseEvent release(QEvent::MouseButtonRelease, point, global,
-                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                    QApplication::sendEvent(messages_->viewport(), &press);
-                    QApplication::sendEvent(messages_->viewport(), &release);
-                    clicked = true;
-                }
-                require(clicked && wait([&] {
-                    return photo_viewer_ && photo_viewer_->currentItem()
-                        && photo_viewer_->currentItem()->id == qstr(identifier) && photo_viewer_->videoMode()
-                        && !photo_viewer_->currentImage().isNull() && photo_viewer_->videoDuration() > 0;
-                }), "Actual member click did not open and decode the selected video");
-                auto* viewer = photo_viewer_.data();
-                auto* forward = viewer->findChild<QAbstractButton*>("viewerShare");
-                require(forward && viewer->currentItem()->canForward == !queue_context
-                    && forward->isEnabled() == !queue_context, "Viewer Forward did not match its queue context");
-                if (queue_context) {
-                    QFile input(QDir(qstr(args_.smoke_save_dir)).filePath("photo-album-input.json"));
-                    require(input.open(QIODevice::ReadOnly), "Owned gallery selection fixture unavailable");
-                    const auto config = QJsonDocument::fromJson(input.readAll()).object();
-                    const int expected_members = config.value("media_batch").toBool()
-                        ? config.value("count").toInt() : album_members;
-                    require(viewer->item_count() == expected_members,
-                        "Private queue gallery included ordinary seeded media");
-                    const QPointer<NativePhotoViewer> original(viewer);
-                    viewer->shareRequested(viewer->currentIndex());
-                    require(original && !original->closed() && photo_viewer_ == original
-                        && same_draft(composer_snapshot(), queued_draft),
-                        "Captured queued Forward callback changed viewer or draft");
-                }
-                QJsonArray playback_trace;
-                const auto trace_state = [&](const QString& phase) {
-                    playback_trace.push_back(QJsonObject{{"phase", phase}, {"message_id", qstr(identifier)},
-                        {"position_ms", viewer->videoPosition()}, {"duration_ms", viewer->videoDuration()},
-                        {"decoded_frame_ms", viewer->videoDecodedFramePosition()},
-                        {"decoded_image_key", QString::number(viewer->currentImage().cacheKey())},
-                        {"running", viewer->videoRunning()}, {"fullscreen", viewer->isFullScreen()},
-                        {"visible", viewer->isVisible()}, {"decoded", !viewer->currentImage().isNull()}});
-                };
-                const auto save_trace = qScopeGuard([&] {
-                    QFile file(QDir(qstr(args_.smoke_save_dir)).filePath(
-                        "media-album-video-" + qstr(identifier) + "-playback.json"));
-                    const auto bytes = QJsonDocument(playback_trace).toJson(QJsonDocument::Indented);
-                    if (file.open(QIODevice::WriteOnly)) {
-                        file.write(bytes);
-                    }
-                });
-                trace_state("ready");
-                const auto key = [&](int value) {
-                    QKeyEvent press(QEvent::KeyPress, value, Qt::NoModifier);
-                    QKeyEvent release(QEvent::KeyRelease, value, Qt::NoModifier);
-                    QApplication::sendEvent(viewer, &press);
-                    QApplication::sendEvent(viewer, &release);
-                };
-                viewer->setVideoMenuPaused(true);
-                const auto verify_cold_seek = [&](bool gated) {
-                    QObject context;
-                    const auto asset = viewer->videoAsset();
-                    require(static_cast<bool>(asset), "Actual video asset unavailable for cold seek");
-                    const auto gate = std::make_shared<std::atomic_bool>(false);
-                    QImage decoded;
-                    qint64 frame_position = -1;
-                    qint64 position = -1;
-                    bool played = false;
-                    QString error;
-                    desktop_ui::NativeCachedVideoPlayer::Callbacks callbacks;
-                    callbacks.frame = [&](QImage image, qint64 start, qint64) {
-                        decoded = std::move(image);
-                        frame_position = start;
-                    };
-                    callbacks.position = [&](qint64 value) { position = value; };
-                    callbacks.playing = [&](bool playing) { played = played || playing; };
-                    callbacks.error = [&](QString value) { error = std::move(value); };
-                    desktop_ui::NativeCachedVideoPlayer player(asset->content, asset->filename, &context,
-                        std::move(callbacks), false, true, gate, false, 0.);
-                    if (gated) {
-                        player.setPaused(false);
-                        player.setPaused(true);
-                    }
-                    const auto target = viewer->videoDuration() / 2;
-                    player.seek(target);
-                    gate->store(true, std::memory_order_release);
-                    const bool sought = wait([&] {
-                        return !decoded.isNull() && std::abs(position - target) <= 150
-                            && std::abs(frame_position - target) <= 250;
-                    });
-                    playback_trace.push_back(QJsonObject{
-                        {"phase", gated ? "cold-gated-pause-seek" : "cold-initial-pause-seek"},
-                        {"message_id", qstr(identifier)}, {"position_ms", position},
-                        {"decoded_frame_ms", frame_position}, {"decoded", !decoded.isNull()},
-                        {"decoded_image_key", QString::number(decoded.cacheKey())},
-                        {"played", played}, {"error", error}, {"target_ms", target}});
-                    require(sought && !played && error.isEmpty(), "Cold paused seek did not decode without playing");
-                    const auto before = decoded.cacheKey();
-                    const auto latest = viewer->videoDuration() / 4;
-                    player.seek(viewer->videoDuration() * 3 / 4);
-                    player.seek(latest);
-                    require(wait([&] {
-                        return decoded.cacheKey() != before && std::abs(position - latest) <= 150
-                            && std::abs(frame_position - latest) <= 250;
-                    }) && !played && error.isEmpty(), "Cold paused latest seek lost its target or pause");
-                };
-                verify_cold_seek(false);
-                verify_cold_seek(true);
-                viewer->setVideoMenuPaused(false);
-                if (!viewer->videoRunning()) {
-                    key(Qt::Key_Space);
-                }
-                require(wait([&] {
-                    return viewer->videoRunning() && viewer->videoPosition() > 0
-                        && viewer->videoDecodedFramePosition() > 0
-                        && viewer->videoPosition() < viewer->videoDuration();
-                }), "Actual video did not advance playback and decoded frames");
-                trace_state("playing");
-                key(Qt::Key_Space);
-                require(wait([&] { return !viewer->videoRunning(); }), "Actual video did not pause");
-                trace_state("paused");
-                key(Qt::Key_F11);
-                require(wait([&] { return viewer->isFullScreen(); }), "Actual video full-screen controls unavailable");
-                trace_state("fullscreen");
-                const auto image_before_seek = viewer->currentImage().cacheKey();
-                const auto seek_target = viewer->videoDuration() / 2;
-                key(Qt::Key_5);
-                trace_state("seek-requested");
-                const bool sought = wait([&] {
-                    const auto frame = viewer->videoDecodedFramePosition();
-                    return std::abs(viewer->videoPosition() - seek_target) <= 150
-                        && std::abs(frame - seek_target) <= 250
-                        && viewer->currentImage().cacheKey() != image_before_seek;
-                });
-                trace_state("seek-settled");
-                require(sought, "Actual video numeric-key seek failed");
-                key(Qt::Key_F11);
-                require(save_gui_smoke_capture(viewer, "media-album-video-" + qstr(identifier)),
-                    "Actual video playback capture failed");
-                if (!queue_context) {
-                    require(composer_->text() == "Newer album composer draft", "Video playback replaced composer input");
-                } else {
-                    require(same_draft(composer_snapshot(), queued_draft), "Queued viewer changed its independent draft");
-                    const QPointer<NativePhotoViewer> original(viewer);
-                    require(narrow_back_ && narrow_back_->isVisible(), "Actual scheduled Back control unavailable");
-                    narrow_back_->click();
-                    require(wait([&] { return !scheduled_history_active() && (!original || original->closed()); }),
-                        "Leaving private queue retained its viewer");
-                    require(same_draft(composer_snapshot(), regular_draft),
-                        "Scheduled Back lost the regular newer draft");
-                    auto* scheduled = findChild<QAbstractButton*>("composerScheduled");
-                    require(scheduled && scheduled->isVisible(), "Queue reentry control unavailable");
-                    scheduled->click();
-                    require(wait([&] { return scheduled_history_active()
-                        && same_draft(composer_snapshot(), queued_draft); }),
-                        "Queue reentry mixed regular and queued drafts");
-                }
+            actions.exercise_video = [this](const std::string& identifier) {
+                exercise_owned_album_video(identifier, "Newer album composer draft");
             };
             desktop_ui::verify_photo_album_outbox(actions);
             QFile input(QDir(qstr(args_.smoke_save_dir)).filePath("photo-album-input.json"));
@@ -71334,7 +71361,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             if (grouped_selection) {
                 const auto album = forward_reference_selection(qstr(source), ids, captured);
-                if (!can_forward_photo_album() || album.empty()) {
+                if (album.empty() || !can_forward_reference_selection(qstr(source), ids, captured)) {
                     show_native_toast("This grouped selection cannot be forwarded yet. Your selection has been kept.");
                     return;
                 }
@@ -71886,6 +71913,53 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return can_forward_references() && features && features->photo_album_forward_supported;
     }
 
+    bool can_forward_media_album() const {
+        const auto* features = accepted_send_features();
+        return can_forward_references() && features && features->media_album_forward_supported;
+    }
+
+    bool can_forward_reference_selection(const QString& source, const QStringList& targets,
+            const std::shared_ptr<const MessageSourceSnapshot>& captured = {},
+            bool silent = false, long long scheduled_at_ms = 0) const {
+        const auto ids = forward_reference_selection(source, targets, captured);
+        const auto rows = forward_source_rows(source, captured);
+        const auto* features = accepted_send_features();
+        if (!can_forward_references() || !features || ids.empty() || !rows) {
+            return false;
+        }
+        std::map<std::string, std::pair<int, bool>> groups;
+        bool scalar = false;
+        for (const auto& row : rows->messages) {
+            if (std::find(ids.begin(), ids.end(), row.message_id) == ids.end()) {
+                continue;
+            }
+            if (row.grouped_id.empty()) {
+                scalar = true;
+            } else {
+                auto& group = groups[row.grouped_id];
+                ++group.first;
+                group.second = group.second || client_media::is_regular_album_video(row.document_media, row.mime_type);
+            }
+        }
+        for (const auto& entry : groups) {
+            const auto& group = entry.second;
+            if (group.first == 1) {
+                scalar = true;
+            } else if (group.second) {
+                if (!features->media_album_forward_supported || scheduled_at_ms
+                        || (silent && !features->media_album_forward_silent_supported)) {
+                    return false;
+                }
+            } else if (!features->photo_album_forward_supported
+                    || (silent && !features->photo_album_forward_silent_supported)
+                    || (scheduled_at_ms && !features->photo_album_forward_schedule_supported)) {
+                return false;
+            }
+        }
+        return !scalar || ((!silent || features->message_forward_silent_supported)
+            && (!scheduled_at_ms || features->message_forward_schedule_supported));
+    }
+
     std::vector<std::string> forward_reference_selection(const QString& source, const QStringList& targets,
             const std::shared_ptr<const MessageSourceSnapshot>& captured = {}) const {
         if (targets.isEmpty() || targets.size() > 100) {
@@ -71896,6 +71970,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return {};
         }
         std::vector<std::string> result;
+        QHash<QString, int> selected_group_sizes;
+        for (const auto& row : rows->messages) {
+            if (!row.grouped_id.empty() && targets.contains(qstr(row.message_id))) {
+                ++selected_group_sizes[qstr(row.grouped_id)];
+            }
+        }
         std::string group;
         std::set<std::string> groups;
         std::size_t group_size = 0;
@@ -71912,7 +71992,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::VideoNote
                             || row.document_media->kind == telegram_like::client::media::DocumentMediaKind::Sticker
                             || telegram_like::client::media::is_music(row.document_media, row.mime_type))))
-                && row.grouped_id.empty()
+                && (row.grouped_id.empty()
+                    || client_media::is_regular_album_video(row.document_media, row.mime_type))
                 && telegram_like::client::media::valid_document_media_for_mime(*row.document_media, row.mime_type)
                 && (!telegram_like::client::media::is_sticker(row.document_media, row.mime_type)
                     || row.size_bytes <= telegram_like::client::media::maximum_sticker_bytes);
@@ -71935,8 +72016,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (row.deleted || row.scheduled || row.scheduled_at_ms || row.schedule_repeat_period
                     || (row.contact_card ? !contact : row.poll ? !poll : (!text && !attachment)) || row.checklist
                     || row.call_action || row.pin_action || row.send_forward_source || !row.send_request_id.empty()
-                    || (!row.grouped_id.empty() && (row.mime_type != "image/png"
-                        || !telegram_like::client::media::valid_media_group_id(row.grouped_id)))
+                    || (!row.grouped_id.empty() && (!client_media::is_album_member(row.document_media, row.mime_type)
+                        || !telegram_like::client::media::valid_media_group_id(row.grouped_id)
+                        || (client_media::is_regular_album_video(row.document_media, row.mime_type)
+                            && selected_group_sizes.value(qstr(row.grouped_id)) < 2)))
                     || row.delivery_state == "pending" || row.delivery_state == "failed") {
                 return {};
             }
@@ -72068,8 +72151,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             for (const auto& part : value.parts) {
                                 sources.push_back(part.source_message_id);
                             }
-                            return dispatch->provider->forward_photo_album_once(value.source_conversation_id,
-                                sources, value.conversation_id, value.request_id, value.options);
+                            return value.media_album
+                                ? dispatch->provider->forward_media_album_once(value.source_conversation_id,
+                                    sources, value.conversation_id, value.request_id, value.options)
+                                : dispatch->provider->forward_photo_album_once(value.source_conversation_id,
+                                    sources, value.conversation_id, value.request_id, value.options);
                         }
                     }();
                     QMetaObject::invokeMethod(qApp, [owner, dispatch, value, result] {
@@ -72309,12 +72395,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     intents.push_back(*intent);
                 } else {
-                    if (!can_forward_photo_album()) {
+                    const bool media_album = std::any_of(source.messages.begin(), source.messages.end(), [](const auto& row) {
+                        return client_media::is_regular_album_video(row.document_media, row.mime_type);
+                    });
+                    if (!(media_album ? can_forward_media_album() : can_forward_photo_album())) {
                         rollback();
                         show_native_toast("Forwarding these grouped photos isn't available for this account.");
                         return false;
                     }
-                    const auto intent = store_.add_pending_photo_album_forward(source, destination, options, comment);
+                    const auto intent = media_album
+                        ? store_.add_pending_media_album_forward(source, destination, options, comment)
+                        : store_.add_pending_photo_album_forward(source, destination, options, comment);
                     if (!intent) {
                         rollback();
                         show_native_toast("These messages cannot be forwarded together. Your draft has been kept.");
@@ -72438,6 +72529,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const auto album_sources = forward_reference_selection(
             submitted.forward_source, targets, submitted.forward_rows);
+        if (!album_sources.empty() && can_forward_references()
+                && !can_forward_reference_selection(submitted.forward_source, targets,
+                    submitted.forward_rows, silent, scheduled_at_ms)) {
+            show_native_toast("This forwarding mode isn't available for these messages. Your draft has been kept.");
+            return false;
+        }
         if (scheduled_at_ms) {
             const auto* features = accepted_send_features();
             const backend::MessageForwardOptions requested{false, false, silent, scheduled_at_ms};
@@ -72476,31 +72573,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
         }
         if (silent) {
-            const auto* features = accepted_send_features();
-            const auto rows = forward_source_rows(submitted.forward_source, submitted.forward_rows);
-            QHash<QString, int> group_sizes;
-            bool scalar = false;
-            if (rows) {
-                for (const auto& row : rows->messages) {
-                    if (!targets.contains(qstr(row.message_id))) {
-                        continue;
-                    }
-                    if (row.grouped_id.empty()) {
-                        scalar = true;
-                    } else {
-                        ++group_sizes[qstr(row.grouped_id)];
-                    }
-                }
-            }
-            bool grouped = false;
-            for (const auto size : group_sizes) {
-                scalar = scalar || size == 1;
-                grouped = grouped || size >= 2;
-            }
-            if (!can_forward_references() || !features || album_sources.empty() || !rows
-                    || (scalar && !features->message_forward_silent_supported)
-                    || (grouped && (!features->photo_album_forward_supported
-                        || !features->photo_album_forward_silent_supported))) {
+            if (!can_forward_reference_selection(submitted.forward_source, targets,
+                    submitted.forward_rows, true, scheduled_at_ms)) {
                 show_native_toast("These messages cannot be forwarded without sound yet. Your draft has been kept.");
                 return false;
             }
