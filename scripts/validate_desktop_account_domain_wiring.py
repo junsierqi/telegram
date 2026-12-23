@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,11 +53,26 @@ def main() -> int:
     ):
         require(token in main_cpp, f"missing desktop account-domain token: {token}")
     for entry, call in (
-        ("void show_project_emoji_status(", "backend.emoji_status(update)"),
+        ("void show_project_emoji_status(", "run_emoji_status_update"),
         ("void publish_story_from_dialog(", "backend.publish_story("),
     ):
         controller = main_cpp.partition(entry)[2].partition("\n    void ")[0]
         require(call in controller, f"missing typed account operation in {entry}: {call}")
+    emoji_page = re.search(
+        r"^    void show_project_emoji_status\(.*?^    \}", main_cpp, re.M | re.S)
+    require(emoji_page is not None, "missing Emoji Status page body")
+    require(re.search(r"run_emoji_status_update\(\s*page\s*,\s*valid\s*,\s*update\s*,",
+                      emoji_page.group()) is not None,
+            "Emoji Status page must forward page, valid and update")
+    emoji_task = re.search(
+        r"^    void run_emoji_status_update\(.*?^    \}", main_cpp, re.M | re.S)
+    require(emoji_task is not None, "missing shared Emoji Status task body")
+    require(re.search(r"run_project_widget_task\(\s*surface\s*,\s*valid\s*,",
+                      emoji_task.group()) is not None,
+            "Emoji Status task must forward surface and valid")
+    require(re.search(r"service\.emoji_status\(\s*update\s*\)",
+                      emoji_task.group()) is not None,
+            "Emoji Status task must call the update RPC with update")
     require("Gift actions are represented by account storage" not in main_cpp,
             "Gift must no longer be a local account-storage placeholder")
     require("Wallet is represented by account storage" not in main_cpp,
