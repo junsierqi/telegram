@@ -13,11 +13,11 @@ Checks the desktop bubble pipeline gained:
      and measure() reserves the area when ThumbnailRole is non-null
      (capped at 240×240 with KeepAspectRatio); paint() draws the scaled
      pixmap above the body text via drawPixmap.
-  4. app_desktop/main.cpp has request_thumbnails_for_visible_messages()
-     that scans the selected conversation, filters to image MIMEs, kicks
-     a worker thread per cache miss (capped at 8 inflight), decodes via
-     QImage::loadFromData, scales to a max 480×480 cache copy, and pushes
-     the updated map via messages_->setThumbnailCache.
+  4. app_desktop/main.cpp has request_thumbnails_for_visible_messages(...)
+     that scans the selected or supplied conversation, retains source and
+     account validity, filters to image MIMEs, fetches cache misses (capped
+     at 8 inflight), decodes via QImageReader, and pushes the updated map
+     to the main, saved-group and pinned message views.
 
 Pure static — runs without Qt.
 """
@@ -106,11 +106,22 @@ def main() -> int:
 
     print("[scenario] main.cpp request_thumbnails_for_visible_messages drives the cache")
     fn = re.search(
-        r"void\s+request_thumbnails_for_visible_messages\s*\(\s*\)\s*\{(?P<b>.*?)\n\s{4}\}",
-        m, re.DOTALL,
+        r"^    void\s+request_thumbnails_for_visible_messages\s*\("
+        r"(?P<parameters>.*?)\)\s*\{(?P<b>.*?)^    \}",
+        m, re.DOTALL | re.MULTILINE,
     )
     assert fn, "request_thumbnails_for_visible_messages body not found"
+    parameters = fn.group("parameters")
+    for parameter in ("const desktop_ui::DesktopConversation* source = nullptr",
+                      "std::function<bool()> source_current = {}",
+                      "QSet<QString> protected_keys = {}"):
+        assert parameter in parameters, f"thumbnail source parameter missing: {parameter}"
     body = fn.group("b")
+    for guard in ("source ? source : store_.selected_conversation()",
+                  "source_current ? source_current() && current_matches",
+                  "session_generation_!=generation", "store_.current_user_id()!=actor",
+                  "store_.account_scope()!=scope"):
+        assert guard in body, f"thumbnail source/account guard missing: {guard}"
     assert re.search(r'm\.inline_mime\(\)\.rfind\("image/",\s*0\)', body), \
         "must filter by inline image MIME so files keep their document presentation"
     assert "thumbnail_cache_.contains" in body, \
@@ -123,8 +134,15 @@ def main() -> int:
         "must decode the attachment bytes as an image before caching"
     assert "QPixmap::fromImage" in body, \
         "must convert to QPixmap before caching"
-    assert "messages_->setThumbnailCache" in body, \
-        "must push the updated cache into BubbleListView"
+    fanout = re.search(
+        r"for\s*\(auto\* view : \{(?P<views>.*?)\}\)\s*\{\s*"
+        r"if\s*\(view\)\s*\{\s*view->setThumbnailCache\(thumbnail_cache_,\s*"
+        r"video_preview_durations_,\s*gif_preview_infos_\);",
+        body, re.DOTALL,
+    )
+    assert fanout, "must push the updated cache through the guarded shared view loop"
+    for view in ("messages_", "saved_group_history_->messages()", "pinned_view_->messages()"):
+        assert view in fanout.group("views"), f"thumbnail cache destination missing: {view}"
     assert "render_store" not in body or "request_thumbnails" in m, \
         "must be invoked from render_store"
     # render_store invocation
