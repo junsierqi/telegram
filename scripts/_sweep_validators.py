@@ -195,7 +195,7 @@ EXECUTABLE_ARGUMENTS = {
     "validate_desktop_business_bot_video.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
     "validate_desktop_business_bot_video_note.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
     "validate_desktop_business_bot_voice.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
-    "validate_desktop_call_authorization.py": {"--controller-binary": "call_control_test"},
+    "validate_desktop_call_authorization.py": {"--controller-binary": "call_authorization_test"},
     "validate_photo_album_forward_comments.py": {"--core-binary": "photo_album_forward_comment_test"},
     "validate_photo_album_forward_outbox.py": {"--core-binary": "photo_album_forward_outbox_test"},
     "validate_photo_album_outbox.py": {"--core-binary": "photo_album_outbox_test"},

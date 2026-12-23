@@ -235,7 +235,15 @@ class ValidatorSweepTest(unittest.TestCase):
 
     def test_missing_companion_qt_reference_and_platform_are_explicit_skips(self) -> None:
         self.binary("app_desktop")
-        self.assertIn("call_control_test", self.plan("validate_desktop_call_authorization.py").skip)
+        self.binary("call_control_test")
+        self.assertIn("call_authorization_test", self.plan("validate_desktop_call_authorization.py").skip)
+        controller = self.binary("call_authorization_test")
+        authorization = self.plan("validate_desktop_call_authorization.py")
+        self.assertFalse(authorization.skip)
+        self.assertEqual(
+            authorization.command[authorization.command.index("--controller-binary") + 1],
+            str(controller),
+        )
         self.args.qt_bin = None
         self.assertIn("SKIP_NO_QT", self.plan("validate_desktop_account_runtime.py").skip)
         self.args.reference_root = None
