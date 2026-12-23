@@ -223,6 +223,9 @@ def check_store(label: str, directory: Path, binary: Path | None, legacy_sdk: Pa
             assert app.state.conversations[CHAT].messages == before_rows
             assert app.state.conversations[CHAT].changes == before_changes
             assert deletion_events(bot, connection) == page
+        # Give this independent access-denial phase its own session budget;
+        # preceding message fixtures must not depend on rate-limit refill time.
+        peer.login("bob")
         target = incoming(peer, "Blocked capture target")
         for blocker, blocked in ((owner, "u_bob"), (peer, "u_alice")):
             payload(blocker.request(MessageType.BLOCK_USER_REQUEST, {"target_user_id": blocked}), "block_user_ack")
