@@ -490,7 +490,7 @@ void verify_pinned_messages(const PinnedMessagesSmokeActions& actions) {
                 return false;
             }
             return std::all_of(photos.begin(), photos.end(), [&](const auto& id) {
-                return !message_index(history, id).data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull();
+                return !message_index(history, id).data(BubbleMessageModel::ThumbnailRole).template value<QPixmap>().isNull();
             });
         }, "Pinned thumbnail queue stopped after its first eight requests");
         capture(actions.host, "pinned-thumbnail-queue");

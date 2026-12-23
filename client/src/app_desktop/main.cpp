@@ -39762,7 +39762,7 @@ protected:
             create->setEnabled(false);
             rows->parentWidget()->setEnabled(false);
             run_project_invite_task(page, [owner](auto& api) { return api.story_albums(owner); },
-                [this, page, saved, create, rows, status, weak](const auto& result) {
+                [this, page, saved, create, rows, status, weak](const backend::StoryAlbums& result) {
                     if (!result.ok) { status->setText("Could not load albums."); return; }
                     *saved = result;
                     while (auto* item = rows->takeAt(0)) { delete item->widget(); delete item; }
@@ -39864,7 +39864,7 @@ protected:
             more->setEnabled(false);
             run_project_invite_task(page, [owner, section, cursor](auto& backend) {
                 return backend.list_stories(section == "feed" ? std::string() : owner, section == "feed" ? "active" : section, cursor);
-            }, [this, page, valid, state, status, rows, more, weak, request, cursor](const auto& result) {
+            }, [this, page, valid, state, status, rows, more, weak, request, cursor](const backend::StoryListResult& result) {
                 if (!valid() || request != state->generation) return;
                 state->pending = false;
                 if (!result.ok || (!result.next_before.empty() && result.next_before == cursor)) {
