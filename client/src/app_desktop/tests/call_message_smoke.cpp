@@ -145,8 +145,19 @@ void verify_call_messages(const CallMessageSmokeActions& actions) {
         const auto bounds = delegate->call_card_rect(option, index);
         require(bounds.height() == 56 && bounds.width() == 240, "Call card lost source 240x56 geometry");
         require(view->selectMessage(id), "Call card cannot be selected");
-        const auto* forward = actions.host->findChild<QAbstractButton*>("selectionSendNow");
-        const auto* remove = actions.host->findChild<QAbstractButton*>("selectionDelete");
+        const auto* global_forward = actions.host->findChild<QAbstractButton*>("selectionSendNow");
+        const auto* stage = actions.host->findChild<QWidget*>("chatHeaderStage");
+        const auto* header = stage
+            ? stage->findChild<QWidget*>("scheduledSelectionHeader", Qt::FindDirectChildrenOnly)
+            : nullptr;
+        require(header, "Actual call-message timeline selection header missing");
+        const auto* forward = header->findChild<QAbstractButton*>("selectionSendNow", Qt::FindDirectChildrenOnly);
+        const auto* remove = header->findChild<QAbstractButton*>("selectionDelete", Qt::FindDirectChildrenOnly);
+        std::cout << "[call-messages] selection owner=" << header->objectName().toStdString()
+                  << " global_forward_owner="
+                  << (global_forward ? global_forward->parent()->objectName().toStdString() : "missing")
+                  << " forward_hidden=" << (forward && forward->isHidden())
+                  << " delete_hidden=" << (!remove || remove->isHidden()) << '\n';
         require(forward && forward->isHidden() && remove && !remove->isHidden(),
                 "Call selection retained Forward or lost Delete in the source top bar");
         view->clearMessageSelection(false);
