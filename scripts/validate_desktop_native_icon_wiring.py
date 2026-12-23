@@ -24,16 +24,46 @@ PATTERNS = {
 def inspect(root: Path) -> dict:
     icons = json.loads((root / 'client/src/app_desktop/assets/native/icon-map.json').read_text(encoding='utf-8'))
     assets = root / 'client/src/app_desktop/assets/application/controls'
-    manifest = json.loads((assets / 'manifest.json').read_text(encoding='utf-8'))
-    provenance = {item['path']: item['sha256'] for item in manifest['assets']}
+    provenance = {}
+    for catalog_name in ('manifest.json', 'archive_menu.json', 'chat_menus.json'):
+        catalog = json.loads((assets / catalog_name).read_text(encoding='utf-8'))
+        assert catalog.get('upstream_commit', catalog.get('commit')) == (
+            'bf4f714036f21c750d535dab199c811b3f9bfdd4'
+        ), f'Control catalog reference differs: {catalog_name}'
+        if 'lib_ui_commit' in catalog:
+            assert catalog['lib_ui_commit'] == 'caaa3f1eb20bab7ef838c6aea35db2397e8f3f07', (
+                f'Control catalog lib_ui reference differs: {catalog_name}'
+            )
+        for item in catalog['assets']:
+            relative, digest = item['path'], item['sha256']
+            assert relative not in provenance or provenance[relative] == digest, (
+                f'Control catalogs disagree: {relative}'
+            )
+            assert hashlib.sha256((assets / relative).read_bytes()).hexdigest() == digest, (
+                f'Control catalog resource differs: {catalog_name}: {relative}'
+            )
+            provenance[relative] = digest
+    cmake = client_cmake_text(root / 'client/src/CMakeLists.txt')
+    for token in ('file(GLOB_RECURSE TELEGRAM_CONTROL_ASSETS CONFIGURE_DEPENDS',
+                  '"${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/controls/*"',
+                  'qt_add_resources(app_desktop desktop_control_assets PREFIX "/controls"',
+                  'BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/controls"',
+                  'FILES ${TELEGRAM_CONTROL_ASSETS})'):
+        assert token in cmake, f'Control resource packaging missing: {token}'
     resolver = (root / 'client/src/app_desktop/desktop_assets.cpp').read_text(encoding='utf-8')
-    overrides = re.findall(r'if\(key==QLatin1String\("([^"]+)"\)\) return QStringLiteral\("(:/controls/[^"]+)"\);', resolver)
+    overrides = re.findall(
+        r'if\s*\(\s*key\s*==\s*QLatin1String\("([^"]+)"\)\s*\)\s*'
+        r'return\s+QStringLiteral\("(:/controls/[^"]+)"\);', resolver)
     for key, resource in overrides:
         relative = resource.removeprefix(':/controls/')
-        if not Path(relative).suffix:
-            relative += '.png'
-        assert relative in provenance, f'Control override lacks provenance: {key}: {relative}'
-        assert hashlib.sha256((assets / relative).read_bytes()).hexdigest() == provenance[relative], f'Control override resource differs: {key}'
+        variants = [relative] if Path(relative).suffix else [
+            relative + suffix + '.png' for suffix in ('', '@2x', '@3x')
+        ]
+        for variant in variants:
+            assert variant in provenance, f'Control override lacks provenance: {key}: {variant}'
+            assert hashlib.sha256((assets / variant).read_bytes()).hexdigest() == provenance[variant], (
+                f'Control override resource differs: {key}: {variant}'
+            )
         icons[key] = resource
     spoiler_assets = root / 'client/src/app_desktop/assets/native/spoiler'
     spoiler_manifest = json.loads((spoiler_assets / 'provenance.json').read_text(encoding='utf-8'))
@@ -51,7 +81,6 @@ def inspect(root: Path) -> dict:
     help_catalog = json.loads(help_catalog_path.read_text(encoding='utf-8'))
     help_overrides = re.findall(
         r'if\(key_=="([^"]+)"\)\s*\{\s*desktop_ui::nativeSettingsHelpIcon\("([^"]+)"', main)
-    cmake = client_cmake_text(root / 'client/src/CMakeLists.txt')
     shared_media = root / 'client/src/app_desktop/assets/application/shared_media'
     shared_media_manifest = json.loads((shared_media / 'manifest.json').read_text(encoding='utf-8'))
     shared_media_overrides = re.findall(
