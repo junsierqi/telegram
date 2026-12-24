@@ -185,7 +185,7 @@ class ValidatorSweepTest(unittest.TestCase):
         timeout = subprocess.TimeoutExpired(["owned"], 200, output=b"partial output", stderr=b"partial error")
         plans = [sweep.ValidationPlan("timeout.py", ("owned",)),
                  sweep.ValidationPlan("interrupted.py", ("owned",))]
-        with patch.object(sweep.subprocess, "run", side_effect=[timeout, KeyboardInterrupt]), \
+        with patch.object(sweep, "_run_validator", side_effect=[timeout, KeyboardInterrupt]), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
             sweep.run_plans(plans, {}, result_path=report)
         result = json.loads(report.read_text())
@@ -342,7 +342,7 @@ class ValidatorSweepTest(unittest.TestCase):
 
     def test_timeouts_keep_original_limits_and_failure_status(self) -> None:
         plan = sweep.ValidationPlan("validate_desktop_preview_ui.py", ("fixture",))
-        with patch.object(sweep.subprocess, "run", side_effect=subprocess.TimeoutExpired("fixture", 750)) as run, \
+        with patch.object(sweep, "_run_validator", side_effect=subprocess.TimeoutExpired("fixture", 750)) as run, \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(sweep.run_plans([plan], {}), 1)
         self.assertEqual(run.call_args.kwargs["timeout"], 750)

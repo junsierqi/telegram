@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -308,6 +309,7 @@ EVIDENCE_ARGUMENTS = {
     "validate_scheduled_photo_splits.py": "--evidence-dir",
     "validate_server_entrypoint.py": "--evidence-dir",
     "validate_session_call_settings_sdk.py": "--evidence-dir",
+    "validate_sweep_process_cleanup.py": "--evidence-dir",
     "validate_text_outbox.py": "--evidence-dir",
     "validate_user_avatar.py": "--evidence-dir",
     "validate_user_avatar_sdk.py": "--evidence-dir",
@@ -555,6 +557,56 @@ def plan_validator(
     return ValidationPlan(name, tuple(command))
 
 
+def _stop_validator(process: subprocess.Popen[str]) -> None:
+    """Stop this invocation's tree; Unix validators have their own session."""
+    if sys.platform == "win32":
+        if process.poll() is None:
+            tool = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32" / "taskkill.exe"
+            try:
+                result = subprocess.run(
+                    [str(tool), "/PID", str(process.pid), "/T", "/F"],
+                    capture_output=True, check=False, timeout=5,
+                )
+                if result.returncode and process.poll() is None:
+                    print("[cleanup] Could not confirm owned validator tree termination", file=sys.stderr)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"[cleanup] Owned validator tree termination: {type(error).__name__}", file=sys.stderr)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError as error:
+            print(f"[cleanup] Owned validator group termination: {type(error).__name__}", file=sys.stderr)
+    try:
+        if process.poll() is None:
+            process.kill()
+    except OSError as error:
+        print(f"[cleanup] Owned validator termination: {type(error).__name__}", file=sys.stderr)
+
+
+def _run_validator(
+    command: tuple[str, ...], *, env: dict[str, str], timeout: int,
+) -> subprocess.CompletedProcess[str]:
+    """Retain timeout output and failure status while stopping owned descendants."""
+    with subprocess.Popen(
+        command, cwd=str(REPO), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", start_new_session=sys.platform != "win32",
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            _stop_validator(process)
+            stdout, stderr = process.communicate()
+            error.output = stdout
+            error.stderr = stderr
+            raise
+        except BaseException:
+            _stop_validator(process)
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def run_plans(
     plans: list[ValidationPlan], env: dict[str, str], result_path: Path | None = None,
 ) -> int:
@@ -596,12 +648,7 @@ def run_plans(
             continue
         started = time.monotonic()
         try:
-            result = subprocess.run(
-                plan.command, cwd=str(REPO), env=env,
-                capture_output=True, text=True, check=False,
-                timeout=COMMAND_TIMEOUTS.get(plan.name, 200),
-                encoding="utf-8", errors="replace",
-            )
+            result = _run_validator(plan.command, env=env, timeout=COMMAND_TIMEOUTS.get(plan.name, 200))
         except (OSError, subprocess.SubprocessError) as error:
             print(f"[!!] {plan.name:46s} ERROR  {error}")
             failed += 1
