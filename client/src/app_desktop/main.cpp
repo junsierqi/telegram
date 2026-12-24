@@ -42242,7 +42242,33 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         row(page,"autoDownloadSave")->click();settle();const auto saved=native_auto_download_preferences();require(saved.rule(Source::User).limit(Type::Photo)==0&&saved.rule(Source::User).limit(Type::File)==20*Settings::Megabyte,"Save lost download types/size");require(saved.rule(Source::User).limit(Type::Gif)==0&&saved.rule(Source::User).limit(Type::Video)==55*Settings::Megabyte,"Save lost autoplay type/size");require(saved.rule(Source::User).limit(Type::Voice)==20*Settings::Megabyte&&saved.rule(Source::User).limit(Type::Music)==20*Settings::Megabyte,"hidden streamed types lost enabled state/updated size");require(saved.rule(Source::Channel).limit(Type::File)==0,"Save changed another source");
         QSettings readback;require(Settings::load(readback,scope).toJson()==saved.toJson(),"Save did not persist actual QSettings");
         page=show_auto_download_dialog(Source::User);settle();auto* save=row(page,"autoDownloadSave");checkbox(page,Type::Photo)->click();++session_generation_;save->click();require(native_auto_download_preferences().toJson()==saved.toJson(),"stale session Save changed settings");--session_generation_;close();
-        page=show_auto_download_dialog(Source::User);settle();const auto oldScope=store_.account_scope();store_.set_account_scope("auto-download-other-account");row(page,"autoDownloadSave")->click();require(Settings::load(readback,scope).toJson()==saved.toJson()&&!readback.contains(Settings::settingsKey("auto-download-other-account")),"stale account Save leaked settings");store_.set_account_scope(oldScope);close();
+        page=show_auto_download_dialog(Source::User);settle();
+        {
+            const auto original_actor = store_.current_user_id();
+            const auto original_scope = store_.account_scope();
+            const auto* original_view = &store_.conversation_view();
+            std::cout << "[auto-download-account] before_actor_bound="
+                      << (client_ && client_->user_id() == original_actor) << '\n';
+            std::optional<desktop_ui::DesktopChatStore> retained_view(std::move(store_));
+            const auto restore_view = [this, &retained_view] {
+                if (retained_view) {
+                    store_ = std::move(*retained_view);
+                    retained_view.reset();
+                }
+            };
+            const auto restore_guard = qScopeGuard(restore_view);
+            // The forged scope must not clear the retained account's shared data.
+            store_ = *retained_view;
+            store_.set_account_scope("auto-download-other-account");
+            row(page,"autoDownloadSave")->click();
+            require(Settings::load(readback,scope).toJson()==saved.toJson()&&!readback.contains(Settings::settingsKey("auto-download-other-account")),"stale account Save leaked settings");
+            restore_view();
+            require(store_.current_user_id() == original_actor && store_.account_scope() == original_scope
+                    && &store_.conversation_view() == original_view && client_ && client_->user_id() == original_actor,
+                    "Auto-download fixture did not restore its original account view");
+            std::cout << "[auto-download-account] original_view_restored=1 actor_bound=1\n";
+        }
+        close();
         page=show_auto_download_dialog(Source::Group);settle();auto newer=saved;newer.rule(Source::Group).setLimit(Type::Photo,Settings::Megabyte);newer.save(settings,scope);row(page,"autoDownloadSave")->click();require(active()==page&&native_auto_download_preferences().toJson()==newer.toJson(),"old form overwrote newer settings");capture(page,"auto-download-newer-settings-runtime");close();
         if(auto* current=active())current->reject();settle();
         std::cout<<"[ok] actual automatic-media-download source rows/toggles/320box/limits/Save-Cancel/hidden-types/exceptions/sourcefilter/keyboard-search/stale-session-account/newer-settings guards\n";
@@ -49637,6 +49663,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         auto wait=[](const std::function<bool()>& predicate,int timeout=5000) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<timeout) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
         auto button=[](QWidget* widget,const QString& text)->QPushButton* { if(!widget) return nullptr; for(auto* value:widget->findChildren<QPushButton*>()) if(value->text()==text) return value; return nullptr; };
+        const auto active_editor = [this, require] {
+            auto* page = modal_host_ ? modal_host_->activeDialog() : nullptr;
+            auto* global = first_top_level("editProfileModal");
+            const bool editor = page && page->objectName() == QStringLiteral("editProfileModal");
+            std::cout << "[profile-name-owner] active_editor=" << editor
+                      << " global_is_active=" << (global == page)
+                      << " actor_bound=" << (client_ && client_->user_id() == store_.current_user_id()) << '\n';
+            require(editor, "Current owned Edit Name editor is not active");
+            return QPointer<QDialog>(page);
+        };
+        const auto editor_closed = [this](const QPointer<QDialog>& page) {
+            return !page || (!page->isVisible() && (!modal_host_ || !modal_host_->containsDialog(page)));
+        };
         auto* profile=first_top_level("profileModal"); require(profile,"own profile owner missing"); qApp->processEvents();
         const auto rows=profile->findChildren<QWidget*>("profileModalRow"); auto* qr=profile->findChild<QToolButton*>("profileModalQr");
         require(rows.size()==2 && rows[0]->height()==56 && rows[1]->height()==56 && rows[1]->y()-rows[0]->y()==56,"own profile uses stretched66px info rows");
@@ -49649,7 +49688,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QApplication::clipboard()->setText("awaiting QR image export");button(qr_dialog,"Copy")->click();{QElapsedTimer exportWait;exportWait.start();while(qr_dialog->property("peerQrRendering").toBool()&&exportWait.elapsed()<5000){QEventLoop pending;QTimer::singleShot(10,&pending,&QEventLoop::quit);pending.exec();}require(!qr_dialog->property("peerQrRendering").toBool(),"QR image export did not complete within5seconds");}auto image=QApplication::clipboard()->image();require(image.size()==QSize(1560,1641)&&image.pixelColor(0,0).alpha()==255,"source QR fixed-scale card/backdrop export missing");require(!qr_dialog->findChild<QSlider*>("profileQrFontSize")&&!qr_dialog->findChild<QSlider*>("inviteQrQuality")&&!qr_dialog->findChild<QPushButton*>("inviteQrTransparent")&&!qr_dialog->findChild<QPushButton*>("inviteQrPhoto"),"obsolete QR settings remain reachable");auto* card=dynamic_cast<desktop_ui::NativePeerQrSurface*>(preview);require(card&&card->cardGeometry()==QRect(51,76,288,308)&&!card->fittedLines().isEmpty(),"source QR card geometry/automatic fit wrong");if(!args_.smoke_save_dir.empty()){const QDir dir(qstr(args_.smoke_save_dir));qr_dialog->grab().save(dir.filePath("profile-qr-dialog.png"));qr_dialog->grab().save(dir.filePath("profile-qr-settings.png"));image.save(dir.filePath("profile-qr-custom-export.png"));QFile payload(dir.filePath("profile-qr-custom.txt"));if(payload.open(QIODevice::WriteOnly))payload.write(preview->property("qrPayload").toString().toUtf8());}
         ++session_generation_; QApplication::clipboard()->setText("Keep clipboard after stale QR"); button(qr_dialog,"Copy")->click(); qApp->processEvents(); require(QApplication::clipboard()->text()=="Keep clipboard after stale QR" && !first_top_level("profileQrModal"),"stale QR changed clipboard or remained open"); --session_generation_; require(profile->isVisible(),"profile QR close lost its owner");
             {
-                const auto original_name=client_->profile_get(); show_edit_profile_dialog({}); auto* edit_name=first_top_level("editProfileModal"); require(edit_name && edit_name->size()==QSize(320,245),"Edit name lost native320x245 box");
+                const auto original_name=client_->profile_get(); show_edit_profile_dialog({}); auto edit_name=active_editor(); require(edit_name && edit_name->size()==QSize(320,245),"Edit name lost native320x245 box");
                 auto* first=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")); auto* last=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName"));
                 require(edit_name->findChild<QLabel*>("editProfileTitle")->text()=="Edit your name","Edit name did not use native English title");
                 require(first && last && first->parentWidget()->height()==55 && last->parentWidget()->height()==55 && first->height()==23 && last->height()==23 && first->mapTo(edit_name,QPoint()).x()==24 && last->mapTo(edit_name,QPoint()).y()-first->mapTo(edit_name,QPoint()).y()==64,"Edit name native field layout changed"); first->ensurePolished();last->ensurePolished();check_preview_input_palette(first);check_preview_input_palette(last);
@@ -49671,23 +49710,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 QKeyEvent name_tab(QEvent::KeyPress,Qt::Key_Tab,Qt::NoModifier); QApplication::sendEvent(last,&name_tab); require(first->hasFocus(),"native name Tab cycle escaped fields"); QApplication::sendEvent(first,&name_tab); require(last->hasFocus(),"native name forward Tab failed"); QKeyEvent name_backtab(QEvent::KeyPress,Qt::Key_Backtab,Qt::ShiftModifier); QApplication::sendEvent(last,&name_backtab); require(first->hasFocus(),"native name reverse Tab failed");
                 last->setPlainText("Name"); qApp->processEvents(); require(wait([edit_name] { for(auto* animation:edit_name->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false; return true; }),"Edit name field transitions did not settle"); if(!args_.smoke_save_dir.empty()) edit_name->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("edit-profile-name-runtime.png"));
                 button(edit_name,"Cancel")->click(); qApp->processEvents(); require(client_->profile_get().display_name==original_name.display_name,"Edit name Cancel changed account");
-                show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); first=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")); last=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName")); first->setPlainText({}); last->setPlainText("Reference Name"); auto* name_save=button(edit_name,"Save"); name_save->click(); require(!name_save->isEnabled(),"Edit name allows duplicate pending save");
-                require(wait([this] { return !first_top_level("editProfileModal") && client_->profile_get().display_name=="Reference Name"; }),"last-name-only save failed native normalization");
+                show_edit_profile_dialog({}); edit_name=active_editor(); first=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")); last=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName")); first->setPlainText({}); last->setPlainText("Reference Name"); auto* name_save=button(edit_name,"Save"); name_save->click(); require(!name_save->isEnabled(),"Edit name allows duplicate pending save");
+                if(!args_.smoke_save_dir.empty()) edit_name->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("edit-profile-name-pending-runtime.png"));
+                require(wait([this, edit_name, editor_closed] { return editor_closed(edit_name) && client_->profile_get().display_name=="Reference Name"; }),"last-name-only save failed native normalization");
                 const auto restored=client_->profile_update(original_name.display_name); require(restored.ok,"profile fixture restoration failed"); update_profile_identity(restored.user_id,restored.display_name);
                 require(desktop_ui::preview_plan_profile_update(*client_,"FIRSTNAME_INVALID","Enter a valid first name."),"profile failure fixture crossed provider boundary");
-                show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); first=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")); last=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName")); first->setPlainText("Keep"); last->setPlainText("Input"); name_save=button(edit_name,"Save"); name_save->click();
+                show_edit_profile_dialog({}); edit_name=active_editor(); first=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")); last=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName")); first->setPlainText("Keep"); last->setPlainText("Input"); name_save=button(edit_name,"Save"); name_save->click();
                 require(wait([first,name_save] { return name_save->isEnabled() && static_cast<NativeRichDialogField*>(first->parentWidget())->errorShown(); }),"profile request error did not restore field/save state"); require(first->toPlainText()=="Keep" && last->toPlainText()=="Input" && client_->profile_get().display_name==original_name.display_name,"profile request failure discarded text or mutated account");
                 require(wait([edit_name] { for(auto* animation:edit_name->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false; return true; }),"profile error transition did not settle"); if(!args_.smoke_save_dir.empty()) edit_name->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("edit-profile-name-error-runtime.png"));
-                name_save->click(); require(wait([this] { return !first_top_level("editProfileModal") && client_->profile_get().display_name=="Keep Input"; }),"profile failed save cannot retry");
+                name_save->click(); require(wait([this, edit_name, editor_closed] { return editor_closed(edit_name) && client_->profile_get().display_name=="Keep Input"; }),"profile failed save cannot retry");
                 auto restored_error=client_->profile_update(original_name.display_name); require(restored_error.ok,"error fixture identity restore failed"); update_profile_identity(restored_error.user_id,restored_error.display_name);
-                require(desktop_ui::preview_plan_profile_update(*client_,"NAME_NOT_MODIFIED","Name not modified."),"unchanged-name fixture unavailable"); show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); button(edit_name,"Save")->click();
-                require(wait([] { return !first_top_level("editProfileModal"); }),"native NAME_NOT_MODIFIED did not close form"); require(display_name_->text()==qstr(original_name.display_name),"unchanged-name result corrupted identity");
-                require(desktop_ui::preview_plan_profile_update(*client_,{}, {},120),"delayed profile fixture unavailable"); show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")->setPlainText("Delayed"); edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName")->setPlainText("Name"); button(edit_name,"Save")->click(); button(edit_name,"Cancel")->click(); qApp->processEvents();
-                require(wait([this] { return !first_top_level("editProfileModal") && client_->profile_get().display_name=="Delayed Name" && display_name_->text()=="Delayed Name"; }),"closed-editor successful result left current identity stale");
+                require(desktop_ui::preview_plan_profile_update(*client_,"NAME_NOT_MODIFIED","Name not modified."),"unchanged-name fixture unavailable"); show_edit_profile_dialog({}); edit_name=active_editor(); button(edit_name,"Save")->click();
+                require(wait([edit_name, editor_closed] { return editor_closed(edit_name); }),"native NAME_NOT_MODIFIED did not close form"); require(display_name_->text()==qstr(original_name.display_name),"unchanged-name result corrupted identity");
+                require(desktop_ui::preview_plan_profile_update(*client_,{}, {},120),"delayed profile fixture unavailable"); show_edit_profile_dialog({}); edit_name=active_editor(); edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")->setPlainText("Delayed"); edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName")->setPlainText("Name"); button(edit_name,"Save")->click(); button(edit_name,"Cancel")->click(); qApp->processEvents();
+                require(wait([this, edit_name, editor_closed] { return editor_closed(edit_name) && client_->profile_get().display_name=="Delayed Name" && display_name_->text()=="Delayed Name"; }),"closed-editor successful result left current identity stale");
                 require(findChild<QLabel*>("profileModalName") && findChild<QLabel*>("profileModalName")->text()=="Delayed Name","open profile cover retained former name");
                 const auto restored_delay=client_->profile_update(original_name.display_name); require(restored_delay.ok,"delayed fixture identity restore failed"); update_profile_identity(restored_delay.user_id,restored_delay.display_name);
 
             }
+        std::cout << "[ok] owned Edit Name original checks completed\n";
     }
 
     void check_preview_qr_image_share() {
