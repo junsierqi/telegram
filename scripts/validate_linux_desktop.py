@@ -83,6 +83,28 @@ def _t5():
         assert target in job, f"linux-desktop job should build {target}"
 
 
+@scenario("linux_cjk_runtime_font_is_installed_checked_and_retained")
+def _t6():
+    text = CI.read_text(encoding="utf-8")
+    job = text.split("  linux-desktop:\n", 1)[1].split("  macos-build:\n", 1)[0]
+    dependencies = job.split("      - name: Install native build and runtime dependencies\n", 1)[1]
+    dependencies = dependencies.split("\n      - ", 1)[0]
+    packages = dependencies.split("sudo apt-get install -y", 1)[1].replace("\\", " ").split()
+    for package in ("fontconfig", "fonts-noto-cjk"):
+        assert package in packages, f"Linux Qt runtime must install {package}"
+    font = job.split("      - name: Verify Linux CJK font fallback\n", 1)[1].split("\n      - ", 1)[0]
+    assert "set -o pipefail" in font
+    assert "fc-match -f '%{family}\\n' ':lang=zh-cn' | tee platform-cjk-font.log" in font
+    assert "grep -F 'Noto Sans CJK' platform-cjk-font.log" in font
+    retained = job.split("      - name: Retain Linux build and runtime evidence\n", 1)[1]
+    retained = retained.split("\n      - ", 1)[0]
+    assert "if: always()" in retained and "platform-*.log" in retained
+    readme = LINUX_README.read_text(encoding="utf-8")
+    install = readme.split("sudo apt-get install -y", 1)[1].split("\n\n", 1)[0]
+    for package in ("fontconfig", "fonts-noto-cjk"):
+        assert package in install.split(), f"Linux install instructions must include {package}"
+
+
 def main() -> int:
     failed = 0
     for name, fn in SCENARIOS:

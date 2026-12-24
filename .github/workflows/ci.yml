@@ -205,8 +205,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential cmake ninja-build ffmpeg libgl1-mesa-dev \
+            fontconfig fonts-noto-cjk \
             zlib1g-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
             libxcb-keysyms1 libxcb-xinerama0 libxcb-xkb1 libxcb-render-util0
+
+      - name: Verify Linux CJK font fallback
+        run: |
+          set -o pipefail
+          fc-match -f '%{family}\n' ':lang=zh-cn' | tee platform-cjk-font.log
+          grep -F 'Noto Sans CJK' platform-cjk-font.log
 
       - name: Install acceptance Qt 6.11.3
         uses: jurplel/install-qt-action@v4

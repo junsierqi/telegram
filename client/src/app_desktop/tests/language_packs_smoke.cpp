@@ -14,6 +14,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
+#include <QGlyphRun>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -24,6 +26,8 @@
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QRegion>
+#include <QRawFont>
+#include <QTextLayout>
 #include <QThread>
 #include <QTimer>
 #include <QtGlobal>
@@ -60,6 +64,53 @@ void write(const QString& path, const QByteArray& bytes) {
     QSaveFile file(path);
     require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit(),
         "Cannot write owned language evidence");
+}
+
+bool renderable_glyphs(const QString& text, const QFont& font, const QDir& folder, const QString& name) {
+    QTextLayout layout(text, font);
+    layout.beginLayout();
+    for (auto line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+        line.setLineWidth(4096);
+    }
+    layout.endLayout();
+    int glyph_count = 0;
+    int missing_count = 0;
+    QStringList families;
+    for (const auto& run : layout.glyphRuns()) {
+        const auto raw = run.rawFont();
+        if (!raw.isValid()) {
+            ++missing_count;
+        }
+        if (!families.contains(raw.familyName())) {
+            families.push_back(raw.familyName());
+        }
+        for (const auto glyph : run.glyphIndexes()) {
+            ++glyph_count;
+            if (glyph == 0) {
+                ++missing_count;
+            }
+        }
+    }
+    const bool renderable = glyph_count > 0 && missing_count == 0;
+    write(folder.filePath("language-glyphs-" + name + ".json"), QJsonDocument(QJsonObject{
+        {"text", text}, {"requested_font", font.toString()},
+        {"families", QJsonArray::fromStringList(families)},
+        {"glyph_count", glyph_count}, {"missing_count", missing_count},
+        {"renderable", renderable}}).toJson());
+    return renderable;
+}
+
+QFont value_font(const NativeSettingsRow* row) {
+    QFont font(row->font());
+    font.setPixelSize(row->property("nativeSettingsTextFontSize").isValid()
+        ? std::max(1, row->property("nativeSettingsTextFontSize").toInt()) : 14);
+    font.setWeight(QFont::Normal);
+    if (row->property("nativeSettingsValueFontSize").isValid()) {
+        font.setPixelSize(row->property("nativeSettingsValueFontSize").toInt());
+    }
+    font.setItalic(row->property("nativeSettingsValueItalic").toBool());
+    font.setStrikeOut(row->property("nativeSettingsValueStrikeout").toBool());
+    return font;
 }
 
 std::optional<QByteArray> cache_bytes(const QString& path) {
@@ -120,6 +171,11 @@ void verify_tags(const LanguagePacksSmokeActions& actions, const QDir& folder) {
         && native_language_format("lng_fixture_tag_data", "Original {name}", arguments) == "Owned {name} / Value"
         && native_language_format("lng_fixture_empty", "Original {name}", arguments).isEmpty(),
         "Published malformed/omitted/owned/empty tag behavior changed after actual restart");
+    QFont latin_only("Open Sans");
+    latin_only.setPixelSize(14);
+    latin_only.setStyleStrategy(QFont::NoFontMerging);
+    require(!renderable_glyphs(QString::fromUtf8("时间 日期"), latin_only, folder, "open-sans-control"),
+        "Owned Latin-only font control did not detect missing Chinese glyphs");
     QPointer<QDialog> page = actions.open_away();
     require(page && !page->property("businessConfigurationLocalOnly").toBool(),
         "Actual entitled Away service path unavailable; fixture is not a local preview");
@@ -156,11 +212,15 @@ void verify_tags(const LanguagePacksSmokeActions& actions, const QDir& folder) {
         require(row->value().startsWith(QString::fromUtf8("时间:"))
             && row->value().contains(QString::fromUtf8(" 日期:")) && !row->value().contains('{'),
             "Published tags did not reach the actual visible Away date rows");
+        require(renderable_glyphs(row->value(), value_font(row), folder,
+                    row == start ? "away-start" : "away-end"),
+            "Actual Chinese Away date glyphs are unavailable");
     }
     capture(page, folder, "language-business-date-tags");
     write(folder.filePath("language-tags-witness.json"), QJsonDocument(QJsonObject{
         {"passed", true}, {"start", start->value()}, {"end", end->value()},
         {"fixed", prefix + "9/May"}, {"service_available", true},
+        {"glyphs_renderable", true}, {"missing_glyph_control_rejected", true},
         {"fixture", "Trusted language catalogue and entitled owned test account; no production privilege grant"}}).toJson());
     always->click();
     enabled->click();
@@ -199,6 +259,8 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         const auto expected = code == "en" ? QStringLiteral("Language") : QString::fromUtf8("\xe8\xaf\xad\xe8\xa8\x80");
         require(title && title->text() == expected && selected && selected->isChecked(),
             "Pre-login cached language did not reach the actual title/current choice");
+        require(renderable_glyphs(title->text(), title->font(), folder, "title"),
+            "Actual cached language title glyphs are unavailable");
         capture(page, folder, "language-cached-restart");
         actions.close_all();
         actions.connect();
@@ -213,6 +275,8 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         require(language && language->label() == expected
             && language->value() == (code == "en" ? QStringLiteral("English") : QString::fromUtf8("\xe7\xae\x80\xe4\xbd\x93\xe4\xb8\xad\xe6\x96\x87")),
             "Restart lost the actual Settings source-key label or native language value");
+        require(renderable_glyphs(language->value(), value_font(language), folder, "settings-language"),
+            "Actual Settings language value glyphs are unavailable");
         capture(settings, folder, "language-settings-restart");
         actions.close_all();
         if (scenario == "tags") {

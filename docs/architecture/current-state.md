@@ -1,5 +1,14 @@
 # Current-state architecture
 
+TASK-445 / REQ-152 adds Linux CJK runtime font prerequisites and a retained
+fontconfig resolution log. Native language acceptance inspects actual Qt shaped
+glyphs for cached titles, Settings values and Away dates, with diagnostic JSON
+and a local Latin-only missing-glyph control. Original Unicode/layout/ownership
+checks remain. The earlier exact-e936 Linux job passed its functional checks
+but raw date images had missing Chinese glyphs; those images remain visual FAIL.
+Local Windows and wiring results enable a commit, while a new exact-head Linux
+glyph check and readable rerender remain required. No package/stage completion.
+
 TASK-444 / REQ-151 strengthens reaction stale acceptance with an actual distinct
 Bob login, synchronization and canonical runtime/store/window binding while keeping
 the source Alice runtime and held request alive. Native identity witnesses and Python

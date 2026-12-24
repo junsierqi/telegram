@@ -9,6 +9,7 @@ does not establish acceptance of the current source. The configured CI uses:
 - Qt 6.11.3 (official desktop SDK)
 - CMake, Ninja and Rust (CI pins Rust 1.96.0)
 - System zlib development headers and library (`zlib1g-dev`)
+- Fontconfig and CJK fallback fonts (`fontconfig`, `fonts-noto-cjk`)
 
 The CI workflow (`linux-cpp` job) covers the no-Qt portable targets on
 every push; `linux-desktop` builds `app_desktop` + `app_mobile`, runs the
@@ -21,6 +22,7 @@ physical desktop integration or installer acceptance.
 ```bash
 sudo apt-get install -y \
     build-essential cmake ninja-build python3-venv libgl1-mesa-dev zlib1g-dev \
+    fontconfig fonts-noto-cjk \
     ffmpeg libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
     libxcb-xinerama0 libxcb-xkb1 libxcb-render-util0
 
@@ -40,6 +42,16 @@ cmake --build build-linux --target app_desktop app_mobile \
 ./build-linux/client/src/json_parser_test
 ./build-linux/client/src/app_desktop_store_test
 ```
+
+## Runtime fonts
+
+The original Open Sans assets cover the Latin UI; Chinese text also needs a
+system fallback font. Keep `fontconfig` and `fonts-noto-cjk` installed when
+running the desktop, including offscreen acceptance. CI records the resolved
+Chinese family with `fc-match -f '%{family}\n' ':lang=zh-cn'` and retains
+`platform-cjk-font.log`. Native language checks inspect actual shaped glyphs
+and keep glyph/font diagnostics; text equality alone does not prove readability.
+Distribution packages remain pending and must carry these runtime prerequisites.
 
 ## Output binaries
 
