@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 from copy import deepcopy
 import ctypes
+import errno
 from ctypes import wintypes
 import hashlib
 import json
@@ -32,6 +33,7 @@ CASES = (
     "inconsistent", "save-failure", "restart-failure", "closed", "covered", "stale",
     "directory-closed",
     "update", "update-base", "update-full", "update-current", "update-failure", "update-future",
+    "tags",
 )
 
 
@@ -149,12 +151,17 @@ def service(folder: Path, ui: Path, storage: str, case: str, source: Path, witne
     options = ({"db_file": str(folder / "owned.sqlite3")} if storage == "sqlite" else
                {"state_file": str(folder / "owned-state.json")})
     app = create_app(language_packs=read_language_packs(source), **options)
+    if case == "tags":
+        # Explicit owned account entitlement fixture; production permissions still gate the actual UI.
+        app.state.account_features.setdefault("u_alice", {})["premium"] = True
     original = app.dispatch
     ui_session = ""
     release = threading.Event()
     witness["service_kind"] = ("production-factory-with-operation-witness" if case in {
-        "update", "update-base", "update-full", "update-current", "update-future",
+        "update", "update-base", "update-full", "update-current", "update-future", "tags",
     } else "production-factory-with-explicit-response-fixture")
+    if case == "tags":
+        witness["account_fixture"] = "Owned Alice Premium entitlement; no response or production ACL bypass"
 
     def held(name: str) -> None:
         (ui / (name + "-held")).write_text("held", encoding="utf-8")
@@ -213,6 +220,71 @@ def service(folder: Path, ui: Path, storage: str, case: str, source: Path, witne
             release.set()
 
 
+def read_restart_request(path: Path, observations: dict[str, int]) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except PermissionError as error:
+        if (sys.platform != "win32" or (error.errno != errno.EACCES
+                and getattr(error, "winerror", None) not in {5, 32, 33})):
+            raise
+        observations["windows_permission_denials"] += 1
+        return None
+
+
+def verify_restart_file_observation(evidence: Path) -> None:
+    path = evidence / "restart-reader-controls-input.json"
+    value = {"parent_pid": 7, "child_pid": 9}
+    data = json.dumps(value)
+    path.write_text(data, encoding="utf-8")
+    observations = {"windows_permission_denials": 0}
+    real_lock = sys.platform == "win32"
+    if real_lock:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                      ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        handle = kernel.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)
+        assert handle not in (None, ctypes.c_void_p(-1).value), "Owned file-lock fixture did not open"
+        try:
+            assert read_restart_request(path, observations) is None
+        finally:
+            assert kernel.CloseHandle(handle)
+    else:
+        with patch.object(sys, "platform", "win32"), patch.object(
+                Path, "read_text", side_effect=PermissionError(errno.EACCES, "Owned sharing fixture")):
+            assert read_restart_request(path, observations) is None
+    assert observations["windows_permission_denials"] == 1
+    assert read_restart_request(path, observations) == value
+    for platform, error in (("linux", PermissionError(errno.EACCES, "Owned unexpected permission")),
+                            (sys.platform, OSError(errno.EIO, "Owned unexpected IO"))):
+        with patch.object(sys, "platform", platform), patch.object(Path, "read_text", side_effect=error):
+            try:
+                read_restart_request(path, observations)
+            except type(error):
+                pass
+            else:
+                raise AssertionError("Unexpected IO/POSIX permission was ignored")
+    path.write_text("{", encoding="utf-8")
+    try:
+        read_restart_request(path, observations)
+    except json.JSONDecodeError:
+        pass
+    else:
+        raise AssertionError("Malformed restart JSON was ignored")
+    path.write_text(data, encoding="utf-8")
+    assert path.read_text(encoding="utf-8") == data and observations["windows_permission_denials"] == 1
+    (evidence / "restart-reader-controls.json").write_text(json.dumps({
+        "passed": True, "real_owned_windows_lock": real_lock,
+        "synthetic_windows_lock_on_other_platform": not real_lock,
+        "controls": ["owned read denial", "read after release", "unexpected POSIX permission", "unexpected IO", "malformed JSON"],
+        "parent_timeout_unchanged": 90, "replacement_timeout_unchanged": 90,
+        "boundary": "Owned file observation fixture, not actual native/service acceptance; original deadlines and process identity checks retained.",
+    }, indent=2) + "\n", encoding="utf-8")
+    print("[ok ] owned restart-file lock/release and unexpected IO/POSIX/JSON controls", flush=True)
+
+
 def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: dict) -> dict:
     command = [str(binary), "--ui-language-packs-smoke", "--host", address[0],
                "--port", str(address[1]), "--user", "alice", "--password", "alice_pw",
@@ -221,6 +293,7 @@ def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: di
     replacement = None
     started = time.time()
     request = ui / "language-restart-request.json"
+    observations = {"windows_permission_denials": 0}
     log = ui / "native-parent.log"
     with log.open("wb") as stream:
         child = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=stream, stderr=subprocess.STDOUT)
@@ -228,21 +301,27 @@ def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: di
         try:
             while True:
                 if request.exists() and replacement is None:
-                    intent = json.loads(request.read_text(encoding="utf-8"))
-                    assert intent["parent_pid"] == child.pid and intent["child_pid"] != child.pid
-                    replacement = RestartChild(int(intent["child_pid"]), binary, ui, started)
+                    intent = read_restart_request(request, observations)
+                    if intent is not None:
+                        assert intent["parent_pid"] == child.pid and intent["child_pid"] != child.pid
+                        replacement = RestartChild(int(intent["child_pid"]), binary, ui, started)
                 if child.poll() is not None:
                     break
                 assert time.monotonic() < deadline, "Owned native language parent exceeded 90 seconds"
                 time.sleep(.02)
             if request.exists() and replacement is None:
-                intent = json.loads(request.read_text(encoding="utf-8"))
+                intent = read_restart_request(request, observations)
+                while intent is None:
+                    assert time.monotonic() < deadline, "Owned native restart information exceeded original parent deadline"
+                    time.sleep(.02)
+                    intent = read_restart_request(request, observations)
                 assert intent["parent_pid"] == child.pid and intent["child_pid"] != child.pid
                 replacement = RestartChild(int(intent["child_pid"]), binary, ui, started)
             assert child.returncode == 0, "Actual language parent failed; see native-parent.log"
             parent = json.loads((ui / "language-parent-result.json").read_text(encoding="utf-8"))
             assert parent["passed"] and parent["pid"] == child.pid and parent["pending_requests"] == 0
-            report = {"parent": parent, "parent_exit": child.returncode, "restart": None}
+            report = {"parent": parent, "parent_exit": child.returncode, "restart": None,
+                      "restart_file_observations": observations}
             if replacement is not None:
                 completed = ui / "language-restart-result.json"
                 deadline = time.monotonic() + 90
@@ -287,6 +366,27 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
     )
     (ui / "language-case").write_text(case, encoding="utf-8")
     value = publication()
+    if case == "tags":
+        strings = value["packs"][1]["strings"]
+        value["packs"][0]["strings"].update({
+            "lng_fixture_tag_bad": "Base {name}",
+            "lng_fixture_tag_repeat": "Bad {unexpected}",
+            "lng_fixture_tag_base_empty": "",
+            "lng_fixture_tag_selected_empty": "Base {name}",
+        })
+        strings.update({
+            "lng_hours_next_day": "次日 {time}",
+            "lng_mediaview_date_time": "时间:{time} 日期:{date}",
+            "lng_month_day": "{day}/{month}",
+            "lng_month_day_year": "{day}/{month}/{year}",
+            "lng_fixture_tag_bad": "Bad {unexpected}",
+            "lng_fixture_tag_repeat": "{name}{name}",
+            "lng_fixture_tag_omit": "Fixed",
+            "lng_fixture_tag_data": "{name} / Value",
+            "lng_fixture_tag_base_empty": "Bad {unexpected}",
+            "lng_fixture_tag_selected_empty": "",
+        })
+        strings.update({"lng_month" + str(month) + "_small": "Invalid {time}" for month in range(1, 13)})
     if case == "empty":
         value["packs"] = []
     source = folder / "owned-publication.json"
@@ -317,12 +417,16 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
             for observation in (report["parent"],
                                 *([report["restart"]["observation"]] if report["restart"] else [])):
                 assert observation["compiled_qt"] == observation["runtime_qt"] == expected_qt
-            if case in {"success", "english", "update", "update-base", "update-full"}:
+            if case in {"success", "english", "update", "update-base", "update-full", "tags"}:
                 assert report["restart"] is not None, "Actual replacement observation missing"
                 expected = "en" if case == "english" else "zh-CN"
                 assert report["parent"]["language_code"] == expected
                 assert (ui / "language-cached-restart.png").is_file()
                 assert (ui / "language-settings-restart.png").is_file()
+                if case == "tags":
+                    tags = json.loads((ui / "language-tags-witness.json").read_text(encoding="utf-8"))
+                    assert tags["passed"] and tags["service_available"]
+                    assert (ui / "language-business-date-tags.png").is_file()
             else:
                 assert report["restart"] is None, "Failed or cancelled choice launched a replacement"
                 assert report["parent"]["language_code"] == ("zh-CN" if case.startswith("update") else "en")
@@ -374,6 +478,7 @@ def main() -> int:
     resources_binary = args.resources_binary.resolve(strict=True)
     evidence = args.evidence_dir.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
+    verify_restart_file_observation(evidence)
     environment = {key: value for key, value in os.environ.items()
                    if not key.upper().startswith(("QT_", "QML_", "TELEGRAM_"))}
     environment.update(QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR="1", PYTHONIOENCODING="utf-8")

@@ -30,6 +30,9 @@ namespace telegram_like::client::app_desktop {
 namespace {
 constexpr int Day=1440,Week=7*Day,NextDay=360;
 const QJsonObject& businessCatalog(){static const auto c=[] {QFile f(":/business/catalog.json");if(!f.open(QIODevice::ReadOnly))return QJsonObject();return QJsonDocument::fromJson(f.readAll()).object();}();return c;}
+QString business_format(const char* key, const std::map<std::string, std::string>& arguments = {}) {
+    return native_language_format(key, businessCatalog()["labels"].toObject()[key].toString(), arguments);
+}
 NativeBusinessIntervals merge(NativeBusinessIntervals values){
     std::sort(values.begin(),values.end(),[](auto a,auto b){return a.start<b.start;});NativeBusinessIntervals result;
     for(const auto value:values){if(value.start>=value.end)continue;if(!result.empty()&&value.start<=result.back().end)result.back().end=std::max(result.back().end,value.end);else result.push_back(value);}return result;
@@ -78,7 +81,10 @@ NativeBusinessIntervals nativeBusinessAddInterval(NativeBusinessIntervals values
 }
 QString nativeBusinessLabel(const char* key){return native_language_text(key,businessCatalog()["labels"].toObject()[key].toString());}
 QString nativeBusinessTime(int minute,bool explicitNextDay){
-    const bool next=minute>Day||(explicitNextDay&&minute==Day);const int value=minute>=Day?minute-Day:minute;const auto time=QString("%1:%2").arg(value/60,2,10,QChar('0')).arg(value%60,2,10,QChar('0'));return next?nativeBusinessLabel("lng_hours_next_day").replace("{time}",time):time;
+    const bool next = minute > Day || (explicitNextDay && minute == Day);
+    const int value = minute >= Day ? minute - Day : minute;
+    const auto time = QString("%1:%2").arg(value / 60, 2, 10, QChar('0')).arg(value % 60, 2, 10, QChar('0'));
+    return next ? business_format("lng_hours_next_day", {{"time", time.toUtf8().toStdString()}}) : time;
 }
 QString nativeBusinessDayStatus(const NativeBusinessIntervals& values){
     if(values.empty())return nativeBusinessLabel("lng_hours_closed");if(nativeBusinessFullDay(values))return nativeBusinessLabel("lng_hours_open_full");QStringList lines;for(auto v:values)lines.push_back(nativeBusinessTime(v.start)+" - "+nativeBusinessTime(v.end));return lines.join(", ");
@@ -202,7 +208,24 @@ QString nativeBusinessChatName(NativeBusinessChatType type){const char* key="";s
 QIcon nativeBusinessActionIcon(const QString& key,const QColor& color,qreal dpr){const int scale=std::clamp(qCeil(dpr),1,3);const auto bytes=businessCatalog()["masks"].toObject()[key].toArray();if(bytes.size()<scale)return{};QImage image;image.loadFromData(QByteArray::fromBase64(bytes[scale-1].toString().toLatin1()));image=desktop_assets::native_grayscale_mask(image,color);image.setDevicePixelRatio(scale);return QIcon(QPixmap::fromImage(image));}
 QIcon nativeBusinessRecipientAction(bool include,qreal dpr){auto icon=nativeBusinessActionIcon(include?"add":"remove",native_theme_color("windowFgActive",Qt::white),dpr);const auto size=icon.actualSize(QSize(100,100));QPixmap result(qCeil(size.width()*dpr),qCeil(size.height()*dpr));result.setDevicePixelRatio(dpr);result.fill(Qt::transparent);QPainter p(&result);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(native_theme_color("windowBgActive",QColor("#168acd")));p.drawEllipse(QRectF(QPointF(),QSizeF(size)));icon.paint(&p,QRect(QPoint(),size));return QIcon(result);}
 QPixmap nativeBusinessCategoryAvatar(NativeBusinessChatType type,qreal dpr){const int id=type==NativeBusinessChatType::NewChats?5:type==NativeBusinessChatType::ExistingChats?8:type==NativeBusinessChatType::Contacts?4:7;QPixmap result(qCeil(34*dpr),qCeil(34*dpr));result.setDevicePixelRatio(dpr);result.fill(Qt::transparent);QPainter p(&result);p.setRenderHint(QPainter::Antialiasing);QLinearGradient gradient(0,0,0,34);gradient.setColorAt(0,native_theme_color(QString("historyPeer%1UserpicBg").arg(id).toUtf8().constData(),QColor("#62b5e5")));gradient.setColorAt(1,native_theme_color(QString("historyPeer%1UserpicBg2").arg(id).toUtf8().constData(),QColor("#3e9cda")));p.setPen(Qt::NoPen);p.setBrush(gradient);p.drawEllipse(QRectF(0,0,34,34));const auto icon=nativeBusinessActionIcon(nativeBusinessChatKey(type),native_theme_color("historyPeerUserpicFg",Qt::white),dpr);const auto actual=icon.actualSize(QSize(34,34));icon.paint(&p,QRect((34-actual.width())/2,(34-actual.height())/2,actual.width(),actual.height()));return result;}
-QString nativeBusinessDateTime(QDateTime value,QDate today){const auto date=value.date();const auto greater=[](QDate a,QDate b){return a.year()==b.year()+1&&a.month()+12>b.month()+3;};const bool year=date.year()!=today.year()&&(std::abs(date.year()-today.year())>1||greater(date,today)||greater(today,date));auto text=nativeBusinessLabel(year?"lng_month_day_year":"lng_month_day");text.replace("{month}",nativeBusinessLabel(QString("lng_month%1_small").arg(date.month()).toUtf8().constData())).replace("{day}",QString::number(date.day())).replace("{year}",QString::number(date.year()));return nativeBusinessLabel("lng_mediaview_date_time").replace("{date}",text).replace("{time}",QLocale().toString(value.time(),QLocale::ShortFormat));}
+QString nativeBusinessDateTime(QDateTime value, QDate today) {
+    const auto date = value.date();
+    const auto greater = [](QDate a, QDate b) {
+        return a.year() == b.year() + 1 && a.month() + 12 > b.month() + 3;
+    };
+    const bool year = date.year() != today.year()
+        && (std::abs(date.year() - today.year()) > 1 || greater(date, today) || greater(today, date));
+    const auto month_key = QString("lng_month%1_small").arg(date.month()).toUtf8();
+    std::map<std::string, std::string> arguments{
+        {"month", business_format(month_key.constData()).toUtf8().toStdString()},
+        {"day", QString::number(date.day()).toStdString()}};
+    if (year) {
+        arguments.emplace("year", QString::number(date.year()).toStdString());
+    }
+    const auto text = business_format(year ? "lng_month_day_year" : "lng_month_day", arguments);
+    return business_format("lng_mediaview_date_time", {{"date", text.toUtf8().toStdString()},
+        {"time", QLocale().toString(value.time(), QLocale::ShortFormat).toUtf8().toStdString()}});
+}
 
 namespace {
 QFont captionFont(){QFont result("Open Sans");result.setPixelSize(13);return result;}

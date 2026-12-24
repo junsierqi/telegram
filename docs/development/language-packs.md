@@ -1,5 +1,23 @@
 # Language publication and portable client resources
 
+TASK-441 adds a Qt independent `format_language_text` helper for owned plain text.
+The canonical original template defines allowed ASCII letter/digit/underscore tags.
+All original arguments must be supplied; translated text may omit tags but cannot
+introduce unknown or repeated tags. UTF-8 and string/output bounds are checked.
+Inserted values are copied once and are never interpreted as further placeholders.
+An explicit empty translation stays empty. The desktop formatting lookup tries the
+admitted selected/base chain, skipping invalid templates, then the canonical original,
+without modifying
+the publication or cache. Existing raw text lookups remain compatible.
+
+Business next-day and date/time presentation use this helper, including plain month
+labels, while retaining their existing locale, calendar and public function contracts.
+The maintained native `tags` scenario uses an explicit trusted catalogue and entitled
+owned test account to inspect real Away date rows after actual language restart.
+Build, runtime and rendered evidence are recorded in the task ledger. Plural selection,
+other tag consumers, full key coverage, curated translations, bootstrap and automatic
+refresh remain required work; this addition does not complete either delivery stage.
+
 The Python service publishes configured full language snapshots through authenticated
 `languages_get_request` and `language_pack_get_request` requests. See
 [`server/README.md`](../../server/README.md) for the publication file and startup option.

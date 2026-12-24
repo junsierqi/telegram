@@ -55758,6 +55758,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 show_settings_hub();
                 return qobject_cast<QDialog*>(first_top_level("settingsHubModal"));
             };
+            actions.open_away = [this, close = actions.close_all] {
+                close();
+                return show_native_business_automation(true);
+            };
             actions.active = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
             actions.choose = [](QDialog* dialog, bool restart) {
                 auto* page = dynamic_cast<NativeMessageDialog*>(dialog);

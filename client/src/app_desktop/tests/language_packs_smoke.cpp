@@ -1,11 +1,14 @@
 #include "app_desktop/tests/language_packs_smoke.h"
 
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/desktop_business.h"
 #include "app_desktop/localization/language_resources.h"
 
 #include <QApplication>
+#include <QAbstractAnimation>
 #include <QCryptographicHash>
 #include <QDialog>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -15,12 +18,16 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollArea>
+#include <QRegion>
 #include <QThread>
 #include <QTimer>
 #include <QtGlobal>
+#include <algorithm>
 #include <exception>
 #include <optional>
 #include <stdexcept>
@@ -94,6 +101,71 @@ void result(const LanguagePacksSmokeActions& actions, const QDir& folder, const 
     }
     write(folder.filePath("language-"+phase+"-result.json"), QJsonDocument(proof).toJson());
 }
+
+void verify_tags(const LanguagePacksSmokeActions& actions, const QDir& folder) {
+    const QDate date(2026, 5, 9);
+    const QTime time(12, 34);
+    const auto clock = QLocale().toString(time, QLocale::ShortFormat);
+    const auto prefix = QString::fromUtf8("时间:") + clock + QString::fromUtf8(" 日期:");
+    require(nativeBusinessDateTime(QDateTime(date, time), date) == prefix + "9/May"
+        && nativeBusinessDateTime(QDateTime(QDate(2020, 5, 9), time), date) == prefix + "9/May/2020"
+        && nativeBusinessTime(1500, true) == QString::fromUtf8("次日 01:00"),
+        "Published Business date/time tags, reordered values or invalid month fallback changed");
+    const std::map<std::string, std::string> arguments{{"name", "Owned {name}"}};
+    require(native_language_format("lng_fixture_tag_bad", "Original {name}", arguments) == "Base Owned {name}"
+        && native_language_format("lng_fixture_tag_base_empty", "Original {name}", arguments).isEmpty()
+        && native_language_format("lng_fixture_tag_selected_empty", "Original {name}", arguments).isEmpty()
+        && native_language_format("lng_fixture_tag_repeat", "Original {name}", arguments) == "Original Owned {name}"
+        && native_language_format("lng_fixture_tag_omit", "Original {name}", arguments) == "Fixed"
+        && native_language_format("lng_fixture_tag_data", "Original {name}", arguments) == "Owned {name} / Value"
+        && native_language_format("lng_fixture_empty", "Original {name}", arguments).isEmpty(),
+        "Published malformed/omitted/owned/empty tag behavior changed after actual restart");
+    QPointer<QDialog> page = actions.open_away();
+    require(page && !page->property("businessConfigurationLocalOnly").toBool(),
+        "Actual entitled Away service path unavailable; fixture is not a local preview");
+    auto* enabled = page->findChild<NativeSettingsRow*>("businessAutomationEnabled");
+    auto* toggle = enabled ? enabled->findChild<QPushButton*>() : nullptr;
+    auto* custom = page->findChild<NativeRadioButton*>("businessAwaySchedule_2");
+    auto* always = page->findChild<NativeRadioButton*>("businessAwaySchedule_0");
+    auto* start = page->findChild<NativeSettingsRow*>("businessAwayStart");
+    auto* end = page->findChild<NativeSettingsRow*>("businessAwayEnd");
+    require(enabled && toggle && custom && always && always->isChecked() && start && end && !toggle->isChecked(),
+        "Actual initial Away/date controls missing");
+    enabled->click();
+    require(wait_for([&] { return custom->isVisible(); }), "Enabled Away schedule did not become visible");
+    custom->click();
+    require(wait_for([&] { return start->isVisible() && end->isVisible(); }), "Actual custom date rows hidden");
+    const auto fully_visible = [](QWidget* row) {
+        const auto interior = row->rect().adjusted(1, 1, -1, -1);
+        return !interior.isEmpty() && QRegion(interior).subtracted(row->visibleRegion()).isEmpty();
+    };
+    require(wait_for([&] {
+        for (auto* parent = end->parentWidget(); parent; parent = parent->parentWidget()) {
+            if (auto* scroll = qobject_cast<QScrollArea*>(parent)) {
+                scroll->ensureWidgetVisible(end, 0, 12);
+                break;
+            }
+        }
+        const auto animations = page->findChildren<QAbstractAnimation*>();
+        return toggle->isChecked() && fully_visible(start) && fully_visible(end)
+            && std::all_of(animations.begin(), animations.end(), [](const auto* animation) {
+                return animation->loopCount() < 0 || animation->state() != QAbstractAnimation::Running;
+            });
+    }), "Actual date rows did not finish revealing inside the viewport");
+    for (auto* row : {start, end}) {
+        require(row->value().startsWith(QString::fromUtf8("时间:"))
+            && row->value().contains(QString::fromUtf8(" 日期:")) && !row->value().contains('{'),
+            "Published tags did not reach the actual visible Away date rows");
+    }
+    capture(page, folder, "language-business-date-tags");
+    write(folder.filePath("language-tags-witness.json"), QJsonDocument(QJsonObject{
+        {"passed", true}, {"start", start->value()}, {"end", end->value()},
+        {"fixed", prefix + "9/May"}, {"service_available", true},
+        {"fixture", "Trusted language catalogue and entitled owned test account; no production privilege grant"}}).toJson());
+    always->click();
+    enabled->click();
+    actions.close_all();
+}
 } // namespace
 
 void verify_language_packs(const LanguagePacksSmokeActions& actions) {
@@ -143,6 +215,9 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
             "Restart lost the actual Settings source-key label or native language value");
         capture(settings, folder, "language-settings-restart");
         actions.close_all();
+        if (scenario == "tags") {
+            verify_tags(actions, folder);
+        }
         require(wait_for([&] { return actions.pending() == 0; }), "Restart language workers did not drain");
         result(actions, folder, scenario, "restart", lineage);
         return;
@@ -307,7 +382,8 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         capture(page, folder, "language-transaction-failure");
     } else {
         require(scenario == "success" || scenario == "english" || scenario == "update"
-            || scenario == "update-base" || scenario == "update-full", "Unknown owned language scenario");
+            || scenario == "update-base" || scenario == "update-full" || scenario == "tags",
+            "Unknown owned language scenario");
         require(choose_language(true) && actions.host->property("languageRestartRequested").toBool()
             && QFileInfo::exists(folder.filePath("language-restart-request.json")),
             "Actual language choice did not launch a replacement process");

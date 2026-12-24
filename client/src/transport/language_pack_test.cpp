@@ -19,6 +19,35 @@ void require(bool value, const char* message) {
 }
 
 void units() {
+    const std::string source = "{date} at {time}";
+    std::map<std::string, std::string> arguments{{"date", "May {time}"}, {"time", "12:34"}};
+    const auto owned = language::format_language_text("{time} / {date}", source, arguments);
+    require(owned == "12:34 / May {time}", "Inserted tag-like data was reparsed or reordered incorrectly");
+    arguments["time"] = "changed";
+    require(owned == "12:34 / May {time}", "Formatted output retained borrowed argument storage");
+    require(language::format_language_text("Fixed", source, arguments) == "Fixed"
+        && language::format_language_text("", source, arguments) == "",
+        "Omitted tags or explicit empty translation were rejected");
+    require(language::format_language_text("{_1}", "{_1}", {{"_1", "value"}}) == "value"
+        && language::format_language_text("literal }", "Original", {}) == "literal }",
+        "Source ASCII tag names or literal closing braces changed");
+    for (const auto* invalid : {"{unknown}", "{date}{date}", "{date", "{}", "{{date}}", "{da-te}"}) {
+        require(!language::format_language_text(invalid, source, arguments), "Invalid translated tags admitted");
+    }
+    require(!language::format_language_text("", "{date}{date}", {{"date", "x"}})
+        && !language::format_language_text("", source, {{"date", "x"}})
+        && !language::format_language_text("", "{date}", arguments),
+        "Invalid original, missing or unexpected arguments admitted");
+    require(!language::format_language_text(std::string("bad\0text", 8), "Original", {})
+        && !language::format_language_text("{date}", "{date}", {{"date", std::string("\xed\xa0\x80", 3)}})
+        && !language::format_language_text("", std::string("\xc0\xaf", 2), {}),
+        "Invalid UTF8 or NUL template/argument admitted");
+    const std::string limit(language::max_language_string_bytes, 'x');
+    require(language::format_language_text("{date}", "{date}", {{"date", limit}}) == limit
+        && !language::format_language_text("x{date}", "{date}", {{"date", limit}})
+        && !language::format_language_text(limit + "x", "Original", {})
+        && !language::format_language_text("", "{date}", {{"date", limit + "x"}}),
+        "Bounded formatter accepted oversized input/output or rejected exact limit");
     transport::ControlPlaneClient api;
     const auto unavailable = api.ChatBackend::available_languages();
     const auto unavailable_pack = api.ChatBackend::language_pack("en");

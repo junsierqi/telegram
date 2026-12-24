@@ -47,6 +47,9 @@ struct LanguagePackDifference {
 [[nodiscard]] bool valid_language_difference(const LanguagePackDifference& difference);
 [[nodiscard]] std::optional<LanguagePack> apply_language_difference(
     const LanguagePack& previous, const LanguagePackDifference& difference);
+// The original source template defines allowed tags. Inserted owned values are never reparsed.
+[[nodiscard]] std::optional<std::string> format_language_text(std::string_view value,
+    std::string_view original, const std::map<std::string, std::string>& arguments);
 
 // Resource data only. The caller owns publisher scope, presentation and disk I/O.
 class LanguagePackSet {

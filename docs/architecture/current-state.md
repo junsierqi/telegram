@@ -1,5 +1,13 @@
 # Current-state architecture
 
+TASK-441 / REQ-148 adds bounded Qt independent, owned one-pass named tag formatting,
+constrained by canonical original templates. Desktop resource formatting skips invalid
+selected/base templates before the original fallback; explicit empty values remain empty.
+Business next-day/date/time and plain month labels consume this path. Python resource,
+permission and persistence contracts are unchanged. Runtime evidence remains in the
+task ledger; plural selection, remaining tag/static bindings, curated translations,
+bootstrap/refresh and platform/system/install/full-stage acceptance remain open.
+
 TASK-440 / REQ-147 extends language publication with bounded immutable optional
 historical versions and an authenticated difference API. Qt independent admission
 handles sparse changes, deletions, explicit empty values and full replacement fallback.

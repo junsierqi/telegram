@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QString>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -40,6 +41,8 @@ public:
     [[nodiscard]] bool save(const QString& path, const LanguageResourceSnapshot& snapshot, QString& error);
     [[nodiscard]] const LanguageResourceSnapshot& snapshot() const;
     [[nodiscard]] QString text(const char* key, const QString& original) const;
+    [[nodiscard]] QString format(const char* key, const QString& original,
+        const std::map<std::string, std::string>& arguments) const;
     [[nodiscard]] static std::optional<LanguageCacheBackup> backup(const QString& path, QString& error);
     [[nodiscard]] static bool restore_file(const QString& path, const LanguageCacheBackup& backup, QString& error);
 
@@ -62,5 +65,7 @@ private:
 // Accessed on the Qt application thread. The active choice is local to the device.
 [[nodiscard]] NativeLanguageResources& native_language_resources();
 [[nodiscard]] QString native_language_text(const char* key, const QString& original);
+[[nodiscard]] QString native_language_format(const char* key, const QString& original,
+    const std::map<std::string, std::string>& arguments);
 
 } // namespace telegram_like::client::app_desktop

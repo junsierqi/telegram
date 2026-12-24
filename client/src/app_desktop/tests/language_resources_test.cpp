@@ -36,9 +36,14 @@ void write(const QString& path, const QByteArray& bytes) {
 
 ui::LanguageResourceSnapshot resources() {
     const language::LanguagePack english{{"en", "", "en", "English", "English", 7},
-        {{"lng_close", "Close"}, {"lng_fixture_base", "Base"}, {"lng_fixture_empty", ""}}};
+        {{"lng_close", "Close"}, {"lng_fixture_base", "Base"}, {"lng_fixture_empty", ""},
+         {"lng_fixture_base_tag", "Base {name}"}, {"lng_fixture_bad_tag", "Base {name}"},
+         {"lng_fixture_base_empty_tag", ""}, {"lng_fixture_selected_empty_tag", "Base {name}"}}};
     const language::LanguagePack chinese{{"zh-CN", "en", "zh", "Chinese", "Chinese", 3},
-        {{"lng_close", "\xe5\x85\xb3\xe9\x97\xad"}}};
+        {{"lng_close", "\xe5\x85\xb3\xe9\x97\xad"}, {"lng_fixture_tag", "{name} / Translated"},
+         {"lng_fixture_bad_tag", "Bad {unexpected}"}, {"lng_fixture_repeated_tag", "{name}{name}"},
+         {"lng_fixture_omitted_tag", "Fixed"}, {"lng_fixture_base_empty_tag", "Bad {unexpected}"},
+         {"lng_fixture_selected_empty_tag", ""}}};
     return {std::string(64, 'a'), "zh-CN", {english, chinese}};
 }
 
@@ -77,6 +82,17 @@ void verify() {
         && restored.text("lng_fixture_base", "Fallback") == "Base"
         && restored.text("lng_fixture_empty", "Fallback").isEmpty()
         && restored.text("lng_unknown", "Original") == "Original", "Selected/base/empty/original text changed");
+    const std::map<std::string, std::string> arguments{{"name", "Owned {name}"}};
+    require(restored.format("lng_fixture_tag", "Original {name}", arguments) == "Owned {name} / Translated"
+        && restored.format("lng_fixture_base_tag", "Original {name}", arguments) == "Base Owned {name}"
+        && restored.format("lng_fixture_bad_tag", "Original {name}", arguments) == "Base Owned {name}"
+        && restored.format("lng_fixture_base_empty_tag", "Original {name}", arguments).isEmpty()
+        && restored.format("lng_fixture_selected_empty_tag", "Original {name}", arguments).isEmpty()
+        && restored.format("lng_fixture_repeated_tag", "Original {name}", arguments) == "Original Owned {name}"
+        && restored.format("lng_fixture_omitted_tag", "Original {name}", arguments) == "Fixed"
+        && restored.format("lng_fixture_empty", "Original {name}", arguments).isEmpty()
+        && restored.format("lng_unknown", "Original {name}", arguments) == "Original Owned {name}",
+        "Selected/base/invalid/omitted/empty/original owned tag formatting changed");
     for (int fault = 0; fault != 9; ++fault) {
         auto invalid = original;
         invalid.packs[0].language.version = 8;

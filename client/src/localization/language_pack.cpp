@@ -106,7 +106,69 @@ std::optional<std::size_t> pack_size(const LanguagePack& pack) {
     }
     return total;
 }
+
+bool read_tags(std::string_view text, std::set<std::string>& tags) {
+    if (text.size() > max_language_string_bytes || !text_edges(text)) {
+        return false;
+    }
+    for (auto start = text.find('{'); start != std::string_view::npos; start = text.find('{', start)) {
+        const auto end = text.find('}', start + 1);
+        if (end == std::string_view::npos || end == start + 1) {
+            return false;
+        }
+        const auto name = text.substr(start + 1, end - start - 1);
+        for (const unsigned char part : name) {
+            if (!ascii_alnum(part) && part != '_') {
+                return false;
+            }
+        }
+        if (!tags.emplace(name).second) {
+            return false;
+        }
+        start = end + 1;
+    }
+    return true;
+}
 } // namespace
+
+std::optional<std::string> format_language_text(std::string_view value,
+        std::string_view original, const std::map<std::string, std::string>& arguments) {
+    std::set<std::string> allowed, used;
+    if (!read_tags(original, allowed) || !read_tags(value, used) || allowed.size() != arguments.size()) {
+        return {};
+    }
+    for (const auto& [name, argument] : arguments) {
+        if (!allowed.contains(name) || argument.size() > max_language_string_bytes || !text_edges(argument)) {
+            return {};
+        }
+    }
+    for (const auto& name : used) {
+        if (!allowed.contains(name)) {
+            return {};
+        }
+    }
+    std::string result;
+    const auto append = [&result](std::string_view part) {
+        if (part.size() > max_language_string_bytes - result.size()) {
+            return false;
+        }
+        result.append(part);
+        return true;
+    };
+    std::size_t start = 0;
+    while (true) {
+        const auto tag = value.find('{', start);
+        if (tag == std::string_view::npos) {
+            return append(value.substr(start)) ? std::optional(std::move(result)) : std::nullopt;
+        }
+        const auto end = value.find('}', tag + 1);
+        const auto name = std::string(value.substr(tag + 1, end - tag - 1));
+        if (!append(value.substr(start, tag - start)) || !append(arguments.at(name))) {
+            return {};
+        }
+        start = end + 1;
+    }
+}
 
 bool valid_language_code(std::string_view code) {
     if (code.empty() || code.size() > 64 || !ascii_alnum(code.front())) {

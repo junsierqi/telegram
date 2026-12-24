@@ -13,6 +13,7 @@ struct LanguagePacksSmokeActions {
     std::function<void()> connect;
     std::function<QDialog*()> open_page;
     std::function<QDialog*()> open_settings;
+    std::function<QDialog*()> open_away;
     std::function<QDialog*()> active;
     std::function<void(QDialog*, bool)> choose;
     std::function<void()> close_all;

@@ -144,6 +144,27 @@ QString NativeLanguageResources::text(const char* key, const QString& original) 
     return value ? qtext(*value) : original;
 }
 
+QString NativeLanguageResources::format(const char* key, const QString& original,
+        const std::map<std::string, std::string>& arguments) const {
+    const auto source = original.toUtf8().toStdString();
+    for (auto code = snapshot_.language_code; !code.empty();) {
+        const auto pack = std::find_if(snapshot_.packs.begin(), snapshot_.packs.end(), [&code](const auto& item) {
+            return item.language.language_code == code;
+        });
+        if (pack == snapshot_.packs.end()) {
+            break;
+        }
+        if (const auto value = pack->strings.find(key); value != pack->strings.end()) {
+            if (const auto formatted = localization::format_language_text(value->second, source, arguments)) {
+                return qtext(*formatted);
+            }
+        }
+        code = pack->language.base_language_code;
+    }
+    const auto fallback = localization::format_language_text(source, source, arguments);
+    return fallback ? qtext(*fallback) : original;
+}
+
 std::optional<LanguageCacheBackup> NativeLanguageResources::backup(const QString& path, QString& error) {
     error.clear();
     if (!QFileInfo::exists(path)) {
@@ -353,6 +374,11 @@ NativeLanguageResources& native_language_resources() {
 
 QString native_language_text(const char* key, const QString& original) {
     return native_language_resources().text(key, original);
+}
+
+QString native_language_format(const char* key, const QString& original,
+        const std::map<std::string, std::string>& arguments) {
+    return native_language_resources().format(key, original, arguments);
 }
 
 } // namespace telegram_like::client::app_desktop
