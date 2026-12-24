@@ -36,8 +36,10 @@ SUBJECTS = {
 class SmtpHandler(socketserver.StreamRequestHandler):
     def setup(self) -> None:
         self.server.stage = "tls-handshake"
+        self.server.handshake_pending = True
         self.request.settimeout(5)
         self.request = self.server.tls.wrap_socket(self.request, server_side=True)
+        self.server.handshake_pending = False
         self.server.tls_versions.append(self.request.version())
         super().setup()
 
@@ -118,17 +120,23 @@ class OwnedSmtpServer(socketserver.TCPServer):
         self.auth_successes = 0
         self.auth_failures = 0
         self.handshake_failures = 0
+        self.handshake_pending = False
+        self.handshake_errors = []
         self.errors = []
         super().__init__(("127.0.0.1", 0), SmtpHandler)
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
 
     def handle_error(self, request, client_address) -> None:
         error = sys.exc_info()[1]
-        if isinstance(error, ssl.SSLError):
+        observation = {"type": type(error).__name__, "errno": getattr(error, "errno", None),
+                       "stage": self.stage, "handshake_pending": self.handshake_pending}
+        if (self.handshake_pending and self.stage == "tls-handshake"
+                and isinstance(error, (ssl.SSLError, ConnectionResetError))):
             self.handshake_failures += 1
+            self.handshake_errors.append(observation)
         else:
-            self.errors.append({"type": type(error).__name__, "errno": getattr(error, "errno", None),
-                                "stage": self.stage})
+            self.errors.append(observation)
+        self.handshake_pending = False
 
     def __enter__(self) -> OwnedSmtpServer:
         self.thread.start()
@@ -141,6 +149,7 @@ class OwnedSmtpServer(socketserver.TCPServer):
         (self.evidence / "transport.json").write_text(json.dumps({
             "accepted_messages": len(self.messages), "auth_successes": self.auth_successes,
             "auth_failures": self.auth_failures, "handshake_failures": self.handshake_failures,
+            "handshake_errors": self.handshake_errors,
             "tls_versions": self.tls_versions, "errors": self.errors,
             "thread_stopped": not self.thread.is_alive(), "primary_failure": exc_type is not None,
         }, indent=2) + "\n", encoding="utf-8")
@@ -166,6 +175,38 @@ class OwnedSmtpServer(socketserver.TCPServer):
                              message.get_content().replace("\r\n", "\n"))
         assert match, "SMTP message did not contain the expected verification code"
         return match.group(1)
+
+
+def verify_handshake_observations() -> int:
+    cases = (
+        (ssl.SSLError("Owned rejected handshake"), True, "tls-handshake", True),
+        (ConnectionResetError(10054, "Owned rejected handshake reset"), True, "tls-handshake", True),
+        (TimeoutError("Owned unexpected timeout"), True, "tls-handshake", False),
+        (ConnectionResetError(10054, "Owned late reset"), False, "tls-handshake", False),
+        (ssl.SSLError("Owned authenticated stream error"), False, "AUTH", False),
+        (ConnectionResetError(10054, "Owned greeting reset"), True, "EHLO", False),
+    )
+    for error, pending, stage, expected in cases:
+        # Exercise the actual recorder without opening sockets for these fixture-only states.
+        observer = object.__new__(OwnedSmtpServer)
+        observer.stage = stage
+        observer.handshake_pending = pending
+        observer.handshake_errors = []
+        observer.handshake_failures = 0
+        observer.errors = []
+        try:
+            raise error
+        except (ssl.SSLError, ConnectionResetError, TimeoutError):
+            observer.handle_error(None, None)
+        assert observer.handshake_failures == int(expected)
+        assert len(observer.handshake_errors) == int(expected)
+        assert len(observer.errors) == int(not expected)
+        assert not observer.handshake_pending
+        recorded = observer.handshake_errors or observer.errors
+        assert recorded[0]["type"] == type(error).__name__
+        assert recorded[0]["handshake_pending"] is pending
+    print("[ok] fixture-only pending TLS alert/reset and unexpected timeout/post-handshake/auth/greeting controls")
+    return len(cases)
 
 
 def response(peer: Peer, kind: T, payload: dict, expected: str, **identity) -> dict:
@@ -276,6 +317,7 @@ def verify_delivery_failure(root: Path, evidence: Path, name: str,
 
 
 def verify(evidence: Path) -> None:
+    observation_controls = verify_handshake_observations()
     with tempfile.TemporaryDirectory(prefix="owned-email-smtp-") as directory:
         root = Path(directory)
         cert, key = generate_self_signed_cert(cert_file=root / "smtp-cert.pem",
@@ -292,10 +334,14 @@ def verify(evidence: Path) -> None:
                         smtp, {**environment, "TELEGRAM_EMAIL_SMTP_PASSWORD": "wrong-fixture-password"})]
             assert smtp.auth_successes == 8 and smtp.auth_failures == 1
             assert smtp.handshake_failures == 1 and not smtp.errors
+            assert len(smtp.handshake_errors) == 1 and len(smtp.tls_versions) == 9
             assert len(smtp.messages) == 8 and all(smtp.tls_versions)
             proof = {"passed": True, "stores": stores, "failures": failures,
                      "accepted_messages": len(smtp.messages), "auth_successes": smtp.auth_successes,
                      "auth_failures": smtp.auth_failures, "handshake_failures": smtp.handshake_failures,
+                     "handshake_errors": smtp.handshake_errors,
+                     "tls_connection_count": len(smtp.tls_versions),
+                     "fixture_only_observation_controls": observation_controls,
                      "tls_versions": sorted(set(smtp.tls_versions)),
                      "subjects": [str(message["Subject"]) for message in smtp.messages],
                      "external_delivery": False, "system_trust_changed": False,
