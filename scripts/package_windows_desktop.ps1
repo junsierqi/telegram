@@ -55,6 +55,11 @@ foreach ($exe in $requiredExecutables) {
     Copy-Item -Path (Join-Path $binaryDir $exe) -Destination $stageDir
 }
 
+$licensesDir = Join-Path $binaryDir "licenses"
+if (Test-Path -LiteralPath $licensesDir -PathType Container) {
+    Copy-Item -LiteralPath $licensesDir -Destination $stageDir -Recurse
+}
+
 if ($IncludeDebugSymbols) {
     Get-ChildItem -Path $binaryDir -Filter "*.pdb" | ForEach-Object {
         Copy-Item -Path $_.FullName -Destination $stageDir
@@ -141,7 +146,7 @@ if ($Installer) {
         Replace("{OUTPUT_DIR}",       $installerOutputDir).
         Replace("{OUTPUT_BASE_NAME}", $outputBaseName)
 
-    $issTempPath = Join-Path $stageDir "telegram_like_desktop.generated.iss"
+    $issTempPath = Join-Path $installerOutputDir "$outputBaseName.iss"
     Set-Content -Encoding UTF8 -Path $issTempPath -Value $iss
 
     & $IsccPath $issTempPath
