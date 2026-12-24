@@ -477,6 +477,7 @@ jobs:
   windows-build:
     name: Windows Qt desktop + mobile build
     runs-on: windows-2022
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
 
