@@ -159,7 +159,7 @@ def audit_batch_target(peer: Peer, target: str, baseline: dict[str, dict], expec
         offset += len(members)
     for message, source in zip(rows, expected_rows):
         assert message["silent"] is silent and message["sender_user_id"] == "u_alice"
-        hidden_caption = options == 2 and source["photo"]
+        hidden_caption = options == 2 and (source["photo"] or source.get("file", False))
         assert message["text"] == ("" if hidden_caption else source["text"])
         formatting = source["formatting"]
         if formatting and not (formatting["spans"] or formatting["blocks"]):
