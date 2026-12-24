@@ -506,6 +506,10 @@ class MessageType(StrEnum):
     SESSION_CALL_SETTINGS_GET_REQUEST = "session_call_settings_get_request"
     SESSION_CALL_SETTINGS_UPDATE_REQUEST = "session_call_settings_update_request"
     SESSION_CALL_SETTINGS = "session_call_settings"
+    LANGUAGES_GET_REQUEST = "languages_get_request"
+    LANGUAGES = "languages"
+    LANGUAGE_PACK_GET_REQUEST = "language_pack_get_request"
+    LANGUAGE_PACK = "language_pack"
     SESSION_ENDED = "session_ended"
     DEVICE_TRUST_UPDATE_REQUEST = "device_trust_update_request"
     CONTACT_ADD = "contact_add"
@@ -1366,6 +1370,21 @@ class DeviceRevokeRequestPayload:
 @dataclass(slots=True)
 class SessionCallSettingsPayload:
     calls_disabled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class LanguageDescriptor:
+    language_code: str
+    base_language_code: str
+    plural_code: str
+    name: str
+    native_name: str
+    version: int
+
+
+@dataclass(slots=True)
+class LanguagePackRequestPayload:
+    language_code: str
 
 
 @dataclass(slots=True)
@@ -4250,8 +4269,18 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 or type(payload["calls_disabled"]) is not bool):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return SessionCallSettingsPayload(calls_disabled=payload["calls_disabled"])
+    if message_type == MessageType.LANGUAGE_PACK_GET_REQUEST:
+        if (not isinstance(payload, dict) or set(payload) != {"language_code"}
+                or not isinstance(payload["language_code"], str)
+                or not 1 <= len(payload["language_code"]) <= 64
+                or not payload["language_code"].isascii()
+                or not payload["language_code"][0].isalnum()
+                or any(not (char.isalnum() or char in "_-")
+                       for char in payload["language_code"])):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return LanguagePackRequestPayload(payload["language_code"])
     if message_type in (MessageType.SESSION_END_REQUEST, MessageType.SESSION_INFO_REQUEST,
-                        MessageType.SESSION_CALL_SETTINGS_GET_REQUEST):
+                        MessageType.SESSION_CALL_SETTINGS_GET_REQUEST, MessageType.LANGUAGES_GET_REQUEST):
         if not isinstance(payload, dict) or payload:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return EmptyPayload()

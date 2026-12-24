@@ -1,5 +1,56 @@
 # Python service
 
+## Language publications
+
+The service can publish a language directory and full versioned string packs from
+an operator-controlled UTF-8 JSON file. Set `--language-packs-file PATH` or
+`TELEGRAM_LANGUAGE_PACKS_FILE`; an explicit option takes precedence. Without a
+file, the published directory is empty. Existing client English remains a local
+fallback. This API is a prerequisite for desktop language integration; it does
+not yet apply translations to the desktop UI.
+
+The file contains `{"version": 1, "packs": [...]}`. Each pack has exactly
+`language_code`, `base_language_code`, `plural_code`, `name`, `native_name`,
+`version` and `strings`. For example, an operator's English resource can be:
+
+```json
+{
+  "version": 1,
+  "packs": [{
+    "language_code": "en",
+    "base_language_code": "",
+    "plural_code": "en",
+    "name": "English",
+    "native_name": "English",
+    "version": 1,
+    "strings": {"lng_settings_language": "Language", "lng_close": "Close"}
+  }]
+}
+```
+
+This small example is not a complete UI translation. Language codes use ASCII
+letters, digits, `_` and `-`, beginning with a letter or digit, up to 64 characters.
+String keys begin with a letter or `_` and then use letters, digits, `_` or `#`,
+up to 128 characters; plural-suffixed keys and empty values retain their exact
+content. Versions are positive integers up to 2147483647. The file is limited to
+8 MiB, 1024 languages, 32768 strings per pack and 64 KiB UTF-8 per value.
+Duplicate JSON keys/codes, invalid Unicode, unknown fields and missing/cyclic
+base languages fail startup before the listening marker. An empty base code
+means no base; a nonempty base must identify another published pack.
+
+After normal login, `languages_get_request` with `{}` returns `languages` with a
+`languages` array of metadata. `language_pack_get_request` with
+`{"language_code":"en"}` returns `language_pack` with `language` metadata and
+the exact `strings` map. Both routes use the existing session/actor checks.
+Malformed payloads return `invalid_input_payload`; unpublished codes return
+`support_unavailable`. Client requests cannot publish or change resources.
+
+Resources are immutable for the running process. Replace the trusted file and
+restart the service to publish a new version; the file itself is the durable
+source, rather than a client-provided account setting or a new database table.
+Qt-free SDK/model, client cache/application/restart, delta updates and complete
+UI translation remain required follow-up work. Message translation is separate.
+
 The project service provides the line-delimited JSON TCP API used by the desktop
 client and the Qt-free shared Core. Python owns account permissions and durable
 service data, including users, sessions, conversations, messages, contacts and

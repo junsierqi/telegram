@@ -206,6 +206,7 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_language_packs.py": "--evidence-dir",
     "validate_archive_windows.py": "--evidence-dir",
     "validate_attachment_draft_policy.py": "--evidence-dir",
     "validate_attachment_fixture_ready.py": "--evidence-dir",

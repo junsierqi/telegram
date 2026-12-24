@@ -39,6 +39,7 @@ from .protocol import (
     CallInviteRequestPayload,
     CallStatePayload,
     SessionCallSettingsPayload,
+    LanguagePackRequestPayload,
     ConferenceRequestPayload,
     ConversationCallRequestPayload,
     ConversationCallsRequestPayload,
@@ -286,6 +287,7 @@ from .services.push_dispatch import PushDispatchWorker
 from .services.push_tokens import PushTokenService
 from .services.call_session import CallSessionService
 from .services.session_call_settings import SessionCallSettingsService
+from .services.language_packs import LanguagePacksService, PublishedLanguagePack
 from .services.conference import ConferenceService
 from .services.conversation_calls import ConversationCallsService, changes_conversation_calls
 from .services.remote_session import RemoteSessionService
@@ -319,6 +321,7 @@ class ServerApplication:
         emoji_status_collectible_grants: tuple[EmojiStatusCollectibleGrant, ...] = (),
         business_bot_registrations: tuple[BusinessBotRegistration, ...] = (),
         business_bot_execution_enabled: bool = False,
+        language_packs: tuple[PublishedLanguagePack, ...] = (),
     ) -> None:
         if not isinstance(support_user_id, str) or len(support_user_id) > 256 or "\0" in support_user_id:
             raise ValueError("Support account must be a bounded service user ID.")
@@ -417,6 +420,7 @@ class ServerApplication:
         self.presence_service.set_transition_handler(self._fanout_presence_transition)
         self.remote_session_service = RemoteSessionService(self.state)
         self.session_call_settings_service = SessionCallSettingsService(self.state)
+        self.language_packs = LanguagePacksService(language_packs)
         self.call_session_service = CallSessionService(
             self.state, clock=self.clock, default_relay=call_relay_endpoint,
             membership_clock=call_membership_clock, history_messages=self.chat_service,
@@ -3886,6 +3890,25 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
+        if message_type in (MessageType.LANGUAGES_GET_REQUEST, MessageType.LANGUAGE_PACK_GET_REQUEST):
+            try:
+                if message_type == MessageType.LANGUAGE_PACK_GET_REQUEST:
+                    assert isinstance(payload, LanguagePackRequestPayload)
+                    resource = self.language_packs.get(payload.language_code)
+                    response_type = MessageType.LANGUAGE_PACK
+                else:
+                    resource = self.language_packs.languages()
+                    response_type = MessageType.LANGUAGES
+                return make_response(
+                    response_type, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=resource,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type in (MessageType.SESSION_CALL_SETTINGS_GET_REQUEST,
                             MessageType.SESSION_CALL_SETTINGS_UPDATE_REQUEST):
             try:
@@ -6412,6 +6435,7 @@ def create_app(
     emoji_status_collectible_grants: tuple[EmojiStatusCollectibleGrant, ...] = (),
     business_bot_registrations: tuple[BusinessBotRegistration, ...] = (),
     business_bot_execution_enabled: bool = False,
+    language_packs: tuple[PublishedLanguagePack, ...] = (),
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -6433,4 +6457,5 @@ def create_app(
         emoji_status_collectible_grants=emoji_status_collectible_grants,
         business_bot_registrations=business_bot_registrations,
         business_bot_execution_enabled=business_bot_execution_enabled,
+        language_packs=language_packs,
     )
