@@ -2,6 +2,7 @@
 #include "transport/control_plane_client.h"
 
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -18,7 +19,81 @@ void require(bool value, const char* message) {
     }
 }
 
+void plural_units() {
+    const auto category = language::integer_plural_category;
+    require(category("ar", 0) == "zero" && category("ar", 1) == "one"
+        && category("ar", 2) == "two" && category("ar", 3) == "few"
+        && category("ar", 11) == "many" && category("ar", 100) == "other",
+        "Six integer plural categories changed");
+    require(category("RU_latn_RU", 22) == "few" && category("ru", 11) == "many"
+        && category("pt_PT", 0) == "other" && category("pt_BR", 0) == "one"
+        && category("sr_Latn", 21) == "one" && category("unknown", 1) == "other"
+        && category("", 1) == "one" && category("zh-CN", 1) == "other"
+        && category(std::string(65, 'a'), 1) == "other",
+        "Plural exact/first-parent/unknown or normalization changed");
+    require(category("ru", (std::numeric_limits<std::uint64_t>::max)()) == "many"
+        && category("br", 1000000000000000000ULL) == "many"
+        && category("ru", 1000000000000000001ULL) == "one",
+        "Large integer plural count narrowed or overflowed");
+    const std::array<std::string_view, 6> originals{
+        "{count} members", "{count} member", "{count} members",
+        "{count} members", "{count} members", "{count} members"};
+    language::LanguagePack base{{"en", "", "en", "English", "English", 7},
+        {{"lng_members#few", "Base few {count}"}}};
+    language::LanguagePack selected{{"zh-CN", "en", "ru", "Chinese", "Chinese", 3},
+        {{"lng_members#one", "One {count}"}, {"lng_members#many", "Many {count}"}}};
+    const auto render = [&](std::uint64_t count) {
+        language::LanguagePackSet model;
+        require(model.apply_full({base, selected}, "zh-CN"), "Plural fixture rejected");
+        return model.format_plural("lng_members", count, originals, {{"count", std::to_string(count)}});
+    };
+    require(render(1) == "One 1" && render(2) == "Base few 2" && render(5) == "Many 5",
+        "Selected plural_code or same-category base fallback changed");
+    selected.strings["lng_members#few"] = "";
+    require(render(2) == "", "Explicit empty plural override was lost");
+    for (const auto* invalid : {"{unknown}", "{count}{count}", "{count", "{}", "{{count}}"}) {
+        selected.strings["lng_members#few"] = invalid;
+        require(render(2) == "Base few 2", "Invalid selected plural did not fall through to base");
+    }
+    base.strings["lng_members#few"] = "Bad {unexpected}";
+    require(render(2) == "2 members", "Invalid selected/base plural did not use canonical English");
+    selected.strings.clear();
+    base.strings = {{"lng_members#few", "Base selected-rule {count}"}};
+    require(render(2) == "Base selected-rule 2", "Base family incorrectly selected base plural rules");
+    selected.language.plural_code = "unknown";
+    selected.strings = {{"lng_members#other", "Other {count}"}};
+    require(render(1) == "Other 1", "Unknown plural rule did not use Other");
+    selected.strings.clear();
+    base.strings.clear();
+    require(render(1) == "1 member" && render(2) == "2 members", "Untranslated family lost English rules");
+    language::LanguagePackSet model;
+    selected.language.plural_code = "ru";
+    selected.strings = {{"lng_members#few", "{person}: {count}"}};
+    require(model.apply_full({base, selected}, "zh-CN"), "Canonical union fixture rejected");
+    auto canonical = originals;
+    canonical[1] = "{person}";
+    require(model.format_plural("lng_members", 2, canonical,
+        {{"person", "Owned {count}"}, {"count", "2"}}) == "Owned {count}: 2",
+        "Canonical family tag union or one-pass owned replacement changed");
+    require(!model.format_plural("lng_members", 2, canonical, {{"count", "2"}})
+        && !model.format_plural("lng_members", 2, originals, {{"count", "2"}, {"extra", "x"}})
+        && !model.format_plural("lng_members#few", 2, originals, {{"count", "2"}}),
+        "Plural missing/extra arguments or non-family key admitted");
+    canonical[0] = "{count}{count}";
+    require(!model.format_plural("lng_members", 2, canonical, {{"count", "2"}}),
+        "Malformed original plural variant admitted");
+    require(!model.format_plural("lng_members", 2, originals,
+        {{"count", std::string("bad\0text", 8)}})
+        && !model.format_plural("lng_members", 2, originals,
+            {{"count", std::string("\xed\xa0\x80", 3)}})
+        && !model.format_plural("lng_members", 2, originals,
+            {{"count", std::string(language::max_language_string_bytes, 'x')}}),
+        "Plural argument UTF8/NUL or formatted output bound was ignored");
+    std::cout << "[ok] integer plural categories, family tags and selected/base/original controls\n";
+}
+
 void units() {
+    plural_units();
     const std::string source = "{date} at {time}";
     std::map<std::string, std::string> arguments{{"date", "May {time}"}, {"time", "12:34"}};
     const auto owned = language::format_language_text("{time} / {date}", source, arguments);

@@ -501,3 +501,25 @@ The actual Qt Widgets frontend now shares pinned Telegram Desktop artwork/fonts,
 The reference map inventories34 supplied originals and35 actual capture states.26 PNG-family capture geometries are declared verified; nine JPEG-family alignments remain unverified. Source geometry, screenshot reachability and pixel acceptance are distinct. No original reference is promoted to a trusted baseline. See [UI trace](desktop-ui-trace.md), [preview guide](desktop-ui-preview.md) and [parity audit](tdesktop-parity-audit.md) for evidence and remaining differences.
 
 TASK-5 frontend update (2026-11-14): native Settings hub now follows the96px source cover and40px icon/38px plain row styles, with search, profile QR, scroll, interface scale and native subpages. Country picker contains231 official fallback countries; folders filter actual chats and are scoped by provider/server/account. Notification geometry/privacy and preview voice capture/playback controls have isolated actualQt tests. Real media hardware, official auth/provider and enforced privacy remain unverified/unavailable. Reference coverage is35 captured states for34 originals,26 established PNG layout contracts plus9 inferredJPEG contracts. Strict pixel parity remains FAIL; see desktop-ui-trace.md and tdesktop-parity-audit.md for evidence and boundaries.
+
+## Integer language plurals — TASK-446
+
+The shared Qt-free language model now selects integer plural forms using the pinned
+Telegram Desktop 7.4.4 language rules. Group member and channel subscriber subtitles
+use this model and desktop-local decimal formatting. The selected descriptor's
+`plural_code` controls translated families, including inherited forms; families
+without published values retain original English selection.
+
+The existing flat service resource contract is unchanged: missing forms inherit by
+key, explicit empty strings stay empty, and invalid tagged forms fall through to
+the base then original English. Canonical variants define permitted tags together;
+inserted values remain owned and are never parsed again. This adapter does not
+reinterpret flat records as MTProto grouped plurals.
+
+Acceptance requires current Core/cache/native/API/durable regression evidence.
+The new owned catalogue separates Chinese display text from Russian plural rules
+to verify metadata handling with actual group/channel membership. It is a test
+fixture. Fractional and shortened count consumers, remaining language resources,
+full desktop UI, platform integration and installation, and the first two stage
+acceptance checkpoints remain open. Linux glyph acceptance still needs new exact
+head CI evidence and readable raw light/dark frames.

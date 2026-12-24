@@ -6072,3 +6072,17 @@ Once-scheduled media forwarding, a single selected grouped video, new media kind
 repeat/TTL/encoding/covers, a common-caption-anchor rewrite and broader multi-group
 acceptance remain separate work. Full-page/platform/provider/system/package and
 the first two stages are still open. Android/iOS and Wallet remain later stages.
+
+## Integer member/subscriber plural milestone — TASK-446
+
+Connect actual group/channel status consumers to Qt-free integer plural rules and
+the existing service resource chain. Verify canonical family tag unions, selected
+`plural_code`, base/empty/invalid fallback, locale decimal presentation, actual
+language replacement processes, authenticated memberships and durable reload in
+JSON and SQLite. Compare every active pinned language alias with the reference
+integer rules; preserve prior guards, normal compiler settings and executables.
+
+Completion of this bounded milestone does not accept fractional or
+shortened quantities, all translated pages, platform/system/install delivery or
+Desktop stage 1 and Python stage 2. Keep pursuing those requirements after local
+verification and commit; stage 3 mobile and stage 4 Wallet remain later work.

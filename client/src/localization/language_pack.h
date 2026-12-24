@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -50,6 +51,8 @@ struct LanguagePackDifference {
 // The original source template defines allowed tags. Inserted owned values are never reparsed.
 [[nodiscard]] std::optional<std::string> format_language_text(std::string_view value,
     std::string_view original, const std::map<std::string, std::string>& arguments);
+// Telegram Desktop 7.4.4 integer rules. Decimal presentation belongs to the caller.
+[[nodiscard]] std::string_view integer_plural_category(std::string_view code, std::uint64_t count);
 
 // Resource data only. The caller owns publisher scope, presentation and disk I/O.
 class LanguagePackSet {
@@ -59,6 +62,10 @@ public:
     [[nodiscard]] std::string language_code() const;
     // A present empty value is intentional; absence asks the caller for original English.
     [[nodiscard]] std::optional<std::string> lookup(std::string_view key) const;
+    // Canonical variants are ordered zero, one, two, few, many, other.
+    [[nodiscard]] std::optional<std::string> format_plural(std::string_view key, std::uint64_t count,
+        const std::array<std::string_view, 6>& originals,
+        const std::map<std::string, std::string>& arguments) const;
 
 private:
     std::map<std::string, LanguagePack> packs_;

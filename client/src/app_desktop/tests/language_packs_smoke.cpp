@@ -226,6 +226,43 @@ void verify_tags(const LanguagePacksSmokeActions& actions, const QDir& folder) {
     enabled->click();
     actions.close_all();
 }
+void verify_plurals(const LanguagePacksSmokeActions& actions, const QDir& folder) {
+    require(bool(actions.select_conversation), "Real plural peer selection missing");
+    const auto& resources = native_language_resources().snapshot();
+    const auto selected = std::find_if(resources.packs.begin(), resources.packs.end(), [](const auto& pack) {
+        return pack.language.language_code == "zh-CN";
+    });
+    require(selected != resources.packs.end() && selected->language.plural_code == "ru",
+        "Plural fixture did not retain the service descriptor independently from display language");
+    const auto peers = QJsonDocument::fromJson(read(folder.filePath("language-plural-peers.json"))).array();
+    require(peers.size() == 2, "Actual service plural peers missing");
+    QJsonArray rows;
+    for (const auto& value : peers) {
+        const auto peer = value.toObject();
+        const auto id = peer.value("conversation_id").toString();
+        const auto kind = peer.value("peer_kind").toString();
+        const auto count = peer.value("participant_user_ids").toArray().size();
+        const auto expected = kind == "group" ? QString::fromUtf8("2 位成员") : QString::fromUtf8("1 位订阅者");
+        require(!id.isEmpty() && ((kind == "group" && count == 2) || (kind == "channel" && count == 1)),
+            "Plural peers did not originate from the expected real memberships");
+        actions.select_conversation(id);
+        auto* title = actions.host->findChild<QLabel*>("chatHeaderTitle");
+        auto* subtitle = actions.host->findChild<QLabel*>("chatHeaderSubtitle");
+        require(wait_for([&] {
+            return title && subtitle && title->isVisible() && subtitle->isVisible()
+                && title->text() == peer.value("title").toString() && subtitle->text() == expected;
+        }), "Actual chat header did not render the published selected plural category");
+        require(renderable_glyphs(subtitle->text(), subtitle->font(), folder, "plural-" + kind),
+            "Actual member/subscriber header glyphs are unavailable");
+        const auto capture_name = "language-plural-" + kind;
+        capture(actions.host, folder, capture_name);
+        rows.append(QJsonObject{{"conversation_id", id}, {"peer_kind", kind}, {"count", count},
+            {"text", subtitle->text()}, {"glyphs_renderable", true}, {"capture", capture_name + ".png"}});
+    }
+    write(folder.filePath("language-plural-witness.json"), QJsonDocument(QJsonObject{
+        {"passed", true}, {"language_code", "zh-CN"}, {"plural_code", "ru"}, {"rows", rows},
+        {"fixture", "Owned catalogue separates language and plural rules; real service memberships"}}).toJson());
+}
 } // namespace
 
 void verify_language_packs(const LanguagePacksSmokeActions& actions) {
@@ -281,6 +318,9 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         actions.close_all();
         if (scenario == "tags") {
             verify_tags(actions, folder);
+        }
+        if (scenario == "plurals") {
+            verify_plurals(actions, folder);
         }
         require(wait_for([&] { return actions.pending() == 0; }), "Restart language workers did not drain");
         result(actions, folder, scenario, "restart", lineage);
@@ -446,7 +486,7 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         capture(page, folder, "language-transaction-failure");
     } else {
         require(scenario == "success" || scenario == "english" || scenario == "update"
-            || scenario == "update-base" || scenario == "update-full" || scenario == "tags",
+            || scenario == "update-base" || scenario == "update-full" || scenario == "tags" || scenario == "plurals",
             "Unknown owned language scenario");
         require(choose_language(true) && actions.host->property("languageRestartRequested").toBool()
             && QFileInfo::exists(folder.filePath("language-restart-request.json")),

@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 from scripts import validate_language_packs as language
 from scripts._sweep_validators import _stop_validator
 from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_channel_service import snapshot
 from server.server.app import create_app
 from server.server.protocol import MessageType as T
 from server.server.services.language_packs import read_language_packs
@@ -33,7 +34,7 @@ CASES = (
     "inconsistent", "save-failure", "restart-failure", "closed", "covered", "stale",
     "directory-closed",
     "update", "update-base", "update-full", "update-current", "update-failure", "update-future",
-    "tags",
+    "tags", "plurals",
 )
 
 
@@ -137,7 +138,7 @@ class RestartChild:
 
 @contextmanager
 def service(folder: Path, ui: Path, storage: str, case: str, source: Path, witness: dict):
-    if case in {"success", "english", "empty"}:
+    if case in {"success", "english", "empty", "plurals"}:
         root = folder / "owned-main"
         root.mkdir()
         evidence = folder / "main-evidence"
@@ -366,6 +367,19 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
     )
     (ui / "language-case").write_text(case, encoding="utf-8")
     value = publication()
+    if case == "plurals":
+        # Owned catalogue deliberately separates displayed language from the descriptor's rules.
+        selected = value["packs"][1]
+        selected["plural_code"] = "ru"
+        selected["strings"].update({
+            "lng_chat_status_members#one": "{count} 位成员（单数）",
+            "lng_chat_status_members#few": "{count} 位成员",
+            "lng_chat_status_members#many": "成员总计 {count}",
+            "lng_chat_status_members#other": "其他成员 {count}",
+            "lng_chat_status_subscribers#one": "{count} 位订阅者",
+            "lng_chat_status_subscribers#few": "订阅者少数 {count}",
+            "lng_chat_status_subscribers#other": "其他订阅者 {count}",
+        })
     if case == "tags":
         strings = value["packs"][1]["strings"]
         value["packs"][0]["strings"].update({
@@ -395,6 +409,29 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
     witness = {"operations": [], "injected": []}
     try:
         with service(folder, ui, storage, case, source, witness) as address:
+            plural_peers = []
+            if case == "plurals":
+                with Peer(address) as owner:
+                    owner.login("alice")
+                    for kind, participants, title, expected in (
+                        ("group", ["u_bob"], "Owned plural group", "2 位成员"),
+                        ("channel", [], "Owned plural channel", "1 位订阅者"),
+                    ):
+                        created = owner.request(T.CONVERSATION_CREATE, {
+                            "peer_kind": kind, "participant_user_ids": participants, "title": title,
+                        })
+                        assert created["type"] == "conversation_updated"
+                        peer = created["payload"]
+                        assert peer["peer_kind"] == kind and peer["title"] == title
+                        assert set(peer["participant_user_ids"]) == {owner.actor, *participants}
+                        plural_peers.append({
+                            "conversation_id": peer["conversation_id"], "peer_kind": kind,
+                            "participant_user_ids": peer["participant_user_ids"],
+                            "title": title, "expected": expected,
+                        })
+                (ui / "language-plural-peers.json").write_text(
+                    json.dumps(plural_peers, ensure_ascii=False), encoding="utf-8",
+                )
             if case == "english" or case.startswith("update"):
                 identity = ["project", address[0], address[1], False, False, ""]
                 publisher = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
@@ -417,7 +454,7 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
             for observation in (report["parent"],
                                 *([report["restart"]["observation"]] if report["restart"] else [])):
                 assert observation["compiled_qt"] == observation["runtime_qt"] == expected_qt
-            if case in {"success", "english", "update", "update-base", "update-full", "tags"}:
+            if case in {"success", "english", "update", "update-base", "update-full", "tags", "plurals"}:
                 assert report["restart"] is not None, "Actual replacement observation missing"
                 expected = "en" if case == "english" else "zh-CN"
                 assert report["parent"]["language_code"] == expected
@@ -438,6 +475,29 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                                                "name", "native_name", "version")}
                     for item in value["packs"]
                 ], "Native choice changed the publication source"
+                if case == "plurals":
+                    plural_ui = json.loads((ui / "language-plural-witness.json").read_text(encoding="utf-8"))
+                    assert plural_ui["passed"] and plural_ui["plural_code"] == "ru"
+                    assert plural_ui["language_code"] == "zh-CN" and len(plural_ui["rows"]) == 2
+                    for peer, rendered in zip(plural_peers, plural_ui["rows"], strict=True):
+                        actual_peer = snapshot(owner, peer["conversation_id"])
+                        assert actual_peer["peer_kind"] == peer["peer_kind"]
+                        assert set(actual_peer["participant_user_ids"]) == set(peer["participant_user_ids"])
+                        assert rendered["conversation_id"] == peer["conversation_id"]
+                        assert rendered["text"] == peer["expected"] and rendered["glyphs_renderable"]
+                        assert rendered["count"] == len(actual_peer["participant_user_ids"])
+                        assert (ui / rendered["capture"]).is_file()
+                    witness["plural_peers"] = plural_peers
+        if case == "plurals":
+            durable = folder / "owned-main"
+            options = ({"db_file": str(durable / "state.sqlite3")} if storage == "sqlite"
+                       else {"state_file": str(durable / "state.json")})
+            restored = create_app(language_packs=read_language_packs(source), **options)
+            for peer in plural_peers:
+                actual_peer = restored.state.conversations[peer["conversation_id"]]
+                assert actual_peer.peer_kind == peer["peer_kind"] and actual_peer.title == peer["title"]
+                assert set(actual_peer.participant_user_ids) == set(peer["participant_user_ids"])
+            witness["durable_plural_memberships_reloaded"] = True
         faults = {"directory-failure", "pack-failure", "inconsistent", "closed", "covered",
                   "stale", "directory-closed", "update-failure"}
         assert len(witness["injected"]) == (1 if case in faults else 0)

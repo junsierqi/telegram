@@ -129,12 +129,10 @@ bool read_tags(std::string_view text, std::set<std::string>& tags) {
     }
     return true;
 }
-} // namespace
-
-std::optional<std::string> format_language_text(std::string_view value,
-        std::string_view original, const std::map<std::string, std::string>& arguments) {
-    std::set<std::string> allowed, used;
-    if (!read_tags(original, allowed) || !read_tags(value, used) || allowed.size() != arguments.size()) {
+std::optional<std::string> format_allowed(std::string_view value,
+        const std::set<std::string>& allowed, const std::map<std::string, std::string>& arguments) {
+    std::set<std::string> used;
+    if (!read_tags(value, used) || allowed.size() != arguments.size()) {
         return {};
     }
     for (const auto& [name, argument] : arguments) {
@@ -167,6 +165,162 @@ std::optional<std::string> format_language_text(std::string_view value,
             return {};
         }
         start = end + 1;
+    }
+}
+
+enum class IntegerRule {
+    other, filipino, tamazight, icelandic, zero_one, one, latvian, colognian,
+    dual, serbian, shilha, romanian, russian, polish, lithuanian, czech, gaelic,
+    sorbian, hebrew, maltese, manx, breton, irish, arabic, welsh,
+};
+
+bool has_code(std::string_view aliases, std::string_view code) {
+    while (!aliases.empty()) {
+        const auto end = aliases.find(' ');
+        if (aliases.substr(0, end) == code) {
+            return true;
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        aliases.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+IntegerRule integer_rule(std::string_view code) {
+    if (code.empty()) {
+        return IntegerRule::one;
+    }
+    // Integer-equivalent groups from the pinned lang/lang_tag.cpp rule table.
+    static constexpr std::pair<std::string_view, IntegerRule> rules[] = {
+        {"fil tl", IntegerRule::filipino},
+        {"tzm", IntegerRule::tamazight},
+        {"is mk", IntegerRule::icelandic},
+        {"ak guw ln mg nso pa ti wa am as bn gu hi kn mr fa zu hy fr ff kab pt si bh bho", IntegerRule::zero_one},
+        {"af sq asa az eu bem bez brx bg ckb ce chr cgg dv eo ee fo fur ka el ha haw hu kaj kkj kl ks kk ku ky "
+            "lb jmc ml mas mgo mn nah ne nnh jgo nd no nb nn ny nyn or om os pap ps rm rof rwk ssy saq seh "
+            "ksb sn sd xog so nr sdh st es ss gsw syr ta te teo tig ts tn tr tk kcg ug uz ve vo vun wae xh "
+            "ast ca nl en et pt-pt fi gl lg de io ia it sc scn sw sv ur fy ji yi da", IntegerRule::one},
+        {"lv prg", IntegerRule::latvian},
+        {"ksh lag", IntegerRule::colognian},
+        {"kw smn iu smj naq se smi sms sma", IntegerRule::dual},
+        {"bs hr sr sh sr-latn", IntegerRule::serbian},
+        {"shi", IntegerRule::shilha},
+        {"mo ro-md ro", IntegerRule::romanian},
+        {"be ru uk", IntegerRule::russian},
+        {"pl", IntegerRule::polish},
+        {"lt", IntegerRule::lithuanian},
+        {"cs sk", IntegerRule::czech},
+        {"gd", IntegerRule::gaelic},
+        {"dsb hsb sl", IntegerRule::sorbian},
+        {"he iw", IntegerRule::hebrew},
+        {"mt", IntegerRule::maltese},
+        {"gv", IntegerRule::manx},
+        {"br", IntegerRule::breton},
+        {"ga", IntegerRule::irish},
+        {"ar ars", IntegerRule::arabic},
+        {"cy", IntegerRule::welsh},
+    };
+    std::string normalized(code);
+    for (auto& part : normalized) {
+        if (part == '_') {
+            part = '-';
+        } else if (part >= 'A' && part <= 'Z') {
+            part += 'a' - 'A';
+        }
+    }
+    const auto find = [](std::string_view value) {
+        for (const auto& [aliases, rule] : rules) {
+            if (has_code(aliases, value)) {
+                return rule;
+            }
+        }
+        return IntegerRule::other;
+    };
+    auto rule = find(normalized);
+    const auto parent = normalized.find('-');
+    if (rule == IntegerRule::other && parent != std::string::npos) {
+        rule = find(std::string_view(normalized).substr(0, parent));
+    }
+    return rule;
+}
+} // namespace
+
+std::optional<std::string> format_language_text(std::string_view value,
+        std::string_view original, const std::map<std::string, std::string>& arguments) {
+    std::set<std::string> allowed;
+    return read_tags(original, allowed) ? format_allowed(value, allowed, arguments) : std::nullopt;
+}
+
+std::string_view integer_plural_category(std::string_view code, std::uint64_t count) {
+    if (code.size() > 64) {
+        return "other";
+    }
+    const auto mod10 = count % 10;
+    const auto mod100 = count % 100;
+    const bool slavic_few = mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14);
+    const bool slavic_one = mod10 == 1 && mod100 != 11;
+    switch (integer_rule(code)) {
+    case IntegerRule::filipino:
+        return count == 1 || count == 2 || count == 3 || (mod10 != 4 && mod10 != 6 && mod10 != 9) ? "one" : "other";
+    case IntegerRule::tamazight:
+        return count <= 1 || (count >= 11 && count <= 99) ? "one" : "other";
+    case IntegerRule::icelandic:
+        return slavic_one ? "one" : "other";
+    case IntegerRule::zero_one:
+        return count <= 1 ? "one" : "other";
+    case IntegerRule::one:
+        return count == 1 ? "one" : "other";
+    case IntegerRule::latvian:
+        return mod10 == 0 || (mod100 >= 11 && mod100 <= 19) ? "zero" : slavic_one ? "one" : "other";
+    case IntegerRule::colognian:
+        return count == 0 ? "zero" : count == 1 ? "one" : "other";
+    case IntegerRule::dual:
+        return count == 1 ? "one" : count == 2 ? "two" : "other";
+    case IntegerRule::serbian:
+        return slavic_few ? "few" : slavic_one ? "one" : "other";
+    case IntegerRule::shilha:
+        return count <= 1 ? "one" : count <= 10 ? "few" : "other";
+    case IntegerRule::romanian:
+        return count == 1 ? "one" : count == 0 || (mod100 >= 1 && mod100 <= 19) ? "few" : "other";
+    case IntegerRule::russian:
+        return slavic_few ? "few" : slavic_one ? "one" : "many";
+    case IntegerRule::polish:
+        return count == 1 ? "one" : slavic_few ? "few" : "many";
+    case IntegerRule::lithuanian:
+        return mod10 >= 2 && mod10 <= 9 && (mod100 < 11 || mod100 > 19) ? "few" : slavic_one ? "one" : "other";
+    case IntegerRule::czech:
+        return count == 1 ? "one" : count >= 2 && count <= 4 ? "few" : "other";
+    case IntegerRule::gaelic:
+        return count == 1 || count == 11 ? "one" : count == 2 || count == 12 ? "two"
+            : (count >= 3 && count <= 10) || (count >= 13 && count <= 19) ? "few" : "other";
+    case IntegerRule::sorbian:
+        return mod100 == 1 ? "one" : mod100 == 2 ? "two" : mod100 == 3 || mod100 == 4 ? "few" : "other";
+    case IntegerRule::hebrew:
+        return count == 1 ? "one" : count == 2 ? "two" : count != 0 && count != 10 && mod10 == 0 ? "many" : "other";
+    case IntegerRule::maltese:
+        return count == 1 ? "one" : count == 0 || (mod100 >= 2 && mod100 <= 10) ? "few"
+            : mod100 >= 11 && mod100 <= 19 ? "many" : "other";
+    case IntegerRule::manx:
+        return mod10 == 1 ? "one" : mod10 == 2 ? "two" : count % 20 == 0 ? "few" : "other";
+    case IntegerRule::breton:
+        return mod10 == 1 && mod100 != 11 && mod100 != 71 && mod100 != 91 ? "one"
+            : mod10 == 2 && mod100 != 12 && mod100 != 72 && mod100 != 92 ? "two"
+            : (mod10 == 3 || mod10 == 4 || mod10 == 9) && (mod100 < 10 || mod100 > 19)
+                && (mod100 < 70 || mod100 > 79) && (mod100 < 90 || mod100 > 99) ? "few"
+            : count != 0 && count % 1000000 == 0 ? "many" : "other";
+    case IntegerRule::irish:
+        return count == 1 ? "one" : count == 2 ? "two" : count >= 3 && count <= 6 ? "few"
+            : count >= 7 && count <= 10 ? "many" : "other";
+    case IntegerRule::arabic:
+        return count == 0 ? "zero" : count == 1 ? "one" : count == 2 ? "two"
+            : mod100 >= 3 && mod100 <= 10 ? "few" : mod100 >= 11 ? "many" : "other";
+    case IntegerRule::welsh:
+        return count == 0 ? "zero" : count == 1 ? "one" : count == 2 ? "two"
+            : count == 3 ? "few" : count == 6 ? "many" : "other";
+    default:
+        return "other";
     }
 }
 
@@ -325,6 +479,49 @@ std::optional<std::string> LanguagePackSet::lookup(std::string_view key) const {
         code = &pack->second.language.base_language_code;
     }
     return {};
+}
+
+std::optional<std::string> LanguagePackSet::format_plural(std::string_view key, std::uint64_t count,
+        const std::array<std::string_view, 6>& originals,
+        const std::map<std::string, std::string>& arguments) const {
+    if (!valid_key(key) || key.find('#') != std::string_view::npos) {
+        return {};
+    }
+    std::set<std::string> allowed;
+    for (const auto original : originals) {
+        std::set<std::string> tags;
+        if (!read_tags(original, tags)) {
+            return {};
+        }
+        allowed.insert(tags.begin(), tags.end());
+    }
+    static constexpr std::array<std::string_view, 6> categories{"zero", "one", "two", "few", "many", "other"};
+    const auto name = [&key](std::string_view category) { return std::string(key) + '#' + std::string(category); };
+    bool translated = false;
+    for (auto code = selected_; !code.empty() && !translated;) {
+        const auto& pack = packs_.at(code);
+        for (const auto category : categories) {
+            const auto value = pack.strings.find(name(category));
+            if (value != pack.strings.end() && format_allowed(value->second, allowed, arguments)) {
+                translated = true;
+                break;
+            }
+        }
+        code = pack.language.base_language_code;
+    }
+    const auto category = integer_plural_category(translated ? packs_.at(selected_).language.plural_code : "en", count);
+    for (auto code = selected_; !code.empty();) {
+        const auto& pack = packs_.at(code);
+        const auto value = pack.strings.find(name(category));
+        if (value != pack.strings.end()) {
+            if (auto formatted = format_allowed(value->second, allowed, arguments)) {
+                return formatted;
+            }
+        }
+        code = pack.language.base_language_code;
+    }
+    // Flat service packs retain per-form fallback; they are not MTProto grouped plural records.
+    return format_allowed(originals[count == 1 ? 1 : 5], allowed, arguments);
 }
 
 } // namespace telegram_like::client::localization

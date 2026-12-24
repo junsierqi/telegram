@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QSaveFile>
 #include <QThread>
 #include <algorithm>
@@ -163,6 +164,16 @@ QString NativeLanguageResources::format(const char* key, const QString& original
     }
     const auto fallback = localization::format_language_text(source, source, arguments);
     return fallback ? qtext(*fallback) : original;
+}
+
+QString NativeLanguageResources::plural(const char* key, std::uint64_t count,
+        const QString& one, const QString& other) const {
+    const auto singular = one.toUtf8().toStdString();
+    const auto plural = other.toUtf8().toStdString();
+    const std::array<std::string_view, 6> originals{plural, singular, plural, plural, plural, plural};
+    const auto formatted = model_.format_plural(key, count, originals,
+        {{"count", QLocale().toString(static_cast<qulonglong>(count)).toUtf8().toStdString()}});
+    return formatted ? qtext(*formatted) : count == 1 ? one : other;
 }
 
 std::optional<LanguageCacheBackup> NativeLanguageResources::backup(const QString& path, QString& error) {
@@ -379,6 +390,11 @@ QString native_language_text(const char* key, const QString& original) {
 QString native_language_format(const char* key, const QString& original,
         const std::map<std::string, std::string>& arguments) {
     return native_language_resources().format(key, original, arguments);
+}
+
+QString native_language_plural(const char* key, std::uint64_t count,
+        const QString& one, const QString& other) {
+    return native_language_resources().plural(key, count, one, other);
 }
 
 } // namespace telegram_like::client::app_desktop

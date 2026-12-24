@@ -4843,15 +4843,13 @@ QString reference_subtitle_for(
     const telegram_like::client::app_desktop::DesktopConversation& conversation) {
     const auto members = conversation.participant_user_ids.size();
     if (conversation.peer_kind == "channel") {
-        return desktop_ui::nativePromoSourceLabel(members == 1
-            ? "lng_chat_status_subscribers#one" : "lng_chat_status_subscribers#other")
-            .replace("{count}", QString::number(members));
+        return desktop_ui::native_language_plural("lng_chat_status_subscribers", members,
+            QStringLiteral("{count} subscriber"), QStringLiteral("{count} subscribers"));
     }
     if (conversation.peer_kind == "group" || conversation.peer_kind == "supergroup" || conversation.peer_kind=="megagroup"
         || (conversation.peer_kind.empty() && members > 2)) {
-        return desktop_ui::nativePromoSourceLabel(members == 1
-            ? "lng_chat_status_members#one" : "lng_chat_status_members#other")
-            .replace("{count}", QString::number(members));
+        return desktop_ui::native_language_plural("lng_chat_status_members", members,
+            QStringLiteral("{count} member"), QStringLiteral("{count} members"));
     }
     if (conversation.peer_kind == "service") return QStringLiteral("service notifications");
     return QString(); // Private peer presence is metadata, never a participant count.
@@ -55761,6 +55759,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.open_away = [this, close = actions.close_all] {
                 close();
                 return show_native_business_automation(true);
+            };
+            actions.select_conversation = [this](const QString& id) {
+                store_.set_selected_conversation(id.toStdString());
+                conversation_->setText(id);
+                render_store();
+                qApp->processEvents();
             };
             actions.active = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
             actions.choose = [](QDialog* dialog, bool restart) {

@@ -43,6 +43,8 @@ public:
     [[nodiscard]] QString text(const char* key, const QString& original) const;
     [[nodiscard]] QString format(const char* key, const QString& original,
         const std::map<std::string, std::string>& arguments) const;
+    [[nodiscard]] QString plural(const char* key, std::uint64_t count,
+        const QString& one, const QString& other) const;
     [[nodiscard]] static std::optional<LanguageCacheBackup> backup(const QString& path, QString& error);
     [[nodiscard]] static bool restore_file(const QString& path, const LanguageCacheBackup& backup, QString& error);
 
@@ -67,5 +69,7 @@ private:
 [[nodiscard]] QString native_language_text(const char* key, const QString& original);
 [[nodiscard]] QString native_language_format(const char* key, const QString& original,
     const std::map<std::string, std::string>& arguments);
+[[nodiscard]] QString native_language_plural(const char* key, std::uint64_t count,
+    const QString& one, const QString& other);
 
 } // namespace telegram_like::client::app_desktop

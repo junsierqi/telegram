@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QTemporaryDir>
 #include <QtGlobal>
 #include <iostream>
@@ -52,6 +53,26 @@ void verify() {
     require(temporary.isValid(), "Owned cache directory unavailable");
     const auto path = QDir(temporary.path()).filePath("cache/language-resources.json");
     QString error;
+    auto plural_snapshot = resources();
+    plural_snapshot.packs[1].language.plural_code = "ru";
+    plural_snapshot.packs[1].strings.insert({
+        {"lng_members#one", "One {count}"}, {"lng_members#few", "Few {count}"},
+        {"lng_members#many", "Many {count}"}});
+    ui::NativeLanguageResources plural_active;
+    const auto plural_path = QDir(temporary.path()).filePath("plural/cache.json");
+    require(plural_active.save(plural_path, plural_snapshot, error), "Plural cache save failed");
+    ui::NativeLanguageResources plural_restored;
+    require(plural_restored.load(plural_path, error)
+        && plural_restored.snapshot() == plural_snapshot
+        && plural_restored.plural("lng_members", 2, "{count} member", "{count} members") == "Few 2"
+        && plural_restored.plural("lng_members", 1001, "{count} member", "{count} members")
+            == "One " + QLocale().toString(qulonglong(1001))
+        && plural_restored.plural("lng_missing", 1, "{count} member", "{count} members") == "1 member",
+        "Durable plural_code, category or local decimal presentation changed");
+    ui::native_language_resources() = plural_restored;
+    require(ui::native_language_plural("lng_members", 5, "{count} member", "{count} members") == "Many 5",
+        "Global native plural wrapper lost actual resources");
+    ui::native_language_resources() = {};
     ui::NativeLanguageResources active;
     require(active.load(path, error) && error.isEmpty() && active.snapshot().language_code == "en",
         "Missing cache did not use original English");
