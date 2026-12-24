@@ -444,6 +444,8 @@ COMMAND_TIMEOUTS = {
     # Whole-suite budgets; each native invocation retains its own 120-second limit.
     "validate_desktop_photo_album_forward.py": 1200,
     "validate_desktop_photo_album_forward_batches.py": 14400,
+    "validate_desktop_pinned_messages.py": 1200,
+
     "validate_desktop_preview_ui.py": 750,
     "validate_desktop_ui_workflows.py": 660,
 }
