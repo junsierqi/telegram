@@ -523,3 +523,12 @@ fixture. Fractional and shortened count consumers, remaining language resources,
 full desktop UI, platform integration and installation, and the first two stage
 acceptance checkpoints remain open. Linux glyph acceptance still needs new exact
 head CI evidence and readable raw light/dark frames.
+
+The Qt CI language steps also schedule the explicit dark plural scenario on Linux,
+both macOS architectures and Windows, with separate retained `plurals-dark` output.
+The default native matrix includes the light plural scenario; the extra command
+completes the theme coverage already checked locally in TASK-446. CI scheduling
+requires new exact-head runtime results and raw-image review before platform
+acceptance. The completed old `e93671a` Windows run remains 334 passed, 2 failed,
+49 skipped: an access violation after media functional success and a pinned flow
+timeout before the QApplication constructed marker. Their causes remain open.

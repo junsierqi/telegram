@@ -6086,3 +6086,11 @@ Completion of this bounded milestone does not accept fractional or
 shortened quantities, all translated pages, platform/system/install delivery or
 Desktop stage 1 and Python stage 2. Keep pursuing those requirements after local
 verification and commit; stage 3 mobile and stage 4 Wallet remain later work.
+
+TASK-447 extends the existing Qt CI commands with dark plural status checks and
+distinct retained evidence for each platform. Keep the original SDK, tags, update,
+fail-fast and artifact checks. Structural checks reject absent or commented
+commands and incorrect case/output paths; Windows requires three guarded native
+commands. This accepts CI wiring only. Actual new Linux/macOS/Windows results,
+Linux CJK readability, macOS Intel execution and the two old Windows failures
+remain required acceptance work after the authorized workbranch push.

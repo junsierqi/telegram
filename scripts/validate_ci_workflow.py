@@ -206,13 +206,15 @@ def _t14():
             assert target in targets, f"{job} build must include {target}"
         if job == "windows-build":
             native = _job_step(job, "Verify dark native language workflows")
-            assert native.count("python scripts\\validate_desktop_language_packs.py") == 2
-            assert native.count("--binary build\\client\\src\\Release\\app_desktop.exe") == 2
-            assert native.count("--resources-binary build\\client\\src\\Release\\language_resources_test.exe") == 2
-            assert native.count('--qt-bin "%QT_ROOT_DIR%\\bin"') == 2
+            assert native.count("python scripts\\validate_desktop_language_packs.py") == 3
+            assert native.count("--binary build\\client\\src\\Release\\app_desktop.exe") == 3
+            assert native.count("--resources-binary build\\client\\src\\Release\\language_resources_test.exe") == 3
+            assert native.count('--qt-bin "%QT_ROOT_DIR%\\bin"') == 3
             assert "--case tags --theme dark" in native
             assert "--case update --storage sqlite --theme dark" in native
-            assert native.count("|| exit /b 1") == 2
+            assert ("--case plurals --theme dark --evidence-dir "
+                    "artifacts\\windows-language-extra\\plurals-dark || exit /b 1") in native
+            assert native.count("|| exit /b 1") == 3
             assert "--evidence-root" not in native
             sweep = _job_step(job, "Validator sweep with built binaries")
             assert "python scripts\\_sweep_validators.py --build-dir build" in sweep
@@ -229,8 +231,11 @@ def _t14():
             "--evidence-dir artifacts/platform-language/native",
             "--case tags --theme dark --evidence-dir artifacts/platform-language/tags-dark",
             "--case update --storage sqlite --theme dark --evidence-dir artifacts/platform-language/update-dark",
+            "--case plurals --theme dark --evidence-dir artifacts/platform-language/plurals-dark",
         ):
             assert f'"${{language_native[@]}}" {arguments} 2>&1 | tee ' in native
+        assert ("--case plurals --theme dark --evidence-dir artifacts/platform-language/plurals-dark "
+                "2>&1 | tee platform-language-plurals-dark.log") in native
 
 
 @scenario("language_jobs_retain_failure_evidence")

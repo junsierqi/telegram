@@ -265,6 +265,7 @@ jobs:
           "${language_native[@]}" --evidence-dir artifacts/platform-language/native 2>&1 | tee platform-language-native.log
           "${language_native[@]}" --case tags --theme dark --evidence-dir artifacts/platform-language/tags-dark 2>&1 | tee platform-language-tags-dark.log
           "${language_native[@]}" --case update --storage sqlite --theme dark --evidence-dir artifacts/platform-language/update-dark 2>&1 | tee platform-language-update-dark.log
+          "${language_native[@]}" --case plurals --theme dark --evidence-dir artifacts/platform-language/plurals-dark 2>&1 | tee platform-language-plurals-dark.log
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -456,6 +457,7 @@ jobs:
           "${language_native[@]}" --evidence-dir artifacts/platform-language/native 2>&1 | tee platform-language-native.log
           "${language_native[@]}" --case tags --theme dark --evidence-dir artifacts/platform-language/tags-dark 2>&1 | tee platform-language-tags-dark.log
           "${language_native[@]}" --case update --storage sqlite --theme dark --evidence-dir artifacts/platform-language/update-dark 2>&1 | tee platform-language-update-dark.log
+          "${language_native[@]}" --case plurals --theme dark --evidence-dir artifacts/platform-language/plurals-dark 2>&1 | tee platform-language-plurals-dark.log
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -667,6 +669,7 @@ jobs:
         run: |
           python scripts\validate_desktop_language_packs.py --binary build\client\src\Release\app_desktop.exe --resources-binary build\client\src\Release\language_resources_test.exe --qt-bin "%QT_ROOT_DIR%\bin" --case tags --theme dark --evidence-dir artifacts\windows-language-extra\tags-dark || exit /b 1
           python scripts\validate_desktop_language_packs.py --binary build\client\src\Release\app_desktop.exe --resources-binary build\client\src\Release\language_resources_test.exe --qt-bin "%QT_ROOT_DIR%\bin" --case update --storage sqlite --theme dark --evidence-dir artifacts\windows-language-extra\update-dark || exit /b 1
+          python scripts\validate_desktop_language_packs.py --binary build\client\src\Release\app_desktop.exe --resources-binary build\client\src\Release\language_resources_test.exe --qt-bin "%QT_ROOT_DIR%\bin" --case plurals --theme dark --evidence-dir artifacts\windows-language-extra\plurals-dark || exit /b 1
 
       - name: Validator sweep with built binaries
         shell: cmd
