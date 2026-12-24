@@ -5,6 +5,7 @@ and keeps the configured build and validation jobs wired.
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -173,6 +174,82 @@ def _t13():
         assert len(checks) == 2
         for step in checks:
             assert "job.services.postgres.ports[5432]" in step["env"]["TELEGRAM_TEST_PG_DSN"]
+
+
+def _job_step(job: str, name: str) -> str:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    block = text.split(f"  {job}:\n", 1)[1]
+    block = re.split(r"\n  [a-z][a-z0-9-]*:\n", block, maxsplit=1)[0]
+    marker = f"      - name: {name}\n"
+    assert marker in block, f"{job} missing step: {name}"
+    step = block.split(marker, 1)[1].split("\n      - ", 1)[0]
+    return "\n".join(line for line in step.splitlines() if not line.lstrip().startswith("#"))
+
+
+@scenario("language_jobs_build_and_execute_sdk_and_native_checks")
+def _t14():
+    standalone = _job_step("linux-cpp", "Build standalone client_core")
+    assert "language_pack_sdk_test" in standalone.split("--target", 1)[1].split()
+    sdk = _job_step("linux-cpp", "Verify language packs through the standalone Qt-free SDK")
+    assert "python scripts/validate_language_packs.py --binary build-core/language_pack_sdk_test" in sdk
+    assert "--evidence-dir artifacts/linux-language-sdk" in sdk
+    for job, build, app in (
+        ("linux-desktop", "build-linux", "app_desktop"),
+        ("macos-build", "build-macos", "app_desktop.app/Contents/MacOS/app_desktop"),
+        ("windows-build", "build", "app_desktop.exe"),
+    ):
+        build_step = "Build all targets" if job == "windows-build" else (
+            "Build Qt desktop + mobile + portable targets"
+        )
+        targets = _job_step(job, build_step).split("--target", 1)[1].split()
+        for target in ("language_pack_sdk_test", "language_resources_test"):
+            assert target in targets, f"{job} build must include {target}"
+        if job == "windows-build":
+            native = _job_step(job, "Verify dark native language workflows")
+            assert native.count("python scripts\\validate_desktop_language_packs.py") == 2
+            assert native.count("--binary build\\client\\src\\Release\\app_desktop.exe") == 2
+            assert native.count("--resources-binary build\\client\\src\\Release\\language_resources_test.exe") == 2
+            assert native.count('--qt-bin "%QT_ROOT_DIR%\\bin"') == 2
+            assert "--case tags --theme dark" in native
+            assert "--case update --storage sqlite --theme dark" in native
+            assert native.count("|| exit /b 1") == 2
+            assert "--evidence-root" not in native
+            sweep = _job_step(job, "Validator sweep with built binaries")
+            assert "python scripts\\_sweep_validators.py --build-dir build" in sweep
+            assert "--evidence-root artifacts\\windows-sweep" in sweep
+            assert "--result-json artifacts\\windows-results.json" in sweep
+            continue
+        native = _job_step(job, "Verify language SDK and native language workflows")
+        assert "set -o pipefail" in native
+        assert "QT_QPA_PLATFORM: offscreen" in native
+        assert f"python scripts/validate_language_packs.py --binary {build}/client/src/core/language_pack_sdk_test" in native
+        assert f"language_native=(python scripts/validate_desktop_language_packs.py --binary {build}/client/src/{app}" in native
+        assert f'--resources-binary {build}/client/src/language_resources_test --qt-bin "$QT_ROOT_DIR/bin")' in native
+        for arguments in (
+            "--evidence-dir artifacts/platform-language/native",
+            "--case tags --theme dark --evidence-dir artifacts/platform-language/tags-dark",
+            "--case update --storage sqlite --theme dark --evidence-dir artifacts/platform-language/update-dark",
+        ):
+            assert f'"${{language_native[@]}}" {arguments} 2>&1 | tee ' in native
+
+
+@scenario("language_jobs_retain_failure_evidence")
+def _t15():
+    for job, name, path in (
+        ("linux-cpp", "Retain standalone language SDK evidence", "artifacts/linux-language-sdk"),
+        ("linux-desktop", "Retain Linux build and runtime evidence", "artifacts/platform-language"),
+        ("macos-build", "Retain macOS build and runtime evidence", "artifacts/platform-language"),
+        ("windows-build", "Retain Windows validator results", "artifacts/windows-language-extra"),
+    ):
+        step = _job_step(job, name)
+        assert "if: always()" in step, f"{job} must retain language failures"
+        assert "uses: actions/upload-artifact@v4" in step
+        assert path in step, f"{job} must retain {path}"
+        if job in ("linux-desktop", "macos-build"):
+            assert "platform-*.log" in step
+        if job == "windows-build":
+            for evidence in ("windows-sweep", "windows-results.json", "windows-results-logs"):
+                assert f"artifacts/{evidence}" in step
 
 
 def main() -> int:

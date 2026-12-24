@@ -1,5 +1,14 @@
 # Current-state architecture
 
+TASK-442 / REQ-149 wires the existing language validators into platform CI. The
+standalone Linux Core build includes and executes the language SDK test. Qt jobs
+explicitly build both the SDK and native resource test, execute native JSON/SQLite
+workflows and dark tag/update checks, and retain language evidence on failure.
+Windows keeps its central validator sweep and uses a separate dark-case evidence
+directory. Local workflow checks establish wiring only; exact-head CI runtime
+results, earlier Windows exit/startup diagnosis and full platform acceptance remain
+separate requirements. This change does not alter product or service behavior.
+
 TASK-441 / REQ-148 adds bounded Qt independent, owned one-pass named tag formatting,
 constrained by canonical original templates. Desktop resource formatting skips invalid
 selected/base templates before the original fallback; explicit empty values remain empty.

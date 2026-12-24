@@ -89,7 +89,10 @@ jobs:
       - name: Build standalone client_core
         run: |
           cmake -S client/core -B build-core -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
-          cmake --build build-core --target client_core
+          cmake --build build-core --target client_core language_pack_sdk_test
+
+      - name: Verify language packs through the standalone Qt-free SDK
+        run: python scripts/validate_language_packs.py --binary build-core/language_pack_sdk_test --evidence-dir artifacts/linux-language-sdk
 
       - name: Configure
         run: |
@@ -167,6 +170,14 @@ jobs:
           python scripts/validate_session_resume.py --binary build-linux/client/src/core/session_resume_test --sdk-only
           python scripts/_sweep_validators.py
 
+      - name: Retain standalone language SDK evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-language-sdk
+          path: artifacts/linux-language-sdk
+          if-no-files-found: warn
+
   # 3. Linux desktop build — uses the same Qt acceptance version as Windows.
   #    + app_mobile (Qt Widgets + Qt Quick) plus all portable targets.
   #    Verifies the same source tree we ship for Windows + Android also
@@ -224,6 +235,7 @@ jobs:
             app_desktop app_mobile mobile_request_lifecycle_test \
             local_download_index_test file_launch_policy_test download_history_test download_tasks_test \
             client_core json_parser_test app_desktop_store_test service_commands_test \
+            language_pack_sdk_test language_resources_test \
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke 2>&1 | tee platform-build.log
 
@@ -235,6 +247,17 @@ jobs:
           ./build-linux/client/src/lottie_animation_test artifacts/lottie-frames
           python scripts/validate_desktop_prepared_archive.py --binary build-linux/client/src/app_desktop_prepared_archive_test --output-dir artifacts/archive-fixtures
           python scripts/validate_service_commands.py --binary build-linux/client/src/core/service_commands_test
+
+      - name: Verify language SDK and native language workflows
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          python scripts/validate_language_packs.py --binary build-linux/client/src/core/language_pack_sdk_test --evidence-dir artifacts/platform-language/sdk 2>&1 | tee platform-language-sdk.log
+          language_native=(python scripts/validate_desktop_language_packs.py --binary build-linux/client/src/app_desktop --resources-binary build-linux/client/src/language_resources_test --qt-bin "$QT_ROOT_DIR/bin")
+          "${language_native[@]}" --evidence-dir artifacts/platform-language/native 2>&1 | tee platform-language-native.log
+          "${language_native[@]}" --case tags --theme dark --evidence-dir artifacts/platform-language/tags-dark 2>&1 | tee platform-language-tags-dark.log
+          "${language_native[@]}" --case update --storage sqlite --theme dark --evidence-dir artifacts/platform-language/update-dark 2>&1 | tee platform-language-update-dark.log
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -305,6 +328,7 @@ jobs:
             platform-*.log
             build-linux/CMakeCache.txt
             artifacts/platform-smoke
+            artifacts/platform-language
             artifacts/lottie-frames
             artifacts/archive-fixtures
           if-no-files-found: warn
@@ -388,6 +412,7 @@ jobs:
           set -o pipefail
           cmake --build build-macos --parallel 2 --target \
             client_core json_parser_test app_desktop_store_test service_commands_test \
+            language_pack_sdk_test language_resources_test \
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke \
             app_desktop app_mobile 2>&1 | tee platform-build.log
@@ -413,6 +438,17 @@ jobs:
           ./build-macos/client/src/lottie_animation_test artifacts/lottie-frames
           python scripts/validate_desktop_prepared_archive.py --binary build-macos/client/src/app_desktop_prepared_archive_test --output-dir artifacts/archive-fixtures
           python scripts/validate_service_commands.py --binary build-macos/client/src/core/service_commands_test
+
+      - name: Verify language SDK and native language workflows
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          python scripts/validate_language_packs.py --binary build-macos/client/src/core/language_pack_sdk_test --evidence-dir artifacts/platform-language/sdk 2>&1 | tee platform-language-sdk.log
+          language_native=(python scripts/validate_desktop_language_packs.py --binary build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop --resources-binary build-macos/client/src/language_resources_test --qt-bin "$QT_ROOT_DIR/bin")
+          "${language_native[@]}" --evidence-dir artifacts/platform-language/native 2>&1 | tee platform-language-native.log
+          "${language_native[@]}" --case tags --theme dark --evidence-dir artifacts/platform-language/tags-dark 2>&1 | tee platform-language-tags-dark.log
+          "${language_native[@]}" --case update --storage sqlite --theme dark --evidence-dir artifacts/platform-language/update-dark 2>&1 | tee platform-language-update-dark.log
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -467,6 +503,7 @@ jobs:
             platform-*.log
             build-macos/CMakeCache.txt
             artifacts/platform-smoke
+            artifacts/platform-language
             artifacts/lottie-frames
             artifacts/archive-fixtures
           if-no-files-found: warn
@@ -529,6 +566,7 @@ jobs:
           app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
           service_commands_test lottie_animation_test app_desktop_prepared_archive_test
+          language_pack_sdk_test language_resources_test
 
       - name: Validate Windows runtime package
         shell: pwsh
@@ -617,6 +655,12 @@ jobs:
           build\client\src\Release\download_history_test.exe "%RUNNER_TEMP%" || exit /b 1
           build\client\src\Release\download_tasks_test.exe || exit /b 1
 
+      - name: Verify dark native language workflows
+        shell: cmd
+        run: |
+          python scripts\validate_desktop_language_packs.py --binary build\client\src\Release\app_desktop.exe --resources-binary build\client\src\Release\language_resources_test.exe --qt-bin "%QT_ROOT_DIR%\bin" --case tags --theme dark --evidence-dir artifacts\windows-language-extra\tags-dark || exit /b 1
+          python scripts\validate_desktop_language_packs.py --binary build\client\src\Release\app_desktop.exe --resources-binary build\client\src\Release\language_resources_test.exe --qt-bin "%QT_ROOT_DIR%\bin" --case update --storage sqlite --theme dark --evidence-dir artifacts\windows-language-extra\update-dark || exit /b 1
+
       - name: Validator sweep with built binaries
         shell: cmd
         run: python scripts\_sweep_validators.py --build-dir build --qt-bin "%QT_ROOT_DIR%\bin" --evidence-root artifacts\windows-sweep --result-json artifacts\windows-results.json
@@ -630,6 +674,7 @@ jobs:
             artifacts/windows-results.json
             artifacts/windows-results-logs
             artifacts/windows-sweep
+            artifacts/windows-language-extra
             artifacts/lottie-frames
             artifacts/archive-fixtures
           if-no-files-found: warn
