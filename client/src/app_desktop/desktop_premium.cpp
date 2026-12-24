@@ -1,6 +1,7 @@
 #include "app_desktop/desktop_premium.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/localization/language_resources.h"
 #include "app_desktop/design_tokens.h"
 #include <QApplication>
 #include <QAbstractButton>
@@ -45,7 +46,8 @@ QFont textFont(int size,bool bold=false) {
     result.setWeight(bold ? QFont::DemiBold : QFont::Normal); return result;
 }
 std::unique_ptr<QTextLayout> coverAbout(int width,bool stars=false,bool business=false,bool subscribed=false) {
-    const auto parts=catalog()["labels"].toObject()[business?(subscribed?"lng_business_unlocked":"lng_business_about"):stars?"lng_credits_summary_about":"lng_premium_summary_top_about"].toString().split("**");
+    const auto key=business?(subscribed?"lng_business_unlocked":"lng_business_about"):stars?"lng_credits_summary_about":"lng_premium_summary_top_about";
+    const auto parts=nativePromoSourceLabel(key).split("**");
     QString text;QList<QTextLayout::FormatRange> formats;
     for(int i=0;i<parts.size();++i){if(i%2){QTextLayout::FormatRange range;range.start=text.size();range.length=parts[i].size();range.format.setFontWeight(QFont::DemiBold);formats.push_back(range);}text+=parts[i];}
     auto layout=std::make_unique<QTextLayout>(text,textFont(12));layout->setFormats(formats);
@@ -78,9 +80,19 @@ QImage premiumMask(const QJsonObject& layer,qreal dpr,QColor color=Qt::white) {
     return result;
 }
 
+QJsonObject localized_feature(QJsonObject value) {
+    for (const auto* field : {"title", "about"}) {
+        const auto key = value[QString::fromLatin1(field)+"_key"].toString().toLatin1();
+        if (!key.isEmpty()) {
+            value[QLatin1String(field)] = native_language_text(key.constData(), value[QLatin1String(field)].toString());
+        }
+    }
+    return value;
+}
+
 class FeatureRow final : public NativeSettingsRow {
 public:
-    FeatureRow(QJsonObject value,int index,int count,QWidget* parent):NativeSettingsRow({}, {}, {},parent),value_(std::move(value)),index_(index),count_(count) {
+    FeatureRow(QJsonObject value,int index,int count,QWidget* parent):NativeSettingsRow({}, {}, {},parent),value_(localized_feature(std::move(value))),index_(index),count_(count) {
         setObjectName("premiumFeature_"+value_["id"].toString()); setAccessibleName(value_["title"].toString()); setAccessibleDescription(value_["about"].toString());
         setFocusPolicy(Qt::StrongFocus);setCursor(Qt::PointingHandCursor);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
         title_=new QLabel(value_["title"].toString(),this);title_->setFont(textFont(13,true));title_->setWordWrap(true);
@@ -273,7 +285,7 @@ private:
     NativeRippleAnimation ripple_;bool stars_;
 };
 QAbstractButton* createNativeStarsTopUpButton(QWidget* parent){return new SubscriptionButton(parent,true);}
-QString nativePromoSourceLabel(const char* key){return catalog()["labels"].toObject()[key].toString();}
+QString nativePromoSourceLabel(const char* key){return native_language_text(key,catalog()["labels"].toObject()[key].toString());}
 QImage nativeBusinessMoreArrow(qreal dpr,const QColor& color){
     const int scale=std::clamp(qCeil(dpr),1,3);QImage image;
     image.loadFromData(QByteArray::fromBase64(catalog()["business"].toObject()["more_arrow"].toArray()[scale-1].toString().toLatin1()));
@@ -496,7 +508,7 @@ private:
 };
 class PremiumDetailsRow final : public QWidget {
 public:
-    PremiumDetailsRow(QJsonObject value,QString about,int index,int count,QWidget* parent):QWidget(parent),value_(std::move(value)),index_(index),count_(count) {
+    PremiumDetailsRow(QJsonObject value,QString about,int index,int count,QWidget* parent):QWidget(parent),value_(localized_feature(std::move(value))),index_(index),count_(count) {
         setObjectName("premiumDetail_"+value_["id"].toString());setAccessibleName(value_["title"].toString());setAccessibleDescription(about);
         title_=detailsLabel(value_["title"].toString(),true,this);title_->setObjectName("premiumDetailTitle_"+value_["id"].toString());
         about_=detailsLabel(about,false,this);about_->setObjectName("premiumDetailAbout_"+value_["id"].toString());

@@ -16,6 +16,7 @@
 #include "app_desktop/desktop_chat_export.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/settings/native_settings_search_index.h"
+#include "app_desktop/localization/language_resources.h"
 #include "app_desktop/folders/native_folder_tab.h"
 #include "app_desktop/tests/folder_badges_smoke.h"
 #include "app_desktop/desktop_widgets.h"
@@ -35,6 +36,7 @@
 #include "app_desktop/tests/message_deletion_smoke.h"
 #include "app_desktop/tests/call_message_smoke.h"
 #include "app_desktop/tests/interface_scale_smoke.h"
+#include "app_desktop/tests/language_packs_smoke.h"
 #include "app_desktop/tests/support_chat_smoke.h"
 #include "app_desktop/tests/notification_sound_smoke.h"
 #include "app_desktop/tests/notification_rules_smoke.h"
@@ -257,6 +259,7 @@
 #include <QFormLayout>
 #include <QDialog>
 #include <QDir>
+#include <QDebug>
 #include <QFileDialog>
 #include <QMimeDatabase>
 #include <QFileInfo>
@@ -530,6 +533,7 @@ struct Args {
     bool ui_custom_notification_tones_smoke = false;
     bool ui_notification_volume_smoke = false;
     bool ui_reaction_settings_smoke = false;
+    bool ui_language_packs_smoke = false;
     bool ui_notification_activity_smoke = false;
     bool ui_secondary_sign_in_smoke = false;
     bool ui_account_sign_out_smoke = false;
@@ -3999,6 +4003,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-reaction-settings-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_reaction_settings_smoke = true;
+        } else if (arg == "--ui-language-packs-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_language_packs_smoke = true;
         } else if (arg == "--ui-notification-volume-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_volume_smoke = true;
@@ -4848,6 +4855,13 @@ QString reference_subtitle_for(
     }
     if (conversation.peer_kind == "service") return QStringLiteral("service notifications");
     return QString(); // Private peer presence is metadata, never a participant count.
+}
+
+QString native_language_cache_path(const Args& args) {
+    const auto isolated = args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke;
+    const auto folder = isolated && !args.smoke_save_dir.empty() ? qstr(args.smoke_save_dir)
+        : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return QDir(folder).filePath("language-resources.json");
 }
 
 QIcon native_application_icon(bool monochrome=false, bool tray=false,quint64 unread=0,bool muted=false) {
@@ -10860,6 +10874,8 @@ public:
                         run_notification_activity_workflow_smoke();
                     } else if (args_.ui_reaction_settings_smoke) {
                         run_reaction_settings_workflow_smoke();
+                    } else if (args_.ui_language_packs_smoke) {
+                        run_language_packs_workflow_smoke();
                     } else if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
                         run_notification_tones_workflow_smoke();
                     } else if (args_.ui_pinned_messages_smoke) {
@@ -11331,6 +11347,7 @@ public:
             stop_thumbnail_requests();
         }
         shutting_down_ = true;
+        stop_language_requests();
         if (is_account_domain()) {
             const auto windows = primary_windows_;
             for (const auto& window : windows) {
@@ -11377,6 +11394,26 @@ public:
     }
 
 private:
+    unsigned language_pending_requests() const {
+        unsigned pending = 0;
+        for (const auto& request : language_requests_) {
+            pending += request.first->pending();
+        }
+        return pending;
+    }
+
+    void stop_language_requests() {
+        for (const auto& [request, cancelled] : language_requests_) {
+            cancelled->store(true);
+            request->invalidate();
+        }
+        while (language_pending_requests()) {
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 10);
+            QThread::msleep(1);
+        }
+        language_requests_.clear();
+    }
+
     void stop_thumbnail_requests() {
         if (thumbnail_requests_stopped_->exchange(true)) {
             return;
@@ -32967,7 +33004,7 @@ protected:
         const auto& theme=desktop_ui::design::active_theme();
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* heading=new QWidget(); heading->setFixedHeight(56); auto* title_row=new QHBoxLayout(heading); title_row->setContentsMargins(24,0,0,0); title_row->setSpacing(0);
-        auto* title=new NativeSettingsTitle("Settings"); title->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); title_row->addWidget(title,1);
+        auto* title=new NativeSettingsTitle(desktop_ui::native_language_text("lng_menu_settings","Settings")); title->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); title_row->addWidget(title,1);
         auto make_action=[&](const QString& key,const QString& label) {
             auto* button=new NativeTopBarButton(key);
             const int action_width=key=="more" ? 40 : 48;
@@ -33018,9 +33055,27 @@ protected:
         auto* qr=new QToolButton(identity); qr->setGeometry(343,31,34,34); qr->setFixedSize(34,34); qr->setProperty("nativeAccentIcon","qr"); qr->setIcon(line_icon("qr",24,QColor(desktop_ui::design::native_settings_colors().active_text))); qr->setIconSize(QSize(24,24)); qr->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;min-width:34px;max-width:34px;min-height:34px;max-height:34px;}"); qr->setAccessibleName("Show profile QR code"); QObject::connect(qr,&QToolButton::clicked,dialog,[this] { show_profile_qr_dialog(); });
         auto divider=[layout] { layout->addWidget(new NativeSettingsDivider()); };
         divider(); layout->addSpacing(6);
-        const std::vector<std::pair<QString,QString>> rows={{"profile","My Account"},{"bell","Notifications and Sounds"},{"lock","Privacy and Security"},{"chat","Chat Settings"},{"folder","Folders"},{"settings_advanced","Advanced"},{"unmute","Speakers and Camera"},{"battery","Battery and Animations"},{"language","Language"}};
-        for(const auto& [key,label]:rows) {
-            auto* button=new NativeSettingsRow(label,label=="Language" ? QStringLiteral("English") : QString(),line_icon(key,24,native_settings_body_ink())); button->setObjectName("settingsHubRow"); button->setProperty("nativeSettingsIcon",key); button->setProperty("nativeSettingsIconTone","body"); layout->addWidget(button);
+        struct SettingsChoice { QString icon; QString label; const char* language_key; };
+        const std::vector<SettingsChoice> rows{
+            {"profile", "My Account", "lng_settings_my_account"},
+            {"bell", "Notifications and Sounds", "lng_settings_section_notify"},
+            {"lock", "Privacy and Security", "lng_settings_section_privacy"},
+            {"chat", "Chat Settings", "lng_settings_section_chat_settings"},
+            {"folder", "Folders", "lng_settings_section_filters"},
+            {"settings_advanced", "Advanced", "lng_settings_advanced"},
+            {"unmute", "Speakers and Camera", "lng_settings_section_devices"},
+            {"battery", "Battery and Animations", "lng_settings_power_menu"},
+            {"language", "Language", "lng_settings_language"}};
+        auto selected_language = QStringLiteral("English");
+        const auto& language = desktop_ui::native_language_resources().snapshot();
+        for (const auto& pack : language.packs) {
+            if (pack.language.language_code == language.language_code) {
+                selected_language = qstr(pack.language.native_name);
+                break;
+            }
+        }
+        for (const auto& [key, label, language_key] : rows) {
+            auto* button=new NativeSettingsRow(desktop_ui::native_language_text(language_key,label),label=="Language" ? selected_language : QString(),line_icon(key,24,native_settings_body_ink())); button->setObjectName("settingsHubRow"); button->setProperty("nativeSettingsIcon",key); button->setProperty("nativeSettingsIconTone","body"); layout->addWidget(button);
             QObject::connect(button,&QPushButton::clicked,dialog,[this,label,current] {
                 if(!current()) return;
                 if(label=="My Account") show_profile_reference_dialog();
@@ -37013,7 +37068,493 @@ protected:
         relayout(); present_dialog(dialog); QTimer::singleShot(0,dialog,relayout);
     }
 
+    bool restart_with_language(const desktop_ui::LanguageResourceSnapshot& snapshot, QString& error) {
+        auto& resources = desktop_ui::native_language_resources();
+        const auto previous = resources;
+        const auto path = native_language_cache_path(args_);
+        const auto backup = desktop_ui::NativeLanguageResources::backup(path, error);
+        if (!backup) {
+            return false;
+        }
+        auto target = path;
+        if (args_.ui_language_packs_smoke && property("languageSaveFailure").toBool()) {
+            target += ".owned-blocked-directory";
+            QDir().mkpath(target);
+        }
+        if (!resources.save(target, snapshot, error)) {
+            return false;
+        }
+        const auto phase_path = QDir(qstr(args_.smoke_save_dir)).filePath("language-restart-phase.json");
+        if (args_.ui_language_packs_smoke && !property("languageRestartFailure").toBool()) {
+            const QJsonObject phase{{"parent_pid", double(QCoreApplication::applicationPid())},
+                {"nonce", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"language_code", qstr(snapshot.language_code)}};
+            QSaveFile file(phase_path);
+            const auto bytes = QJsonDocument(phase).toJson();
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+                resources = previous;
+                QString rollback_error;
+                const auto restored = desktop_ui::NativeLanguageResources::restore_file(path, *backup, rollback_error);
+                error = restored ? QStringLiteral("Could not prepare the owned restart observation.") : rollback_error;
+                return false;
+            }
+        }
+        qint64 child_pid = 0;
+        const auto launched = !(args_.ui_language_packs_smoke && property("languageRestartFailure").toBool())
+            && QProcess::startDetached(QCoreApplication::applicationFilePath(),
+                QCoreApplication::arguments().mid(1), QDir::currentPath(), &child_pid);
+        if (!launched) {
+            resources = previous;
+            QString rollback_error;
+            const auto restored = desktop_ui::NativeLanguageResources::restore_file(path, *backup, rollback_error);
+            if (args_.ui_language_packs_smoke) {
+                QFile::remove(phase_path);
+            }
+            error = restored ? QStringLiteral("Could not restart the application. Your previous language was kept.")
+                : QStringLiteral("Could not restart the application or restore the previous cache: ")+rollback_error;
+            return false;
+        }
+        if (args_.ui_language_packs_smoke) {
+            const QJsonObject report{{"parent_pid", double(QCoreApplication::applicationPid())},
+                {"child_pid", double(child_pid)}, {"executable", QCoreApplication::applicationFilePath()},
+                {"language_code", qstr(snapshot.language_code)}};
+            QSaveFile file(QDir(qstr(args_.smoke_save_dir)).filePath("language-restart-request.json"));
+            const auto bytes = QJsonDocument(report).toJson();
+            if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size()) {
+                file.commit();
+            }
+            setProperty("languageRestartRequested", true);
+        }
+        quitting_ = true;
+        QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+        return true;
+    }
+
     void show_language_dialog() {
+        if (args_.ui_preview || args_.gui_smoke || args_.preview_smoke) {
+            show_preview_language_dialog();
+            return;
+        }
+        if (auto* existing = first_account_widget("nativeLanguageModal")) {
+            existing->raise();
+            return;
+        }
+        struct State {
+            std::vector<telegram_like::client::localization::LanguageDescriptor> directory;
+            std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false);
+            unsigned request = 0;
+            bool busy = false;
+        };
+        const auto state = std::make_shared<State>();
+        const auto owner = client_;
+        const auto actor = store_.current_user_id();
+        const auto backend_actor = owner ? owner->user_id() : std::string();
+        const auto session = owner ? owner->session_id() : std::string();
+        const auto generation = session_generation_;
+        const auto publisher = active_account_connection_
+            ? desktop_ui::native_language_publisher(*active_account_connection_) : std::string();
+        auto* dialog = new QDialog(this);
+        dialog->setObjectName("nativeLanguageModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        const QPointer<QDialog> page(dialog);
+        const auto current = [this, page, owner, actor, backend_actor, session, generation, publisher] {
+            return page && !shutting_down_ && client_ == owner && store_.current_user_id() == actor
+                && session_generation_ == generation
+                && (!owner || (owner->user_id() == backend_actor && owner->session_id() == session))
+                && (active_account_connection_ ? desktop_ui::native_language_publisher(*active_account_connection_)
+                                              : std::string()) == publisher;
+        };
+        const auto active = [this, page, current] {
+            return current() && page->isVisible() && modal_host_ && modal_host_->activeDialog() == page;
+        };
+        const auto requests = std::make_shared<telegram_like::client::async::QtRequestContext>(dialog);
+        std::erase_if(language_requests_, [](const auto& request) {
+            return request.second->load() && !request.first->pending();
+        });
+        language_requests_.push_back({requests, state->cancelled});
+        const auto cancel = [requests, cancelled = state->cancelled] {
+            cancelled->store(true);
+            requests->invalidate();
+        };
+        QObject::connect(dialog, &QDialog::finished, dialog, cancel);
+        QObject::connect(dialog, &QObject::destroyed, cancel);
+        auto* root = new QVBoxLayout(dialog);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+        auto* title = new NativeSettingsTitle(desktop_ui::native_language_text("lng_settings_language", "Language"));
+        title->setObjectName("nativeLanguageTitle");
+        title->setFixedHeight(48);
+        title->setContentsMargins(24, 0, 24, 0);
+        root->addWidget(title);
+        if (logged_in_) {
+            for (const auto& entry : {std::pair{"lng_translate_settings_show", "Show Translate Button"},
+                                     std::pair{"lng_translate_settings_chat", "Translate Entire Chats"}}) {
+                auto* row = new NativeSettingsRow(desktop_ui::native_language_text(entry.first, entry.second));
+                row->setObjectName(std::string_view(entry.first) == "lng_translate_settings_show"
+                    ? "languageTranslateButton" : "languageTranslateChats");
+                row->setEnabled(false);
+                row->setToolTip("Translation is not supported by this account service.");
+                auto* layout = new QHBoxLayout(row);
+                layout->setContentsMargins(0, 0, 22, 0);
+                layout->addStretch();
+                auto* toggle = new NightModeToggle(row);
+                toggle->setChecked(false);
+                toggle->setEnabled(false);
+                layout->addWidget(toggle);
+                root->addWidget(row);
+            }
+            auto* skip = new QWidget();
+            skip->setFixedHeight(6);
+            root->addWidget(skip);
+            auto* about = new NativeSettingsHelpDivider();
+            about->setObjectName("languageTranslationHelp");
+            about->setText(desktop_ui::native_language_text("lng_translate_settings_about",
+                "The 'Translate' button will appear in the context menu of messages containing text."));
+            root->addWidget(about);
+        }
+        auto* search_row = new QWidget();
+        search_row->setFixedHeight(44);
+        auto* search_layout = new QHBoxLayout(search_row);
+        search_layout->setContentsMargins(8, 6, 8, 6);
+        search_layout->setSpacing(0);
+        auto* search_icon = new QLabel();
+        search_icon->setFixedSize(36, 32);
+        search_icon->setAlignment(Qt::AlignCenter);
+        search_icon->setPixmap(line_icon("box_search", 16, native_settings_muted_ink()).pixmap(16, 16));
+        search_layout->addWidget(search_icon);
+        auto* search = new NativeLanguageSearch();
+        search->setObjectName("languageSearchInput");
+        search->setAccessibleName("Search languages");
+        search->setPlaceholderText("Search");
+        search->setFixedHeight(32);
+        search->setTextMargins(2, 0, 2, 0);
+        search->setClearButtonEnabled(true);
+        search->setStyleSheet("QLineEdit {border:none;background:transparent;padding:7px 0 0;font-size:13px;}");
+        search_layout->addWidget(search, 1);
+        root->addWidget(search_row);
+        auto* scroll = new NativeSettingsScrollArea();
+        scroll->setObjectName("languageScroll");
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        root->addWidget(scroll, 1);
+        auto* body = new QWidget();
+        auto* rows_layout = new QVBoxLayout(body);
+        rows_layout->setContentsMargins(0, 0, 0, 0);
+        rows_layout->setSpacing(0);
+        scroll->setWidget(body);
+        auto* empty = new QLabel(desktop_ui::native_language_text("lng_languages_none", "No languages found."));
+        empty->setObjectName("languageEmpty");
+        empty->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+        empty->setContentsMargins(22, 24, 22, 24);
+        empty->hide();
+        rows_layout->addWidget(empty);
+        auto* status = new QLabel();
+        status->setObjectName("languageStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        status->setContentsMargins(22, 12, 22, 12);
+        status->hide();
+        rows_layout->addWidget(status);
+        rows_layout->addStretch();
+        auto* footer = new QWidget();
+        footer->setFixedHeight(54);
+        auto* buttons = new QHBoxLayout(footer);
+        buttons->setContentsMargins(24, 10, 24, 10);
+        auto* retry = new QPushButton("Retry");
+        retry->setObjectName("languageRetry");
+        retry->hide();
+        buttons->addWidget(retry);
+        buttons->addStretch();
+        auto* close = new QPushButton(desktop_ui::native_language_text("lng_box_ok", "OK"));
+        close->setObjectName("ghost");
+        buttons->addWidget(close);
+        root->addWidget(footer);
+        QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
+        const auto rows = std::make_shared<QVector<NativeRadioButton*>>();
+        const auto selected = std::make_shared<QPointer<NativeRadioButton>>();
+        const auto select = [rows, selected, scroll](NativeRadioButton* row) {
+            *selected = row;
+            for (auto* item : *rows) {
+                item->setProperty("languageSelected", item == row);
+                item->style()->unpolish(item);
+                item->style()->polish(item);
+                item->update();
+            }
+            if (row) {
+                scroll->ensureWidgetVisible(row, 0, 0);
+            }
+        };
+        auto* pointer_selection = new NativeLanguagePointerSelection(body, select, dialog);
+        const auto set_busy = [state, rows, retry, status, page](bool busy) {
+            state->busy = busy;
+            page->setProperty("languageRequestPending", busy);
+            retry->setEnabled(!busy);
+            status->setText(busy ? desktop_ui::native_language_text("lng_contacts_loading", "Loading…") : QString());
+            status->setVisible(busy);
+            for (auto* row : *rows) {
+                row->setEnabled(!busy);
+            }
+        };
+        const auto show_error = [status, retry](const QString& error) {
+            status->setText(error);
+            status->setVisible(!error.isEmpty());
+            retry->setVisible(!error.isEmpty());
+        };
+        const auto check_current = [rows] {
+            const auto code = qstr(desktop_ui::native_language_resources().snapshot().language_code);
+            for (auto* row : *rows) {
+                const QSignalBlocker block(row);
+                row->setChecked(row->property("languageCode").toString() == code);
+            }
+        };
+        const auto complete = [this, page, state, current, active, set_busy, show_error, check_current](
+                unsigned request, desktop_ui::LanguageResourceLoadResult result) {
+            if (!current() || request != state->request) {
+                return;
+            }
+            set_busy(false);
+            if (!active()) {
+                check_current();
+                show_error("The language selection was cancelled. Please choose it again.");
+                return;
+            }
+            if (!result.ok) {
+                page->setProperty("languageErrorCode", qstr(result.error_code));
+                show_error(result.error_message.empty()
+                    ? QStringLiteral("Could not load this language. Please try again.") : qstr(result.error_message));
+                check_current();
+                return;
+            }
+            desktop_ui::NativeLanguageResources translated;
+            QString error;
+            if (!translated.apply(result.resources, error)) {
+                show_error(error);
+                check_current();
+                return;
+            }
+            const auto original = desktop_ui::native_language_text("lng_sure_save_language",
+                "Telegram will restart in order to change the language");
+            const auto target = translated.text("lng_sure_save_language", original);
+            const auto question = original == target ? original : original+"\n\n"+target;
+            page->setProperty("languageConfirmationPending", true);
+            const auto answer = ask_confirmation(page, {}, question,
+                desktop_ui::native_language_text("lng_settings_restart_now", "Restart Now"));
+            if (!page) {
+                return;
+            }
+            page->setProperty("languageConfirmationPending", false);
+            if (!active() || request != state->request || answer != QMessageBox::Yes) {
+                check_current();
+                return;
+            }
+            if (!restart_with_language(result.resources, error)) {
+                show_error(error);
+                check_current();
+            }
+        };
+        const auto activate = [page, state, owner, publisher, requests, active, set_busy, show_error,
+                               check_current, complete](const std::string& code) {
+            if (!active() || state->busy) {
+                return;
+            }
+            const auto& snapshot = desktop_ui::native_language_resources().snapshot();
+            const auto published = std::any_of(state->directory.begin(), state->directory.end(), [&code](const auto& item) {
+                return item.language_code == code;
+            });
+            if (snapshot.language_code == code && (code == "en" || snapshot.publisher == publisher || !published)) {
+                check_current();
+                return;
+            }
+            if (code != "en" && (!owner || !published)) {
+                show_error("This language is not available from this account service.");
+                check_current();
+                return;
+            }
+            const auto request = ++state->request;
+            show_error({});
+            set_busy(true);
+            page->setProperty("languageErrorCode", QString());
+            if (code == "en") {
+                desktop_ui::LanguageResourceLoadResult result;
+                result.ok = true;
+                complete(request, std::move(result));
+                return;
+            }
+            const auto directory = state->directory;
+            const auto token = requests->capture();
+            requests->run([owner, publisher, directory, code, token, request, complete, cancelled = state->cancelled] {
+                desktop_ui::LanguageResourceLoadResult result;
+                try {
+                    result = desktop_ui::fetch_language_resources(*owner, directory, code, publisher,
+                        [cancelled] { return cancelled->load(); });
+                } catch (const std::exception&) {
+                    result.error_code = "transport_error";
+                }
+                telegram_like::client::async::QtRequestContext::post(token, [request, complete, result = std::move(result)]() mutable {
+                    complete(request, std::move(result));
+                });
+            });
+        };
+        const auto fold = [](QString value) {
+            QString result;
+            for (const auto character : value.normalized(QString::NormalizationForm_D).toCaseFolded()) {
+                if (character.category() != QChar::Mark_NonSpacing) {
+                    result += character;
+                }
+            }
+            return result;
+        };
+        const auto filter = [rows, empty, search, fold, select, scroll] {
+            const auto words = fold(search->text()).split(' ', Qt::SkipEmptyParts);
+            NativeRadioButton* first = nullptr;
+            for (auto* row : *rows) {
+                const auto names = fold(row->property("languageName").toString()+" "+row->property("languageEnglishName").toString());
+                const auto visible = std::all_of(words.begin(), words.end(), [&names](const auto& word) {
+                    return names.contains(word);
+                });
+                row->setVisible(visible);
+                if (visible && (!first || (words.isEmpty() && row->isChecked()))) {
+                    first = row;
+                }
+            }
+            empty->setVisible(!first);
+            select(first);
+            scroll->verticalScrollBar()->setValue(0);
+        };
+        const auto populate = [state, rows, rows_layout, body, dialog, pointer_selection, activate, check_current, filter] {
+            for (auto* row : *rows) {
+                delete row;
+            }
+            rows->clear();
+            struct Choice { std::string code; QString name; QString native_name; bool cached; };
+            std::vector<Choice> choices{{"en", "English", "English", false}};
+            for (const auto& item : state->directory) {
+                if (item.language_code != "en") {
+                    choices.push_back({item.language_code, qstr(item.name), qstr(item.native_name), false});
+                }
+            }
+            const auto& saved = desktop_ui::native_language_resources().snapshot();
+            if (saved.language_code != "en" && std::none_of(choices.begin(), choices.end(), [&saved](const auto& item) {
+                    return item.code == saved.language_code;
+                })) {
+                const auto cached = std::find_if(saved.packs.begin(), saved.packs.end(), [&saved](const auto& item) {
+                    return item.language.language_code == saved.language_code;
+                });
+                if (cached != saved.packs.end()) {
+                    choices.push_back({saved.language_code, qstr(cached->language.name), qstr(cached->language.native_name), true});
+                }
+            }
+            QFont font("Open Sans");
+            font.setPixelSize(13);
+            const auto line_height = QFontMetrics(font).height();
+            for (const auto& choice : choices) {
+                auto* row = new NativeRadioButton(body);
+                row->setObjectName("languageChoice");
+                row->setProperty("nativeLanguageRadio", true);
+                row->setProperty("languageCode", qstr(choice.code));
+                row->setProperty("languageName", choice.native_name);
+                row->setProperty("languageEnglishName", choice.name);
+                row->setProperty("cachedLanguageOnly", choice.cached);
+                row->setAccessibleName(choice.native_name+", "+choice.name);
+                row->setContentsMargins(22, 0, 25, 0);
+                row->setFixedHeight(8+line_height+2+line_height+8);
+                row->setStyleSheet(QString("QRadioButton {background:transparent;border:none;padding:0;font-size:13px;} QRadioButton[languageSelected=\"true\"] {background:%1;}").arg(desktop_ui::design::active_theme().hover));
+                auto* content = new QVBoxLayout(row);
+                content->setContentsMargins(44, 8, 0, 8);
+                content->setSpacing(2);
+                auto* native_name = new QLabel(choice.native_name);
+                native_name->setTextFormat(Qt::PlainText);
+                native_name->setFixedHeight(line_height);
+                native_name->setStyleSheet("background:transparent;font-size:13px;font-weight:600;");
+                native_name->setAttribute(Qt::WA_TransparentForMouseEvents);
+                content->addWidget(native_name);
+                auto* english_name = new QLabel(choice.name);
+                english_name->setTextFormat(Qt::PlainText);
+                english_name->setFixedHeight(line_height);
+                english_name->setStyleSheet(QString("background:transparent;font-size:13px;color:%1;").arg(desktop_ui::design::active_theme().text_muted));
+                english_name->setAttribute(Qt::WA_TransparentForMouseEvents);
+                content->addWidget(english_name);
+                if (choice.cached) {
+                    row->setToolTip("This selected language is cached on this device.");
+                }
+                row->setEnabled(!state->busy);
+                row->setMouseTracking(true);
+                row->installEventFilter(pointer_selection);
+                rows_layout->insertWidget(rows->size(), row);
+                rows->push_back(row);
+                QObject::connect(row, &QRadioButton::clicked, dialog, [activate, code = choice.code] { activate(code); });
+            }
+            check_current();
+            filter();
+        };
+        populate();
+        const auto load_directory = [page, state, owner, publisher, requests, current, populate, set_busy, show_error] {
+            if (!current() || state->busy) {
+                return;
+            }
+            if (!owner || owner->user_id().empty() || publisher.empty()) {
+                show_error("Sign in to load available languages. Cached interface resources remain available.");
+                return;
+            }
+            const auto request = ++state->request;
+            show_error({});
+            set_busy(true);
+            page->setProperty("languageDirectoryReady", false);
+            page->setProperty("languageErrorCode", QString());
+            const auto token = requests->capture();
+            requests->run([owner, token, page, state, request, current, populate, set_busy, show_error] {
+                backend::LanguageDirectoryResult result;
+                try {
+                    result = owner->available_languages();
+                } catch (const std::exception&) {
+                    result.error_code = "transport_error";
+                }
+                telegram_like::client::async::QtRequestContext::post(token,
+                    [page, state, request, current, populate, set_busy, show_error, result = std::move(result)]() mutable {
+                        if (!current() || request != state->request) {
+                            return;
+                        }
+                        set_busy(false);
+                        if (result.ok && telegram_like::client::localization::valid_language_directory(result.languages)) {
+                            state->directory = std::move(result.languages);
+                            page->setProperty("languageDirectoryReady", true);
+                            populate();
+                        } else {
+                            page->setProperty("languageErrorCode", qstr(result.error_code.empty() ? "bad_response" : result.error_code));
+                            show_error("Could not load available languages. Please try again.");
+                        }
+                    });
+            });
+        };
+        QObject::connect(retry, &QPushButton::clicked, dialog, load_directory);
+        QObject::connect(search, &QLineEdit::textChanged, dialog, filter);
+        search->setMoveHandler([rows, selected, select](int step) {
+            QVector<NativeRadioButton*> visible;
+            for (auto* row : *rows) {
+                if (!row->isHidden()) {
+                    visible.push_back(row);
+                }
+            }
+            if (!visible.isEmpty()) {
+                const auto index = visible.indexOf(selected->data());
+                select(visible[std::clamp(int(index < 0 ? 0 : index)+step, 0, int(visible.size())-1)]);
+            }
+        });
+        search->setPageStepHandler([dialog, rows] {
+            return rows->isEmpty() ? 1 : std::max(1, dialog->height()/rows->front()->height());
+        });
+        QObject::connect(search, &QLineEdit::returnPressed, dialog, [selected] {
+            if (*selected) {
+                (*selected)->click();
+            }
+        });
+        dialog->resize(320, 594);
+        present_dialog(dialog);
+        search->setFocus();
+        load_directory();
+    }
+
+    void show_preview_language_dialog() {
         auto* dialog=new QDialog(this); dialog->setObjectName("nativeLanguageModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle("Language"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
@@ -55181,6 +55722,71 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 failed.write("failed");
             }
             std::cerr << "Desktop notification activity failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
+    void run_language_packs_workflow_smoke() {
+        try {
+            const auto folder = QDir(qstr(args_.smoke_save_dir));
+            if (!QFile::exists(folder.filePath("language-restart-phase.json"))) {
+                connect_for_direct_workflow_smoke();
+            }
+            QFile fixture(folder.filePath("language-case"));
+            const auto scenario = fixture.open(QIODevice::ReadOnly) ? fixture.readAll().trimmed() : QByteArray("success");
+            setProperty("languageSaveFailure", scenario == "save-failure");
+            setProperty("languageRestartFailure", scenario == "restart-failure");
+            desktop_ui::LanguagePacksSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.connect = [this] { connect_for_direct_workflow_smoke(); };
+            actions.close_all = [this] {
+                if (modal_host_) {
+                    modal_host_->dismissAll();
+                }
+                qApp->processEvents();
+            };
+            actions.open_page = [this, close = actions.close_all] {
+                close();
+                show_language_dialog();
+                return qobject_cast<QDialog*>(first_top_level("nativeLanguageModal"));
+            };
+            actions.open_settings = [this, close = actions.close_all] {
+                close();
+                show_settings_hub();
+                return qobject_cast<QDialog*>(first_top_level("settingsHubModal"));
+            };
+            actions.active = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+            actions.choose = [](QDialog* dialog, bool restart) {
+                auto* page = dynamic_cast<NativeMessageDialog*>(dialog);
+                auto* button = page ? page->standardButton(restart ? QMessageBox::Yes : QMessageBox::No) : nullptr;
+                if (!button || !button->isEnabled()) {
+                    throw std::runtime_error("Language restart confirmation action missing");
+                }
+                button->click();
+            };
+            actions.cover = [this] {
+                auto* page = new QDialog(this);
+                page->setAttribute(Qt::WA_DeleteOnClose);
+                page->resize(220, 120);
+                present_dialog(page);
+                return page;
+            };
+            actions.invalidate = [this] { ++session_generation_; };
+            actions.pending = [this] { return language_pending_requests(); };
+            desktop_ui::verify_language_packs(actions);
+            std::cout << "[ok] actual desktop language resources\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop language resources failed: " << error.what() << '\n';
+            QSaveFile failure(QDir(qstr(args_.smoke_save_dir)).filePath("language-failed.json"));
+            const auto bytes = QJsonDocument(QJsonObject{{"pid", double(QCoreApplication::applicationPid())},
+                {"error", QString::fromUtf8(error.what())}}).toJson();
+            if (failure.open(QIODevice::WriteOnly) && failure.write(bytes) == bytes.size()) {
+                if (!failure.commit()) {
+                    std::cerr << "Could not retain the owned language failure observation\n";
+                }
+            }
             qApp->exit(1);
         }
     }
@@ -78361,6 +78967,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     telegram_like::client::app_desktop::DesktopChatStore store_;
     int current_search_index_ {-1};
     std::atomic<bool> shutting_down_ {false};
+    std::vector<std::pair<std::shared_ptr<telegram_like::client::async::QtRequestContext>,
+        std::shared_ptr<std::atomic<bool>>>> language_requests_;
 };
 
 }  // namespace
@@ -78376,6 +78984,10 @@ int main(int argc, char** argv) {
 
     if (args.cache_storage_smoke && (args.smoke_save_dir.empty() || !QDir::isAbsolutePath(qstr(args.smoke_save_dir)))) {
         std::cerr << "cache-storage-smoke requires an absolute isolated --smoke-save-dir\n";
+        return 2;
+    }
+    if (args.ui_language_packs_smoke && (args.smoke_save_dir.empty() || !QDir::isAbsolutePath(qstr(args.smoke_save_dir)))) {
+        std::cerr << "ui-language-packs-smoke requires an absolute isolated --smoke-save-dir\n";
         return 2;
     }
     if (args.smoke) {
@@ -78403,6 +79015,12 @@ int main(int argc, char** argv) {
     if ((args.ui_workflow_smoke || args.gui_smoke || args.preview_smoke || args.cache_storage_smoke) && !args.smoke_save_dir.empty()) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, qstr(args.smoke_save_dir));
+    }
+    {
+        QString error;
+        if (!desktop_ui::native_language_resources().load(native_language_cache_path(args), error)) {
+            qWarning().noquote() << "Could not restore local interface language:" << error;
+        }
     }
     // M139: load the persisted Appearance choice BEFORE the window
     // constructor so the first stylesheet pass picks up the saved theme

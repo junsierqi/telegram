@@ -1,0 +1,151 @@
+#include "app_desktop/localization/language_resources.h"
+#include "app_desktop/accounts/authentication_controller.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QtGlobal>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+namespace ui = telegram_like::client::app_desktop;
+namespace language = telegram_like::client::localization;
+
+void require(bool value, const char* message) {
+    if (!value) {
+        throw std::runtime_error(message);
+    }
+}
+
+QByteArray read(const QString& path) {
+    QFile file(path);
+    require(file.open(QIODevice::ReadOnly), "Cannot read owned cache");
+    return file.readAll();
+}
+
+void write(const QString& path, const QByteArray& bytes) {
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "Cannot write owned cache fixture");
+}
+
+ui::LanguageResourceSnapshot resources() {
+    const language::LanguagePack english{{"en", "", "en", "English", "English", 7},
+        {{"lng_close", "Close"}, {"lng_fixture_base", "Base"}, {"lng_fixture_empty", ""}}};
+    const language::LanguagePack chinese{{"zh-CN", "en", "zh", "Chinese", "Chinese", 3},
+        {{"lng_close", "\xe5\x85\xb3\xe9\x97\xad"}}};
+    return {std::string(64, 'a'), "zh-CN", {english, chinese}};
+}
+
+void verify() {
+    QTemporaryDir temporary;
+    require(temporary.isValid(), "Owned cache directory unavailable");
+    const auto path = QDir(temporary.path()).filePath("cache/language-resources.json");
+    QString error;
+    ui::NativeLanguageResources active;
+    require(active.load(path, error) && error.isEmpty() && active.snapshot().language_code == "en",
+        "Missing cache did not use original English");
+    const auto absent = ui::NativeLanguageResources::backup(path, error);
+    require(absent && !absent->exists, "Missing cache backup was invented");
+    const auto original = resources();
+    require(active.save(path, original, error) && error.isEmpty(), "Valid complete resources did not save");
+    const auto bytes = read(path);
+    const auto backup = ui::NativeLanguageResources::backup(path, error);
+    require(backup && backup->exists && backup->bytes == bytes, "Exact prior cache bytes not retained");
+    ui::NativeLanguageResources restored;
+    require(restored.load(path, error) && restored.snapshot() == original, "Reload lost publisher, versions or strings");
+    require(restored.text("lng_close", "Fallback") == QString::fromUtf8("\xe5\x85\xb3\xe9\x97\xad")
+        && restored.text("lng_fixture_base", "Fallback") == "Base"
+        && restored.text("lng_fixture_empty", "Fallback").isEmpty()
+        && restored.text("lng_unknown", "Original") == "Original", "Selected/base/empty/original text changed");
+    for (int fault = 0; fault != 9; ++fault) {
+        auto invalid = original;
+        invalid.packs[0].language.version = 8;
+        invalid.packs[1].language.version = 4;
+        if (fault == 0) {
+            invalid.publisher = "not-a-publication-identity";
+        } else if (fault == 1) {
+            invalid.packs[0].language.base_language_code = "zh-CN";
+        } else if (fault == 2) {
+            invalid.packs.erase(invalid.packs.begin());
+        } else if (fault == 3) {
+            invalid.packs.push_back(invalid.packs.front());
+        } else if (fault == 4) {
+            invalid.packs[1].strings["bad key"] = "Bad";
+        } else if (fault == 5) {
+            invalid.packs[1].strings["lng_close"] = std::string("bad\0text", 8);
+        } else if (fault == 6) {
+            invalid.packs[1].strings["lng_close"] = std::string("\xed\xa0\x80", 3);
+        } else if (fault == 7) {
+            invalid.packs[1].strings["lng_close"] = std::string(language::max_language_string_bytes+1, 'x');
+        } else {
+            invalid.language_code = "absent";
+        }
+        require(!active.save(path, invalid, error) && !error.isEmpty()
+            && active.snapshot() == original && read(path) == bytes, "Invalid update changed cache or active resources");
+    }
+    auto conflict = original;
+    conflict.packs[1].strings["lng_close"] = "Conflicting version";
+    require(!active.save(path, conflict, error) && read(path) == bytes, "Same-origin same-version conflict admitted");
+    conflict.publisher = std::string(64, 'b');
+    require(active.save(path, conflict, error), "Independent publisher incorrectly inherited another version history");
+    require(ui::NativeLanguageResources::restore_file(path, *backup, error), "Exact previous file rollback failed");
+    require(active.load(path, error) && active.snapshot() == original && read(path) == bytes, "Rollback changed original state");
+    const auto directory = QDir(temporary.path()).filePath("cannot-replace-a-directory");
+    require(QDir().mkpath(directory), "Owned failure directory unavailable");
+    require(!active.save(directory, {}, error) && active.snapshot() == original && read(path) == bytes,
+        "Failed atomic save changed active choice");
+    auto malformed = QJsonDocument::fromJson(bytes).object();
+    malformed.insert("version", true);
+    const QList<QByteArray> invalid_files{QByteArray("{broken"), QByteArray("[]"),
+        QJsonDocument(malformed).toJson(), QByteArray("{\"version\":1,\"publisher\":\"\",\"language_code\":\"en\",\"packs\":false}"),
+        QByteArray(int(language::max_language_catalog_bytes+4097), 'x')};
+    for (const auto& invalid : invalid_files) {
+        write(path, invalid);
+        require(!active.load(path, error) && active.snapshot() == original, "Malformed cache replaced active state");
+    }
+    auto invalid_unicode = bytes;
+    invalid_unicode.replace("Chinese", "\\ud800");
+    write(path, invalid_unicode);
+    require(!active.load(path, error) && active.snapshot() == original, "Invalid UTF-16 cache metadata admitted");
+    require(ui::NativeLanguageResources::restore_file(path, *backup, error), "Cache restore after malformed files failed");
+    require(active.save(path, {}, error) && active.snapshot().language_code == "en"
+        && active.text("lng_close", "Close") == "Close", "Original English reset failed");
+    require(ui::NativeLanguageResources::restore_file(path, *absent, error) && !QFileInfo::exists(path),
+        "Absent-cache rollback left a new preference file");
+    ui::AccountConnection connection;
+    connection.host = " Example.COM ";
+    connection.port = 8787;
+    const auto identity = ui::native_language_publisher(connection);
+    connection.host = "example.com";
+    require(identity.size() == 64 && ui::native_language_publisher(connection) == identity,
+        "Canonical publication address changed identity");
+    connection.tls = true;
+    require(ui::native_language_publisher(connection) != identity, "Different transport shared publication identity");
+    const auto secure = ui::native_language_publisher(connection);
+    connection.insecure_skip_verify = true;
+    require(ui::native_language_publisher(connection) != secure, "Different TLS trust shared publication identity");
+    ui::native_language_resources() = restored;
+    require(ui::native_language_text("lng_close", "Close") == restored.text("lng_close", "Close"),
+        "Explicit global source-key lookup lost the selected resource");
+    ui::native_language_resources() = {};
+    std::cout << "[ok] atomic language cache/full-base/UTF-8/version/origin/empty/rollback/original controls\n";
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    QCoreApplication application(argc, argv);
+    try {
+        verify();
+        std::cout << "[qt-version] compile=" << QT_VERSION_STR << " runtime=" << qVersion() << '\n';
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

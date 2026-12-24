@@ -35,6 +35,7 @@ SOURCE_REFERENCE = {
 REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
+    "validate_desktop_language_packs.py": "app_desktop",
     "validate_call_replacement.py": "core_service_chain_test",
     "validate_conference_invitation_replacement.py": "core_service_chain_test",
     "validate_conference_replacement.py": "core_service_chain_test",
@@ -178,6 +179,7 @@ EXTRA_ARGUMENTS = {
 
 # Additional executables use their validators' established option names.
 EXECUTABLE_ARGUMENTS = {
+    "validate_desktop_language_packs.py": {"--resources-binary": "language_resources_test"},
     "validate_desktop_business_bot_animation.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
     "validate_desktop_business_bot_bio.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
     "validate_desktop_business_bot_deletion.py": {"--sdk-binary": "business_bot_execution_sdk_test"},
@@ -207,6 +209,7 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_desktop_language_packs.py": "--evidence-dir",
     "validate_language_packs.py": "--evidence-dir",
     "validate_archive_windows.py": "--evidence-dir",
     "validate_attachment_draft_policy.py": "--evidence-dir",
@@ -318,6 +321,7 @@ EVIDENCE_ARGUMENTS = {
 }
 
 REQUIRED_QT = {
+    "validate_desktop_language_packs.py",
     "validate_archive_windows.py",
     "validate_channel_creation.py",
     "validate_desktop_account_runtime.py",
@@ -367,6 +371,7 @@ REQUIRED_QT = {
 }
 
 QT_ARGUMENTS = {
+    "validate_desktop_language_packs.py",
     "validate_archive_windows.py",
     "validate_channel_creation.py",
     "validate_desktop_account_recovery.py",
@@ -443,6 +448,8 @@ QT_ARGUMENTS = {
 }
 
 COMMAND_TIMEOUTS = {
+    # New language workflow owns 90-second native children and actual restart probes.
+    "validate_desktop_language_packs.py": 1200,
     # Whole-suite budgets; each native invocation retains its own 120-second limit.
     "validate_desktop_photo_album_forward.py": 1200,
     "validate_desktop_photo_album_forward_batches.py": 14400,

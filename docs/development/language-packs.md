@@ -37,8 +37,48 @@ This drives that actual executable against the Python TCP service. Omit the opti
 executable for pure Python sweeps. The checker distinguishes actual healthy traffic
 from named malformed reply fixtures and records each case separately.
 
-This resource prerequisite does not complete the desktop language feature. Native
-selection, publisher-scoped disk cache, application and restart recovery, source-key
-binding, plural/tag rendering, updates and curated translated availability still need
-implementation and acceptance. Test publication strings do not constitute a shipped
-translation catalogue. The first two delivery stages remain open.
+The desktop layer adds `NativeLanguageResources` and a bounded
+`language-resources.json` in the application's local data directory. It stores one
+device-local interface choice, its originating publication identity and complete base
+chain, without account credentials or a service-side language preference. Publication
+identity includes the active connection's provider, canonical address, transport and
+TLS trust settings. Different publications start independent model version histories.
+The current local choice can remain available across accounts and while offline.
+
+The production Language page reads the actual service directory and full snapshots.
+Original English is always available; an unconfigured publication does not become a
+static list of supported translations. A previously selected cached language is marked
+as local when absent from the directory. Search and pointer/keyboard navigation keep
+the native two-line rows. Message translation remains a separate unsupported capability.
+The static nine-language reference page is restricted to explicit preview/capture flows.
+
+Downloads check full metadata against the directory and preserve the current choice
+on failure. Provider, actor, session, generation and modal lifetime guard callbacks.
+Closing a page cancels the remaining base-chain reads; owned workers drain before
+desktop teardown. A source-style confirmation precedes atomic `QSaveFile` publication
+and actual process restart. A failed launch restores the previous memory/file snapshot;
+restoration errors are reported explicitly. Startup loads validated cached resources
+before widget creation, including before authentication.
+
+Explicit known source keys now feed Language/Settings and existing Premium/Business
+label helpers and keyed presentation paths. Logical action identifiers and user content
+retain their original meaning. Missing keys use original English; empty values remain
+intentional. This is partial source-key coverage, not a general text-matching translator.
+
+Build `language_resources_test` for desktop cache/model functional checks. The maintained
+`validate_desktop_language_packs.py` accepts the normal desktop and cache-test executables,
+an explicit Qt directory, and a new evidence directory. Its success paths run the actual
+main CLI with JSON/SQLite and observe a separately launched application restoring the
+cache into real widgets. Named failure paths use the production factory and controlled
+responses/gates. Child process identity and cleanup are scoped to the owned fixture.
+Windows records the replacement's actual exit status; detached POSIX status may be
+unavailable and is reported separately. Test translations are not shipped language packs.
+The Windows offscreen check explicitly exposes the system font directory for script
+fallback. String equality alone cannot establish readable glyphs; rendered captures
+are reviewed separately, and font availability on other platforms remains part of
+their own acceptance.
+
+Curated translated availability, remaining literal source-key bindings, full plural/tag
+rendering, updates/deltas and fresh-install language bootstrap still require development
+and acceptance. Complete A-11 and the first two delivery stages remain open; task runtime
+evidence and limitations belong to the development ledger.

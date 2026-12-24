@@ -1,0 +1,415 @@
+"""Verify native interface language resources, scoped failures and actual process restart."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+from copy import deepcopy
+import ctypes
+from ctypes import wintypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from scripts import validate_language_packs as language
+from scripts._sweep_validators import _stop_validator
+from scripts.validate_connection_resume import Peer, local_server
+from server.server.app import create_app
+from server.server.protocol import MessageType as T
+from server.server.services.language_packs import read_language_packs
+
+CASES = (
+    "success", "english", "empty", "cancel", "directory-failure", "pack-failure",
+    "inconsistent", "save-failure", "restart-failure", "closed", "covered", "stale",
+    "directory-closed",
+)
+
+
+def publication() -> dict:
+    value = language.publication()
+    value["packs"][1]["strings"].update({
+        "lng_menu_settings": "设置", "lng_settings_my_account": "我的账户",
+        "lng_settings_section_notify": "通知和声音", "lng_settings_section_privacy": "隐私和安全",
+        "lng_settings_section_chat_settings": "聊天设置", "lng_settings_section_filters": "文件夹",
+        "lng_settings_advanced": "高级", "lng_settings_section_devices": "扬声器和摄像头",
+        "lng_settings_power_menu": "电量和动画", "lng_box_ok": "确定",
+        "lng_sure_save_language": "Telegram 将重新启动以更改语言",
+    })
+    return value
+
+
+class RestartChild:
+    """Only observe/stop this fixture's recorded replacement executable and scope."""
+
+    def __init__(self, pid: int, binary: Path, folder: Path, started: float):
+        self.pid = pid
+        self.binary = binary.resolve()
+        self.folder = folder.resolve()
+        self.handle = None
+        self.kernel = None
+        if sys.platform == "win32":
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.QueryFullProcessImageNameW.argtypes = [
+                wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+            ]
+            kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
+            kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+            kernel.GetProcessTimes.restype = wintypes.BOOL
+            kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            kernel.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+            kernel.TerminateProcess.restype = wintypes.BOOL
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel.CloseHandle.restype = wintypes.BOOL
+            handle = kernel.OpenProcess(0x1000 | 0x100000 | 1, False, pid)
+            if handle:
+                name = ctypes.create_unicode_buffer(32768)
+                size = wintypes.DWORD(len(name))
+                times = [wintypes.FILETIME() for _ in range(4)]
+                try:
+                    assert kernel.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+                    assert Path(name.value).resolve() == self.binary, "Replacement image differs"
+                    assert kernel.GetProcessTimes(handle, *[ctypes.byref(item) for item in times])
+                    stamp = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+                    assert stamp / 10_000_000 - 11_644_473_600 >= started - 2
+                except BaseException:
+                    kernel.CloseHandle(handle)
+                    raise
+                self.handle = handle
+            self.kernel = kernel
+        elif self.alive():
+            self._verify_posix_scope()
+
+    def _verify_posix_scope(self) -> None:
+        result = subprocess.run(
+            ["ps", "-ww", "-p", str(self.pid), "-o", "args="], capture_output=True, text=True, check=True,
+        )
+        assert str(self.binary) in result.stdout and str(self.folder) in result.stdout
+        assert "--ui-language-packs-smoke" in result.stdout, "Replacement scope differs"
+
+    def alive(self) -> bool:
+        if self.kernel is not None:
+            if not self.handle:
+                return False
+            code = wintypes.DWORD()
+            assert self.kernel.GetExitCodeProcess(self.handle, ctypes.byref(code))
+            return code.value == 259
+        try:
+            os.kill(self.pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    def exit_code(self) -> int | None:
+        if self.kernel is not None and self.handle:
+            code = wintypes.DWORD()
+            assert self.kernel.GetExitCodeProcess(self.handle, ctypes.byref(code))
+            return code.value
+        return None
+
+    def close(self) -> None:
+        try:
+            if self.alive():
+                if self.kernel is not None:
+                    assert self.kernel.TerminateProcess(self.handle, 1)
+                else:
+                    self._verify_posix_scope()
+                    os.kill(self.pid, signal.SIGKILL)
+        finally:
+            if self.handle:
+                self.kernel.CloseHandle(self.handle)
+                self.handle = None
+
+
+@contextmanager
+def service(folder: Path, ui: Path, storage: str, case: str, source: Path, witness: dict):
+    if case in {"success", "english", "empty"}:
+        root = folder / "owned-main"
+        root.mkdir()
+        evidence = folder / "main-evidence"
+        evidence.mkdir()
+        with language.language_cli(root, evidence, case, storage, source, by_env=False) as (child, address):
+            witness["service_kind"] = "actual-main-cli"
+            witness["service_pid"] = child.pid
+            yield address
+        assert child.poll() is not None
+        return
+    options = ({"db_file": str(folder / "owned.sqlite3")} if storage == "sqlite" else
+               {"state_file": str(folder / "owned-state.json")})
+    app = create_app(language_packs=read_language_packs(source), **options)
+    original = app.dispatch
+    ui_session = ""
+    release = threading.Event()
+    witness["service_kind"] = "production-factory-with-explicit-response-fixture"
+
+    def held(name: str) -> None:
+        (ui / (name + "-held")).write_text("held", encoding="utf-8")
+        deadline = time.monotonic() + 35
+        while not release.is_set() and not (ui / (name + "-release")).exists():
+            assert time.monotonic() < deadline, "Owned language response gate timed out"
+            release.wait(.005)
+
+    def dispatch(message, **arguments):
+        nonlocal ui_session
+        response = original(message, **arguments)
+        kind = message.get("type")
+        if kind == "login_request" and message.get("payload", {}).get("device_id") == "language-packs-desktop":
+            assert response["type"] == "login_response"
+            ui_session = response["payload"]["session_id"]
+        if not ui_session or message.get("session_id") != ui_session:
+            return response
+        operation = ("directory" if kind == T.LANGUAGES_GET_REQUEST else
+                     "pack" if kind == T.LANGUAGE_PACK_GET_REQUEST else "")
+        if not operation:
+            return response
+        witness["operations"].append(operation)
+        expected = "languages" if operation == "directory" else "language_pack"
+        assert response["type"] == expected, "Production language request failed before fixture"
+        if witness["injected"]:
+            return response
+        if (case == "directory-failure" and operation == "directory"
+                or case == "pack-failure" and operation == "pack"):
+            witness["injected"].append(operation)
+            response = deepcopy(response)
+            response["type"] = "error"
+            response["payload"] = {"code": "unknown", "message": "Owned language read failure"}
+        elif case == "inconsistent" and operation == "pack":
+            witness["injected"].append(operation)
+            response = deepcopy(response)
+            response["payload"]["language"]["version"] += 1
+        elif case in {"closed", "covered", "stale"} and operation == "pack":
+            witness["injected"].append(operation)
+            held("language-pack")
+        elif case == "directory-closed" and operation == "directory":
+            witness["injected"].append(operation)
+            held("language-directory")
+        return response
+
+    with patch.object(app, "dispatch", dispatch), local_server(app) as address:
+        try:
+            yield address
+        finally:
+            release.set()
+
+
+def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: dict) -> dict:
+    command = [str(binary), "--ui-language-packs-smoke", "--host", address[0],
+               "--port", str(address[1]), "--user", "alice", "--password", "alice_pw",
+               "--device", "language-packs-desktop", "--conversation", "conv_alice_bob",
+               "--cache-file", "", "--smoke-save-dir", str(ui)]
+    replacement = None
+    started = time.time()
+    request = ui / "language-restart-request.json"
+    log = ui / "native-parent.log"
+    with log.open("wb") as stream:
+        child = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=stream, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 90
+        try:
+            while True:
+                if request.exists() and replacement is None:
+                    intent = json.loads(request.read_text(encoding="utf-8"))
+                    assert intent["parent_pid"] == child.pid and intent["child_pid"] != child.pid
+                    replacement = RestartChild(int(intent["child_pid"]), binary, ui, started)
+                if child.poll() is not None:
+                    break
+                assert time.monotonic() < deadline, "Owned native language parent exceeded 90 seconds"
+                time.sleep(.02)
+            if request.exists() and replacement is None:
+                intent = json.loads(request.read_text(encoding="utf-8"))
+                assert intent["parent_pid"] == child.pid and intent["child_pid"] != child.pid
+                replacement = RestartChild(int(intent["child_pid"]), binary, ui, started)
+            assert child.returncode == 0, "Actual language parent failed; see native-parent.log"
+            parent = json.loads((ui / "language-parent-result.json").read_text(encoding="utf-8"))
+            assert parent["passed"] and parent["pid"] == child.pid and parent["pending_requests"] == 0
+            report = {"parent": parent, "parent_exit": child.returncode, "restart": None}
+            if replacement is not None:
+                completed = ui / "language-restart-result.json"
+                deadline = time.monotonic() + 90
+                while not completed.exists() or replacement.alive():
+                    failed = ui / "language-failed.json"
+                    assert not failed.exists(), "Actual replacement failed; see language-failed.json"
+                    assert time.monotonic() < deadline, "Owned native language replacement exceeded 90 seconds"
+                    if not replacement.alive() and not completed.exists():
+                        raise AssertionError("Replacement exited without a successful UI/cache observation")
+                    time.sleep(.02)
+                restarted = json.loads(completed.read_text(encoding="utf-8"))
+                phase = json.loads((ui / "language-restart-phase.json").read_text(encoding="utf-8"))
+                assert restarted["passed"] and restarted["pid"] == replacement.pid
+                assert restarted["parent_pid"] == child.pid and restarted["nonce"] == phase["nonce"]
+                assert restarted["language_code"] == parent["language_code"]
+                assert restarted["cache_sha256"] == parent["cache_sha256"]
+                assert restarted["pending_requests"] == 0
+                exit_code = replacement.exit_code()
+                if sys.platform == "win32":
+                    assert exit_code == 0, "Actual replacement returned a failing Windows process status"
+                report["restart"] = {"observation": restarted, "exit_code": exit_code,
+                                     "process_gone": True}
+            return report
+        finally:
+            if child.poll() is None:
+                _stop_validator(child)
+                child.wait(timeout=15)
+            if replacement is not None:
+                replacement.close()
+
+
+def verify_case(binary: Path, evidence: Path, storage: str, case: str,
+                theme: str, environment: dict, expected_qt: str) -> dict:
+    folder = evidence / (storage + "-" + case + "-" + theme)
+    ui = folder / "ui"
+    ui.mkdir(parents=True)
+    preferences = ui / "Telegram-like"
+    preferences.mkdir()
+    (preferences / "app_desktop_workflow_test.ini").write_text(
+        "[appearance]\ntheme_name=" + ("Tinted" if theme == "dark" else "Classic") + "\n",
+        encoding="utf-8",
+    )
+    (ui / "language-case").write_text(case, encoding="utf-8")
+    value = publication()
+    if case == "empty":
+        value["packs"] = []
+    source = folder / "owned-publication.json"
+    source.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    witness = {"operations": [], "injected": []}
+    try:
+        with service(folder, ui, storage, case, source, witness) as address:
+            if case == "english":
+                identity = ["project", address[0], address[1], False, False, ""]
+                publisher = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+                cached = {"version": 1, "publisher": publisher, "language_code": "zh-CN",
+                          "packs": value["packs"]}
+                (ui / "language-resources.json").write_text(
+                    json.dumps(cached, ensure_ascii=False), encoding="utf-8",
+                )
+            report = run_native(binary, ui, address, environment)
+            for observation in (report["parent"],
+                                *([report["restart"]["observation"]] if report["restart"] else [])):
+                assert observation["compiled_qt"] == observation["runtime_qt"] == expected_qt
+            if case in {"success", "english"}:
+                assert report["restart"] is not None, "Actual replacement observation missing"
+                expected = "en" if case == "english" else "zh-CN"
+                assert report["parent"]["language_code"] == expected
+                assert (ui / "language-cached-restart.png").is_file()
+                assert (ui / "language-settings-restart.png").is_file()
+            else:
+                assert report["restart"] is None, "Failed or cancelled choice launched a replacement"
+                assert report["parent"]["language_code"] == "en"
+            with Peer(address) as owner:
+                owner.login("alice")
+                actual = language.directory(owner)
+                assert actual["languages"] == [
+                    {key: item[key] for key in ("language_code", "base_language_code", "plural_code",
+                                               "name", "native_name", "version")}
+                    for item in value["packs"]
+                ], "Native choice changed the publication source"
+        faults = {"directory-failure", "pack-failure", "inconsistent", "closed", "covered",
+                  "stale", "directory-closed"}
+        assert len(witness["injected"]) == (1 if case in faults else 0)
+        assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
+        proof = {"passed": True, "storage": storage, "case": case, "theme": theme,
+                 "report": report, "witness": witness, "publication_sha256": source_hash,
+                 "boundary": "Actual native UI/Core/production TCP and durable local resources. "
+                 "Positive cases use actual main CLI; failures use production factory with named "
+                 "response/held-request fixtures. Actual separate process restore, not a property-only "
+                 "restart. Windows replacement exit status observed through owned handle; detached "
+                 "POSIX exit status may be unavailable. Test translations are fixtures; not a shipped "
+                 "catalogue, full translated UI, platform/system or stage acceptance."}
+        (folder / "verification.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
+        print("[ok ] native language", storage, case, theme, flush=True)
+        return proof
+    finally:
+        (folder / "response-witness.json").write_text(
+            json.dumps(witness, indent=2) + "\n", encoding="utf-8",
+        )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--resources-binary", type=Path, required=True)
+    parser.add_argument("--qt-bin", type=Path, default=os.environ.get("TELEGRAM_QT_BIN"))
+    parser.add_argument("--expected-qt-version", default="6.11.3")
+    parser.add_argument("--evidence-dir", type=Path, required=True)
+    parser.add_argument("--case", choices=(*CASES, "all"), default="all")
+    parser.add_argument("--storage", choices=("json", "sqlite", "all"), default="all")
+    parser.add_argument("--theme", choices=("light", "dark", "all"), default="all")
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
+    resources_binary = args.resources_binary.resolve(strict=True)
+    evidence = args.evidence_dir.resolve()
+    evidence.mkdir(parents=True, exist_ok=True)
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.upper().startswith(("QT_", "QML_", "TELEGRAM_"))}
+    environment.update(QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR="1", PYTHONIOENCODING="utf-8")
+    if sys.platform == "win32":
+        # Offscreen uses the generic font database; bundled Open Sans alone has no Han glyphs.
+        fonts = Path(os.environ.get("SystemRoot", "C:/Windows")) / "Fonts"
+        assert fonts.is_dir(), "Windows system font directory unavailable"
+        environment["QT_QPA_FONTDIR"] = str(fonts)
+    if args.qt_bin:
+        qt_bin = args.qt_bin.resolve(strict=True)
+        environment["PATH"] = str(qt_bin) + os.pathsep + environment.get("PATH", "")
+        environment["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
+        environment["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
+    names = [
+        "client/cmake/DesktopApplication.cmake",
+        "client/src/app_desktop/localization/language_resources.h",
+        "client/src/app_desktop/localization/language_resources.cpp",
+        "client/src/app_desktop/main.cpp", "client/src/app_desktop/desktop_premium.cpp",
+        "client/src/app_desktop/desktop_business.cpp",
+        "client/src/app_desktop/tests/language_resources_test.cpp",
+        "client/src/app_desktop/tests/language_packs_smoke.h",
+        "client/src/app_desktop/tests/language_packs_smoke.cpp",
+    ]
+    assert all((ROOT / name).stat().st_mtime_ns <= binary.stat().st_mtime_ns
+               for name in names), "Rebuild native language inputs"
+    hashes = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in names}
+    programs = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in (binary, resources_binary)}
+    cache_log = evidence / "original-cache-controls.log"
+    with cache_log.open("xb") as stream:
+        cache = subprocess.run([str(resources_binary)], cwd=ROOT, env=environment,
+                               stdout=stream, stderr=subprocess.STDOUT, timeout=30)
+    assert cache.returncode == 0, "Actual project cache controls failed"
+    expected = "compile=" + args.expected_qt_version + " runtime=" + args.expected_qt_version
+    assert expected in cache_log.read_text(encoding="utf-8")
+    rows = []
+    for storage in ("json", "sqlite") if args.storage == "all" else (args.storage,):
+        for case in CASES if args.case == "all" else (args.case,):
+            themes = ("light", "dark") if args.theme == "all" and case == "success" else (
+                "light" if args.theme == "all" else args.theme,
+            )
+            for theme in themes:
+                rows.append(verify_case(binary, evidence, storage, case, theme,
+                                        environment, args.expected_qt_version))
+                (evidence / "progress.json").write_text(
+                    json.dumps({"completed": False, "rows": rows}, indent=2) + "\n", encoding="utf-8",
+                )
+    assert all(hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == value
+               for name, value in hashes.items())
+    assert all(hashlib.sha256(Path(path).read_bytes()).hexdigest() == value
+               for path, value in programs.items())
+    (evidence / "verification.json").write_text(json.dumps({
+        "passed": True, "completed": True, "source_sha256": hashes, "programs": programs,
+        "rows": rows, "cache_controls_exit": cache.returncode,
+        "offscreen_font_directory": environment.get("QT_QPA_FONTDIR"),
+        "full_language_accepted": False, "stages_accepted": False,
+    }, indent=2) + "\n", encoding="utf-8")
+    print("[ok ] actual native language resources and scoped process recovery checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

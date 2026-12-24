@@ -1,0 +1,25 @@
+#pragma once
+
+#include <QString>
+#include <functional>
+
+class QDialog;
+class QWidget;
+
+namespace telegram_like::client::app_desktop {
+struct LanguagePacksSmokeActions {
+    QWidget* host = nullptr;
+    QString evidence;
+    std::function<void()> connect;
+    std::function<QDialog*()> open_page;
+    std::function<QDialog*()> open_settings;
+    std::function<QDialog*()> active;
+    std::function<void(QDialog*, bool)> choose;
+    std::function<void()> close_all;
+    std::function<QDialog*()> cover;
+    std::function<void()> invalidate;
+    std::function<unsigned()> pending;
+};
+
+void verify_language_packs(const LanguagePacksSmokeActions& actions);
+} // namespace telegram_like::client::app_desktop

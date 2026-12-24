@@ -6,6 +6,7 @@
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_premium.h"
+#include "app_desktop/localization/language_resources.h"
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -75,7 +76,7 @@ bool nativeBusinessCanAdd(const NativeBusinessIntervals& values){return values.e
 NativeBusinessIntervals nativeBusinessAddInterval(NativeBusinessIntervals values){
     if(values.empty())values.push_back({480,1200});else if(nativeBusinessCanAdd(values)){const int last=values.back().end,from=std::max(std::min(last+30,Day-30),last+1);values.push_back({from,from+240});}return values;
 }
-QString nativeBusinessLabel(const char* key){return businessCatalog()["labels"].toObject()[key].toString();}
+QString nativeBusinessLabel(const char* key){return native_language_text(key,businessCatalog()["labels"].toObject()[key].toString());}
 QString nativeBusinessTime(int minute,bool explicitNextDay){
     const bool next=minute>Day||(explicitNextDay&&minute==Day);const int value=minute>=Day?minute-Day:minute;const auto time=QString("%1:%2").arg(value/60,2,10,QChar('0')).arg(value%60,2,10,QChar('0'));return next?nativeBusinessLabel("lng_hours_next_day").replace("{time}",time):time;
 }

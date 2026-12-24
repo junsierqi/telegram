@@ -24,6 +24,24 @@ else()
         app_desktop/typing_indicator.h
     )
 endif()
+add_library(chat_desktop_language_resources STATIC
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/localization/language_resources.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/localization/language_resources.h")
+target_include_directories(chat_desktop_language_resources PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(chat_desktop_language_resources PUBLIC cxx_std_20)
+target_link_libraries(chat_desktop_language_resources PUBLIC client_core Qt6::Core)
+target_link_libraries(app_desktop PRIVATE chat_desktop_language_resources)
+target_sources(app_desktop PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/language_packs_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/language_packs_smoke.h")
+add_executable(language_resources_test
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/language_resources_test.cpp")
+target_link_libraries(language_resources_test PRIVATE chat_desktop_language_resources)
+if(MSVC)
+    target_compile_options(chat_desktop_language_resources PRIVATE /utf-8 /bigobj)
+    target_compile_options(language_resources_test PRIVATE /utf-8 /bigobj)
+endif()
+
 add_library(chat_desktop_pin_actions STATIC
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/history/pin_service_text.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/history/pin_service_text.h"

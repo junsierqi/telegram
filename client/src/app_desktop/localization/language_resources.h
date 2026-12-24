@@ -1,0 +1,63 @@
+#pragma once
+
+#include "backend/backend_models.h"
+
+#include <QByteArray>
+#include <QString>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace telegram_like::client::backend {
+class ChatBackend;
+}
+
+namespace telegram_like::client::app_desktop {
+struct AccountConnection;
+
+struct LanguageResourceSnapshot {
+    std::string publisher;
+    std::string language_code {"en"};
+    std::vector<localization::LanguagePack> packs;
+    bool operator==(const LanguageResourceSnapshot&) const = default;
+};
+
+struct LanguageResourceLoadResult : backend::AckResult {
+    LanguageResourceSnapshot resources;
+};
+
+struct LanguageCacheBackup {
+    bool exists {false};
+    QByteArray bytes;
+};
+
+// Local interface resources carry no account credentials or service authority.
+class NativeLanguageResources {
+public:
+    [[nodiscard]] bool load(const QString& path, QString& error);
+    [[nodiscard]] bool apply(const LanguageResourceSnapshot& snapshot, QString& error);
+    [[nodiscard]] bool save(const QString& path, const LanguageResourceSnapshot& snapshot, QString& error);
+    [[nodiscard]] const LanguageResourceSnapshot& snapshot() const;
+    [[nodiscard]] QString text(const char* key, const QString& original) const;
+    [[nodiscard]] static std::optional<LanguageCacheBackup> backup(const QString& path, QString& error);
+    [[nodiscard]] static bool restore_file(const QString& path, const LanguageCacheBackup& backup, QString& error);
+
+private:
+    LanguageResourceSnapshot snapshot_;
+    localization::LanguagePackSet model_;
+};
+
+[[nodiscard]] std::string native_language_publisher(const AccountConnection& connection);
+[[nodiscard]] LanguageResourceLoadResult fetch_language_resources(
+    backend::ChatBackend& provider,
+    const std::vector<localization::LanguageDescriptor>& directory,
+    const std::string& language_code,
+    const std::string& publisher,
+    const std::function<bool()>& cancelled = {});
+
+// Accessed on the Qt application thread. The active choice is local to the device.
+[[nodiscard]] NativeLanguageResources& native_language_resources();
+[[nodiscard]] QString native_language_text(const char* key, const QString& original);
+
+} // namespace telegram_like::client::app_desktop

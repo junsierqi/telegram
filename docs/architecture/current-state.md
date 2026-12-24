@@ -1,12 +1,20 @@
 # Current-state architecture
 
+TASK-439 / REQ-146 connects the native Language page to the real directory/full-pack
+SDK and portable model, with a bounded atomic local cache, publication provenance,
+scoped asynchronous requests, restart/rollback and startup resource restoration. Known
+source-key lookups cover Language/Settings and existing Premium/Business label helpers;
+full key coverage, plural/tag semantics, curated packs and updates remain open. Explicit
+preview reference flows retain their separate fixture boundary. Runtime acceptance and
+original CI failures remain recorded in the task ledger; neither stage is complete.
+
 TASK-438 / REQ-145 adds the Qt independent language snapshot model and optional
 `ChatBackend` directory/full-pack SDK operations. Resource values are owned; full-set
 replacement validates base graphs, UTF-8, bounds and versions before committing.
 The control plane checks response identity and typed payloads. Python publication and
-account authority retain the TASK-437 implementation. Native language selection,
-cache, application, restart recovery and source-key rendering remain open; this does
-not complete A-11 or either delivery stage. See
+account authority retain the TASK-437 implementation. The native implementation is
+described above; its bounded source-key coverage does not complete A-11 or either
+delivery stage. See
 [the language resource contract](../development/language-packs.md).
 
 This is the authoritative reference for what actually exists in the repo
