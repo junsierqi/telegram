@@ -57,6 +57,9 @@ add_library(client_core STATIC
     "${core_sources}/transport/document_media_codec.cpp"
     "${core_sources}/transport/document_media_codec.h"
     "${core_sources}/transport/json_value.cpp"
+    "${core_sources}/transport/language_pack_client.cpp"
+    "${core_sources}/localization/language_pack.cpp"
+    "${core_sources}/localization/language_pack.h"
     "${core_sources}/transport/conversation_unread_state.h"
     "${core_sources}/transport/conversation_unread_state.cpp"
     "${core_sources}/transport/conversation_preferences_state.h"
@@ -150,6 +153,9 @@ target_link_libraries(message_pin_scope_test PRIVATE client_core)
 
 add_executable(session_call_settings_test "${core_sources}/transport/session_call_settings_test.cpp")
 target_link_libraries(session_call_settings_test PRIVATE client_core)
+
+add_executable(language_pack_sdk_test "${core_sources}/transport/language_pack_test.cpp")
+target_link_libraries(language_pack_sdk_test PRIVATE client_core)
 
 add_executable(call_message_test "${core_sources}/calls/call_message_test.cpp")
 target_link_libraries(call_message_test PRIVATE client_core)

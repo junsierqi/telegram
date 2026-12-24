@@ -6,6 +6,7 @@
 #include "media/attachment_item.h"
 #include "media/sticker_catalog.h"
 #include "calls/call_message.h"
+#include "localization/language_pack.h"
 
 #include <cstdint>
 #include <cstddef>
@@ -756,6 +757,14 @@ struct PhotoAlbumForwardResult : AckResult {
 struct SessionCallSettingsResult : AckResult {
     // Only ok confirms authorization; failures never imply incoming calls are enabled.
     bool calls_disabled {true};
+};
+
+struct LanguageDirectoryResult : AckResult {
+    std::vector<localization::LanguageDescriptor> languages;
+};
+
+struct LanguagePackResult : AckResult {
+    localization::LanguagePack pack;
 };
 
 struct UserAvatarResult : AckResult {

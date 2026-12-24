@@ -193,10 +193,102 @@ def verify_restart(root: Path, evidence: Path, storage: str, source: Path) -> di
                          for item in expected.languages()["languages"]}}
 
 
+def verify_sdk(binary: Path, evidence: Path, source: Path) -> list[dict]:
+    faults = (
+        "directory-missing", "directory-shape", "directory-version", "directory-fraction",
+        "directory-code", "directory-duplicate", "directory-base", "directory-cycle",
+        "directory-name", "directory-actor", "directory-session", "directory-type", "directory-error",
+        "pack-missing", "pack-metadata", "pack-version", "pack-fraction", "pack-code", "pack-base",
+        "pack-name", "pack-strings", "pack-value", "pack-key", "pack-nul", "pack-long",
+        "pack-actor", "pack-session", "pack-type", "pack-error",
+    )
+    rows = []
+    for mode in ("healthy", "extra", "empty", *faults):
+        app = create_app(language_packs=() if mode == "empty" else read_language_packs(source))
+        original = app.dispatch
+        injected = set()
+
+        def dispatch(message, **options):
+            response = original(message, **options)
+            operation = message.get("type")
+            target = ("directory" if operation == T.LANGUAGES_GET_REQUEST else
+                      "pack" if operation == T.LANGUAGE_PACK_GET_REQUEST else "")
+            expected = "languages" if target == "directory" else "language_pack"
+            if (not target or target in injected or response.get("type") != expected
+                    or (mode != "extra" and not mode.startswith(target+"-"))):
+                return response
+            response = deepcopy(response)
+            injected.add(target)
+            if mode == "extra":
+                response["payload"]["future_field"] = True
+                if target == "pack":
+                    response["payload"]["strings"]["cloud_future"] = "future"
+                return response
+            fault = mode.partition("-")[2]
+            body = response["payload"]
+            metadata = body["languages"][0] if target == "directory" else body["language"]
+            if fault == "error":
+                response["type"] = "error"
+                response["payload"] = {"code": "unknown", "message": "Owned language response failure"}
+            elif fault == "actor":
+                response["actor_user_id"] = "u_bob"
+            elif fault == "session":
+                response["session_id"] = "owned-mismatched-language-session"
+            elif fault == "type":
+                response["type"] = "profile_response"
+            elif fault == "missing":
+                body.pop("languages" if target == "directory" else "language")
+            elif fault == "shape":
+                body["languages"] = {}
+            elif fault == "metadata":
+                body["language"] = []
+            elif fault == "version":
+                metadata["version"] = True
+            elif fault == "fraction":
+                metadata["version"] = 1.5
+            elif fault == "code":
+                metadata["language_code"] = "../invalid" if target == "directory" else "de"
+            elif fault == "duplicate":
+                body["languages"].append(deepcopy(body["languages"][0]))
+            elif fault == "base":
+                metadata["base_language_code"] = "absent" if target == "directory" else "zh-CN"
+            elif fault == "cycle":
+                metadata["base_language_code"] = "zh-CN"
+            elif fault == "name":
+                metadata["native_name"] = "\u00a0Leading whitespace"
+            elif fault == "strings":
+                body["strings"] = []
+            elif fault == "value":
+                body["strings"]["lng_close"] = 17
+            elif fault == "key":
+                body["strings"]["bad key"] = "Bad"
+            elif fault == "nul":
+                body["strings"]["lng_close"] = "bad\0text"
+            elif fault == "long":
+                body["strings"]["lng_close"] = "x" * (MAX_STRING_BYTES+1)
+            else:
+                raise AssertionError("Unknown owned language response fixture")
+            return response
+
+        log = evidence/("sdk-"+mode+".log")
+        with patch.object(app, "dispatch", dispatch), local_server(app) as address, log.open("wb") as stream:
+            result = subprocess.run([str(binary), str(address[1]), mode], cwd=ROOT,
+                                    stdout=stream, stderr=subprocess.STDOUT, timeout=90)
+        assert result.returncode == 0, "Actual language SDK failed; see "+log.name
+        assert len(injected) == (2 if mode == "extra" else 1 if mode in faults else 0)
+        rows.append({"case": mode, "exit": result.returncode, "injected_operations": sorted(injected),
+                     "log": log.name, "log_sha256": hashlib.sha256(log.read_bytes()).hexdigest()})
+    print("[ok ] actual Qt-free SDK, portable model and witnessed reply controls", len(rows))
+    return rows
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", required=True, type=Path)
+    parser.add_argument("--binary", type=Path, help="Optional built language_pack_sdk_test executable")
     args = parser.parse_args()
+    if args.binary is not None and not args.binary.is_file():
+        parser.error("--binary must name a built language_pack_sdk_test executable")
     evidence = args.evidence_dir.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
     source = evidence / "owned-publication.json"
@@ -217,14 +309,17 @@ def main() -> int:
         text = log.read_text(encoding="utf-8", errors="replace")
         assert result.returncode != 0 and "Duplicate JSON key in language publication" in text
         assert "[server] listening on " not in text
+        sdk_cases = verify_sdk(args.binary.resolve(), evidence, source) if args.binary else []
     proof = {"passed": True, "negative_sources": negatives, "restart_cases": rows,
-             "invalid_main_exit": result.returncode,
+             "invalid_main_exit": result.returncode, "sdk_cases": sdk_cases,
              "boundary": "Real Python publication loader/factory/authenticated TCP/main CLI/JSON-SQLite "
              "session resume across owned process replacement. Catalogue data are named test fixtures. "
              "Existing CLI fixture command amended only to pass actual new option; production server "
-             "unmodified by test. Not Qt-free SDK, translated UI, delta, external provider or A11/stage acceptance."}
+             "unmodified by test. Optional actual C++ SDK/model and witnessed malformed reply fixtures are "
+             "reported separately in sdk_cases; empty means SDK unverified. Not native translated UI, delta, "
+             "external provider or A11/stage acceptance."}
     (evidence/"verification.json").write_text(json.dumps(proof, indent=2)+"\n", encoding="utf-8")
-    print("[ok ] language publication service and owned restart checks passed; client integration remains")
+    print("[ok ] language publication checks passed; native language application remains")
     return 0
 
 

@@ -1,5 +1,14 @@
 # Current-state architecture
 
+TASK-438 / REQ-145 adds the Qt independent language snapshot model and optional
+`ChatBackend` directory/full-pack SDK operations. Resource values are owned; full-set
+replacement validates base graphs, UTF-8, bounds and versions before committing.
+The control plane checks response identity and typed payloads. Python publication and
+account authority retain the TASK-437 implementation. Native language selection,
+cache, application, restart recovery and source-key rendering remain open; this does
+not complete A-11 or either delivery stage. See
+[the language resource contract](../development/language-packs.md).
+
 This is the authoritative reference for what actually exists in the repo
 today. Unlike `overall.md` / `server.md` / `client.md` (which capture the
 product direction and may still describe placeholder scaffolds), this file
