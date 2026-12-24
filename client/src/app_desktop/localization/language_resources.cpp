@@ -223,9 +223,34 @@ std::string native_language_publisher(const AccountConnection& connection) {
         QCryptographicHash::Sha256).toHex().toStdString();
 }
 
+bool language_resources_current(const LanguageResourceSnapshot& snapshot,
+        const std::vector<localization::LanguageDescriptor>& directory, const std::string& publisher) {
+    if (snapshot.language_code == "en") {
+        return true;
+    }
+    if (snapshot.publisher != publisher || !localization::valid_language_directory(directory)) {
+        return false;
+    }
+    auto code = snapshot.language_code;
+    while (!code.empty()) {
+        const auto expected = std::find_if(directory.begin(), directory.end(), [&code](const auto& item) {
+            return item.language_code == code;
+        });
+        const auto saved = std::find_if(snapshot.packs.begin(), snapshot.packs.end(), [&code](const auto& item) {
+            return item.language.language_code == code;
+        });
+        if (expected == directory.end() || saved == snapshot.packs.end() || saved->language != *expected) {
+            return false;
+        }
+        code = expected->base_language_code;
+    }
+    return true;
+}
+
 LanguageResourceLoadResult fetch_language_resources(backend::ChatBackend& provider,
     const std::vector<localization::LanguageDescriptor>& directory,
-    const std::string& language_code, const std::string& publisher, const std::function<bool()>& cancelled) {
+    const std::string& language_code, const std::string& publisher, const std::function<bool()>& cancelled,
+    const LanguageResourceSnapshot& cached) {
     LanguageResourceLoadResult result;
     result.error_code = "bad_response";
     if (language_code == "en") {
@@ -245,6 +270,12 @@ LanguageResourceLoadResult fetch_language_resources(backend::ChatBackend& provid
     const auto current = [&] {
         return (!cancelled || !cancelled()) && provider.user_id() == actor && provider.session_id() == session;
     };
+    NativeLanguageResources admitted;
+    QString error;
+    const auto use_cache = cached.publisher == publisher;
+    if (use_cache && !admitted.apply(cached, error)) {
+        return result;
+    }
     LanguageResourceSnapshot snapshot{publisher, language_code, {}};
     auto code = language_code;
     while (!code.empty()) {
@@ -258,7 +289,38 @@ LanguageResourceLoadResult fetch_language_resources(backend::ChatBackend& provid
         if (!current()) {
             return result;
         }
-        auto response = provider.language_pack(code);
+        backend::LanguagePackResult response;
+        const auto saved = use_cache ? std::find_if(cached.packs.begin(), cached.packs.end(), [&code](const auto& item) {
+            return item.language.language_code == code;
+        }) : cached.packs.end();
+        if (saved != cached.packs.end()) {
+            if (saved->language == *expected) {
+                response.ok = true;
+                response.pack = *saved;
+            } else if (saved->language.version >= expected->version) {
+                return result;
+            } else {
+                const auto update = provider.language_pack_difference(code, saved->language.version);
+                if (!current()) {
+                    return result;
+                }
+                if (update.ok) {
+                    const auto next = localization::apply_language_difference(*saved, update.difference);
+                    if (!next) {
+                        return result;
+                    }
+                    response.ok = true;
+                    response.pack = *next;
+                } else if (update.error_code != "unsupported_provider") {
+                    result.error_code = update.error_code.empty() ? "bad_response" : update.error_code;
+                    result.error_message = update.error_message;
+                    return result;
+                }
+            }
+        }
+        if (!response.ok) {
+            response = provider.language_pack(code);
+        }
         if (!current()) {
             return result;
         }
@@ -273,8 +335,6 @@ LanguageResourceLoadResult fetch_language_resources(backend::ChatBackend& provid
         code = expected->base_language_code;
         snapshot.packs.push_back(std::move(response.pack));
     }
-    NativeLanguageResources admitted;
-    QString error;
     if (!admitted.apply(snapshot, error)) {
         return result;
     }

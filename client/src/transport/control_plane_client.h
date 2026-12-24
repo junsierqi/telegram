@@ -365,6 +365,8 @@ public:
         std::optional<bool> calls_disabled = {}) override;
     [[nodiscard]] backend::LanguageDirectoryResult available_languages() override;
     [[nodiscard]] backend::LanguagePackResult language_pack(const std::string& language_code) override;
+    [[nodiscard]] backend::LanguagePackDifferenceResult language_pack_difference(
+        const std::string& language_code, std::uint32_t from_version) override;
     [[nodiscard]] DeviceListResult list_devices();
     [[nodiscard]] DeviceListResult revoke_device(const std::string& device_id);
     [[nodiscard]] DeviceListResult update_device_trust(const std::string& device_id, bool trusted);

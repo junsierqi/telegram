@@ -13,6 +13,7 @@ MAX_CATALOG_BYTES = 8 * 1024 * 1024
 MAX_LANGUAGES = 1024
 MAX_STRINGS = 32768
 MAX_STRING_BYTES = 65536
+MAX_HISTORY_VERSIONS = 64
 _CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_#]{0,127}\Z")
 _METADATA_KEYS = {"language_code", "base_language_code", "plural_code", "name", "native_name", "version"}
@@ -31,6 +32,7 @@ def _text_size(value: object) -> int:
 class PublishedLanguagePack:
     language: LanguageDescriptor
     strings: tuple[tuple[str, str], ...]
+    history: tuple[PublishedLanguagePack, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.language, LanguageDescriptor):
@@ -65,6 +67,19 @@ class PublishedLanguagePack:
             seen.add(key)
         if size > MAX_CATALOG_BYTES:
             raise ValueError("Language publication exceeds 8MiB.")
+        if (not isinstance(self.history, tuple) or len(self.history) > MAX_HISTORY_VERSIONS
+                or any(not isinstance(old, PublishedLanguagePack) or old.history
+                       or old.language.language_code != self.language.language_code
+                       or old.language.version >= self.language.version for old in self.history)):
+            raise ValueError("Language history requires bounded, older, unnested publications.")
+        if len({old.language.version for old in self.history}) != len(self.history):
+            raise ValueError("Duplicate historical language version.")
+
+
+def _publication_size(pack: PublishedLanguagePack) -> int:
+    metadata = sum(_text_size(value) for value in asdict(pack.language).values()
+                   if isinstance(value, str))
+    return metadata + sum(len(key) + _text_size(value) for key, value in pack.strings)
 
 
 class LanguagePacksService:
@@ -75,7 +90,7 @@ class LanguagePacksService:
         self._packs = {pack.language.language_code: pack for pack in packs}
         if len(self._packs) != len(packs):
             raise ValueError("Duplicate language publication code.")
-        total = sum(len(key) + _text_size(value) for pack in packs for key, value in pack.strings)
+        total = sum(_publication_size(version) for pack in packs for version in (pack, *pack.history))
         if total > MAX_CATALOG_BYTES:
             raise ValueError("Language catalogue exceeds 8MiB.")
         for pack in packs:
@@ -96,6 +111,26 @@ class LanguagePacksService:
             raise ServiceError(ErrorCode.SUPPORT_UNAVAILABLE, "This language pack is not published.")
         return {"language": asdict(pack.language), "strings": dict(pack.strings)}
 
+    def difference(self, language_code: str, from_version: int) -> dict:
+        current = self.get(language_code)
+        pack = self._packs[language_code]
+        if type(from_version) is not int or not 1 <= from_version <= pack.language.version:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid language baseline version.")
+        result = {"language": current["language"], "from_version": from_version,
+                  "full": False, "strings": {}, "deleted": []}
+        if from_version == pack.language.version:
+            return result
+        previous = next((old for old in pack.history if old.language.version == from_version), None)
+        previous_metadata = asdict(previous.language) if previous else {}
+        previous_metadata["version"] = pack.language.version
+        if not previous or previous_metadata != current["language"]:
+            return {**result, "full": True, "strings": current["strings"]}
+        old_strings = dict(previous.strings)
+        result["strings"] = {key: value for key, value in pack.strings
+                             if key not in old_strings or old_strings[key] != value}
+        result["deleted"] = sorted(old_strings.keys() - current["strings"].keys())
+        return result
+
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict:
     result = {}
@@ -104,6 +139,20 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict:
             raise ValueError("Duplicate JSON key in language publication.")
         result[key] = value
     return result
+
+
+def _read_pack(item: object, *, historical: bool = False) -> PublishedLanguagePack:
+    required = _METADATA_KEYS | {"strings"}
+    if (not isinstance(item, dict) or not required <= item.keys()
+            or item.keys() - required - (set() if historical else {"history"})
+            or not isinstance(item["strings"], dict)):
+        raise ValueError("Invalid language pack schema.")
+    history = item.get("history", [])
+    if not isinstance(history, list) or len(history) > MAX_HISTORY_VERSIONS:
+        raise ValueError("Invalid bounded language history.")
+    metadata = LanguageDescriptor(**{key: item[key] for key in _METADATA_KEYS})
+    return PublishedLanguagePack(metadata, tuple(item["strings"].items()),
+                                tuple(_read_pack(old, historical=True) for old in history))
 
 
 def read_language_packs(path: Path) -> tuple[PublishedLanguagePack, ...]:
@@ -119,11 +168,7 @@ def read_language_packs(path: Path) -> tuple[PublishedLanguagePack, ...]:
             raise ValueError("Invalid language publication schema.")
         packs = []
         for item in payload["packs"]:
-            if (not isinstance(item, dict) or set(item) != _METADATA_KEYS | {"strings"}
-                    or not isinstance(item["strings"], dict)):
-                raise ValueError("Invalid language pack schema.")
-            metadata = LanguageDescriptor(**{key: item[key] for key in _METADATA_KEYS})
-            packs.append(PublishedLanguagePack(metadata, tuple(item["strings"].items())))
+            packs.append(_read_pack(item))
         publications = tuple(packs)
         LanguagePacksService(publications)
         return publications

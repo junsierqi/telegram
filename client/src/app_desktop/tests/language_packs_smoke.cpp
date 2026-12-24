@@ -109,6 +109,18 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
             "Restart did not replace the process");
         require(QString::fromStdString(native_language_resources().snapshot().language_code) == code,
             "Startup did not restore the selected language");
+        if (scenario.startsWith("update")) {
+            const auto& saved = native_language_resources().snapshot();
+            require(saved.packs.size() == 2, "Updated base chain missing after restart");
+            for (const auto& pack : saved.packs) {
+                require(pack.language.version == (pack.language.language_code == "en" ? 7u : 3u),
+                    "Restart did not retain the final selected/base versions");
+            }
+            require(native_language_text("lng_fixture_deleted", "Original") == "Base restored"
+                && native_language_text("lng_fixture_base_update", "Original") == "New base"
+                && native_language_text("lng_fixture_empty", "Original").isEmpty(),
+                "Deleted override, explicit empty or base update was lost after restart");
+        }
         QPointer<QDialog> page = actions.open_page();
         auto* title = page ? page->findChild<QLabel*>("nativeLanguageTitle") : nullptr;
         auto* selected = page ? choice(page, code) : nullptr;
@@ -198,6 +210,17 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
     search->clear();
     capture(page, folder, "language-initial");
     const auto code = scenario == "english" ? QStringLiteral("en") : QStringLiteral("zh-CN");
+    if (scenario == "update-current") {
+        chinese->click();
+        qApp->processEvents();
+        require(actions.pending() == 0 && !page->property("languageConfirmationPending").toBool()
+            && !actions.host->property("languageRestartRequested").toBool(),
+            "Current resources unnecessarily requested confirmation or restart");
+        unchanged();
+        actions.close_all();
+        result(actions, folder, scenario, "parent");
+        return;
+    }
     if (scenario == "closed" || scenario == "covered" || scenario == "stale") {
         choice(page, code)->click();
         require(wait_for([&] { return QFileInfo::exists(folder.filePath("language-pack-held")); }),
@@ -262,12 +285,15 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         }
         return confirmed;
     };
-    if (scenario == "pack-failure" || scenario == "inconsistent") {
+    if (scenario == "pack-failure" || scenario == "inconsistent"
+            || scenario == "update-failure" || scenario == "update-future") {
         require(!choose_language(false), "Failed or inconsistent full language response reached confirmation");
         unchanged();
         require(!page->property("languageErrorCode").toString().isEmpty(), "Full language failure lost its error code");
         capture(page, folder, "language-pack-failure");
-        require(choose_language(false), "Actual language retry did not recover");
+        if (scenario != "update-future") {
+            require(choose_language(false), "Actual language retry did not recover");
+        }
         unchanged();
     } else if (scenario == "directory-failure" || scenario == "cancel") {
         require(choose_language(false), "Source language confirmation missing");
@@ -280,7 +306,8 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         require(error && error->isVisible() && !error->text().isEmpty(), "Language transaction failure was hidden");
         capture(page, folder, "language-transaction-failure");
     } else {
-        require(scenario == "success" || scenario == "english", "Unknown owned language scenario");
+        require(scenario == "success" || scenario == "english" || scenario == "update"
+            || scenario == "update-base" || scenario == "update-full", "Unknown owned language scenario");
         require(choose_language(true) && actions.host->property("languageRestartRequested").toBool()
             && QFileInfo::exists(folder.filePath("language-restart-request.json")),
             "Actual language choice did not launch a replacement process");

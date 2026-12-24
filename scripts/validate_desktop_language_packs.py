@@ -31,6 +31,7 @@ CASES = (
     "success", "english", "empty", "cancel", "directory-failure", "pack-failure",
     "inconsistent", "save-failure", "restart-failure", "closed", "covered", "stale",
     "directory-closed",
+    "update", "update-base", "update-full", "update-current", "update-failure", "update-future",
 )
 
 
@@ -151,7 +152,9 @@ def service(folder: Path, ui: Path, storage: str, case: str, source: Path, witne
     original = app.dispatch
     ui_session = ""
     release = threading.Event()
-    witness["service_kind"] = "production-factory-with-explicit-response-fixture"
+    witness["service_kind"] = ("production-factory-with-operation-witness" if case in {
+        "update", "update-base", "update-full", "update-current", "update-future",
+    } else "production-factory-with-explicit-response-fixture")
 
     def held(name: str) -> None:
         (ui / (name + "-held")).write_text("held", encoding="utf-8")
@@ -170,13 +173,20 @@ def service(folder: Path, ui: Path, storage: str, case: str, source: Path, witne
         if not ui_session or message.get("session_id") != ui_session:
             return response
         operation = ("directory" if kind == T.LANGUAGES_GET_REQUEST else
-                     "pack" if kind == T.LANGUAGE_PACK_GET_REQUEST else "")
+                     "pack" if kind == T.LANGUAGE_PACK_GET_REQUEST else
+                     "difference" if kind == T.LANGUAGE_PACK_DIFFERENCE_REQUEST else "")
         if not operation:
             return response
         witness["operations"].append(operation)
-        expected = "languages" if operation == "directory" else "language_pack"
+        expected = {"directory": "languages", "pack": "language_pack",
+                    "difference": "language_pack_difference"}[operation]
         assert response["type"] == expected, "Production language request failed before fixture"
         if witness["injected"]:
+            return response
+        if case == "update-failure" and operation == "difference":
+            response = deepcopy(response)
+            response["payload"]["from_version"] = 1
+            witness["injected"].append("difference-wrong-baseline")
             return response
         if (case == "directory-failure" and operation == "directory"
                 or case == "pack-failure" and operation == "pack"):
@@ -285,11 +295,21 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
     witness = {"operations": [], "injected": []}
     try:
         with service(folder, ui, storage, case, source, witness) as address:
-            if case == "english":
+            if case == "english" or case.startswith("update"):
                 identity = ["project", address[0], address[1], False, False, ""]
                 publisher = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+                saved = [{key: deepcopy(item[key]) for key in item if key != "history"}
+                         for item in value["packs"]]
+                if case in {"update", "update-full", "update-failure"}:
+                    saved[1] = deepcopy(value["packs"][1]["history"][0])
+                elif case == "update-base":
+                    saved[0] = deepcopy(value["packs"][0]["history"][0])
+                elif case == "update-future":
+                    saved[1]["version"] += 1
+                if case == "update-full":
+                    saved[1]["version"] = 1
                 cached = {"version": 1, "publisher": publisher, "language_code": "zh-CN",
-                          "packs": value["packs"]}
+                          "packs": saved}
                 (ui / "language-resources.json").write_text(
                     json.dumps(cached, ensure_ascii=False), encoding="utf-8",
                 )
@@ -297,7 +317,7 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
             for observation in (report["parent"],
                                 *([report["restart"]["observation"]] if report["restart"] else [])):
                 assert observation["compiled_qt"] == observation["runtime_qt"] == expected_qt
-            if case in {"success", "english"}:
+            if case in {"success", "english", "update", "update-base", "update-full"}:
                 assert report["restart"] is not None, "Actual replacement observation missing"
                 expected = "en" if case == "english" else "zh-CN"
                 assert report["parent"]["language_code"] == expected
@@ -305,7 +325,7 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                 assert (ui / "language-settings-restart.png").is_file()
             else:
                 assert report["restart"] is None, "Failed or cancelled choice launched a replacement"
-                assert report["parent"]["language_code"] == "en"
+                assert report["parent"]["language_code"] == ("zh-CN" if case.startswith("update") else "en")
             with Peer(address) as owner:
                 owner.login("alice")
                 actual = language.directory(owner)
@@ -315,8 +335,12 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                     for item in value["packs"]
                 ], "Native choice changed the publication source"
         faults = {"directory-failure", "pack-failure", "inconsistent", "closed", "covered",
-                  "stale", "directory-closed"}
+                  "stale", "directory-closed", "update-failure"}
         assert len(witness["injected"]) == (1 if case in faults else 0)
+        if case in {"update", "update-base", "update-full", "update-failure"}:
+            assert "difference" in witness["operations"], "Native update did not use the actual difference API"
+        if case in {"update-current", "update-future"}:
+            assert "difference" not in witness["operations"] and "pack" not in witness["operations"]
         assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
         proof = {"passed": True, "storage": storage, "case": case, "theme": theme,
                  "report": report, "witness": witness, "publication_sha256": source_hash,
@@ -372,6 +396,9 @@ def main() -> int:
         "client/src/app_desktop/tests/language_resources_test.cpp",
         "client/src/app_desktop/tests/language_packs_smoke.h",
         "client/src/app_desktop/tests/language_packs_smoke.cpp",
+        "client/src/localization/language_pack.h", "client/src/localization/language_pack.cpp",
+        "client/src/backend/backend_models.h", "client/src/backend/chat_backend.h",
+        "client/src/transport/control_plane_client.h", "client/src/transport/language_pack_client.cpp",
     ]
     assert all((ROOT / name).stat().st_mtime_ns <= binary.stat().st_mtime_ns
                for name in names), "Rebuild native language inputs"

@@ -156,6 +156,57 @@ bool valid_language_pack(const LanguagePack& pack) {
     return pack_size(pack).has_value();
 }
 
+bool valid_language_difference(const LanguagePackDifference& difference) {
+    const auto size = pack_size({difference.language, difference.strings});
+    if (!size || !difference.from_version || difference.from_version > difference.language.version
+            || difference.deleted.size() > max_language_strings
+            || (difference.full && !difference.deleted.empty())
+            || (!difference.full && difference.from_version == difference.language.version
+                && (!difference.strings.empty() || !difference.deleted.empty()))) {
+        return false;
+    }
+    auto total = *size;
+    std::set<std::string> deleted;
+    for (const auto& key : difference.deleted) {
+        if (!valid_key(key) || difference.strings.contains(key) || !deleted.insert(key).second
+                || key.size() > max_language_catalog_bytes - total) {
+            return false;
+        }
+        total += key.size();
+    }
+    return true;
+}
+
+std::optional<LanguagePack> apply_language_difference(
+        const LanguagePack& previous, const LanguagePackDifference& difference) {
+    if (!valid_language_pack(previous) || !valid_language_difference(difference)
+            || previous.language.language_code != difference.language.language_code
+            || previous.language.version != difference.from_version) {
+        return {};
+    }
+    LanguagePack next{difference.language, difference.full ? difference.strings : previous.strings};
+    if (!difference.full) {
+        auto expected = previous.language;
+        expected.version = difference.language.version;
+        if (expected != difference.language) {
+            return {};
+        }
+        for (const auto& key : difference.deleted) {
+            if (!next.strings.erase(key)) {
+                return {};
+            }
+        }
+        for (const auto& [key, value] : difference.strings) {
+            next.strings.insert_or_assign(key, value);
+        }
+    }
+    if (!valid_language_pack(next)
+            || (next.language.version == previous.language.version && next != previous)) {
+        return {};
+    }
+    return next;
+}
+
 bool LanguagePackSet::apply_full(const std::vector<LanguagePack>& packs, const std::string& selected) {
     if (packs.size() > max_languages || !valid_language_code(selected)) {
         return false;

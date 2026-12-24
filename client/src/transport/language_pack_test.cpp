@@ -28,6 +28,10 @@ void units() {
             && unavailable_pack.error_code == "unsupported_provider", "Optional provider granted resources");
     require(api.available_languages().error_code == "transport_error"
             && api.language_pack("en").error_code == "transport_error", "Disconnected SDK did not fail");
+    require(api.ChatBackend::language_pack_difference("en", 1).error_code == "unsupported_provider"
+            && api.language_pack_difference("en", 1).error_code == "transport_error"
+            && api.language_pack_difference("en", 0).error_code == "invalid_input_payload",
+            "Optional or disconnected difference SDK granted resources");
 
     const language::LanguagePack english{{"en", "", "en", "English", "English", 7},
         {{"lng_close", "Close"}, {"lng_empty", ""}, {"lng_base", "Base"}}};
@@ -83,6 +87,69 @@ void units() {
     require(!model.apply_full(original, "zh-CN") && model.lookup("lng_base") == "New base",
             "Stale full version replaced current data");
     const auto retained = model.lookup("lng_base");
+    language::LanguagePackDifference update{chinese.language, 3, false,
+        {{"lng_empty", ""}, {"lng_new", "Added"}}, {"lng_close"}};
+    update.language.version = 4;
+    const auto updated = language::apply_language_difference(chinese, update);
+    require(updated && updated->language.version == 4 && !updated->strings.contains("lng_close")
+            && updated->strings.at("lng_empty").empty() && updated->strings.at("lng_new") == "Added",
+            "Sparse deletion/addition/explicit empty update failed");
+    language::LanguagePackSet delta_model;
+    require(delta_model.apply_full({english, chinese}, "zh-CN")
+            && delta_model.apply_full({english, *updated}, "zh-CN")
+            && delta_model.lookup("lng_close") == "Close" && delta_model.lookup("lng_empty")->empty(),
+            "Deleted override did not restore base fallback atomically");
+    const auto previous = chinese;
+    for (int fault = 0; fault != 16; ++fault) {
+        auto invalid = update;
+        if (fault == 0) {
+            invalid.from_version = 2;
+        } else if (fault == 1) {
+            invalid.from_version = 0;
+        } else if (fault == 2) {
+            invalid.language.version = 2;
+        } else if (fault == 3) {
+            invalid.language.version = 3;
+        } else if (fault == 4) {
+            invalid.language.language_code = "de";
+        } else if (fault == 5) {
+            invalid.language.base_language_code = "de";
+        } else if (fault == 6) {
+            invalid.language.native_name = "Changed metadata";
+        } else if (fault == 7) {
+            invalid.deleted.push_back("lng_close");
+        } else if (fault == 8) {
+            invalid.deleted.push_back("lng_missing");
+        } else if (fault == 9) {
+            invalid.deleted.push_back("bad key");
+        } else if (fault == 10) {
+            invalid.deleted.push_back("lng_new");
+        } else if (fault == 11) {
+            invalid.full = true;
+        } else if (fault == 12) {
+            invalid.strings["lng_new"] = std::string("bad\0text", 8);
+        } else if (fault == 13) {
+            invalid.strings["lng_new"] = std::string("\xed\xa0\x80", 3);
+        } else if (fault == 14) {
+            invalid.strings["lng_new"] = std::string(language::max_language_string_bytes+1, 'x');
+        } else {
+            invalid.strings["bad key"] = "Bad";
+        }
+        require(!language::apply_language_difference(chinese, invalid) && chinese == previous,
+                "Invalid difference changed or admitted prior resources");
+    }
+    auto unchanged = update;
+    unchanged.language = chinese.language;
+    unchanged.strings.clear();
+    unchanged.deleted.clear();
+    require(language::apply_language_difference(chinese, unchanged) == chinese, "Current empty delta changed data");
+    auto replacement = update;
+    replacement.full = true;
+    replacement.deleted.clear();
+    replacement.language.native_name = "Updated metadata";
+    const auto replaced = language::apply_language_difference(chinese, replacement);
+    require(replaced && replaced->strings == replacement.strings,
+            "Explicit full fallback did not replace all strings");
     model.reset();
     require(retained == "New base" && model.language_code() == "en" && !model.lookup("lng_base"),
             "Lookup borrowed replaced storage or reset lost original fallback");
@@ -147,6 +214,37 @@ void service(int argc, char** argv) {
             "Unpublished language became an empty successful pack");
     require(provider.language_pack("../invalid").error_code == "invalid_input_payload" && api.profile_get().ok,
             "Invalid code or language parsing damaged authenticated stream");
+    const auto first_difference = provider.language_pack_difference("zh-CN", 2);
+    if (mode.starts_with("difference-")) {
+        failure(first_difference, mode);
+        require(first_difference.difference.language.version == 0
+                && first_difference.difference.strings.empty(), "Failed difference exposed partial data");
+    } else {
+        require(first_difference.ok, "Actual language difference failed");
+    }
+    const auto delta = provider.language_pack_difference("zh-CN", 2);
+    require(delta.ok && !delta.difference.full && delta.difference.from_version == 2
+            && delta.difference.language.version == 3
+            && delta.difference.deleted == std::vector<std::string>{"lng_fixture_deleted"}
+            && delta.difference.strings.at("lng_fixture_empty").empty(),
+            "Actual trusted sparse difference lost deletion or explicit empty");
+    auto baseline = chinese.pack;
+    baseline.language.version = 2;
+    baseline.strings["lng_settings_language"] = "Old language";
+    baseline.strings["lng_close"] = "Old close";
+    baseline.strings["lng_fixture_deleted"] = "Obsolete override";
+    baseline.strings["lng_fixture_empty"] = "Old nonempty";
+    const auto applied = language::apply_language_difference(baseline, delta.difference);
+    require(applied && *applied == chinese.pack, "Actual service difference did not produce full current resource");
+    const auto full = provider.language_pack_difference("zh-CN", 1);
+    require(full.ok && full.difference.full && full.difference.deleted.empty()
+            && full.difference.strings == chinese.pack.strings, "Unknown baseline did not return explicit full");
+    const auto current = provider.language_pack_difference("zh-CN", 3);
+    require(current.ok && !current.difference.full && current.difference.strings.empty()
+            && current.difference.deleted.empty(), "Current version invented changes");
+    require(provider.language_pack_difference("zh-CN", 4).error_code == "invalid_input_payload"
+            && provider.language_pack_difference("de", 1).error_code == "support_unavailable"
+            && api.profile_get().ok, "Future version or missing language damaged authenticated stream");
     std::cout << "[ok] actual optional language SDK, typed scope and portable resources: " << mode << '\n';
 }
 } // namespace

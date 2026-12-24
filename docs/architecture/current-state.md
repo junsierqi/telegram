@@ -1,10 +1,20 @@
 # Current-state architecture
 
+TASK-440 / REQ-147 extends language publication with bounded immutable optional
+historical versions and an authenticated difference API. Qt independent admission
+handles sparse changes, deletions, explicit empty values and full replacement fallback.
+The desktop compares selected and base versions, fetches same-origin differences,
+and retains the existing scoped whole-cache/restart transaction. Current resources
+remain the only directory/full-pack output; old files and optional providers remain
+compatible. Runtime results are recorded separately in the task's build and validation evidence.
+Full translation coverage, plural/tag rendering, first-install bootstrap, automatic
+refresh, cross-platform/system/install acceptance and both stages remain open.
+
 TASK-439 / REQ-146 connects the native Language page to the real directory/full-pack
 SDK and portable model, with a bounded atomic local cache, publication provenance,
 scoped asynchronous requests, restart/rollback and startup resource restoration. Known
 source-key lookups cover Language/Settings and existing Premium/Business label helpers;
-full key coverage, plural/tag semantics, curated packs and updates remain open. Explicit
+full key coverage, plural/tag semantics and curated packs remain open. Explicit
 preview reference flows retain their separate fixture boundary. Runtime acceptance and
 original CI failures remain recorded in the task ledger; neither stage is complete.
 

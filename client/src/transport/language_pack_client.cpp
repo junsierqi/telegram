@@ -141,4 +141,64 @@ backend::LanguagePackResult ControlPlaneClient::language_pack(const std::string&
     return result;
 }
 
+backend::LanguagePackDifferenceResult ControlPlaneClient::language_pack_difference(
+        const std::string& language_code, std::uint32_t from_version) {
+    backend::LanguagePackDifferenceResult result;
+    if (!localization::valid_language_code(language_code) || !from_version
+            || from_version > localization::max_language_version) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto actor = user_id(), session = session_id();
+    const auto response = send_and_wait("language_pack_difference_request", "{\"language_code\":\""
+        + language_code + "\",\"from_version\":" + std::to_string(from_version) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    const auto* fields = read_payload(*response, root, actor, session, user_id(), session_id(),
+        "language_pack_difference", result);
+    const auto* metadata = fields ? find_member(*fields, "language") : nullptr;
+    const auto* strings_field = fields ? find_member(*fields, "strings") : nullptr;
+    const auto* strings = strings_field ? strings_field->as_object() : nullptr;
+    const auto* full_field = fields ? find_member(*fields, "full") : nullptr;
+    const auto* full = full_field ? std::get_if<bool>(&full_field->storage) : nullptr;
+    const auto* deleted_field = fields ? find_member(*fields, "deleted") : nullptr;
+    const auto* deleted = deleted_field ? deleted_field->as_array() : nullptr;
+    const auto baseline = fields ? read_nonnegative_integer(*fields, "from_version",
+        localization::max_language_version) : std::nullopt;
+    localization::LanguagePackDifference difference;
+    if (!metadata || !read_descriptor(*metadata, difference.language)
+            || difference.language.language_code != language_code
+            || !baseline || *baseline != from_version || !strings || !full || !deleted
+            || strings->size() > localization::max_language_strings
+            || deleted->size() > localization::max_language_strings) {
+        return result;
+    }
+    difference.from_version = from_version;
+    difference.full = *full;
+    for (const auto& [key, entry] : *strings) {
+        const auto* value = entry.as_string();
+        if (!value) {
+            return result;
+        }
+        difference.strings.emplace(key, *value);
+    }
+    for (const auto& entry : *deleted) {
+        const auto* key = entry.as_string();
+        if (!key) {
+            return result;
+        }
+        difference.deleted.push_back(*key);
+    }
+    if (!localization::valid_language_difference(difference)) {
+        return result;
+    }
+    result.difference = std::move(difference);
+    result.error_code.clear();
+    result.ok = true;
+    return result;
+}
+
 } // namespace telegram_like::client::transport

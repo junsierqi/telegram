@@ -53,6 +53,20 @@ void verify() {
     const auto absent = ui::NativeLanguageResources::backup(path, error);
     require(absent && !absent->exists, "Missing cache backup was invented");
     const auto original = resources();
+    const std::vector<language::LanguageDescriptor> descriptors{
+        original.packs[0].language, original.packs[1].language};
+    require(ui::language_resources_current(original, descriptors, original.publisher),
+        "Current selected/base metadata was not recognized");
+    auto updated_directory = descriptors;
+    ++updated_directory[0].version;
+    require(!ui::language_resources_current(original, updated_directory, original.publisher),
+        "Base-only resource update was incorrectly treated as current");
+    updated_directory = descriptors;
+    ++updated_directory[1].version;
+    require(!ui::language_resources_current(original, updated_directory, original.publisher)
+        && !ui::language_resources_current(original, descriptors, std::string(64, 'b'))
+        && !ui::language_resources_current(original, {}, original.publisher),
+        "Selected/origin/missing-base update was incorrectly treated as current");
     require(active.save(path, original, error) && error.isEmpty(), "Valid complete resources did not save");
     const auto bytes = read(path);
     const auto backup = ui::NativeLanguageResources::backup(path, error);

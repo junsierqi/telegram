@@ -40,6 +40,7 @@ from .protocol import (
     CallStatePayload,
     SessionCallSettingsPayload,
     LanguagePackRequestPayload,
+    LanguagePackDifferenceRequestPayload,
     ConferenceRequestPayload,
     ConversationCallRequestPayload,
     ConversationCallsRequestPayload,
@@ -3890,9 +3891,14 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
-        if message_type in (MessageType.LANGUAGES_GET_REQUEST, MessageType.LANGUAGE_PACK_GET_REQUEST):
+        if message_type in (MessageType.LANGUAGES_GET_REQUEST, MessageType.LANGUAGE_PACK_GET_REQUEST,
+                            MessageType.LANGUAGE_PACK_DIFFERENCE_REQUEST):
             try:
-                if message_type == MessageType.LANGUAGE_PACK_GET_REQUEST:
+                if message_type == MessageType.LANGUAGE_PACK_DIFFERENCE_REQUEST:
+                    assert isinstance(payload, LanguagePackDifferenceRequestPayload)
+                    resource = self.language_packs.difference(payload.language_code, payload.from_version)
+                    response_type = MessageType.LANGUAGE_PACK_DIFFERENCE
+                elif message_type == MessageType.LANGUAGE_PACK_GET_REQUEST:
                     assert isinstance(payload, LanguagePackRequestPayload)
                     resource = self.language_packs.get(payload.language_code)
                     response_type = MessageType.LANGUAGE_PACK

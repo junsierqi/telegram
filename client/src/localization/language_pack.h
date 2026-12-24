@@ -32,10 +32,21 @@ struct LanguagePack {
     bool operator==(const LanguagePack&) const = default;
 };
 
+struct LanguagePackDifference {
+    LanguageDescriptor language;
+    std::uint32_t from_version {0};
+    bool full {false};
+    std::map<std::string, std::string> strings;
+    std::vector<std::string> deleted;
+};
+
 [[nodiscard]] bool valid_language_code(std::string_view code);
 [[nodiscard]] bool valid_language_descriptor(const LanguageDescriptor& language);
 [[nodiscard]] bool valid_language_directory(const std::vector<LanguageDescriptor>& languages);
 [[nodiscard]] bool valid_language_pack(const LanguagePack& pack);
+[[nodiscard]] bool valid_language_difference(const LanguagePackDifference& difference);
+[[nodiscard]] std::optional<LanguagePack> apply_language_difference(
+    const LanguagePack& previous, const LanguagePackDifference& difference);
 
 // Resource data only. The caller owns publisher scope, presentation and disk I/O.
 class LanguagePackSet {

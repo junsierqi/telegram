@@ -510,6 +510,8 @@ class MessageType(StrEnum):
     LANGUAGES = "languages"
     LANGUAGE_PACK_GET_REQUEST = "language_pack_get_request"
     LANGUAGE_PACK = "language_pack"
+    LANGUAGE_PACK_DIFFERENCE_REQUEST = "language_pack_difference_request"
+    LANGUAGE_PACK_DIFFERENCE = "language_pack_difference"
     SESSION_ENDED = "session_ended"
     DEVICE_TRUST_UPDATE_REQUEST = "device_trust_update_request"
     CONTACT_ADD = "contact_add"
@@ -1385,6 +1387,12 @@ class LanguageDescriptor:
 @dataclass(slots=True)
 class LanguagePackRequestPayload:
     language_code: str
+
+
+@dataclass(slots=True)
+class LanguagePackDifferenceRequestPayload:
+    language_code: str
+    from_version: int
 
 
 @dataclass(slots=True)
@@ -4269,8 +4277,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 or type(payload["calls_disabled"]) is not bool):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return SessionCallSettingsPayload(calls_disabled=payload["calls_disabled"])
-    if message_type == MessageType.LANGUAGE_PACK_GET_REQUEST:
-        if (not isinstance(payload, dict) or set(payload) != {"language_code"}
+    if message_type in (MessageType.LANGUAGE_PACK_GET_REQUEST, MessageType.LANGUAGE_PACK_DIFFERENCE_REQUEST):
+        difference = message_type == MessageType.LANGUAGE_PACK_DIFFERENCE_REQUEST
+        required = {"language_code", "from_version"} if difference else {"language_code"}
+        if (not isinstance(payload, dict) or set(payload) != required
                 or not isinstance(payload["language_code"], str)
                 or not 1 <= len(payload["language_code"]) <= 64
                 or not payload["language_code"].isascii()
@@ -4278,6 +4288,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 or any(not (char.isalnum() or char in "_-")
                        for char in payload["language_code"])):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        if difference:
+            if type(payload["from_version"]) is not int or not 1 <= payload["from_version"] <= 2147483647:
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            return LanguagePackDifferenceRequestPayload(payload["language_code"], payload["from_version"])
         return LanguagePackRequestPayload(payload["language_code"])
     if message_type in (MessageType.SESSION_END_REQUEST, MessageType.SESSION_INFO_REQUEST,
                         MessageType.SESSION_CALL_SETTINGS_GET_REQUEST, MessageType.LANGUAGES_GET_REQUEST):

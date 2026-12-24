@@ -27,15 +27,26 @@ from server.server.services.language_packs import (
 
 
 def publication() -> dict:
-    return {"version": 1, "packs": [
+    value = {"version": 1, "packs": [
         {"language_code": "en", "base_language_code": "", "plural_code": "en",
          "name": "English", "native_name": "English", "version": 7,
          "strings": {"lng_settings_language": "Language", "lng_close": "Close",
-                     "lng_fixture_empty": "", "lng_fixture_count#other": "{count} items"}},
+                     "lng_fixture_empty": "", "lng_fixture_count#other": "{count} items",
+                     "lng_fixture_deleted": "Base restored", "lng_fixture_base_update": "New base"}},
         {"language_code": "zh-CN", "base_language_code": "en", "plural_code": "zh",
          "name": "Chinese (Simplified)", "native_name": "简体中文", "version": 3,
-         "strings": {"lng_settings_language": "语言", "lng_close": "关闭"}},
+         "strings": {"lng_settings_language": "语言", "lng_close": "关闭", "lng_fixture_empty": ""}},
     ]}
+    for item in value["packs"]:
+        previous = deepcopy(item)
+        previous["version"] -= 1
+        if item["language_code"] == "en":
+            previous["strings"]["lng_fixture_base_update"] = "Old base"
+        else:
+            previous["strings"].update(lng_settings_language="旧语言", lng_close="旧关闭",
+                                       lng_fixture_deleted="Obsolete override", lng_fixture_empty="Old nonempty")
+        item["history"] = [previous]
+    return value
 
 
 def rejected(result: dict, code: str) -> None:
@@ -51,6 +62,13 @@ def directory(peer: Peer) -> dict:
 def pack(peer: Peer, code: str) -> dict:
     result = peer.request(T.LANGUAGE_PACK_GET_REQUEST, {"language_code": code})
     assert result["type"] == "language_pack"
+    return result["payload"]
+
+
+def difference(peer: Peer, code: str, version: int) -> dict:
+    result = peer.request(T.LANGUAGE_PACK_DIFFERENCE_REQUEST,
+                          {"language_code": code, "from_version": version})
+    assert result["type"] == "language_pack_difference"
     return result["payload"]
 
 
@@ -82,6 +100,18 @@ def verify_sources(root: Path) -> int:
     unknown = deepcopy(valid)
     unknown["packs"][0]["extra"] = True
     cases.append(unknown)
+    for history in (None, {}, [deepcopy(valid["packs"][1])],
+                    [deepcopy(valid["packs"][0])],
+                    valid["packs"][0]["history"] * 2,
+                    valid["packs"][0]["history"] * 65):
+        current = deepcopy(valid)
+        current["packs"][0]["history"] = history
+        cases.append(current)
+    for key, replacement in (("history", []), ("version", 0), ("version", True),
+                             ("language_code", "de"), ("strings", {"bad key": "x"})):
+        current = deepcopy(valid)
+        current["packs"][0]["history"][0][key] = replacement
+        cases.append(current)
     path = root / "malformed-source.json"
     for current in cases:
         path.write_text(json.dumps(current), encoding="utf-8")
@@ -122,10 +152,35 @@ def verify_api(path: Path) -> None:
     with local_server(create_app(language_packs=published)) as address, \
             Peer(address) as alice, Peer(address) as stranger:
         rejected(stranger.request(T.LANGUAGES_GET_REQUEST, {}), "invalid_session")
+        rejected(stranger.request(T.LANGUAGE_PACK_DIFFERENCE_REQUEST,
+                                  {"language_code": "en", "from_version": 6}), "invalid_session")
         alice.login("alice")
         assert directory(alice) == service.languages()
         for code in ("en", "zh-CN"):
             assert pack(alice, code) == service.get(code)
+        delta = difference(alice, "zh-CN", 2)
+        assert delta == service.difference("zh-CN", 2) and not delta["full"]
+        assert delta["deleted"] == ["lng_fixture_deleted"]
+        assert delta["strings"]["lng_fixture_empty"] == ""
+        assert difference(alice, "zh-CN", 1)["full"]
+        assert difference(alice, "zh-CN", 3)["strings"] == {}
+        rejected(alice.request(T.LANGUAGE_PACK_DIFFERENCE_REQUEST,
+                              {"language_code": "zh-CN", "from_version": 4}), "invalid_input_payload")
+        rejected(alice.request(T.LANGUAGE_PACK_DIFFERENCE_REQUEST,
+                              {"language_code": "zh-CN", "from_version": 2}, actor="u_bob"),
+                 "session_actor_mismatch")
+        rejected(alice.request(T.LANGUAGE_PACK_DIFFERENCE_REQUEST,
+                              {"language_code": "de", "from_version": 1}), "support_unavailable")
+        for version in (True, False, 0, -1, 1.5, "2", None, 2147483648):
+            rejected(alice.request(T.LANGUAGE_PACK_DIFFERENCE_REQUEST,
+                                  {"language_code": "zh-CN", "from_version": version}),
+                     "invalid_input_payload")
+        for body in ({}, [], {"language_code": "en"},
+                     {"language_code": "en", "from_version": 6, "extra": True}):
+            rejected(alice.request(T.LANGUAGE_PACK_DIFFERENCE_REQUEST, body), "invalid_input_payload")
+        delta["strings"]["lng_close"] = "Caller changed"
+        delta["deleted"].clear()
+        assert service.difference("zh-CN", 2)["deleted"] == ["lng_fixture_deleted"]
         rejected(alice.request(T.LANGUAGES_GET_REQUEST, {}, actor="u_bob"), "session_actor_mismatch")
         rejected(alice.request(T.LANGUAGE_PACK_GET_REQUEST, {"language_code": "en"},
                                credential="owned-invalid-language-session"), "invalid_session")
@@ -140,6 +195,8 @@ def verify_api(path: Path) -> None:
         assert pack(alice, "zh-CN")["strings"]["lng_settings_language"] == "语言"
         assert alice.request(T.SESSION_END_REQUEST, {})["type"] == "session_end_response"
         rejected(alice.request(T.LANGUAGES_GET_REQUEST, {}), "invalid_session")
+        rejected(alice.request(T.LANGUAGE_PACK_DIFFERENCE_REQUEST,
+                              {"language_code": "en", "from_version": 6}), "invalid_session")
     with local_server(create_app()) as address, Peer(address) as alice:
         alice.login("alice")
         assert directory(alice) == {"languages": []}
@@ -193,6 +250,41 @@ def verify_restart(root: Path, evidence: Path, storage: str, source: Path) -> di
                          for item in expected.languages()["languages"]}}
 
 
+def verify_update_restart(root: Path, evidence: Path, storage: str, source: Path) -> dict:
+    root.mkdir()
+    old_source = evidence / (storage + "-old-publication.json")
+    old_value = {"version": 1, "packs": [item["history"][0] for item in publication()["packs"]]}
+    old_source.write_text(json.dumps(old_value, ensure_ascii=False), encoding="utf-8")
+    with language_cli(root, evidence, storage + "-old", storage, old_source,
+                      by_env=False) as (first, address):
+        with Peer(address) as owner:
+            owner.login("alice")
+            assert pack(owner, "zh-CN")["language"]["version"] == 2
+            assert pack(owner, "en")["language"]["version"] == 6
+            credential, actor = owner.credential, owner.actor
+        first_pid = first.pid
+    assert first.poll() is not None
+    with language_cli(root, evidence, storage + "-updated", storage, source,
+                      by_env=True) as (second, address):
+        assert second.pid != first_pid
+        with Peer(address) as resumed:
+            resumed.credential, resumed.actor = credential, actor
+            selected = difference(resumed, "zh-CN", 2)
+            base = difference(resumed, "en", 6)
+            assert not selected["full"] and selected["language"]["version"] == 3
+            assert selected["deleted"] == ["lng_fixture_deleted"]
+            assert selected["strings"]["lng_fixture_empty"] == ""
+            assert not base["full"] and base["language"]["version"] == 7
+            assert base["strings"] == {"lng_fixture_base_update": "New base"}
+        second_pid = second.pid
+    assert second.poll() is not None
+    print("[ok ] actual CLI newer selected/base resources and credential resume", storage)
+    return {"storage": storage, "pids": [first_pid, second_pid],
+            "selected_versions": [2, 3], "base_versions": [6, 7],
+            "old_source_sha256": hashlib.sha256(old_source.read_bytes()).hexdigest(),
+            "new_source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+
+
 def verify_sdk(binary: Path, evidence: Path, source: Path) -> list[dict]:
     faults = (
         "directory-missing", "directory-shape", "directory-version", "directory-fraction",
@@ -201,6 +293,12 @@ def verify_sdk(binary: Path, evidence: Path, source: Path) -> list[dict]:
         "pack-missing", "pack-metadata", "pack-version", "pack-fraction", "pack-code", "pack-base",
         "pack-name", "pack-strings", "pack-value", "pack-key", "pack-nul", "pack-long",
         "pack-actor", "pack-session", "pack-type", "pack-error",
+        "difference-missing", "difference-metadata", "difference-version", "difference-fraction",
+        "difference-code", "difference-base", "difference-name", "difference-strings",
+        "difference-value", "difference-key", "difference-nul", "difference-long",
+        "difference-actor", "difference-session", "difference-type", "difference-error",
+        "difference-from", "difference-full", "difference-deleted", "difference-duplicate",
+        "difference-overlap", "difference-older", "difference-full-deletion",
     )
     rows = []
     for mode in ("healthy", "extra", "empty", *faults):
@@ -212,9 +310,12 @@ def verify_sdk(binary: Path, evidence: Path, source: Path) -> list[dict]:
             response = original(message, **options)
             operation = message.get("type")
             target = ("directory" if operation == T.LANGUAGES_GET_REQUEST else
-                      "pack" if operation == T.LANGUAGE_PACK_GET_REQUEST else "")
-            expected = "languages" if target == "directory" else "language_pack"
+                      "pack" if operation == T.LANGUAGE_PACK_GET_REQUEST else
+                      "difference" if operation == T.LANGUAGE_PACK_DIFFERENCE_REQUEST else "")
+            expected = {"directory": "languages", "pack": "language_pack",
+                        "difference": "language_pack_difference"}.get(target)
             if (not target or target in injected or response.get("type") != expected
+                    or (mode == "extra" and target == "difference")
                     or (mode != "extra" and not mode.startswith(target+"-"))):
                 return response
             response = deepcopy(response)
@@ -248,7 +349,7 @@ def verify_sdk(binary: Path, evidence: Path, source: Path) -> list[dict]:
                 metadata["version"] = 1.5
             elif fault == "code":
                 metadata["language_code"] = "../invalid" if target == "directory" else "de"
-            elif fault == "duplicate":
+            elif fault == "duplicate" and target == "directory":
                 body["languages"].append(deepcopy(body["languages"][0]))
             elif fault == "base":
                 metadata["base_language_code"] = "absent" if target == "directory" else "zh-CN"
@@ -266,6 +367,20 @@ def verify_sdk(binary: Path, evidence: Path, source: Path) -> list[dict]:
                 body["strings"]["lng_close"] = "bad\0text"
             elif fault == "long":
                 body["strings"]["lng_close"] = "x" * (MAX_STRING_BYTES+1)
+            elif fault == "from":
+                body["from_version"] = 1
+            elif fault == "full":
+                body["full"] = 1
+            elif fault == "deleted":
+                body["deleted"] = {}
+            elif fault == "duplicate":
+                body["deleted"] *= 2
+            elif fault == "overlap":
+                body["deleted"].append("lng_close")
+            elif fault == "older":
+                metadata["version"] = 1
+            elif fault == "full-deletion":
+                body["full"] = True
             else:
                 raise AssertionError("Unknown owned language response fixture")
             return response
@@ -298,6 +413,8 @@ def main() -> int:
         negatives = verify_sources(root)
         verify_api(source)
         rows = [verify_restart(root/storage, evidence, storage, source) for storage in ("json", "sqlite")]
+        updates = [verify_update_restart(root/(storage + "-updates"), evidence, storage, source)
+                   for storage in ("json", "sqlite")]
         invalid = evidence / "invalid-main-publication.json"
         invalid.write_text('{"version":1,"version":1,"packs":[]}', encoding="utf-8")
         log = evidence / "invalid-main.log"
@@ -311,12 +428,14 @@ def main() -> int:
         assert "[server] listening on " not in text
         sdk_cases = verify_sdk(args.binary.resolve(), evidence, source) if args.binary else []
     proof = {"passed": True, "negative_sources": negatives, "restart_cases": rows,
+             "update_restart_cases": updates,
              "invalid_main_exit": result.returncode, "sdk_cases": sdk_cases,
              "boundary": "Real Python publication loader/factory/authenticated TCP/main CLI/JSON-SQLite "
              "session resume across owned process replacement. Catalogue data are named test fixtures. "
              "Existing CLI fixture command amended only to pass actual new option; production server "
              "unmodified by test. Optional actual C++ SDK/model and witnessed malformed reply fixtures are "
-             "reported separately in sdk_cases; empty means SDK unverified. Not native translated UI, delta, "
+             "reported separately in sdk_cases; empty means SDK unverified. Actual version differences "
+             "are checked through API and mainCLI restarts. Not full native translated UI, "
              "external provider or A11/stage acceptance."}
     (evidence/"verification.json").write_text(json.dumps(proof, indent=2)+"\n", encoding="utf-8")
     print("[ok ] language publication checks passed; native language application remains")

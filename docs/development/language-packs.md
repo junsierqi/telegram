@@ -78,7 +78,39 @@ fallback. String equality alone cannot establish readable glyphs; rendered captu
 are reviewed separately, and font availability on other platforms remains part of
 their own acceptance.
 
+Each published pack may include an optional `history` array of complete older pack
+objects with the same language code. Historical objects have the existing metadata
+and `strings` fields, unique older positive versions, and no nested history. There are
+at most 64 historical versions per pack; the existing 8MiB publication bound includes
+all historical resources. Omitting history preserves the original source format.
+The directory and full-pack responses continue to expose current resources only.
+
+Authenticated `language_pack_difference_request` accepts exactly `language_code` and
+`from_version`. Its `language_pack_difference` response carries current `language`
+metadata, the requested `from_version`, a boolean `full`, changed `strings`, and a
+`deleted` list. Compatible trusted history produces sparse changes and deletions.
+An exact current version produces an empty difference. Unknown history or changed
+metadata produces an explicit full replacement with no deletions. Future versions
+are rejected. An empty string remains a translation; a deleted override restores
+base-language or original fallback. Response values are independent owned copies.
+
+The Qt independent difference model checks baseline versions, metadata, resource
+bounds and deletion conflicts before constructing a replacement pack. The desktop
+compares every selected/base descriptor before treating a selected language as current.
+Same-origin cached packs use the optional difference SDK; only explicit unsupported
+provider responses fall back to the existing full API. Directory metadata and scope
+checks precede whole-chain admission and atomic cache publication/restart. Old caches
+and original English remain usable without history or difference support. Updates are
+currently requested from the Language page; automatic background refresh remains open.
+
+The maintained checks include actual old/new main CLI processes with JSON/SQLite
+session recovery, typed sparse/deletion/full/current/error SDK cases, and native
+selected/base updates with real process replacement. Healthy native update cases use
+the production TCP factory with an operation witness; original language-switch cases
+use main CLI. Fault cases explicitly record their injected responses. Runtime results
+and render review remain required in the task ledger before acceptance.
+
 Curated translated availability, remaining literal source-key bindings, full plural/tag
-rendering, updates/deltas and fresh-install language bootstrap still require development
+rendering, automatic refresh and fresh-install language bootstrap still require development
 and acceptance. Complete A-11 and the first two delivery stages remain open; task runtime
 evidence and limitations belong to the development ledger.

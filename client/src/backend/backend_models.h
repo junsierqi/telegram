@@ -767,6 +767,10 @@ struct LanguagePackResult : AckResult {
     localization::LanguagePack pack;
 };
 
+struct LanguagePackDifferenceResult : AckResult {
+    localization::LanguagePackDifference difference;
+};
+
 struct UserAvatarResult : AckResult {
     std::string user_id;
     std::string avatar_attachment_id;

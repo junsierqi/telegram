@@ -431,6 +431,11 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual LanguagePackDifferenceResult language_pack_difference(const std::string&, std::uint32_t) {
+        LanguagePackDifferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual DeviceListResult list_devices() = 0;
     virtual DeviceListResult revoke_device(const std::string& device_id) = 0;
     virtual DeviceListResult update_device_trust(const std::string& device_id, bool trusted) = 0;

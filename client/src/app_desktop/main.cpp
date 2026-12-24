@@ -37361,7 +37361,8 @@ protected:
             const auto published = std::any_of(state->directory.begin(), state->directory.end(), [&code](const auto& item) {
                 return item.language_code == code;
             });
-            if (snapshot.language_code == code && (code == "en" || snapshot.publisher == publisher || !published)) {
+            if (snapshot.language_code == code && (code == "en" || !published
+                    || desktop_ui::language_resources_current(snapshot, state->directory, publisher))) {
                 check_current();
                 return;
             }
@@ -37381,12 +37382,13 @@ protected:
                 return;
             }
             const auto directory = state->directory;
+            const auto cached = snapshot;
             const auto token = requests->capture();
-            requests->run([owner, publisher, directory, code, token, request, complete, cancelled = state->cancelled] {
+            requests->run([owner, publisher, directory, code, cached, token, request, complete, cancelled = state->cancelled] {
                 desktop_ui::LanguageResourceLoadResult result;
                 try {
                     result = desktop_ui::fetch_language_resources(*owner, directory, code, publisher,
-                        [cancelled] { return cancelled->load(); });
+                        [cancelled] { return cancelled->load(); }, cached);
                 } catch (const std::exception&) {
                     result.error_code = "transport_error";
                 }
