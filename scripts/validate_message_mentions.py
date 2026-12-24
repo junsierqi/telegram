@@ -69,6 +69,8 @@ def read(peer: Peer, conversation: str, identifiers: list[str], code: str = "") 
 
 def verify(storage: dict[str, str]) -> None:
     app = ServerApplication(**storage)
+    # This feature sequence sends 11 messages without a guaranteed token refill.
+    app.rate_limiter.configure("message_send", rate=5.0, burst=12)
     app.auth_service.register(username="charlie", password="charlie_pw", display_name="Charlie",
                               device_id="mention-registration")
     with ExitStack() as stack:
