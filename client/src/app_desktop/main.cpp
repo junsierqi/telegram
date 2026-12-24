@@ -37610,6 +37610,12 @@ protected:
     }
 
     bool run_wallet_panel_regression() {
+        const QPointer<QWidget> previous_active = QApplication::activeWindow();
+        const auto restore_activation = qScopeGuard([previous_active] {
+            if (QApplication::platformName() == "offscreen") {
+                QApplication::setActiveWindow(previous_active.data());
+            }
+        });
         const auto fail=[this](int line) {
             auto* focus=QApplication::focusWidget();
             std::cerr << "[wallet-regression] main.cpp:" << line << " focus=" << (focus ? focus->objectName().toStdString() : "none");
@@ -37657,7 +37663,12 @@ protected:
             if(actions!=2) return fail(__LINE__);
             capture(menu,"wallet-menu");
             auto* currencyAction=menu->findChild<QAction*>("walletCurrencyAction"); if(!currencyAction) return fail(__LINE__);
-            currencyAction->trigger(); qApp->processEvents();
+            currencyAction->trigger();
+            if (QApplication::platformName() == "offscreen") {
+                // The isolated keyboard fixture has no window manager to activate its panel.
+                QApplication::setActiveWindow(panel);
+            }
+            qApp->processEvents();
             auto* sheet=panel->modalHost()->activeDialog();
             if(!sheet || sheet->objectName()!="walletCurrencyModal" || sheet->isWindow() || sheet->window()!=panel) return fail(__LINE__);
             if(panel->modalHost()->geometry()!=QRect(0,62,392,558)) return fail(__LINE__);
