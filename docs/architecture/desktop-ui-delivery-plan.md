@@ -1,3 +1,17 @@
+TASK-436 / REQ-141 补齐 Windows x64 Release 运行库交付。
+打包脚本优先从真实构建的 CMakeCache 选择 Qt 部署工具，并要求 6.11.3；
+可用 `-QtBinDir` 显式指定。Release 运行库从构建对应 Visual Studio 的官方
+VC143 x64 再分发目录选择，或用 `-VcRuntimeDir` 指定，校验所需文件与 PE
+架构后随程序目录携带。既有 Debug 开发路径、`-SkipQtDeploy`、七个 manifest
+字段、许可证、校验和、ZIP、安装器 AppId、默认菜单组及每用户安装保持兼容。
+
+`scripts/validate_windows_package.ps1 -BuildDir build -Config Release -DeployRuntime`
+执行实际部署并核对 Qt 6.11.3、所需 VC DLL、全部载荷与 ZIP 的 SHA256；
+Windows CI 在构建后调用该入口，保留包及元数据。旧的默认调用继续检查
+跳过部署的开发暂存目录。实际隔离安装、原生程序加载路径、API、卸载与旧失败
+记录在本地账本 artifacts/resume-436/ 单独验收；签名、全新系统、实体硬件、
+完整页面和前两阶段整体完成仍按后续门槛核查。
+
 TASK-428 / REQ-141 已通过限定的 Windows 本地安装、运行和卸载验收。
 复用 TASK-426 两份已验证的 Qt 6.11.3 安装器，各在新自有目录实际安装，
 逐一核对 71 个载荷文件及许可证原字节、每用户安装记录和开始菜单目标。

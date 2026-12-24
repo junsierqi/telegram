@@ -530,6 +530,10 @@ jobs:
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
           service_commands_test lottie_animation_test app_desktop_prepared_archive_test
 
+      - name: Validate Windows runtime package
+        shell: pwsh
+        run: ./scripts/validate_windows_package.ps1 -BuildDir build -Config Release -DeployRuntime -OutDir artifacts/windows-runtime-package
+
       - name: Verify native compression and service SDK
         shell: cmd
         run: |
@@ -628,6 +632,18 @@ jobs:
             artifacts/windows-sweep
             artifacts/lottie-frames
             artifacts/archive-fixtures
+          if-no-files-found: warn
+
+      - name: Retain Windows runtime package
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-runtime-package
+          path: |
+            artifacts/windows-runtime-package/*.zip
+            artifacts/windows-runtime-package/*.zip.sha256
+            artifacts/windows-runtime-package/**/manifest.json
+            artifacts/windows-runtime-package/**/SHA256SUMS.txt
           if-no-files-found: warn
 
   # 7. Android APK build (M130). Uses Qt for Android via aqtinstall + the

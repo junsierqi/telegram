@@ -9,7 +9,9 @@ param(
     [string]$AppVersion = "0.1.0-dev",
     [string]$AppPublisher = "Telegram-like Project",
     [string]$AppUrl = "https://example.invalid/telegram-like",
-    [string]$IsccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+    [string]$IsccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    [string]$QtBinDir = "",
+    [string]$VcRuntimeDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,6 +48,102 @@ foreach ($exe in $requiredExecutables) {
     }
 }
 
+$cacheFile = Join-Path $buildRoot "CMakeCache.txt"
+
+function Get-CMakeCacheValue([string]$Name) {
+    if (!(Test-Path -LiteralPath $cacheFile -PathType Leaf)) {
+        return $null
+    }
+    $entry = Select-String -LiteralPath $cacheFile -Pattern "^$([regex]::Escape($Name)):[^=]+=(.*)$"
+    if ($entry) {
+        return $entry.Matches[0].Groups[1].Value
+    }
+    return $null
+}
+
+function Get-PeMachine([string]$FilePath) {
+    $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($FilePath))
+    try {
+        if ($reader.BaseStream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) {
+            throw "Invalid PE image: $FilePath"
+        }
+        $reader.BaseStream.Position = 0x3c
+        $offset = $reader.ReadUInt32()
+        if ($offset -gt $reader.BaseStream.Length - 6) {
+            throw "Invalid PE header offset: $FilePath"
+        }
+        $reader.BaseStream.Position = $offset
+        if ($reader.ReadUInt32() -ne 0x4550) {
+            throw "Invalid PE signature: $FilePath"
+        }
+        return $reader.ReadUInt16()
+    } finally {
+        $reader.Dispose()
+    }
+}
+
+$qtDeployPath = $null
+$runtimeFiles = @()
+if (!$SkipQtDeploy) {
+    if (!$QtBinDir) {
+        $qtDirectory = Get-CMakeCacheValue "Qt6_DIR"
+        if ($qtDirectory -and $qtDirectory -notmatch "-NOTFOUND$") {
+            $QtBinDir = [System.IO.Path]::GetFullPath((Join-Path $qtDirectory "..\..\..\bin"))
+        }
+    }
+    if ($QtBinDir) {
+        $qtDeployPath = Join-Path $QtBinDir "windeployqt.exe"
+    } else {
+        $qtDeploy = Get-Command "windeployqt" -CommandType Application -ErrorAction SilentlyContinue
+        if ($qtDeploy) {
+            $qtDeployPath = $qtDeploy.Source
+        }
+    }
+    if (!$qtDeployPath -or !(Test-Path -LiteralPath $qtDeployPath -PathType Leaf)) {
+        throw "Qt 6.11.3 windeployqt was not found. Configure the build Qt6_DIR or pass -QtBinDir."
+    }
+    $qtVersion = (& $qtDeployPath --version | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $qtVersion -ne "6.11.3") {
+        throw "Expected Qt 6.11.3 deployment tool, observed '$qtVersion': $qtDeployPath"
+    }
+
+    if ($Config -eq "Release") {
+        if (!$VcRuntimeDir) {
+            $vsDirectory = Get-CMakeCacheValue "CMAKE_GENERATOR_INSTANCE"
+            $vcDirectory = if ($vsDirectory) { Join-Path $vsDirectory "VC" } else { $env:VCINSTALLDIR }
+            if (!$vcDirectory) {
+                throw "VC redistributable source was not found. Pass -VcRuntimeDir for the official x64 VC143 CRT directory."
+            }
+            $redistRoot = Join-Path $vcDirectory "redist\MSVC"
+            $versions = @(Get-ChildItem -LiteralPath $redistRoot -Directory |
+                Where-Object { $_.Name -match '^\d+\.\d+\.\d+(\.\d+)?$' -and
+                    (Test-Path -LiteralPath (Join-Path $_.FullName "x64\Microsoft.VC143.CRT") -PathType Container) } |
+                Sort-Object { [version]$_.Name } -Descending)
+            if (!$versions.Count) {
+                throw "No x64 VC143 CRT directory was found under $redistRoot. Pass -VcRuntimeDir."
+            }
+            $VcRuntimeDir = Join-Path $versions[0].FullName "x64\Microsoft.VC143.CRT"
+        }
+        $requiredRuntime = @("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
+            "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+        foreach ($name in $requiredRuntime) {
+            if (!(Test-Path -LiteralPath (Join-Path $VcRuntimeDir $name) -PathType Leaf)) {
+                throw "Required VC runtime DLL is missing from ${VcRuntimeDir}: $name"
+            }
+        }
+        $runtimeFiles = @(Get-ChildItem -LiteralPath $VcRuntimeDir -Filter "*.dll" -File)
+        foreach ($path in @($requiredExecutables | ForEach-Object { Join-Path $binaryDir $_ }) + @($runtimeFiles.FullName)) {
+            if ((Get-PeMachine $path) -ne 0x8664) {
+                throw "Release desktop packages require x64 PE images: $path"
+            }
+        }
+    }
+    Write-Host "Qt deployment tool: $qtDeployPath ($qtVersion)"
+    if ($runtimeFiles.Count) {
+        Write-Host "App-local VC runtime source: $VcRuntimeDir"
+    }
+}
+
 New-Item -ItemType Directory -Force -Path $artifactRoot | Out-Null
 $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $stageDir = Join-Path $artifactRoot "telegram_like_windows_desktop_$stamp"
@@ -67,14 +165,16 @@ if ($IncludeDebugSymbols) {
 }
 
 if (!$SkipQtDeploy) {
-    $qtDeploy = Get-Command "windeployqt" -ErrorAction SilentlyContinue
-    if ($null -ne $qtDeploy) {
-        & $qtDeploy.Source (Join-Path $stageDir "app_desktop.exe")
-        if ($LASTEXITCODE -ne 0) {
-            throw "windeployqt failed with exit code $LASTEXITCODE"
-        }
-    } else {
-        Write-Warning "windeployqt was not found on PATH; Qt runtime DLLs were not staged."
+    $deployArguments = @((Join-Path $stageDir "app_desktop.exe"))
+    if ($Config -eq "Release") {
+        $deployArguments += "--no-compiler-runtime"
+    }
+    & $qtDeployPath @deployArguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "windeployqt failed with exit code $LASTEXITCODE"
+    }
+    foreach ($file in $runtimeFiles) {
+        Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $stageDir $file.Name)
     }
 }
 
