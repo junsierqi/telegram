@@ -55824,7 +55824,78 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 present_dialog(page);
                 return page;
             };
-            actions.invalidate = [this] { ++session_generation_; };
+            actions.invalidate = [this] {
+                const auto source_provider = client_;
+                const auto source_actor = store_.current_user_id();
+                const auto source_runtime = account_runtimes().find(source_provider);
+                const auto source_generation = session_generation_;
+                if (!active_account_connection_ || !source_runtime || !source_runtime->session()->valid()) {
+                    throw std::runtime_error("Owned reaction source account missing");
+                }
+                desktop_ui::AccountActivation activation;
+                activation.connection = *active_account_connection_;
+                activation.identifier = "bob";
+                activation.provider = backend::make_backend(activation.connection.provider);
+                const auto& connection = activation.connection;
+                const auto connected = activation.provider && (connection.tls
+                    ? activation.provider->connect_tls(connection.host, connection.port,
+                        connection.insecure_skip_verify, connection.server_name)
+                    : activation.provider->connect(connection.host, connection.port));
+                if (!connected) {
+                    throw std::runtime_error("Owned replacement reaction account could not connect");
+                }
+                activation.authentication = activation.provider->login("bob", "bob_pw", "reaction-stale-bob");
+                activation.synchronization = activation.provider->conversation_sync();
+                if (!activation.authentication.ok || !activation.synchronization.ok
+                        || activation.authentication.user_id == source_actor) {
+                    throw std::runtime_error("Owned replacement reaction identity missing");
+                }
+                desktop_ui::DesktopChatStore canonical;
+                canonical.set_account_scope("reaction-stale-bob");
+                canonical.set_current_user(activation.authentication.user_id);
+                canonical.apply_sync(activation.synchronization);
+                const auto key = account_runtime_key(activation);
+                std::unique_ptr<desktop_ui::PreparedAccountSession> prepared;
+                const auto runtime = account_runtimes().adopt(key, activation, std::move(canonical), prepared);
+                if (!runtime || !runtime->session()->valid()) {
+                    throw std::runtime_error("Owned replacement reaction runtime missing");
+                }
+                // Preserve the held source account and adopt an independent authenticated view.
+                prepare_account_view_switch(false);
+                client_ = activation.provider;
+                static_cast<telegram_like::client::chat::ChatStore&>(store_) = runtime->session()->fork_view();
+                presented_session_ = runtime->session();
+                runtime->view_owner = this;
+                active_saved_account_key_ = key;
+                logged_in_ = true;
+                account_runtimes().set_active(key);
+                if (!account_windows().bind(key, this)) {
+                    throw std::runtime_error("Owned replacement reaction window could not bind");
+                }
+                apply_account_connection_fields(activation);
+                render_store();
+                const QJsonObject witness{
+                    {"source_actor", qstr(source_actor)},
+                    {"target_actor", qstr(store_.current_user_id())},
+                    {"provider_changed", client_ != source_provider},
+                    {"session_changed", client_->session_id() != source_provider->session_id()},
+                    {"generation_changed", session_generation_ > source_generation},
+                    {"source_retained", account_runtimes().find(source_provider) == source_runtime
+                        && source_runtime->session()->valid() && source_provider->user_id() == source_actor},
+                    {"source_store_preserved", source_runtime->session()->store().current_user_id() == source_actor},
+                    {"independent_store", &store_.conversation_view()
+                        != &source_runtime->session()->store().conversation_view()},
+                    {"canonical_target", presented_session_ == runtime->session()
+                        && active_saved_account_key_ == key && store_.current_user_id() == client_->user_id()
+                        && &store_.conversation_view() == &runtime->session()->store().conversation_view()},
+                    {"source_request_pending", reaction_settings_controller_->pending() > 0},
+                };
+                const auto bytes = QJsonDocument(witness).toJson(QJsonDocument::Compact);
+                QFile output(QDir(qstr(args_.smoke_save_dir)).filePath("reaction-account-switch.json"));
+                if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size()) {
+                    throw std::runtime_error("Owned reaction account witness could not be saved");
+                }
+            };
             desktop_ui::verify_reaction_settings(actions);
             std::cout << "[ok] actual desktop reaction settings\n";
             qApp->exit(0);

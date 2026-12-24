@@ -26,6 +26,15 @@ GET = "reaction_notification_settings_get_request"
 UPDATE = "reaction_notification_settings_update_request"
 
 
+def check_account_switch(witness: dict, logins: list[str]) -> None:
+    flags = {"provider_changed", "session_changed", "generation_changed", "source_retained",
+             "source_store_preserved", "independent_store", "canonical_target", "source_request_pending"}
+    assert set(witness) == flags | {"source_actor", "target_actor"}
+    assert witness["source_actor"] == "u_alice" and witness["target_actor"] == "u_bob"
+    assert all(witness[field] is True for field in flags)
+    assert logins == ["u_bob"], "Actual distinct reaction account login missing"
+
+
 def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
            theme: str, expected_qt: str | None) -> None:
     inputs = [
@@ -58,6 +67,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         failed = False
         held = False
         requests = []
+        switched_logins = []
         release = threading.Event()
 
         def wait_release(marker: str) -> None:
@@ -101,6 +111,9 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             if kind == "login_request" and message.get("payload", {}).get("device_id") == "reaction-settings-desktop":
                 assert response["type"] == "login_response"
                 ui_session = response["payload"]["session_id"]
+            if kind == "login_request" and message.get("payload", {}).get("device_id") == "reaction-stale-bob":
+                assert response["type"] == "login_response"
+                switched_logins.append(response["payload"]["user_id"])
             return response
 
         app.dispatch = observed_dispatch
@@ -112,6 +125,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             environment["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
         log = evidence / "workflow-output.log"
         failure = None
+        account_api = {}
         with local_server(app) as address, Peer(address) as owner:
             owner.login("alice")
             command = [str(binary.resolve()), "--ui-reaction-settings-smoke", "--host", address[0],
@@ -141,18 +155,39 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                         child.wait(timeout=15)
             text = re.sub(r"sess_[A-Za-z0-9_-]+", "<credential>", log.read_text(encoding="utf-8", errors="replace"))
             log.write_text(text, encoding="utf-8")
+            if failure is None and scenario == "stale":
+                source = owner.request(MessageType.REACTION_NOTIFICATION_SETTINGS_GET_REQUEST, {})
+                assert source["type"] == "reaction_notification_settings_response"
+                with Peer(address) as target_owner:
+                    target_owner.login("bob")
+                    result = target_owner.request(MessageType.REACTION_NOTIFICATION_SETTINGS_GET_REQUEST, {})
+                    assert result["type"] == "reaction_notification_settings_response"
+                account_api = {"source": source["payload"], "target": result["payload"]}
         for picture in capture.glob("*.png"):
             shutil.copy2(picture, evidence / picture.name)
+        account_path = capture / "reaction-account-switch.json"
+        if account_path.exists():
+            shutil.copy2(account_path, evidence / account_path.name)
         if failure is not None:
             print(text[-6500:])
             raise failure
         assert (capture / "reaction-ui-passed").exists()
-        restored = ServerApplication(**storage).reaction_notification_settings.get("u_alice")
+        restored_app = ServerApplication(**storage)
+        restored = restored_app.reaction_notification_settings.get("u_alice")
         simple = scenario in ("closed", "covered", "stale", "late")
         assert restored == {"revision": 1 if simple else 5, "messages_from": 1 if simple else 2,
                             "poll_votes_from": 2, "show_previews": simple}, restored
         assert failed == (scenario in ("get-failure", "save-failure"))
         assert len(requests) == (0 if scenario == "late" else 1 if simple else 5 if scenario == "save-failure" else 4)
+        account_switch = None
+        if scenario == "stale":
+            account_switch = json.loads((evidence / "reaction-account-switch.json").read_text(encoding="utf-8"))
+            check_account_switch(account_switch, switched_logins)
+            target_preferences = restored_app.reaction_notification_settings.get("u_bob")
+            assert target_preferences == {"revision": 0, "messages_from": 2, "poll_votes_from": 2, "show_previews": True}
+            assert account_api == {"source": restored, "target": target_preferences}
+        else:
+            assert not switched_logins
         local = settings_file.read_text(encoding="utf-8-sig")
         for suffix, value in (("messages", "0"), ("polls", "0"), ("showSender", "false")):
             assert "reactions\\" + suffix + "=" + value in local or "reactions/" + suffix + "=" + value in local, local
@@ -166,6 +201,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             "case": scenario, "theme": theme, "validation_type": "actual-native/SDK/TCP/SQLite",
             "source_sha256": hashes, "binary_sha256": binary_hash, "request_count": len(requests),
             "sqlite_reload": restored, "compiled_qt": versions[1], "runtime_qt": versions[2],
+            "account_switch": account_switch, "account_api": account_api,
             "actual_activity_delivery_accepted": False, "whole_page_pixel_parity_accepted": False,
         }, indent=2) + "\n", encoding="utf-8")
     print("[ok] actual native reaction settings", scenario, theme)

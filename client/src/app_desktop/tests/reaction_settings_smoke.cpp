@@ -7,7 +7,10 @@
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QPointer>
 #include <QPushButton>
@@ -136,6 +139,22 @@ void verify_reaction_settings(const ReactionSettingsSmokeActions& actions) {
         }
         if (scenario == "stale") {
             actions.invalidate();
+            QFile witness(folder.filePath("reaction-account-switch.json"));
+            require(witness.open(QIODevice::ReadOnly), "Actual reaction account witness missing");
+            const auto document = QJsonDocument::fromJson(witness.readAll());
+            require(document.isObject(), "Actual reaction account witness malformed");
+            const auto account = document.object();
+            require(account.value("source_actor").toString() == "u_alice"
+                        && account.value("target_actor").toString() == "u_bob",
+                    "Reaction stale fixture did not change actual identity");
+            for (const auto* field : {"provider_changed", "session_changed", "generation_changed",
+                     "source_retained", "source_store_preserved", "independent_store",
+                     "canonical_target", "source_request_pending"}) {
+                require(account.value(QLatin1String(field)).isBool()
+                            && account.value(QLatin1String(field)).toBool(),
+                        "Reaction stale fixture did not preserve canonical account isolation");
+            }
+            require(!actions.controller->settings(), "Old reaction account remained current before release");
         }
         const int completed = actions.controller->completed_requests();
         mark("reaction-save-release");
@@ -145,7 +164,10 @@ void verify_reaction_settings(const ReactionSettingsSmokeActions& actions) {
                 }),
                 "Held save callback did not complete");
         if (scenario == "stale") {
+            QCoreApplication::sendPostedEvents(actions.controller, QEvent::MetaCall);
             require(!actions.controller->settings(), "Old account response remained accessible");
+            require(actions.controller->completed_requests() == completed,
+                    "Old reaction callback published after actual account switch");
         } else {
             require(actions.controller->settings()->messages_from == Source::Contacts,
                     "Closed or covered valid-account ACK lost its authoritative state");

@@ -1,5 +1,14 @@
 # Current-state architecture
 
+TASK-444 / REQ-151 strengthens reaction stale acceptance with an actual distinct
+Bob login, synchronization and canonical runtime/store/window binding while keeping
+the source Alice runtime and held request alive. Native identity witnesses and Python
+authentication/API/SQLite checks establish separate accounts and durable preferences;
+the original old-response assertion and deadlines remain. The former generation-only
+fixture did not establish an account switch. This is a verification coverage repair,
+not a production permission change or a claim that earlier hosted failures are fixed.
+Exact-head platform feedback and full Desktop/Python acceptance remain required.
+
 TASK-443 / REQ-150 records ordinary forwarding and pinned native process exit,
 Windows hexadecimal status, timeout/launch error and elapsed time before failure.
 Partial outputs remain evidence; original assertions and 120-second deadlines stay
