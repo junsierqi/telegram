@@ -95,7 +95,9 @@ def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str
                status_catalog: bool = False,
                generic_catalog: bool = False, collectibles_file: Path | None = None,
                collectibles_environment: bool = False, bots_file: Path | None = None,
-               bots_environment: bool = False) -> Iterator[tuple[subprocess.Popen, tuple[str, int]]]:
+               bots_environment: bool = False,
+               environment_overrides: dict[str, str] | None = None,
+               ) -> Iterator[tuple[subprocess.Popen, tuple[str, int]]]:
     command = cli_command(root, storage)
     if decoder is not None:
         command += ["--notification-audio-decoder", decoder]
@@ -109,6 +111,8 @@ def cli_server(root: Path, evidence: Path, name: str, storage: str, decoder: str
     if generic_catalog:
         command += ["--emoji-status-generic-set-short-name", "cli_status_effects"]
     environment = {key: value for key, value in os.environ.items() if not key.startswith("TELEGRAM_")}
+    if environment_overrides is not None:
+        environment.update(environment_overrides)
     if collectibles_file is not None:
         if collectibles_environment:
             environment["TELEGRAM_EMOJI_STATUS_COLLECTIBLES_FILE"] = str(collectibles_file)

@@ -84,7 +84,12 @@ validation from the default SSL context:
 
 Without a configured sender, email-dependent operations return their existing
 unavailable errors; they do not silently simulate delivery. Local email checks
-use owned outboxes and an SMTP mock, which do not prove external delivery.
+retain owned outbox and SMTP mock coverage. `validate_email_smtp.py` also runs the
+actual CLI service against an owned loopback TLS SMTP sink, with registration,
+account-scoped address changes, password recovery and JSON/SQLite process restarts.
+It checks certificate and SMTP login failures without changing the system trust
+store. This validates local transport and integration; external provider delivery
+requires separate acceptance.
 
 For the TCP listener's existing native TLS support, provide both
 `--tls-cert-file` and `--tls-key-file`. The client must use the matching TLS and
@@ -108,6 +113,7 @@ python scripts/validate_session_resume.py
 python scripts/validate_session_end.py
 python scripts/validate_email_registration.py
 python scripts/validate_email_password_reset.py
+python scripts/validate_email_smtp.py --evidence-dir artifacts/email-smtp-validation
 ~~~
 
 Use a fresh evidence directory for each entrypoint run. These checks exercise

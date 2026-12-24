@@ -283,6 +283,7 @@ EVIDENCE_ARGUMENTS = {
     "validate_desktop_template_video_note.py": "--evidence-dir",
     "validate_desktop_template_voice.py": "--evidence-dir",
     "validate_desktop_text_outbox.py": "--evidence-dir",
+    "validate_email_smtp.py": "--evidence-dir",
     "validate_group_pin_notify_sdk.py": "--evidence-dir",
     "validate_media_album_batches.py": "--evidence-dir",
     "validate_media_album_forwards.py": "--evidence-dir",
