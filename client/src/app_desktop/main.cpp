@@ -62578,11 +62578,50 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         {
             // Compare real row pixels with full text, not its model value.
+            class FullValueReference final : public QWidget {
+            public:
+                FullValueReference(const QFont& role_font, const QColor& background,
+                        const QColor& ink, QWidget* parent)
+                    : QWidget(parent), role_font_(role_font), background_(background), ink_(ink) {
+                }
+
+                QImage capture(const QString& text, int horizontal_offset = 0) {
+                    text_ = text;
+                    horizontal_offset_ = horizontal_offset;
+                    return grab().toImage();
+                }
+
+            protected:
+                void paintEvent(QPaintEvent*) override {
+                    QPainter painter(this);
+                    painter.setRenderHint(QPainter::Antialiasing);
+                    painter.fillRect(rect(), background_);
+                    painter.setFont(role_font_);
+                    painter.setPen(ink_);
+                    const QFontMetricsF metrics(role_font_);
+                    painter.drawText(QPointF(width() - 23 - qCeil(metrics.horizontalAdvance(text_))
+                        + horizontal_offset_, 10 + qRound(metrics.ascent())), text_);
+                }
+
+            private:
+                QFont role_font_;
+                QColor background_;
+                QColor ink_;
+                QString text_;
+                int horizontal_offset_ = 0;
+            };
             for(const auto& value:QStringList{"English","Default (TCP used)","@xirmir","Off"}) {
                 NativeSettingsRow valueRow("Language",value,{},this); valueRow.move(40,80); valueRow.resize(392,40); valueRow.show(); valueRow.raise(); qApp->processEvents();
-                const auto actual=valueRow.grab().toImage(); auto expected=actual.copy(); const qreal scale=actual.devicePixelRatio();
+                const auto actual=valueRow.grab().toImage(); const qreal scale=actual.devicePixelRatio();
                 QFont roleFont(valueRow.font()); roleFont.setPixelSize(14); roleFont.setWeight(QFont::Normal);
-                { QPainter painter(&expected); painter.fillRect(QRect(172,0,220,40),actual.pixelColor(1,1)); painter.setFont(roleFont); painter.setPen(QColor(desktop_ui::design::native_settings_colors().active_text)); painter.drawText(QPointF(392-23-qCeil(QFontMetricsF(roleFont).horizontalAdvance(value)),10+qRound(QFontMetricsF(roleFont).ascent())),value); }
+                // A QWidget reference preserves the real row's text rasterization context.
+                FullValueReference reference(roleFont, actual.pixelColor(1,1),
+                    QColor(desktop_ui::design::native_settings_colors().active_text), this);
+                reference.setFont(valueRow.font());
+                reference.setGeometry(valueRow.geometry());
+                reference.show();
+                reference.raise();
+                const auto expected = reference.capture(value);
                 const QRect strip(qRound(172*scale),0,qRound(220*scale),actual.height());
                 if(actual.copy(strip)!=expected.copy(strip)) {
                     std::cerr<<"settings right value was elided or shifted despite available width: "<<value.toStdString()<<"\n";
@@ -62632,6 +62671,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                               << QJsonDocument(diagnostic).toJson(QJsonDocument::Compact).constData() << "\n";
                     return false;
                 }
+                if (actual.copy(strip) == reference.capture(value, 1).copy(strip)
+                        || actual.copy(strip) == reference.capture(value.chopped(1)).copy(strip)) {
+                    std::cerr << "settings right value oracle did not distinguish shifted or truncated text\n";
+                    return false;
+                }
+                reference.hide();
                 if(value=="English" && !args_.smoke_save_dir.empty()) actual.save(QDir(qstr(args_.smoke_save_dir)).filePath("settings-row-value-full-runtime.png"));
                 valueRow.hide();
             }
