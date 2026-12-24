@@ -79008,10 +79008,18 @@ int main(int argc, char** argv) {
             qputenv("QT_SCALE_FACTOR",QByteArray::number(scale/100.0));
         }
     }
-    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke) std::cout << "[startup] QApplication begin\n";
+    const bool trace_startup = args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke;
+    if (trace_startup) {
+        std::cout << "[startup] QApplication begin" << std::endl;
+    }
     QApplication app(argc, argv);
+    if (trace_startup) {
+        std::cout << "[startup] QApplication constructed" << std::endl;
+    }
     app.setWindowIcon(native_application_icon());
-    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke) std::cout << "[startup] QApplication ready\n";
+    if (trace_startup) {
+        std::cout << "[startup] QApplication ready" << std::endl;
+    }
     if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke) std::cout << "[qt-version] compile=" << QT_VERSION_STR << " runtime=" << qVersion() << "\n";
     if(args.preview_smoke) std::cout << "[qt-platform] " << QApplication::platformName().toStdString() << "\n";
     QApplication::setOrganizationName(QStringLiteral("Telegram-like"));

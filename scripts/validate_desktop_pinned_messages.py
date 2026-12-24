@@ -147,18 +147,33 @@ def native_case(binary: Path, evidence: Path, store: str, theme: str, mode: str)
                            "--port", str(server.server_address[1]), "--user", user, "--password", user + "_pw",
                            "--device", "pinned-messages-desktop", "--conversation", conversation,
                            "--cache-file", "", "--smoke-save-dir", str(capture)]
+                started = time.monotonic()
+                status = {"exit": None, "windows_exit_hex": None, "timed_out": False,
+                          "timeout_seconds": 120, "launch_error": None}
                 try:
                     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
                                             errors="replace", env=environment, timeout=120, check=False)
+                    status["exit"] = result.returncode
+                    if sys.platform == "win32":
+                        status["windows_exit_hex"] = f"0x{result.returncode & 0xFFFFFFFF:08X}"
                 except subprocess.TimeoutExpired as error:
+                    status["timed_out"] = True
                     partial = "".join(value.decode("utf-8", errors="replace") if isinstance(value, bytes)
                                       else value or "" for value in (error.stdout, error.stderr))
                     partial = re.sub(r"sess_[A-Za-z0-9_-]+", "<credential>", partial)
                     (evidence / "workflow-output.log").write_text(partial, encoding="utf-8")
                     raise
+                except OSError as error:
+                    status["launch_error"] = {"type": type(error).__name__, "errno": error.errno,
+                                              "winerror": getattr(error, "winerror", None)}
+                    raise
+                finally:
+                    status["elapsed_seconds"] = time.monotonic() - started
+                    (evidence / "workflow-status.json").write_text(
+                        json.dumps(status, indent=2) + "\n", encoding="utf-8")
                 output = re.sub(r"sess_[A-Za-z0-9_-]+", "<credential>", result.stdout + result.stderr)
                 (evidence / "workflow-output.log").write_text(output, encoding="utf-8")
-                assert result.returncode == 0, f"Actual pinned history failed; see {evidence}"
+                assert result.returncode == 0, f"Actual pinned history failed with exit={result.returncode}; see {evidence}"
                 assert "[ok] actual pinned messages count/cycle/unloaded/search/old/clear-or-hide" in output
                 assert "compile=6.11.3 runtime=6.11.3" in output
                 assert mode not in ("drop", "conflict") or injected.is_set()

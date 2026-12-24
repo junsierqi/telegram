@@ -840,17 +840,36 @@ def verify(args: argparse.Namespace) -> dict:
                 command = [str(binary), "--ui-photo-album-forward-smoke", "--host", "127.0.0.1", "--port", str(port),
                     "--user", "alice", "--password", "alice_pw", "--device", "owned-native-original-references",
                     "--cache-file", str(ui / "owned-forward-group-cache"), "--smoke-save-dir", str(ui)]
-                with (folder / (phase + ".log")).open("w", encoding="utf-8") as log:
-                    result = subprocess.run(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=120)
-                artifacts = list(ui.glob("album-*"))
-                artifacts.extend(ui.glob("scalar-*"))
-                artifacts.extend(ui.glob("recipient-batch-*"))
-                for artifact in artifacts:
-                    if artifact.is_file():
-                        shutil.copy2(artifact, folder / artifact.name)
-                    elif (video_note or sticker) and artifact.is_dir() and artifact.name.startswith(("album-round-", "album-sticker-")):
-                        shutil.copytree(artifact, folder / artifact.name, dirs_exist_ok=True)
-                assert result.returncode == 0, f"Native original references {case}/{phase} failed; see {folder}"
+                started = time.monotonic()
+                status = {"exit": None, "windows_exit_hex": None, "timed_out": False,
+                          "timeout_seconds": 120, "launch_error": None}
+                try:
+                    with (folder / (phase + ".log")).open("w", encoding="utf-8") as log:
+                        result = subprocess.run(command, cwd=ROOT, env=environment, stdout=log,
+                                                stderr=subprocess.STDOUT, timeout=120)
+                    status["exit"] = result.returncode
+                    if sys.platform == "win32":
+                        status["windows_exit_hex"] = f"0x{result.returncode & 0xFFFFFFFF:08X}"
+                except subprocess.TimeoutExpired:
+                    status["timed_out"] = True
+                    raise
+                except OSError as error:
+                    status["launch_error"] = {"type": type(error).__name__, "errno": error.errno,
+                                              "winerror": getattr(error, "winerror", None)}
+                    raise
+                finally:
+                    status["elapsed_seconds"] = time.monotonic() - started
+                    (folder / (phase + "-status.json")).write_text(
+                        json.dumps(status, indent=2) + "\n", encoding="utf-8")
+                    artifacts = list(ui.glob("album-*"))
+                    artifacts.extend(ui.glob("scalar-*"))
+                    artifacts.extend(ui.glob("recipient-batch-*"))
+                    for artifact in artifacts:
+                        if artifact.is_file():
+                            shutil.copy2(artifact, folder / artifact.name)
+                        elif (video_note or sticker) and artifact.is_dir() and artifact.name.startswith(("album-round-", "album-sticker-")):
+                            shutil.copytree(artifact, folder / artifact.name, dirs_exist_ok=True)
+                assert result.returncode == 0, f"Native original references {case}/{phase} failed with exit={result.returncode}; see {folder}"
                 if phase == "first" and config.get("silent") and not config.get("expect_rejected"):
                     assert (folder / "scalar-forward-silent-menu.png").is_file(), "Actual silent menu original missing"
                     if config.get("silent_group_refusal"):

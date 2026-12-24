@@ -1,5 +1,13 @@
 # Current-state architecture
 
+TASK-443 / REQ-150 records ordinary forwarding and pinned native process exit,
+Windows hexadecimal status, timeout/launch error and elapsed time before failure.
+Partial outputs remain evidence; original assertions and 120-second deadlines stay
+in force. Flushed smoke-only startup markers separate QApplication construction
+from icon loading. These diagnostics do not establish the cause or resolution of
+earlier hosted Windows failures; exact-head CI feedback and any confirmed repair
+remain required. Product UI, Core and Python service behavior are unchanged.
+
 TASK-442 / REQ-149 wires the existing language validators into platform CI. The
 standalone Linux Core build includes and executes the language SDK test. Qt jobs
 explicitly build both the SDK and native resource test, execute native JSON/SQLite
