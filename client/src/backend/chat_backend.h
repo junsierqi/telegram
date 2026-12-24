@@ -1231,6 +1231,17 @@ public:
         result.error_message = "Reliable message forwarding is unavailable for this provider.";
         return result;
     }
+    // Additive prelogin reads; existing account-scoped methods retain their authorization.
+    virtual LanguageDirectoryResult public_languages() {
+        LanguageDirectoryResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual LanguagePackResult public_language_pack(const std::string&) {
+        LanguagePackResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

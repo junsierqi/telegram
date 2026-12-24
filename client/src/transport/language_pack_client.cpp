@@ -36,7 +36,7 @@ bool read_descriptor(const JsonValue& value, localization::LanguageDescriptor& r
 const JsonObject* read_payload(std::string_view response, JsonValue& root,
     const std::string& expected_actor, const std::string& expected_session,
     const std::string& current_actor, const std::string& current_session,
-    std::string_view type, backend::AckResult& result) {
+    std::string_view type, backend::AckResult& result, bool public_response = false) {
     result.error_code = "bad_response";
     if (!JsonParser(response).parse(root) || !root.is_object()
             || current_actor != expected_actor || current_session != expected_session) {
@@ -62,7 +62,10 @@ const JsonObject* read_payload(std::string_view response, JsonValue& root,
         }
         return nullptr;
     }
-    if (response_type != type || expected_actor.empty() || expected_session.empty()) {
+    const auto valid_identity = public_response
+        ? expected_actor.empty() && expected_session.empty()
+        : !expected_actor.empty() && !expected_session.empty();
+    if (response_type != type || !valid_identity) {
         return nullptr;
     }
     return fields;
@@ -70,15 +73,28 @@ const JsonObject* read_payload(std::string_view response, JsonValue& root,
 } // namespace
 
 backend::LanguageDirectoryResult ControlPlaneClient::available_languages() {
+    return language_directory(false);
+}
+
+backend::LanguageDirectoryResult ControlPlaneClient::public_languages() {
+    return language_directory(true);
+}
+
+backend::LanguageDirectoryResult ControlPlaneClient::language_directory(bool public_catalog) {
     backend::LanguageDirectoryResult result;
     const auto actor = user_id(), session = session_id();
-    const auto response = send_and_wait("languages_get_request", "{}");
+    if (public_catalog && (!actor.empty() || !session.empty())) {
+        result.error_code = "invalid_session";
+        return result;
+    }
+    const auto response = send_and_wait(public_catalog ? "public_languages_get_request" : "languages_get_request", "{}");
     if (!response) {
         result.error_code = "transport_error";
         return result;
     }
     JsonValue root;
-    const auto* fields = read_payload(*response, root, actor, session, user_id(), session_id(), "languages", result);
+    const auto* fields = read_payload(*response, root, actor, session, user_id(), session_id(),
+        public_catalog ? "public_languages" : "languages", result, public_catalog);
     const auto* entry = fields ? find_member(*fields, "languages") : nullptr;
     const auto* values = entry ? entry->as_array() : nullptr;
     if (!values || values->size() > localization::max_languages) {
@@ -103,19 +119,33 @@ backend::LanguageDirectoryResult ControlPlaneClient::available_languages() {
 }
 
 backend::LanguagePackResult ControlPlaneClient::language_pack(const std::string& language_code) {
+    return fetch_language_pack(language_code, false);
+}
+
+backend::LanguagePackResult ControlPlaneClient::public_language_pack(const std::string& language_code) {
+    return fetch_language_pack(language_code, true);
+}
+
+backend::LanguagePackResult ControlPlaneClient::fetch_language_pack(const std::string& language_code, bool public_catalog) {
     backend::LanguagePackResult result;
     if (!localization::valid_language_code(language_code)) {
         result.error_code = "invalid_input_payload";
         return result;
     }
     const auto actor = user_id(), session = session_id();
-    const auto response = send_and_wait("language_pack_get_request", "{\"language_code\":\"" + language_code + "\"}");
+    if (public_catalog && (!actor.empty() || !session.empty())) {
+        result.error_code = "invalid_session";
+        return result;
+    }
+    const auto response = send_and_wait(public_catalog ? "public_language_pack_get_request" : "language_pack_get_request",
+        "{\"language_code\":\"" + language_code + "\"}");
     if (!response) {
         result.error_code = "transport_error";
         return result;
     }
     JsonValue root;
-    const auto* fields = read_payload(*response, root, actor, session, user_id(), session_id(), "language_pack", result);
+    const auto* fields = read_payload(*response, root, actor, session, user_id(), session_id(),
+        public_catalog ? "public_language_pack" : "language_pack", result, public_catalog);
     const auto* metadata = fields ? find_member(*fields, "language") : nullptr;
     const auto* strings_field = fields ? find_member(*fields, "strings") : nullptr;
     const auto* strings = strings_field ? strings_field->as_object() : nullptr;

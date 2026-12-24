@@ -156,6 +156,9 @@ def verify_api(path: Path) -> None:
                                   {"language_code": "en", "from_version": 6}), "invalid_session")
         alice.login("alice")
         assert directory(alice) == service.languages()
+        rejected(alice.request(T.PUBLIC_LANGUAGES_GET_REQUEST, {}), "invalid_input_payload")
+        rejected(alice.request(T.PUBLIC_LANGUAGE_PACK_GET_REQUEST, {"language_code": "en"}),
+                 "invalid_input_payload")
         for code in ("en", "zh-CN"):
             assert pack(alice, code) == service.get(code)
         delta = difference(alice, "zh-CN", 2)
@@ -203,6 +206,126 @@ def verify_api(path: Path) -> None:
         rejected(alice.request(T.LANGUAGE_PACK_GET_REQUEST, {"language_code": "en"}),
                  "support_unavailable")
     print("[ok ] actual authenticated TCP, copied snapshots, strict requests and empty default")
+
+
+def public_resources(peer: Peer, expected: LanguagePacksService) -> None:
+    listing = peer.request(T.PUBLIC_LANGUAGES_GET_REQUEST, {})
+    assert listing["type"] == "public_languages" and listing["payload"] == expected.languages()
+    assert listing["actor_user_id"] == "" and listing["session_id"] == ""
+    for item in expected.languages()["languages"]:
+        code = item["language_code"]
+        result = peer.request(T.PUBLIC_LANGUAGE_PACK_GET_REQUEST, {"language_code": code})
+        assert result["type"] == "public_language_pack" and result["payload"] == expected.get(code)
+        assert result["actor_user_id"] == "" and result["session_id"] == ""
+        assert set(result["payload"]) == {"language", "strings"}
+    for method, body in ((T.LANGUAGES_GET_REQUEST, {}),
+                         (T.LANGUAGE_PACK_GET_REQUEST, {"language_code": "en"}),
+                         (T.LANGUAGE_PACK_DIFFERENCE_REQUEST, {"language_code": "en", "from_version": 6})):
+        rejected(peer.request(method, body), "invalid_session")
+
+
+def verify_public_api(source: Path) -> dict:
+    published = read_language_packs(source)
+    service = LanguagePacksService(published)
+    invalid = (["en"], ("en", "en"), ("missing",), ("zh-CN",), (1,), ("../en",),
+               tuple("en" for _ in range(1025)))
+    for codes in invalid:
+        try:
+            create_app(language_packs=published, public_language_codes=codes, seed_defaults=False)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid public language configuration accepted")
+    identity_type_controls = 0
+    for codes in ((), ("en",), ("en", "zh-CN")):
+        app = create_app(language_packs=published, public_language_codes=codes, seed_defaults=False)
+        expected = service.public_subset(codes)
+        assert not app.state.users and not app.state.sessions
+        with local_server(app) as address, Peer(address) as guest:
+            public_resources(guest, expected)
+            for code in set(("en", "zh-CN", "de")) - set(codes):
+                rejected(guest.request(T.PUBLIC_LANGUAGE_PACK_GET_REQUEST, {"language_code": code}),
+                         "support_unavailable")
+            for actor, credential in (("u_alice", ""), ("", "owned-invalid"),
+                                      ("u_alice", "owned-invalid")):
+                for kind, body in ((T.PUBLIC_LANGUAGES_GET_REQUEST, {}),
+                                   (T.PUBLIC_LANGUAGE_PACK_GET_REQUEST, {"language_code": "en"})):
+                    rejected(guest.request(kind, body, actor=actor, credential=credential),
+                             "invalid_input_payload")
+            for value in (None, False, 0, 0.0, [], {}):
+                for field in ("actor", "credential"):
+                    guest.actor = value if field == "actor" else ""
+                    guest.credential = value if field == "credential" else ""
+                    for kind, body in ((T.PUBLIC_LANGUAGES_GET_REQUEST, {}),
+                                       (T.PUBLIC_LANGUAGE_PACK_GET_REQUEST, {"language_code": "en"})):
+                        response = guest.request(kind, body)
+                        rejected(response, "invalid_input_payload")
+                        assert response["actor_user_id"] == "" and response["session_id"] == ""
+                        identity_type_controls += 1
+            guest.actor = ""
+            guest.credential = ""
+            for kind, bodies in (
+                (T.PUBLIC_LANGUAGES_GET_REQUEST, ([], {"extra": True})),
+                (T.PUBLIC_LANGUAGE_PACK_GET_REQUEST, ({}, [], {"language_code": "../en"},
+                    {"language_code": True}, {"language_code": "en", "from_version": 6})),
+            ):
+                for body in bodies:
+                    rejected(guest.request(kind, body), "invalid_input_payload")
+        assert not app.state.users and not app.state.sessions
+    print("[ok ] default-closed/base-closed public TCP, empty identity and unchanged private authorization")
+    assert identity_type_controls == 72
+    return {"invalid_configs": len(invalid), "identity_type_controls": identity_type_controls}
+
+
+def verify_public_restart(root: Path, evidence: Path, storage: str, source: Path) -> dict:
+    root.mkdir()
+    options = ({"db_file": str(root / "state.sqlite3")} if storage == "sqlite"
+               else {"state_file": str(root / "state.json")})
+    # Prepare a real empty durable snapshot; every CLI runs without demo accounts or login.
+    empty = create_app(seed_defaults=False, **options)
+    empty.state.save_runtime_state()
+    expected = LanguagePacksService(read_language_packs(source))
+    original = entrypoint.cli_command
+
+    def command(folder: Path, backend: str, port: int = 0) -> list[str]:
+        return original(folder, backend, port) + ["--language-packs-file", str(source),
+            "--public-language-code", "en", "--public-language-code", "zh-CN"]
+
+    pids = []
+    for phase in ("first", "replacement"):
+        with patch.object(entrypoint, "cli_command", command), entrypoint.cli_server(
+            root, evidence, "public-"+storage+"-"+phase, storage, None, no_seed=True,
+        ) as (child, address):
+            with Peer(address) as guest:
+                public_resources(guest, expected)
+            pids.append(child.pid)
+        assert child.poll() is not None
+        restored = create_app(seed_defaults=False, **options)
+        assert not restored.state.users and not restored.state.sessions
+    assert pids[0] != pids[1]
+    print("[ok ] actual no-seed public mainCLI, zero durable accounts/sessions across replacement", storage)
+    return {"storage": storage, "pids": pids, "accounts": 0, "sessions": 0,
+            "authenticated": False, "durable_state_reopened_after_each_process": True}
+
+
+def verify_public_cli_config(root: Path, evidence: Path, source: Path) -> list[dict]:
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("TELEGRAM_")}
+    rows = []
+    for name, codes in (("base", ("zh-CN",)), ("duplicate", ("en", "en")),
+                        ("unknown", ("missing",))):
+        command = entrypoint.cli_command(root/("public-invalid-"+name), "json")
+        command += ["--no-seed-data", "--language-packs-file", str(source)]
+        for code in codes:
+            command += ["--public-language-code", code]
+        log = evidence/("public-invalid-"+name+".log")
+        with log.open("wb") as stream:
+            result = subprocess.run(command, cwd=ROOT, env=environment, stdout=stream,
+                                    stderr=subprocess.STDOUT, timeout=15)
+        text = log.read_text(encoding="utf-8", errors="replace")
+        expected = "missing or cyclic base language" if name == "base" else "bounded unique tuple"
+        assert result.returncode != 0 and expected in text and "[server] listening on " not in text
+        rows.append({"case": name, "exit": result.returncode, "log": log.name})
+    return rows
 
 
 @contextmanager
@@ -301,31 +424,39 @@ def verify_sdk(binary: Path, evidence: Path, source: Path) -> list[dict]:
         "difference-overlap", "difference-older", "difference-full-deletion",
     )
     rows = []
-    for mode in ("healthy", "extra", "empty", *faults):
-        app = create_app(language_packs=() if mode == "empty" else read_language_packs(source))
+    public_modes = ("public-healthy", "public-extra", "public-empty",
+                    *("public-"+fault for fault in faults if not fault.startswith("difference-")))
+    for mode in ("healthy", "extra", "empty", *faults, *public_modes):
+        public = mode.startswith("public-")
+        response_mode = mode.removeprefix("public-")
+        app = create_app(language_packs=() if mode == "empty" else read_language_packs(source),
+                         seed_defaults=not public,
+                         public_language_codes=("en", "zh-CN") if public and mode != "public-empty" else ())
         original = app.dispatch
         injected = set()
 
         def dispatch(message, **options):
             response = original(message, **options)
             operation = message.get("type")
-            target = ("directory" if operation == T.LANGUAGES_GET_REQUEST else
-                      "pack" if operation == T.LANGUAGE_PACK_GET_REQUEST else
+            target = ("directory" if operation in (T.LANGUAGES_GET_REQUEST, T.PUBLIC_LANGUAGES_GET_REQUEST) else
+                      "pack" if operation in (T.LANGUAGE_PACK_GET_REQUEST, T.PUBLIC_LANGUAGE_PACK_GET_REQUEST) else
                       "difference" if operation == T.LANGUAGE_PACK_DIFFERENCE_REQUEST else "")
             expected = {"directory": "languages", "pack": "language_pack",
                         "difference": "language_pack_difference"}.get(target)
+            if public and expected:
+                expected = "public_" + expected
             if (not target or target in injected or response.get("type") != expected
-                    or (mode == "extra" and target == "difference")
-                    or (mode != "extra" and not mode.startswith(target+"-"))):
+                    or (response_mode == "extra" and target == "difference")
+                    or (response_mode != "extra" and not response_mode.startswith(target+"-"))):
                 return response
             response = deepcopy(response)
             injected.add(target)
-            if mode == "extra":
+            if response_mode == "extra":
                 response["payload"]["future_field"] = True
                 if target == "pack":
                     response["payload"]["strings"]["cloud_future"] = "future"
                 return response
-            fault = mode.partition("-")[2]
+            fault = response_mode.partition("-")[2]
             body = response["payload"]
             metadata = body["languages"][0] if target == "directory" else body["language"]
             if fault == "error":
@@ -390,7 +521,9 @@ def verify_sdk(binary: Path, evidence: Path, source: Path) -> list[dict]:
             result = subprocess.run([str(binary), str(address[1]), mode], cwd=ROOT,
                                     stdout=stream, stderr=subprocess.STDOUT, timeout=90)
         assert result.returncode == 0, "Actual language SDK failed; see "+log.name
-        assert len(injected) == (2 if mode == "extra" else 1 if mode in faults else 0)
+        assert len(injected) == (2 if response_mode == "extra" else 1 if response_mode in faults else 0)
+        if public:
+            assert not app.state.users and not app.state.sessions
         rows.append({"case": mode, "exit": result.returncode, "injected_operations": sorted(injected),
                      "log": log.name, "log_sha256": hashlib.sha256(log.read_bytes()).hexdigest()})
     print("[ok ] actual Qt-free SDK, portable model and witnessed reply controls", len(rows))
@@ -412,6 +545,10 @@ def main() -> int:
         root = Path(temporary)
         negatives = verify_sources(root)
         verify_api(source)
+        public_checks = verify_public_api(source)
+        public_rows = [verify_public_restart(root/(storage+"-public"), evidence, storage, source)
+                       for storage in ("json", "sqlite")]
+        public_cli_negatives = verify_public_cli_config(root, evidence, source)
         rows = [verify_restart(root/storage, evidence, storage, source) for storage in ("json", "sqlite")]
         updates = [verify_update_restart(root/(storage + "-updates"), evidence, storage, source)
                    for storage in ("json", "sqlite")]
@@ -428,6 +565,10 @@ def main() -> int:
         assert "[server] listening on " not in text
         sdk_cases = verify_sdk(args.binary.resolve(), evidence, source) if args.binary else []
     proof = {"passed": True, "negative_sources": negatives, "restart_cases": rows,
+             "public_config_negatives": public_checks["invalid_configs"],
+             "public_identity_type_controls": public_checks["identity_type_controls"],
+             "public_restart_cases": public_rows,
+             "public_cli_config_controls": public_cli_negatives,
              "update_restart_cases": updates,
              "invalid_main_exit": result.returncode, "sdk_cases": sdk_cases,
              "boundary": "Real Python publication loader/factory/authenticated TCP/main CLI/JSON-SQLite "

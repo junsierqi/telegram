@@ -15,7 +15,7 @@ from .server.services.email_registration import configured_email_sender
 from .server.services.emoji_status import EmojiStatusCatalogConfig
 from .server.services.emoji_status_collectibles import read_collectible_grants
 from .server.services.business_bots import read_business_bot_registrations
-from .server.services.language_packs import read_language_packs
+from .server.services.language_packs import LanguagePacksService, read_language_packs
 from .server.services.conference import conference_media_grant
 from .server.services.call_session import call_sessions_active
 from .server.state import InMemoryState
@@ -176,6 +176,10 @@ def main() -> None:
         help="Trusted version1 JSON language publications; empty publishes no language packs.",
     )
     parser.add_argument(
+        "--public-language-code", action="append", default=[],
+        help="Explicitly publish this existing language before login; repeat for every base. Default: none.",
+    )
+    parser.add_argument(
         "--business-bots-execution", action="store_true",
         default=os.getenv("TELEGRAM_BUSINESS_BOTS_EXECUTION", "") == "1",
         help="Enable registered-bot plaintext events/replies after owner configuration; other actions unavailable.",
@@ -281,6 +285,7 @@ def main() -> None:
                              if args.business_bots_file else ())
         language_packs = (read_language_packs(Path(args.language_packs_file))
                           if args.language_packs_file else ())
+        LanguagePacksService(language_packs).public_subset(tuple(args.public_language_code))
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
@@ -306,6 +311,7 @@ def main() -> None:
         business_bot_registrations=bot_registrations,
         business_bot_execution_enabled=args.business_bots_execution,
         language_packs=language_packs,
+        public_language_codes=tuple(args.public_language_code),
     )
 
     screen_source = None

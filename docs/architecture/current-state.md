@@ -532,3 +532,10 @@ requires new exact-head runtime results and raw-image review before platform
 acceptance. The completed old `e93671a` Windows run remains 334 passed, 2 failed,
 49 skipped: an access violation after media functional success and a pinned flow
 timeout before the QApplication constructed marker. Their causes remain open.
+# 登录前语言引导的服务与 Core 边界（TASK-448）
+
+Python 服务新增独立的 `public_languages_get_request` / `public_language_pack_get_request`，只返回管理员明确公开的当前语言目录和完整资源。`--public-language-code` 可重复指定；默认公开集合为空，代码必须已存在、不可重复，并显式包含完整基语言链。未列入的基语言不会被自动公开。公开接口要求空账号及会话，原有账号语言接口和差量接口继续鉴权。
+
+无 Qt SDK 提供可选的 `public_languages()` / `public_language_pack()`，复用有界资源解析；公开响应必须属于独立命名空间且身份为空，已登录 SDK 不允许调用这些公开方法。真实 TCP 和无演示账号的 main CLI 已作为现有语言验证器的检查路径；JSON、SQLite 分别检查服务进程替换及重新打开持久数据后账号、会话仍为空。语言发布配置仍由运营文件提供，不是新建的账号数据，也不包含虚构的完整翻译。
+
+这是首次安装功能的服务与 Core 部分。真实桌面登录前语言页、选择、缓存、确认及实际重启的完整联调仍须紧接着实现与验收；本条不表示语言功能、第一阶段或第二阶段已完成。新增公开方法涉及共享接口头文件，当前实际工作树和独立候选均须重新构建并验证兼容性，不用旧 GUI 程序代替当前源码构建。

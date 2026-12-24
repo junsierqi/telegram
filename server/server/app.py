@@ -323,7 +323,10 @@ class ServerApplication:
         business_bot_registrations: tuple[BusinessBotRegistration, ...] = (),
         business_bot_execution_enabled: bool = False,
         language_packs: tuple[PublishedLanguagePack, ...] = (),
+        public_language_codes: tuple[str, ...] = (),
     ) -> None:
+        self.language_packs = LanguagePacksService(language_packs)
+        self.public_language_packs = self.language_packs.public_subset(public_language_codes)
         if not isinstance(support_user_id, str) or len(support_user_id) > 256 or "\0" in support_user_id:
             raise ValueError("Support account must be a bounded service user ID.")
         self.support_user_id = support_user_id
@@ -421,7 +424,6 @@ class ServerApplication:
         self.presence_service.set_transition_handler(self._fanout_presence_transition)
         self.remote_session_service = RemoteSessionService(self.state)
         self.session_call_settings_service = SessionCallSettingsService(self.state)
-        self.language_packs = LanguagePacksService(language_packs)
         self.call_session_service = CallSessionService(
             self.state, clock=self.clock, default_relay=call_relay_endpoint,
             membership_clock=call_membership_clock, history_messages=self.chat_service,
@@ -838,6 +840,28 @@ class ServerApplication:
                     session_id="",
                     actor_user_id="",
                     message=exc,
+                )
+
+        if message_type in (MessageType.PUBLIC_LANGUAGES_GET_REQUEST,
+                            MessageType.PUBLIC_LANGUAGE_PACK_GET_REQUEST):
+            try:
+                if session_id != "" or actor_user_id != "":
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD,
+                                       "Public language requests require empty account identity.")
+                if message_type == MessageType.PUBLIC_LANGUAGE_PACK_GET_REQUEST:
+                    assert isinstance(payload, LanguagePackRequestPayload)
+                    resource = self.public_language_packs.get(payload.language_code)
+                    response_type = MessageType.PUBLIC_LANGUAGE_PACK
+                else:
+                    resource = self.public_language_packs.languages()
+                    response_type = MessageType.PUBLIC_LANGUAGES
+                return make_response(
+                    response_type, correlation_id=correlation_id,
+                    session_id="", actor_user_id="", payload=resource,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id="", actor_user_id="", message=exc,
                 )
 
         try:
@@ -6442,6 +6466,7 @@ def create_app(
     business_bot_registrations: tuple[BusinessBotRegistration, ...] = (),
     business_bot_execution_enabled: bool = False,
     language_packs: tuple[PublishedLanguagePack, ...] = (),
+    public_language_codes: tuple[str, ...] = (),
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -6464,4 +6489,5 @@ def create_app(
         business_bot_registrations=business_bot_registrations,
         business_bot_execution_enabled=business_bot_execution_enabled,
         language_packs=language_packs,
+        public_language_codes=public_language_codes,
     )

@@ -267,14 +267,67 @@ void failure(const Result& result, const std::string& mode) {
     require(!result.ok && result.error_code == expected, "Malformed language reply was confirmed");
 }
 
+void public_service(ChatBackend& provider, const std::string& mode) {
+    require(provider.user_id().empty() && provider.session_id().empty(), "Public SDK invented an account");
+    const auto first = provider.public_languages();
+    if (mode.starts_with("public-directory-")) {
+        failure(first, mode);
+        require(first.languages.empty(), "Failed public directory exposed partial data");
+    } else {
+        require(first.ok, "Actual public directory failed");
+    }
+    const auto directory = provider.public_languages();
+    if (mode == "public-empty") {
+        require(directory.ok && directory.languages.empty()
+            && provider.public_language_pack("en").error_code == "support_unavailable",
+            "Default public catalogue exposed private resources");
+        return;
+    }
+    require(directory.ok && directory.languages.size() == 2, "Public directory retry failed");
+    const auto initial = provider.public_language_pack("zh-CN");
+    if (mode.starts_with("public-pack-")) {
+        failure(initial, mode);
+        require(initial.pack.strings.empty() && initial.pack.language.version == 0,
+            "Failed public pack exposed partial data");
+    } else {
+        require(initial.ok, "Actual public pack failed");
+        if (mode == "public-extra") {
+            require(initial.pack.strings.at("cloud_future") == "future", "Public future key was lost");
+        }
+    }
+    const auto chinese = provider.public_language_pack("zh-CN");
+    const auto english = provider.public_language_pack("en");
+    language::LanguagePackSet model;
+    require(chinese.ok && english.ok && chinese.pack.language.version == 3
+        && english.pack.language.version == 7 && model.apply_full({english.pack, chinese.pack}, "zh-CN")
+        && model.lookup("lng_settings_language") == "\xe8\xaf\xad\xe8\xa8\x80"
+        && model.lookup("lng_fixture_empty").has_value() && model.lookup("lng_fixture_empty")->empty(),
+        "Public full/base resources failed to drive Qt-free model");
+    require(provider.public_language_pack("de").error_code == "support_unavailable"
+        && provider.public_language_pack("../invalid").error_code == "invalid_input_payload"
+        && provider.available_languages().error_code == "invalid_session"
+        && provider.language_pack("en").error_code == "invalid_session"
+        && provider.language_pack_difference("en", 6).error_code == "invalid_session"
+        && provider.user_id().empty() && provider.session_id().empty(),
+        "Public bootstrap weakened private authorization or created an account");
+    std::cout << "[ok] real prelogin public SDK and unchanged private authorization: " << mode << '\n';
+}
+
 void service(int argc, char** argv) {
     require(argc == 3, "Expected owned service port and mode");
     transport::ControlPlaneClient api;
     api.set_timeout_ms(5000);
-    require(api.connect("127.0.0.1", static_cast<std::uint16_t>(std::stoi(argv[1])))
-            && api.login("alice", "alice_pw", "language-packs-sdk").ok, "Owned SDK login failed");
+    require(api.connect("127.0.0.1", static_cast<std::uint16_t>(std::stoi(argv[1]))), "Owned SDK connect failed");
     backend::ChatBackend& provider = api;
     const std::string mode = argv[2];
+    if (mode.starts_with("public-")) {
+        public_service(provider, mode);
+        return;
+    }
+    require(api.login("alice", "alice_pw", "language-packs-sdk").ok, "Owned SDK login failed");
+    require(provider.public_languages().error_code == "invalid_session"
+        && provider.public_language_pack("en").error_code == "invalid_session",
+        "Authenticated SDK allowed public identity confusion");
     const auto first = provider.available_languages();
     if (mode.starts_with("directory-")) {
         failure(first, mode);

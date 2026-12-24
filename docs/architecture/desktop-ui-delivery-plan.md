@@ -6094,3 +6094,8 @@ commands and incorrect case/output paths; Windows requires three guarded native
 commands. This accepts CI wiring only. Actual new Linux/macOS/Windows results,
 Linux CJK readability, macOS Intel execution and the two old Windows failures
 remain required acceptance work after the authorized workbranch push.
+# TASK-448：登录前语言引导的服务与 Core
+
+先提供默认关闭、由管理员显式选择且基语言闭合的公开语言目录与当前完整包；保留原有账号接口、权限、差量资源和持久化约定。公开请求和响应使用独立名称，身份必须为空，SDK 在已登录状态拒绝公开调用。现有验证器追加真实无账号 TCP、JSON／SQLite main CLI 服务替换、零账号与会话、非法公开配置和恶意响应边界检查，保留原有私有接口验证。
+
+该里程碑通过后继续桌面登录前页面的真实连接、语言选择、原子缓存及替换进程验证。必须覆盖全新安装和错误、取消、连接变更等情形，再接受整个功能。共享接口头文件改变后分别构建实际工作树和完整候选，旧程序和用户正在运行的验证程序保留，使用新的可执行输出目录。第一、第二阶段整体仍未完成；Linux／macOS 分别真实运行与 UI 证据、Windows 未解决故障、完整页面、系统集成及安装交付继续保持验收项，Android／iOS、Wallet 后置。

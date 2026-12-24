@@ -102,6 +102,16 @@ class LanguagePacksService:
                 seen.add(current)
                 current = self._packs[current].language.base_language_code
 
+    def public_subset(self, language_codes: tuple[str, ...]) -> LanguagePacksService:
+        if (not isinstance(language_codes, tuple) or len(language_codes) > MAX_LANGUAGES
+                or any(not isinstance(code, str) or not _CODE.fullmatch(code)
+                       for code in language_codes)
+                or len(set(language_codes)) != len(language_codes)
+                or any(code not in self._packs for code in language_codes)):
+            raise ValueError("Public languages require a bounded unique tuple of published codes.")
+        # The constructor checks base closure; do not implicitly disclose an unlisted base.
+        return LanguagePacksService(tuple(self._packs[code] for code in language_codes))
+
     def languages(self) -> dict:
         return {"languages": [asdict(self._packs[code].language) for code in sorted(self._packs)]}
 

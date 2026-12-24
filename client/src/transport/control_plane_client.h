@@ -364,6 +364,8 @@ public:
     [[nodiscard]] backend::SessionCallSettingsResult session_call_settings(
         std::optional<bool> calls_disabled = {}) override;
     [[nodiscard]] backend::LanguageDirectoryResult available_languages() override;
+    [[nodiscard]] backend::LanguageDirectoryResult public_languages() override;
+    [[nodiscard]] backend::LanguagePackResult public_language_pack(const std::string& language_code) override;
     [[nodiscard]] backend::LanguagePackResult language_pack(const std::string& language_code) override;
     [[nodiscard]] backend::LanguagePackDifferenceResult language_pack_difference(
         const std::string& language_code, std::uint32_t from_version) override;
@@ -780,6 +782,8 @@ private:
 
     [[nodiscard]] std::string next_correlation_id();
     [[nodiscard]] int next_sequence();
+    [[nodiscard]] backend::LanguageDirectoryResult language_directory(bool public_catalog);
+    [[nodiscard]] backend::LanguagePackResult fetch_language_pack(const std::string& language_code, bool public_catalog);
 
     [[nodiscard]] std::string compose_envelope(const std::string& type,
                                                const std::string& correlation_id,
