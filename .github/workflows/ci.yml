@@ -419,6 +419,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           set -o pipefail
+          mkdir -p artifacts/platform-smoke
           ./build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop \
             --gui-smoke --cache-file "" --smoke-theme light \
             --smoke-reference-map docs/architecture/desktop-reference-map.json \

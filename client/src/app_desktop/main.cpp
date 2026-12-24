@@ -261,6 +261,7 @@
 #include <QMimeDatabase>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontInfo>
 #include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -62572,7 +62573,54 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 QFont roleFont(valueRow.font()); roleFont.setPixelSize(14); roleFont.setWeight(QFont::Normal);
                 { QPainter painter(&expected); painter.fillRect(QRect(172,0,220,40),actual.pixelColor(1,1)); painter.setFont(roleFont); painter.setPen(QColor(desktop_ui::design::native_settings_colors().active_text)); painter.drawText(QPointF(392-23-qCeil(QFontMetricsF(roleFont).horizontalAdvance(value)),10+qRound(QFontMetricsF(roleFont).ascent())),value); }
                 const QRect strip(qRound(172*scale),0,qRound(220*scale),actual.height());
-                if(actual.copy(strip)!=expected.copy(strip)) { std::cerr<<"settings right value was elided or shifted despite available width: "<<value.toStdString()<<"\n"; if(!args_.smoke_save_dir.empty()) actual.save(QDir(qstr(args_.smoke_save_dir)).filePath("settings-row-value-failed.png")); return false; }
+                if(actual.copy(strip)!=expected.copy(strip)) {
+                    std::cerr<<"settings right value was elided or shifted despite available width: "<<value.toStdString()<<"\n";
+                    int differing_pixels = 0;
+                    QRect difference_bounds;
+                    const auto compared = strip.intersected(actual.rect());
+                    for (int y = compared.top(); y <= compared.bottom(); ++y) {
+                        for (int x = compared.left(); x <= compared.right(); ++x) {
+                            if (actual.pixel(x, y) != expected.pixel(x, y)) {
+                                ++differing_pixels;
+                                difference_bounds = difference_bounds.united(QRect(x, y, 1, 1));
+                            }
+                        }
+                    }
+                    bool actual_saved = false;
+                    bool expected_saved = false;
+                    if (!args_.smoke_save_dir.empty()) {
+                        const QDir directory(qstr(args_.smoke_save_dir));
+                        actual_saved = actual.save(directory.filePath("settings-row-value-failed.png"));
+                        expected_saved = expected.save(directory.filePath("settings-row-value-expected.png"));
+                    }
+                    const QFontInfo resolved_font(roleFont);
+                    const QFontMetricsF image_metrics(roleFont, &expected);
+                    const auto* screen = valueRow.screen();
+                    const QJsonObject diagnostic{
+                        {"value", value}, {"platform", QApplication::platformName()},
+                        {"font", roleFont.toString()}, {"resolved_family", resolved_font.family()},
+                        {"resolved_style", resolved_font.styleName()},
+                        {"pixel_size", roleFont.pixelSize()}, {"weight", int(roleFont.weight())},
+                        {"ascent", QFontMetricsF(roleFont).ascent()},
+                        {"advance", QFontMetricsF(roleFont).horizontalAdvance(value)},
+                        {"image_ascent", image_metrics.ascent()},
+                        {"image_advance", image_metrics.horizontalAdvance(value)},
+                        {"actual_format", int(actual.format())}, {"expected_format", int(expected.format())},
+                        {"actual_dpr", actual.devicePixelRatio()}, {"expected_dpr", expected.devicePixelRatio()},
+                        {"actual_dpm_x", actual.dotsPerMeterX()}, {"expected_dpm_x", expected.dotsPerMeterX()},
+                        {"width", actual.width()}, {"height", actual.height()},
+                        {"widget_dpi_x", valueRow.logicalDpiX()},
+                        {"screen_dpi", screen ? screen->logicalDotsPerInch() : 0.0},
+                        {"strip_x", strip.x()}, {"strip_width", strip.width()},
+                        {"differing_pixels", differing_pixels},
+                        {"difference_x", difference_bounds.x()}, {"difference_y", difference_bounds.y()},
+                        {"difference_width", difference_bounds.width()}, {"difference_height", difference_bounds.height()},
+                        {"actual_saved", actual_saved}, {"expected_saved", expected_saved},
+                    };
+                    std::cerr << "[settings-row-diagnostic] "
+                              << QJsonDocument(diagnostic).toJson(QJsonDocument::Compact).constData() << "\n";
+                    return false;
+                }
                 if(value=="English" && !args_.smoke_save_dir.empty()) actual.save(QDir(qstr(args_.smoke_save_dir)).filePath("settings-row-value-full-runtime.png"));
                 valueRow.hide();
             }
