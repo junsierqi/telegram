@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from unittest.mock import patch
 
@@ -71,6 +72,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, theme: str, scenar
         original_dispatch = app.dispatch
         failed = False
         requests = []
+        replacement_metadata_release = threading.Event()
+        replacement_metadata: list[dict[str, bool]] = []
 
         def observed_dispatch(message, **options):
             nonlocal failed
@@ -117,6 +120,26 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, theme: str, scenar
                 deadline = time.monotonic() + 25
                 while not (capture / "custom-catalog-release").exists():
                     assert time.monotonic() < deadline, "Late catalogue response was not released"
+                    time.sleep(.005)
+            if (scenario == "stale" and message.get("type") == "notification_rules_get_request"
+                    and message.get("actor_user_id") == "u_bob"):
+                stage = {"released_after_ownership": False, "timed_out": False}
+                replacement_metadata.append(stage)
+                assert response["type"] == "notification_rules_response"
+                assert response["payload"]["revision"] == 0
+                marker = (
+                    "[notification-stale-fixture] distinct_actor=1 source_bound=1 "
+                    "source_revision=1 current_uncached=1"
+                )
+                deadline = time.monotonic() + 25
+                # Keep the replacement's own metadata pending through the old-result assertions.
+                while not replacement_metadata_release.is_set():
+                    if log.is_file() and marker in log.read_text(encoding="utf-8", errors="replace"):
+                        stage["released_after_ownership"] = True
+                        break
+                    if time.monotonic() >= deadline:
+                        stage["timed_out"] = True
+                        raise AssertionError("Replacement metadata lacked the ownership marker")
                     time.sleep(.005)
             if is_change and scenario in ("closed", "stale", "covered"):
                 assert response["type"] == "notification_rules_response"
@@ -181,9 +204,15 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, theme: str, scenar
                         })
                         assert sent["type"] == "message_deliver"
                     assert child.wait(timeout=100) == 0, "Native custom sound workflow failed"
+                    assert all(
+                        item["released_after_ownership"] and not item["timed_out"]
+                        for item in replacement_metadata
+                    ), "Replacement metadata fixture did not settle cleanly"
                     assert (capture / "custom-ui-complete").is_file(), "Native custom sound completion missing"
                     rules = owner.request(MessageType.NOTIFICATION_RULES_GET_REQUEST, {})["payload"]
                     restored = ServerApplication(**config)
+                    if scenario == "stale":
+                        assert restored.notification_rules.get("u_bob")["revision"] == 0
                     if scenario in ("delete", "delete-failure"):
                         assert "category_tones" not in rules and not app.state.notification_tones
                         assert not restored.state.notification_tones
@@ -205,6 +234,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, theme: str, scenar
                 except Exception as error:
                     failure = error
                 finally:
+                    replacement_metadata_release.set()
                     if child.poll() is None:
                         child.terminate()
                         child.wait(timeout=15)
@@ -217,6 +247,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, theme: str, scenar
                 "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
                 "fixture_sha256": digest,
                 "source_sha256": source_hashes,
+                "replacement_metadata": replacement_metadata,
                 "sound_policy_requests": requests,
                 "validation_type": "real-product-path Qt/file picker/SDK/TCP/SQLite/blob/audio; owned fixture",
             }, indent=2), encoding="utf-8")

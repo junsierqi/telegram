@@ -62,6 +62,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         requests = []
         failed = False
         release = threading.Event()
+        replacement_metadata_release = threading.Event()
+        replacement_metadata: list[dict[str, bool]] = []
 
         def observed_dispatch(message, **options):
             nonlocal ui_session, failed
@@ -88,6 +90,26 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                     and message.get("payload", {}).get("device_id") == "notification-tones-desktop"):
                 assert response["type"] == "login_response"
                 ui_session = response["payload"]["session_id"]
+            if (scenario == "stale" and message.get("type") == "notification_rules_get_request"
+                    and message.get("actor_user_id") == "u_bob"):
+                stage = {"released_after_ownership": False, "timed_out": False}
+                replacement_metadata.append(stage)
+                assert response["type"] == "notification_rules_response"
+                assert response["payload"]["revision"] == 0
+                marker = (
+                    "[notification-stale-fixture] distinct_actor=1 source_bound=1 "
+                    "source_revision=1 current_uncached=1"
+                )
+                deadline = time.monotonic() + 15
+                # Keep the replacement's own metadata pending through the old-result assertions.
+                while not replacement_metadata_release.is_set():
+                    if log.is_file() and marker in log.read_text(encoding="utf-8", errors="replace"):
+                        stage["released_after_ownership"] = True
+                        break
+                    if time.monotonic() >= deadline:
+                        stage["timed_out"] = True
+                        raise AssertionError("Replacement metadata lacked the ownership marker")
+                    time.sleep(.005)
             if is_change and scenario in ("closed", "stale", "covered"):
                 assert response["type"] == "notification_rules_response"
                 (capture / "tone-save-started").write_bytes(b"started")
@@ -135,10 +157,15 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                         release.set()
                     exit_code = child.wait(timeout=40)
                     assert exit_code == 0, "Actual native tone workflow failed with exit " + str(exit_code)
+                    assert all(
+                        item["released_after_ownership"] and not item["timed_out"]
+                        for item in replacement_metadata
+                    ), "Replacement metadata fixture did not settle cleanly"
                 except Exception as error:
                     failure = error
                 finally:
                     release.set()
+                    replacement_metadata_release.set()
                     if child.poll() is None:
                         try:
                             child.wait(timeout=5)
@@ -151,7 +178,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 shutil.copy2(picture, evidence / picture.name)
             (evidence / "workflow-result.json").write_bytes(json.dumps({
                 "case": scenario, "theme": theme, "returncode": child.returncode,
-                "binary_sha256": binary_hash, "source_sha256": hashes,
+                "binary_sha256": binary_hash, "source_sha256": hashes, "replacement_metadata": replacement_metadata,
                 "validation_type": "real-product-path Qt/SDK/TCP; fixture-only owned account/muted output",
             }, indent=2).encode())
             if failure is not None:
@@ -161,6 +188,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         assert len(requests) == (12 if scenario == "success" else 2 if scenario == "save-failure" else 1)
         assert failed == (scenario == "save-failure")
         restored = ServerApplication(**storage)
+        if scenario == "stale":
+            assert restored.notification_rules.get("u_bob")["revision"] == 0
         rules = restored.notification_rules.get("u_alice")
         if scenario == "success":
             assert rules["revision"] == 13 and all(rules["category_sounds"].values())
@@ -179,7 +208,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             "case": scenario, "theme": theme,
             "validation_type": "real-product-path native Qt/SDK/TCP/SQLite; fixture-only owned users/muted output/fault",
             "compiled_qt": versions[1], "runtime_qt": versions[2], "binary_sha256": binary_hash,
-            "source_sha256": hashes, "sqlite_reload": True, "request_count": len(requests),
+            "source_sha256": hashes, "replacement_metadata": replacement_metadata, "sqlite_reload": True, "request_count": len(requests),
             "physical_speaker_accepted": False, "whole_page_pixel_parity_accepted": False,
         }, indent=2).encode())
     print("[ok] actual native notification tones", scenario, theme, "and durable policy")

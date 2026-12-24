@@ -55215,6 +55215,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void run_notification_tones_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
+            const auto original_runtime = account_runtimes().find(client_);
+            if (!original_runtime || !original_runtime->session()->valid()) {
+                throw std::runtime_error("Owned notification account binding missing");
+            }
             desktop_ui::NotificationTonesSmokeActions actions;
             actions.host = this;
             actions.player = &notification_sound_player();
@@ -55263,7 +55267,55 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 present_dialog(page);
                 return page;
             };
-            actions.invalidate = [this] { ++session_generation_; };
+            actions.invalidate = [this] {
+                if (args_.ui_notification_volume_smoke) {
+                    ++session_generation_;
+                    return;
+                }
+                if (!active_account_connection_) {
+                    throw std::runtime_error("Owned notification connection missing");
+                }
+                desktop_ui::AccountActivation activation;
+                activation.connection = *active_account_connection_;
+                activation.identifier = "bob";
+                activation.provider = backend::make_backend(activation.connection.provider);
+                const auto& connection = activation.connection;
+                const auto connected = activation.provider && (connection.tls
+                    ? activation.provider->connect_tls(connection.host, connection.port,
+                        connection.insecure_skip_verify, connection.server_name)
+                    : activation.provider->connect(connection.host, connection.port));
+                if (!connected) {
+                    throw std::runtime_error("Owned replacement notification account could not connect");
+                }
+                activation.authentication = activation.provider->login("bob", "bob_pw", "notification-stale-bob");
+                activation.synchronization = activation.provider->conversation_sync();
+                if (!activation.authentication.ok || !activation.synchronization.ok
+                        || activation.authentication.user_id == store_.current_user_id()) {
+                    throw std::runtime_error("Owned replacement notification identity missing");
+                }
+                desktop_ui::DesktopChatStore canonical;
+                canonical.set_account_scope("notification-stale-bob");
+                canonical.set_current_user(activation.authentication.user_id);
+                canonical.apply_sync(activation.synchronization);
+                const auto key = account_runtime_key(activation);
+                std::unique_ptr<desktop_ui::PreparedAccountSession> prepared;
+                const auto runtime = account_runtimes().adopt(key, activation, std::move(canonical), prepared);
+                if (!runtime || !runtime->session()->valid() || runtime->session()->notification_rules()) {
+                    throw std::runtime_error("Owned replacement notification account was not fresh");
+                }
+                // Keep the held source account alive; the new account has not loaded notification metadata.
+                prepare_account_view_switch(false);
+                client_ = activation.provider;
+                static_cast<telegram_like::client::chat::ChatStore&>(store_) = runtime->session()->fork_view();
+                presented_session_ = runtime->session();
+                runtime->view_owner = this;
+                active_saved_account_key_ = key;
+                logged_in_ = true;
+                account_runtimes().set_active(key);
+                if (!account_windows().bind(key, this)) {
+                    throw std::runtime_error("Owned replacement notification window could not bind");
+                }
+            };
             actions.prepare_incoming = [this, close = actions.close_all] {
                 close();
                 hide();
@@ -55288,6 +55340,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 desktop_ui::verify_notification_volume({actions, [this] { return notification_volume_settings(); }});
             } else {
                 desktop_ui::verify_notification_tones(actions);
+            }
+            if (client_ != original_runtime->session()->provider()) {
+                const auto current = account_runtimes().find(client_);
+                const auto* saved = original_runtime->session()->notification_rules();
+                if (!original_runtime->session()->valid() || !saved || saved->revision != 1
+                        || !current || !current->session()->valid() || current->session()->notification_rules()
+                        || current->session()->authentication().user_id
+                            == original_runtime->session()->authentication().user_id) {
+                    throw std::runtime_error("Held notification result crossed retained account ownership");
+                }
+                if (args_.ui_custom_notification_tones_smoke
+                        ? saved->category_tone_id("private").empty() : saved->category_sound_enabled("private")) {
+                    throw std::runtime_error("Held source notification selection was discarded");
+                }
+                std::cout << "[notification-stale-fixture] distinct_actor=1 source_bound=1 source_revision=1 "
+                             "current_uncached=1\n";
             }
             std::cout << "[ok] actual desktop category and peer notification tones\n";
             qApp->exit(0);
