@@ -549,6 +549,8 @@ def plan_validator(
     if evidence_option:
         command.extend((evidence_option, str(args.evidence_root / path.stem)))
     command.extend(EXTRA_ARGUMENTS.get(name, ()))
+    if name == "validate_desktop_ui_workflows.py" and platform == "win32":
+        command.extend(("--require-native-audio", "--app-timeout", "360"))
     return ValidationPlan(name, tuple(command))
 
 
