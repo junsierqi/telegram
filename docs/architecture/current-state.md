@@ -1,5 +1,15 @@
 # Current-state architecture
 
+TASK-456 / REQ-163 connects the real welcome action to `lng_start_msgs` and the
+existing custom-backend explanation to project-owned `lng_intro_backend_about`.
+Missing keys retain the exact existing English; reference-only preview copy and
+login behavior stay unchanged. The standard `lng_intro_about` claims the official
+Telegram app and is not reused for this custom service description. Existing
+public language acceptance now observes both welcome consumers before selection
+and after real replacement, with raw frames, glyphs and deliberate legacy fallback.
+Published Chinese remains an owned test fixture, not a complete translation claim.
+Current builds/runtime/platform/stage acceptance remain recorded in the ledger.
+
 TASK-455 / REQ-162 makes the pinned native harness use its selected `--qt-bin`
 runtime for DLL and platform-plugin paths. The early Windows probe passes the
 installed CI runtime; the full sweep supplies the same argument through its

@@ -53,6 +53,8 @@ def publication() -> dict:
         "lng_settings_power_menu": "电量和动画", "lng_box_ok": "确定",
         "lng_sure_save_language": "Telegram 将重新启动以更改语言",
         "lng_languages": "可用语言", "lng_participant_filter": "搜索语言",
+        "lng_start_msgs": "开始聊天",
+        "lng_intro_backend_about": "连接到你选择的消息服务器。\n你的账号和聊天记录保存在所选后端。",
     })
     return value
 
@@ -456,6 +458,24 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
         for pack in value["packs"]:
             pack["strings"].pop("lng_languages", None)
             pack["strings"].pop("lng_participant_filter", None)
+            pack["strings"].pop("lng_start_msgs", None)
+            pack["strings"].pop("lng_intro_backend_about", None)
+    intro_english = {
+        "action": "Start Messaging",
+        "description": "Connect to your messaging server.\n"
+                       "Your account and chats stay with the selected backend.",
+    }
+    intro_expected = {
+        "initial": intro_english,
+        "restart": intro_english if case == "public-legacy" else {
+            "action": "开始聊天",
+            "description": "连接到你选择的消息服务器。\n你的账号和聊天记录保存在所选后端。",
+        },
+    }
+    if public_access:
+        (ui / "language-intro-expected.json").write_text(
+            json.dumps(intro_expected, ensure_ascii=False), encoding="utf-8",
+        )
     if case == "plurals":
         # Owned catalogue deliberately separates displayed language from the descriptor's rules.
         selected = value["packs"][1]
@@ -549,6 +569,20 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                     assert observation["actor_user_id"] == observation["session_id"] == ""
             if public_access:
                 assert (ui / "language-guest-entry.png").is_file(), "Actual visible guest entry capture missing"
+                phases = ("initial", "restart") if report["restart"] else ("initial",)
+                for phase in phases:
+                    intro = json.loads((ui / f"language-intro-{phase}.json").read_text(encoding="utf-8"))
+                    assert intro["passed"] and intro["phase"] == phase
+                    assert intro["description_key"] == "lng_intro_backend_about"
+                    assert intro["action_key"] == "lng_start_msgs"
+                    assert intro["description"] == intro_expected[phase]["description"]
+                    assert intro["action"] == intro_expected[phase]["action"]
+                    assert (ui / f"language-intro-{phase}.png").is_file()
+                    for kind in ("description", "action"):
+                        glyphs = json.loads((ui / f"language-intro-glyphs-{phase}-{kind}.json")
+                                           .read_text(encoding="utf-8"))
+                        assert glyphs["renderable"] and glyphs["glyph_count"] > 0
+                        assert glyphs["missing_count"] == 0 and glyphs["families"]
             if case in {
                 "success", "english", "update", "update-base", "update-full", "tags", "plurals",
                 "public-success", "public-legacy",

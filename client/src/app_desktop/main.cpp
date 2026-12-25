@@ -21591,7 +21591,8 @@ protected:
         advanced_layout->addLayout(host_row);
         root->addWidget(advanced_fields);
         if (!(args_.gui_smoke || args_.ui_preview)) {
-            welcome_copy->setText("Connect to your messaging server.\nYour account and chats stay with the selected backend.");
+            welcome_copy->setText(desktop_ui::native_language_text("lng_intro_backend_about",
+                "Connect to your messaging server.\nYour account and chats stay with the selected backend."));
             phone_title->setText("Your Account");
             phone_copy->setText("Sign in with your email and password.");
             country->hide();
@@ -21637,7 +21638,9 @@ protected:
         status->setWordWrap(true);
         status->setAlignment(Qt::AlignCenter);
         root->addWidget(status);
-        auto* login = new NativeIntroNextButton("Start Messaging");
+        const auto start_text = args_.gui_smoke || args_.ui_preview ? QStringLiteral("Start Messaging")
+            : desktop_ui::native_language_text("lng_start_msgs", "Start Messaging");
+        auto* login = new NativeIntroNextButton(start_text);
         login_submit_ = login;
         login->setObjectName("primary");
         login->setFixedSize(300, 42);

@@ -135,6 +135,28 @@ void capture(QWidget* widget, const QDir& folder, const QString& name) {
     write(folder.filePath(name+".geometry.json"), QJsonDocument(geometry).toJson());
 }
 
+void verify_intro(const LanguagePacksSmokeActions& actions, const QDir& folder, const QString& phase) {
+    auto* intro = actions.host->findChild<QDialog*>("loginModal");
+    auto* description = intro ? intro->findChild<QLabel*>("loginWelcomeCopy") : nullptr;
+    auto* action = intro ? intro->findChild<QPushButton*>("primary") : nullptr;
+    const auto expected = QJsonDocument::fromJson(read(folder.filePath("language-intro-expected.json")))
+        .object().value(phase).toObject();
+    require(description && action && expected.value("description").isString()
+        && expected.value("action").isString(), "Actual welcome language consumers or expectations missing");
+    require(description->text() == expected.value("description").toString()
+        && action->text() == expected.value("action").toString(),
+        "Actual welcome description/action lost their published resource or English fallback");
+    require(renderable_glyphs(description->text(), description->font(), folder, phase + "-description",
+        "language-intro-glyphs-")
+        && renderable_glyphs(action->text(), action->font(), folder, phase + "-action",
+            "language-intro-glyphs-"), "Actual welcome language glyphs are unavailable");
+    write(folder.filePath("language-intro-" + phase + ".json"), QJsonDocument(QJsonObject{
+        {"passed", true}, {"phase", phase}, {"description_key", "lng_intro_backend_about"},
+        {"action_key", "lng_start_msgs"}, {"description", description->text()},
+        {"action", action->text()}}).toJson());
+    capture(intro, folder, "language-intro-" + phase);
+}
+
 void result(const LanguagePacksSmokeActions& actions, const QDir& folder, const QString& scenario,
     const QString& phase, const QJsonObject& lineage = {}) {
     QJsonObject proof = lineage;
@@ -359,6 +381,7 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         if (public_access) {
             require(wait_for([&] { return page && page->property("languageDirectoryReady").toBool(); }),
                 "Actual public directory did not reload after replacement");
+            verify_intro(actions, folder, "restart");
         }
         auto* title = page ? page->findChild<QLabel*>("nativeLanguageTitle") : nullptr;
         auto* selected = page ? choice(page, code) : nullptr;
@@ -427,6 +450,9 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
     };
     QPointer<QDialog> page = actions.open_page();
     require(page, "Actual native language page missing");
+    if (public_access) {
+        verify_intro(actions, folder, "initial");
+    }
     if (scenario == "directory-closed") {
         require(wait_for([&] { return QFileInfo::exists(folder.filePath("language-directory-held")); }),
             "Actual directory request was not held");
