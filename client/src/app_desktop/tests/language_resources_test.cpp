@@ -48,7 +48,43 @@ ui::LanguageResourceSnapshot resources() {
     return {std::string(64, 'a'), "zh-CN", {english, chinese}};
 }
 
+void verify_public_fetch() {
+    const auto provider = telegram_like::client::backend::make_backend("project");
+    require(provider && provider->user_id().empty() && provider->session_id().empty(),
+        "Public resource control acquired an account identity");
+    const auto cached = resources();
+    const std::vector<language::LanguageDescriptor> directory{
+        cached.packs[0].language, cached.packs[1].language};
+    require(ui::fetch_language_resources(*provider, directory, "zh-CN", cached.publisher).error_code
+            == "invalid_session",
+        "Existing private resource fetch admitted an unauthenticated provider");
+    const auto english = ui::fetch_public_language_resources(*provider, directory, "en", cached.publisher);
+    require(english.ok && english.resources.language_code == "en" && english.resources.packs.empty(),
+        "Public original English required an account or invented a resource pack");
+    const auto loaded = ui::fetch_public_language_resources(
+        *provider, directory, "zh-CN", cached.publisher, {}, cached);
+    require(loaded.ok && loaded.resources.publisher == cached.publisher
+        && loaded.resources.language_code == "zh-CN"
+        && loaded.resources.packs == std::vector<language::LanguagePack>{cached.packs[1], cached.packs[0]},
+        "Public cached selected/base chain lost admission or metadata");
+    require(!ui::fetch_public_language_resources(*provider, directory, "zh-CN", "invalid", {}, cached).ok
+        && !ui::fetch_public_language_resources(*provider, {directory[1]}, "zh-CN", cached.publisher, {}, cached).ok
+        && ui::fetch_public_language_resources(*provider, directory, "de", cached.publisher, {}, cached).error_code
+            == "support_unavailable",
+        "Public malformed publisher, missing base or unknown language was admitted");
+    for (const auto index : {0, 1}) {
+        auto future = cached;
+        ++future.packs[index].language.version;
+        require(!ui::fetch_public_language_resources(*provider, directory, "zh-CN", cached.publisher, {}, future).ok,
+            "Public cache rolled a future selected/base version back");
+    }
+    require(!ui::fetch_public_language_resources(*provider, directory, "zh-CN", cached.publisher,
+        [] { return true; }, cached).ok && provider->user_id().empty() && provider->session_id().empty(),
+        "Canceled public resource admission succeeded or changed identity");
+}
+
 void verify() {
+    verify_public_fetch();
     QTemporaryDir temporary;
     require(temporary.isValid(), "Owned cache directory unavailable");
     const auto path = QDir(temporary.path()).filePath("cache/language-resources.json");

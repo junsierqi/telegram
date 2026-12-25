@@ -20,6 +20,8 @@ struct LanguagePacksSmokeActions {
     std::function<void()> close_all;
     std::function<QDialog*()> cover;
     std::function<void()> invalidate;
+    std::function<void()> change_connection;
+    std::function<bool()> unauthenticated;
     std::function<unsigned()> pending;
 };
 

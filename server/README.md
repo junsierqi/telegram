@@ -1,13 +1,31 @@
 # Python service
 
+## Desktop language selection before sign-in
+
+The desktop login Language link reads only the explicitly published public
+catalogue. Add a repeatable `--public-language-code CODE` for each opted-in
+language and every base language when starting the existing service; the default
+public subset is empty. For example, an operator publishing a `zh-CN` pack based
+on `en` must opt in both codes. The operator file still supplies the same immutable
+directory and current packs, with the existing startup validation.
+
+The public directory/current-full-pack request pairs use exact empty string
+actor and session identities. They create no users or sessions and do not expose
+history or differences. Private language requests retain authentication. The
+desktop uses its configured provider/endpoint/TLS/trust on a separate worker
+connection, then saves local interface resources and restarts after confirmation.
+Owned no-seed JSON/SQLite main-CLI/native integration and durable reopen checks
+are required for this path; ordinary account login is not a substitute.
+
 ## Language publications
 
 The service can publish a language directory and full versioned string packs from
 an operator-controlled UTF-8 JSON file. Set `--language-packs-file PATH` or
 `TELEGRAM_LANGUAGE_PACKS_FILE`; an explicit option takes precedence. Without a
 file, the published directory is empty. Existing client English remains a local
-fallback. This API is a prerequisite for desktop language integration; it does
-not yet apply translations to the desktop UI.
+fallback. The desktop applies admitted resources to its bound interface source
+keys. Complete translated availability and remaining literal bindings still
+require acceptance; publishing a small pack does not translate the whole UI.
 
 The file contains `{"version": 1, "packs": [...]}`. Each pack has exactly
 `language_code`, `base_language_code`, `plural_code`, `name`, `native_name`,

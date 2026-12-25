@@ -279,12 +279,17 @@ bool language_resources_current(const LanguageResourceSnapshot& snapshot,
     return true;
 }
 
-LanguageResourceLoadResult fetch_language_resources(backend::ChatBackend& provider,
+namespace {
+LanguageResourceLoadResult fetch_language_resources_impl(backend::ChatBackend& provider,
     const std::vector<localization::LanguageDescriptor>& directory,
     const std::string& language_code, const std::string& publisher, const std::function<bool()>& cancelled,
-    const LanguageResourceSnapshot& cached) {
+    const LanguageResourceSnapshot& cached, bool public_access) {
     LanguageResourceLoadResult result;
     result.error_code = "bad_response";
+    if (public_access && (!provider.user_id().empty() || !provider.session_id().empty())) {
+        result.error_code = "invalid_session";
+        return result;
+    }
     if (language_code == "en") {
         result.ok = true;
         result.error_code.clear();
@@ -295,7 +300,7 @@ LanguageResourceLoadResult fetch_language_resources(backend::ChatBackend& provid
     }
     const auto actor = provider.user_id();
     const auto session = provider.session_id();
-    if (actor.empty() || session.empty()) {
+    if (!public_access && (actor.empty() || session.empty())) {
         result.error_code = "invalid_session";
         return result;
     }
@@ -331,7 +336,7 @@ LanguageResourceLoadResult fetch_language_resources(backend::ChatBackend& provid
                 response.pack = *saved;
             } else if (saved->language.version >= expected->version) {
                 return result;
-            } else {
+            } else if (!public_access) {
                 const auto update = provider.language_pack_difference(code, saved->language.version);
                 if (!current()) {
                     return result;
@@ -351,7 +356,7 @@ LanguageResourceLoadResult fetch_language_resources(backend::ChatBackend& provid
             }
         }
         if (!response.ok) {
-            response = provider.language_pack(code);
+            response = public_access ? provider.public_language_pack(code) : provider.language_pack(code);
         }
         if (!current()) {
             return result;
@@ -374,6 +379,21 @@ LanguageResourceLoadResult fetch_language_resources(backend::ChatBackend& provid
     result.error_code.clear();
     result.ok = true;
     return result;
+}
+} // namespace
+
+LanguageResourceLoadResult fetch_language_resources(backend::ChatBackend& provider,
+    const std::vector<localization::LanguageDescriptor>& directory,
+    const std::string& language_code, const std::string& publisher, const std::function<bool()>& cancelled,
+    const LanguageResourceSnapshot& cached) {
+    return fetch_language_resources_impl(provider, directory, language_code, publisher, cancelled, cached, false);
+}
+
+LanguageResourceLoadResult fetch_public_language_resources(backend::ChatBackend& provider,
+    const std::vector<localization::LanguageDescriptor>& directory,
+    const std::string& language_code, const std::string& publisher, const std::function<bool()>& cancelled,
+    const LanguageResourceSnapshot& cached) {
+    return fetch_language_resources_impl(provider, directory, language_code, publisher, cancelled, cached, true);
 }
 
 NativeLanguageResources& native_language_resources() {

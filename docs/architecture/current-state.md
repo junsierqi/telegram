@@ -1,5 +1,19 @@
 # Current-state architecture
 
+TASK-450 / REQ-157 connects the real primary login Language link to a dedicated
+blank-identity backend using the configured provider/endpoint/TLS/trust on the
+existing request worker. Public directory and full selected/base resource reads
+share bounded admission/cache checks; authenticated difference APIs retain their
+contract. Account/generation/modal/configured-publisher guards protect cache and
+restart publication. No synthetic account or session is used.
+Acceptance requires actual visible guest entry without credentials or cache,
+real replacement, no-seed main-CLI JSON/SQLite and reopened zero users/sessions,
+plus close/stale/endpoint-change controls and the original private matrix.
+Current source/build/runtime/render results belong to the development ledger.
+TASK-449 is locally accepted and pushed for new exact-head platform feedback;
+old Windows video/pinned causes, complete UI/system/install delivery and both
+full stage checkpoints remain open.
+
 TASK-449 / REQ-156 bundles an unchanged pinned static Noto Sans CJK SC Regular
 font, original OFL license and copyright/provenance as desktop resources. Native
 initialization selects it as application Han fallback on Qt 6.8 and later, with

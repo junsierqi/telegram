@@ -1,5 +1,25 @@
 # Language publication and portable client resources
 
+## Language selection before sign-in
+
+The real primary login page provides a Language link. It uses the displayed
+server host/port and existing provider/TLS/trust settings, with a separate
+unauthenticated backend on the existing request worker. Directory and current
+full selected/base packs use the explicit public APIs; private account APIs and
+authenticated difference updates retain their existing contracts. Account,
+generation, active-dialog and configured-publisher guards prevent stale results
+from publishing a choice. Device-local cache publication and restart retain
+their atomic save and rollback behavior.
+
+Public publication is closed by default. Operators opt in each language code,
+including its complete base chain. No account or session is created for language
+selection. Native acceptance starts without credentials or a language cache,
+clicks the actual guest link, observes a real replacement process and reopens
+owned JSON/SQLite service data to check zero users and sessions. Held-response
+close, generation and endpoint-change controls complement the existing private
+language matrix. Current build/runtime/render evidence is recorded in the ledger;
+this does not establish complete translations or introduction-page parity.
+
 ## Bundled Han font fallback
 
 The desktop embeds the unchanged static Noto Sans CJK SC Regular font from
@@ -149,6 +169,6 @@ use main CLI. Fault cases explicitly record their injected responses. Runtime re
 and render review remain required in the task ledger before acceptance.
 
 Curated translated availability, remaining literal source-key bindings, full plural/tag
-rendering, automatic refresh and fresh-install language bootstrap still require development
+rendering, automatic refresh and full introduction/suggested-language behavior still require development
 and acceptance. Complete A-11 and the first two delivery stages remain open; task runtime
 evidence and limitations belong to the development ledger.

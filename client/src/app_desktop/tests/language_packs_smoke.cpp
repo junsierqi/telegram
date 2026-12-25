@@ -141,6 +141,14 @@ void result(const LanguagePacksSmokeActions& actions, const QDir& folder, const 
     proof.insert("passed", true);
     proof.insert("phase", phase);
     proof.insert("scenario", scenario);
+    if (scenario.startsWith("public-")) {
+        require(actions.unauthenticated && actions.unauthenticated(), "Public workflow acquired an account identity");
+        require(actions.host->property("languageGuestEntryExercised").toBool(), "Actual guest entry was not exercised");
+        proof.insert("authenticated", false);
+        proof.insert("actor_user_id", "");
+        proof.insert("session_id", "");
+        proof.insert("guest_entry_exercised", true);
+    }
     proof.insert("pid", double(QCoreApplication::applicationPid()));
     proof.insert("language_code", QString::fromStdString(native_language_resources().snapshot().language_code));
     proof.insert("publisher", QString::fromStdString(native_language_resources().snapshot().publisher));
@@ -317,7 +325,13 @@ void verify_plurals(const LanguagePacksSmokeActions& actions, const QDir& folder
 void verify_language_packs(const LanguagePacksSmokeActions& actions) {
     require(actions.host && !actions.evidence.isEmpty(), "Owned language workflow missing");
     const QDir folder(actions.evidence);
-    const auto scenario = QString::fromUtf8(read(folder.filePath("language-case"))).trimmed();
+    const auto original_scenario = QString::fromUtf8(read(folder.filePath("language-case"))).trimmed();
+    const auto public_access = original_scenario.startsWith("public-");
+    const auto scenario = original_scenario == "public-default-closed" ? QStringLiteral("empty")
+        : public_access ? original_scenario.mid(7) : original_scenario;
+    if (public_access) {
+        require(actions.unauthenticated && actions.unauthenticated(), "Public language workflow began with an identity");
+    }
     const auto restart_phase = folder.filePath("language-restart-phase.json");
     if (QFileInfo::exists(restart_phase)) {
         const auto lineage = QJsonDocument::fromJson(read(restart_phase)).object();
@@ -340,6 +354,10 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
                 "Deleted override, explicit empty or base update was lost after restart");
         }
         QPointer<QDialog> page = actions.open_page();
+        if (public_access) {
+            require(wait_for([&] { return page && page->property("languageDirectoryReady").toBool(); }),
+                "Actual public directory did not reload after replacement");
+        }
         auto* title = page ? page->findChild<QLabel*>("nativeLanguageTitle") : nullptr;
         auto* selected = page ? choice(page, code) : nullptr;
         const auto expected = code == "en" ? QStringLiteral("Language") : QString::fromUtf8("\xe8\xaf\xad\xe8\xa8\x80");
@@ -349,6 +367,11 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
             "Actual cached language title glyphs are unavailable");
         capture(page, folder, "language-cached-restart");
         actions.close_all();
+        if (public_access) {
+            require(wait_for([&] { return actions.pending() == 0; }), "Public replacement workers did not drain");
+            result(actions, folder, original_scenario, "restart", lineage);
+            return;
+        }
         actions.connect();
         QPointer<QDialog> settings = actions.open_settings();
         require(settings, "Restart Settings page missing");
@@ -372,12 +395,17 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
             verify_plurals(actions, folder);
         }
         require(wait_for([&] { return actions.pending() == 0; }), "Restart language workers did not drain");
-        result(actions, folder, scenario, "restart", lineage);
+        result(actions, folder, original_scenario, "restart", lineage);
         return;
     }
 
     const auto original = native_language_resources().snapshot();
     const auto old_cache = cache_bytes(folder.filePath("language-resources.json"));
+    if (public_access) {
+        require(!QFileInfo::exists(folder.filePath("language-resources.json"))
+            && original.language_code == "en" && original.packs.empty(),
+            "Public first-install workflow used a preexisting language cache");
+    }
     const auto unchanged = [&] {
         require(native_language_resources().snapshot() == original
             && cache_bytes(folder.filePath("language-resources.json")) == old_cache,
@@ -393,7 +421,7 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         require(wait_for([&] { return actions.pending() == 0; }), "Closed directory worker did not drain");
         qApp->processEvents();
         unchanged();
-        result(actions, folder, scenario, "parent");
+        result(actions, folder, original_scenario, "parent");
         return;
     }
     require(wait_for([&] {
@@ -418,7 +446,7 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         capture(page, folder, "language-empty");
         actions.close_all();
         unchanged();
-        result(actions, folder, scenario, "parent");
+        result(actions, folder, original_scenario, "parent");
         return;
     }
     auto* chinese = choice(page, "zh-CN");
@@ -446,10 +474,10 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
             "Current resources unnecessarily requested confirmation or restart");
         unchanged();
         actions.close_all();
-        result(actions, folder, scenario, "parent");
+        result(actions, folder, original_scenario, "parent");
         return;
     }
-    if (scenario == "closed" || scenario == "covered" || scenario == "stale") {
+    if (scenario == "closed" || scenario == "covered" || scenario == "stale" || scenario == "config-changed") {
         choice(page, code)->click();
         require(wait_for([&] { return QFileInfo::exists(folder.filePath("language-pack-held")); }),
             "Actual full language request was not held");
@@ -458,6 +486,9 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
             actions.close_all();
         } else if (scenario == "covered") {
             cover = actions.cover();
+        } else if (scenario == "config-changed") {
+            require(bool(actions.change_connection), "Public endpoint-change action missing");
+            actions.change_connection();
         } else {
             actions.invalidate();
         }
@@ -471,7 +502,7 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
             capture(cover, folder, "language-covered");
         }
         actions.close_all();
-        result(actions, folder, scenario, "parent");
+        result(actions, folder, original_scenario, "parent");
         return;
     }
     const auto choose_language = [&](bool accept) {
@@ -542,12 +573,12 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
             "Actual language choice did not launch a replacement process");
         require(QString::fromStdString(native_language_resources().snapshot().language_code) == code,
             "Confirmed choice did not reach the active resources");
-        result(actions, folder, scenario, "parent");
+        result(actions, folder, original_scenario, "parent");
         return;
     }
     actions.close_all();
     require(wait_for([&] { return actions.pending() == 0; }), "Native language workers did not drain");
-    result(actions, folder, scenario, "parent");
+    result(actions, folder, original_scenario, "parent");
 }
 
 } // namespace telegram_like::client::app_desktop

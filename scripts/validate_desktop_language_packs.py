@@ -27,7 +27,7 @@ from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_channel_service import snapshot
 from server.server.app import create_app
 from server.server.protocol import MessageType as T
-from server.server.services.language_packs import read_language_packs
+from server.server.services.language_packs import LanguagePacksService, read_language_packs
 
 CASES = (
     "success", "english", "empty", "cancel", "directory-failure", "pack-failure",
@@ -36,6 +36,11 @@ CASES = (
     "update", "update-base", "update-full", "update-current", "update-failure", "update-future",
     "tags", "plurals",
 )
+PUBLIC_CASES = (
+    "public-success", "public-default-closed", "public-directory-closed",
+    "public-closed", "public-stale", "public-config-changed",
+)
+CASES += PUBLIC_CASES
 
 
 def publication() -> dict:
@@ -137,7 +142,78 @@ class RestartChild:
 
 
 @contextmanager
+def public_service(folder: Path, ui: Path, storage: str, case: str, source: Path, witness: dict):
+    root = folder / "owned-public"
+    root.mkdir()
+    options = ({"db_file": str(root / "state.sqlite3")} if storage == "sqlite"
+               else {"state_file": str(root / "state.json")})
+    codes = () if case == "public-default-closed" else ("en", "zh-CN")
+    app = create_app(language_packs=read_language_packs(source), public_language_codes=codes,
+                     seed_defaults=False, **options)
+    app.state.save_runtime_state()
+    if case in {"public-success", "public-default-closed"}:
+        evidence = folder / "main-evidence"
+        evidence.mkdir()
+        original = language.entrypoint.cli_command
+
+        def command(path: Path, backend: str, port: int = 0) -> list[str]:
+            result = original(path, backend, port) + ["--language-packs-file", str(source)]
+            for code in codes:
+                result += ["--public-language-code", code]
+            return result
+
+        with patch.object(language.entrypoint, "cli_command", command), language.entrypoint.cli_server(
+            root, evidence, case, storage, None, no_seed=True,
+        ) as (child, address):
+            witness["service_kind"] = "actual-no-seed-main-cli"
+            witness["service_pid"] = child.pid
+            yield address
+        assert child.poll() is not None
+        return
+
+    original = app.dispatch
+    release = threading.Event()
+    witness["service_kind"] = "production-no-seed-factory-with-owned-held-response"
+
+    def dispatch(message, **arguments):
+        response = original(message, **arguments)
+        kind = message.get("type")
+        operation = ("public-directory" if kind == T.PUBLIC_LANGUAGES_GET_REQUEST else
+                     "public-pack" if kind == T.PUBLIC_LANGUAGE_PACK_GET_REQUEST else "")
+        if not operation:
+            return response
+        assert message.get("session_id") == message.get("actor_user_id") == ""
+        assert not app.state.users and not app.state.sessions
+        assert response["type"] == ("public_languages" if operation == "public-directory"
+                                     else "public_language_pack")
+        witness["operations"].append(operation)
+        if witness["injected"]:
+            return response
+        if (case == "public-directory-closed" and operation == "public-directory"
+                or case in {"public-closed", "public-stale", "public-config-changed"}
+                and operation == "public-pack"):
+            name = "language-directory" if operation == "public-directory" else "language-pack"
+            witness["injected"].append(operation)
+            (ui / (name + "-held")).write_text("held", encoding="utf-8")
+            deadline = time.monotonic() + 35
+            while not release.is_set() and not (ui / (name + "-release")).exists():
+                assert time.monotonic() < deadline, "Owned public language gate timed out"
+                release.wait(.005)
+        return response
+
+    with patch.object(app, "dispatch", dispatch), local_server(app) as address:
+        try:
+            yield address
+        finally:
+            release.set()
+
+
+@contextmanager
 def service(folder: Path, ui: Path, storage: str, case: str, source: Path, witness: dict):
+    if case in PUBLIC_CASES:
+        with public_service(folder, ui, storage, case, source, witness) as address:
+            yield address
+        return
     if case in {"success", "english", "empty", "plurals"}:
         root = folder / "owned-main"
         root.mkdir()
@@ -286,11 +362,14 @@ def verify_restart_file_observation(evidence: Path) -> None:
     print("[ok ] owned restart-file lock/release and unexpected IO/POSIX/JSON controls", flush=True)
 
 
-def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: dict) -> dict:
+def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: dict, *,
+               public_access: bool = False) -> dict:
     command = [str(binary), "--ui-language-packs-smoke", "--host", address[0],
-               "--port", str(address[1]), "--user", "alice", "--password", "alice_pw",
-               "--device", "language-packs-desktop", "--conversation", "conv_alice_bob",
-               "--cache-file", "", "--smoke-save-dir", str(ui)]
+               "--port", str(address[1])]
+    if not public_access:
+        command += ["--user", "alice", "--password", "alice_pw", "--device", "language-packs-desktop",
+                    "--conversation", "conv_alice_bob"]
+    command += ["--cache-file", "", "--smoke-save-dir", str(ui)]
     replacement = None
     started = time.time()
     request = ui / "language-restart-request.json"
@@ -323,6 +402,10 @@ def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: di
             assert parent["passed"] and parent["pid"] == child.pid and parent["pending_requests"] == 0
             report = {"parent": parent, "parent_exit": child.returncode, "restart": None,
                       "restart_file_observations": observations}
+            if public_access:
+                assert not any(flag in command for flag in ("--user", "--password", "--device", "--conversation"))
+                report["public_command"] = command
+                report["credentials_omitted"] = True
             if replacement is not None:
                 completed = ui / "language-restart-result.json"
                 deadline = time.monotonic() + 90
@@ -356,6 +439,7 @@ def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: di
 
 def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                 theme: str, environment: dict, expected_qt: str) -> dict:
+    public_access = case in PUBLIC_CASES
     folder = evidence / (storage + "-" + case + "-" + theme)
     ui = folder / "ui"
     ui.mkdir(parents=True)
@@ -450,16 +534,23 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                 (ui / "language-resources.json").write_text(
                     json.dumps(cached, ensure_ascii=False), encoding="utf-8",
                 )
-            report = run_native(binary, ui, address, environment)
+            report = run_native(binary, ui, address, environment, public_access=public_access)
             for observation in (report["parent"],
                                 *([report["restart"]["observation"]] if report["restart"] else [])):
                 assert observation["compiled_qt"] == observation["runtime_qt"] == expected_qt
-            if case in {"success", "english", "update", "update-base", "update-full", "tags", "plurals"}:
+                assert observation["scenario"] == case
+                if public_access:
+                    assert observation["authenticated"] is False and observation["guest_entry_exercised"]
+                    assert observation["actor_user_id"] == observation["session_id"] == ""
+            if public_access:
+                assert (ui / "language-guest-entry.png").is_file(), "Actual visible guest entry capture missing"
+            if case in {"success", "english", "update", "update-base", "update-full", "tags", "plurals", "public-success"}:
                 assert report["restart"] is not None, "Actual replacement observation missing"
                 expected = "en" if case == "english" else "zh-CN"
                 assert report["parent"]["language_code"] == expected
                 assert (ui / "language-cached-restart.png").is_file()
-                assert (ui / "language-settings-restart.png").is_file()
+                if not public_access:
+                    assert (ui / "language-settings-restart.png").is_file()
                 if case == "tags":
                     tags = json.loads((ui / "language-tags-witness.json").read_text(encoding="utf-8"))
                     assert tags["passed"] and tags["service_available"]
@@ -467,27 +558,41 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
             else:
                 assert report["restart"] is None, "Failed or cancelled choice launched a replacement"
                 assert report["parent"]["language_code"] == ("zh-CN" if case.startswith("update") else "en")
-            with Peer(address) as owner:
-                owner.login("alice")
-                actual = language.directory(owner)
-                assert actual["languages"] == [
-                    {key: item[key] for key in ("language_code", "base_language_code", "plural_code",
-                                               "name", "native_name", "version")}
-                    for item in value["packs"]
-                ], "Native choice changed the publication source"
-                if case == "plurals":
-                    plural_ui = json.loads((ui / "language-plural-witness.json").read_text(encoding="utf-8"))
-                    assert plural_ui["passed"] and plural_ui["plural_code"] == "ru"
-                    assert plural_ui["language_code"] == "zh-CN" and len(plural_ui["rows"]) == 2
-                    for peer, rendered in zip(plural_peers, plural_ui["rows"], strict=True):
-                        actual_peer = snapshot(owner, peer["conversation_id"])
-                        assert actual_peer["peer_kind"] == peer["peer_kind"]
-                        assert set(actual_peer["participant_user_ids"]) == set(peer["participant_user_ids"])
-                        assert rendered["conversation_id"] == peer["conversation_id"]
-                        assert rendered["text"] == peer["expected"] and rendered["glyphs_renderable"]
-                        assert rendered["count"] == len(actual_peer["participant_user_ids"])
-                        assert (ui / rendered["capture"]).is_file()
-                    witness["plural_peers"] = plural_peers
+            if public_access:
+                codes = () if case == "public-default-closed" else ("en", "zh-CN")
+                expected = LanguagePacksService(read_language_packs(source)).public_subset(codes)
+                with Peer(address) as guest:
+                    language.public_resources(guest, expected)
+            else:
+                with Peer(address) as owner:
+                    owner.login("alice")
+                    actual = language.directory(owner)
+                    assert actual["languages"] == [
+                        {key: item[key] for key in ("language_code", "base_language_code", "plural_code",
+                                                   "name", "native_name", "version")}
+                        for item in value["packs"]
+                    ], "Native choice changed the publication source"
+                    if case == "plurals":
+                        plural_ui = json.loads((ui / "language-plural-witness.json").read_text(encoding="utf-8"))
+                        assert plural_ui["passed"] and plural_ui["plural_code"] == "ru"
+                        assert plural_ui["language_code"] == "zh-CN" and len(plural_ui["rows"]) == 2
+                        for peer, rendered in zip(plural_peers, plural_ui["rows"], strict=True):
+                            actual_peer = snapshot(owner, peer["conversation_id"])
+                            assert actual_peer["peer_kind"] == peer["peer_kind"]
+                            assert set(actual_peer["participant_user_ids"]) == set(peer["participant_user_ids"])
+                            assert rendered["conversation_id"] == peer["conversation_id"]
+                            assert rendered["text"] == peer["expected"] and rendered["glyphs_renderable"]
+                            assert rendered["count"] == len(actual_peer["participant_user_ids"])
+                            assert (ui / rendered["capture"]).is_file()
+                        witness["plural_peers"] = plural_peers
+        if public_access:
+            durable = folder / "owned-public"
+            options = ({"db_file": str(durable / "state.sqlite3")} if storage == "sqlite"
+                       else {"state_file": str(durable / "state.json")})
+            restored = create_app(seed_defaults=False, **options)
+            assert not restored.state.users and not restored.state.sessions
+            witness["durable_zero_accounts_sessions_reloaded"] = True
+            assert all(operation.startswith("public-") for operation in witness["operations"])
         if case == "plurals":
             durable = folder / "owned-main"
             options = ({"db_file": str(durable / "state.sqlite3")} if storage == "sqlite"
@@ -499,7 +604,8 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                 assert set(actual_peer.participant_user_ids) == set(peer["participant_user_ids"])
             witness["durable_plural_memberships_reloaded"] = True
         faults = {"directory-failure", "pack-failure", "inconsistent", "closed", "covered",
-                  "stale", "directory-closed", "update-failure"}
+                  "stale", "directory-closed", "update-failure", "public-directory-closed",
+                  "public-closed", "public-stale", "public-config-changed"}
         assert len(witness["injected"]) == (1 if case in faults else 0)
         if case in {"update", "update-base", "update-full", "update-failure"}:
             assert "difference" in witness["operations"], "Native update did not use the actual difference API"
@@ -580,7 +686,7 @@ def main() -> int:
     rows = []
     for storage in ("json", "sqlite") if args.storage == "all" else (args.storage,):
         for case in CASES if args.case == "all" else (args.case,):
-            themes = ("light", "dark") if args.theme == "all" and case == "success" else (
+            themes = ("light", "dark") if args.theme == "all" and case in {"success", "public-success"} else (
                 "light" if args.theme == "all" else args.theme,
             )
             for theme in themes:

@@ -16891,7 +16891,7 @@ private:
             QLabel#loginTitle { color:{intro_title}; font-size:17px; font-weight:600; }
             QLabel#loginTitle[welcomeTitle="true"] { font-size:22px; }
             QLabel#loginQrTitle {color:{intro_title};font-size:20px;font-weight:600;}
-            QPushButton#loginPhoneQrLink, QPushButton#loginQrPhoneLink {background:transparent;border:none;padding:0;min-height:20px;max-height:20px;font-size:13px;color:{link};}
+            QPushButton#loginPhoneQrLink, QPushButton#loginQrPhoneLink, QPushButton#loginLanguageLink {background:transparent;border:none;padding:0;min-height:20px;max-height:20px;font-size:13px;color:{link};}
             QDialog#loginModal QPushButton#primary, QDialog#loginModal QPushButton#loginAccountNext { min-height:42px; max-height:42px; padding:0; font-size:14px; border-radius:6px; background:{primary}; border:none; }
             QDialog#loginModal QPushButton#ghost { font-size:13px; }
             QLabel#loginSubtitle, QLabel#loginPhoneError { color:{intro_description}; font-size:13px; }
@@ -21640,6 +21640,21 @@ protected:
         register_btn->setObjectName("ghost");
         root->addWidget(register_btn);
         root->setAlignment(register_btn, Qt::AlignHCenter);
+
+        if (!secondary && !(args_.gui_smoke || args_.ui_preview)) {
+            auto* language = new QPushButton(desktop_ui::native_language_text("lng_settings_language", "Language"));
+            language->setObjectName("loginLanguageLink");
+            language->setFixedHeight(20);
+            root->addWidget(language, 0, Qt::AlignHCenter);
+            QObject::connect(language, &QPushButton::clicked, dlg, [this, host, port] {
+                if (logged_in_ || shutting_down_) {
+                    return;
+                }
+                host_->setText(host->text().trimmed());
+                port_->setValue(port->value());
+                show_language_dialog();
+            });
+        }
 
         auto apply_fields = [this, user, pass, device, host, port] {
             user_->setText(user->text().trimmed());
@@ -37143,23 +37158,30 @@ protected:
             bool busy = false;
         };
         const auto state = std::make_shared<State>();
-        const auto owner = client_;
+        const auto account_owner = client_;
         const auto actor = store_.current_user_id();
-        const auto backend_actor = owner ? owner->user_id() : std::string();
-        const auto session = owner ? owner->session_id() : std::string();
+        const auto backend_actor = account_owner ? account_owner->user_id() : std::string();
+        const auto session = account_owner ? account_owner->session_id() : std::string();
         const auto generation = session_generation_;
-        const auto publisher = active_account_connection_
-            ? desktop_ui::native_language_publisher(*active_account_connection_) : std::string();
+        const auto public_access = !logged_in_ && actor.empty() && backend_actor.empty() && session.empty();
+        const auto connection = requested_cache_connection();
+        const auto owner = public_access ? backend::make_backend(connection.provider) : account_owner;
+        const auto publisher = public_access ? desktop_ui::native_language_publisher(connection)
+            : active_account_connection_ ? desktop_ui::native_language_publisher(*active_account_connection_)
+                                         : std::string();
         auto* dialog = new QDialog(this);
         dialog->setObjectName("nativeLanguageModal");
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         const QPointer<QDialog> page(dialog);
-        const auto current = [this, page, owner, actor, backend_actor, session, generation, publisher] {
-            return page && !shutting_down_ && client_ == owner && store_.current_user_id() == actor
+        const auto current = [this, page, owner, account_owner, actor, backend_actor, session,
+                              generation, publisher, public_access] {
+            return page && !shutting_down_ && client_ == account_owner && store_.current_user_id() == actor
                 && session_generation_ == generation
-                && (!owner || (owner->user_id() == backend_actor && owner->session_id() == session))
-                && (active_account_connection_ ? desktop_ui::native_language_publisher(*active_account_connection_)
-                                              : std::string()) == publisher;
+                && (!account_owner || (account_owner->user_id() == backend_actor && account_owner->session_id() == session))
+                && (!public_access || (owner && owner->user_id().empty() && owner->session_id().empty()))
+                && (public_access ? desktop_ui::native_language_publisher(requested_cache_connection())
+                    : active_account_connection_ ? desktop_ui::native_language_publisher(*active_account_connection_)
+                                                 : std::string()) == publisher;
         };
         const auto active = [this, page, current] {
             return current() && page->isVisible() && modal_host_ && modal_host_->activeDialog() == page;
@@ -37350,7 +37372,7 @@ protected:
                 check_current();
             }
         };
-        const auto activate = [page, state, owner, publisher, requests, active, set_busy, show_error,
+        const auto activate = [page, state, owner, publisher, public_access, requests, active, set_busy, show_error,
                                check_current, complete](const std::string& code) {
             if (!active() || state->busy) {
                 return;
@@ -37382,11 +37404,14 @@ protected:
             const auto directory = state->directory;
             const auto cached = snapshot;
             const auto token = requests->capture();
-            requests->run([owner, publisher, directory, code, cached, token, request, complete, cancelled = state->cancelled] {
+            requests->run([owner, publisher, public_access, directory, code, cached, token, request,
+                           complete, cancelled = state->cancelled] {
                 desktop_ui::LanguageResourceLoadResult result;
                 try {
-                    result = desktop_ui::fetch_language_resources(*owner, directory, code, publisher,
-                        [cancelled] { return cancelled->load(); }, cached);
+                    const auto is_cancelled = [cancelled] { return cancelled->load(); };
+                    result = public_access
+                        ? desktop_ui::fetch_public_language_resources(*owner, directory, code, publisher, is_cancelled, cached)
+                        : desktop_ui::fetch_language_resources(*owner, directory, code, publisher, is_cancelled, cached);
                 } catch (const std::exception&) {
                     result.error_code = "transport_error";
                 }
@@ -37488,11 +37513,12 @@ protected:
             filter();
         };
         populate();
-        const auto load_directory = [page, state, owner, publisher, requests, current, populate, set_busy, show_error] {
+        const auto load_directory = [page, state, owner, publisher, public_access, connection,
+                                     requests, current, populate, set_busy, show_error] {
             if (!current() || state->busy) {
                 return;
             }
-            if (!owner || owner->user_id().empty() || publisher.empty()) {
+            if (!owner || (!public_access && owner->user_id().empty()) || publisher.empty()) {
                 show_error("Sign in to load available languages. Cached interface resources remain available.");
                 return;
             }
@@ -37502,10 +37528,21 @@ protected:
             page->setProperty("languageDirectoryReady", false);
             page->setProperty("languageErrorCode", QString());
             const auto token = requests->capture();
-            requests->run([owner, token, page, state, request, current, populate, set_busy, show_error] {
+            requests->run([owner, public_access, connection, token, page, state, request,
+                           current, populate, set_busy, show_error] {
                 backend::LanguageDirectoryResult result;
                 try {
-                    result = owner->available_languages();
+                    if (!state->cancelled->load()) {
+                        const auto connected = !public_access || owner->is_connected()
+                            || (connection.tls ? owner->connect_tls(connection.host, connection.port,
+                                    connection.insecure_skip_verify, connection.server_name)
+                                               : owner->connect(connection.host, connection.port));
+                        if (connected && !state->cancelled->load()) {
+                            result = public_access ? owner->public_languages() : owner->available_languages();
+                        } else {
+                            result.error_code = "transport_error";
+                        }
+                    }
                 } catch (const std::exception&) {
                     result.error_code = "transport_error";
                 }
@@ -55729,11 +55766,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void run_language_packs_workflow_smoke() {
         try {
             const auto folder = QDir(qstr(args_.smoke_save_dir));
-            if (!QFile::exists(folder.filePath("language-restart-phase.json"))) {
-                connect_for_direct_workflow_smoke();
-            }
             QFile fixture(folder.filePath("language-case"));
             const auto scenario = fixture.open(QIODevice::ReadOnly) ? fixture.readAll().trimmed() : QByteArray("success");
+            const auto public_access = scenario.startsWith("public-");
+            if (!public_access && !QFile::exists(folder.filePath("language-restart-phase.json"))) {
+                connect_for_direct_workflow_smoke();
+            }
             setProperty("languageSaveFailure", scenario == "save-failure");
             setProperty("languageRestartFailure", scenario == "restart-failure");
             desktop_ui::LanguagePacksSmokeActions actions;
@@ -55746,9 +55784,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 qApp->processEvents();
             };
-            actions.open_page = [this, close = actions.close_all] {
+            actions.open_page = [this, public_access, folder, close = actions.close_all] {
                 close();
-                show_language_dialog();
+                if (public_access) {
+                    show_login_dialog();
+                    qApp->processEvents();
+                    auto* link = login_dialog_ ? login_dialog_->findChild<QPushButton*>("loginLanguageLink") : nullptr;
+                    if (!link || !link->isVisible() || !link->isEnabled()
+                        || !login_dialog_->grab().save(folder.filePath("language-guest-entry.png"))) {
+                        throw std::runtime_error("Actual visible guest Language entry missing");
+                    }
+                    link->click();
+                    setProperty("languageGuestEntryExercised", true);
+                } else {
+                    show_language_dialog();
+                }
                 return qobject_cast<QDialog*>(first_top_level("nativeLanguageModal"));
             };
             actions.open_settings = [this, close = actions.close_all] {
@@ -55783,6 +55833,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return page;
             };
             actions.invalidate = [this] { ++session_generation_; };
+            actions.change_connection = [this] { port_->setValue(port_->value() == 65535 ? 1 : port_->value() + 1); };
+            actions.unauthenticated = [this] {
+                return !logged_in_ && store_.current_user_id().empty() && args_.user.empty() && args_.password.empty()
+                    && (!client_ || (client_->user_id().empty() && client_->session_id().empty()));
+            };
             actions.pending = [this] { return language_pending_requests(); };
             desktop_ui::verify_language_packs(actions);
             std::cout << "[ok] actual desktop language resources\n";

@@ -63,6 +63,13 @@ private:
     const std::string& publisher,
     const std::function<bool()>& cancelled = {},
     const LanguageResourceSnapshot& cached = {});
+[[nodiscard]] LanguageResourceLoadResult fetch_public_language_resources(
+    backend::ChatBackend& provider,
+    const std::vector<localization::LanguageDescriptor>& directory,
+    const std::string& language_code,
+    const std::string& publisher,
+    const std::function<bool()>& cancelled = {},
+    const LanguageResourceSnapshot& cached = {});
 
 // Accessed on the Qt application thread. The active choice is local to the device.
 [[nodiscard]] NativeLanguageResources& native_language_resources();
