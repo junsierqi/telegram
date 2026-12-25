@@ -75,7 +75,9 @@ class ValidatorSweepTest(unittest.TestCase):
             required = required_options(path)
             if not required:
                 continue
-            plan = self.plan(path.name, platform="win32")
+            platforms = sweep.NEEDS_PLATFORM.get(path.name, {"win32"})
+            platform = "win32" if "win32" in platforms else sorted(platforms)[0]
+            plan = self.plan(path.name, platform=platform)
             with self.subTest(consumer=path.name):
                 if path.name in sweep.EXTERNAL_ONLY:
                     self.assertIn("SKIP_EXTERNAL", plan.skip)
@@ -366,6 +368,24 @@ class ValidatorSweepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertEqual(result.stderr, "")
+
+    def test_portable_tls_requires_platform_binary_qt_and_evidence(self) -> None:
+        for name, target in (("validate_portable_tls.py", "portable_tls_test"),
+                             ("validate_desktop_tls_runtime.py", "app_desktop")):
+            self.assertIn("SKIP_PLATFORM", self.plan(name, platform="win32").skip)
+            self.assertIn("SKIP_NO_BINARY", self.plan(name, platform="linux").skip)
+            binary = self.binary(target)
+            for platform in ("linux", "darwin"):
+                plan = self.plan(name, platform=platform)
+                self.assertFalse(plan.skip)
+                self.assertEqual(plan.command[plan.command.index("--binary") + 1], str(binary))
+                self.assertEqual(plan.command[plan.command.index("--evidence-dir") + 1],
+                                 str(self.args.evidence_root / Path(name).stem))
+                self.assertNotIn("--tls-insecure", plan.command)
+            if target == "app_desktop":
+                self.args.qt_bin = None
+                self.assertIn("SKIP_NO_QT", self.plan(name, platform="linux").skip)
+            binary.unlink()
 
 
 if __name__ == "__main__":

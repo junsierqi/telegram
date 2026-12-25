@@ -36,6 +36,8 @@ SOURCE_REFERENCE = {
 REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
+    "validate_portable_tls.py": "portable_tls_test",
+    "validate_desktop_tls_runtime.py": "app_desktop",
     "validate_windows_native_diagnostics.py": "app_desktop",
     "validate_desktop_language_packs.py": "app_desktop",
     "validate_call_replacement.py": "core_service_chain_test",
@@ -211,6 +213,8 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_portable_tls.py": "--evidence-dir",
+    "validate_desktop_tls_runtime.py": "--evidence-dir",
     "validate_windows_native_diagnostics.py": "--evidence-dir",
     "validate_desktop_language_packs.py": "--evidence-dir",
     "validate_language_packs.py": "--evidence-dir",
@@ -324,6 +328,7 @@ EVIDENCE_ARGUMENTS = {
 }
 
 REQUIRED_QT = {
+    "validate_desktop_tls_runtime.py",
     "validate_desktop_pinned_messages.py",
     "validate_windows_native_diagnostics.py",
     "validate_desktop_language_packs.py",
@@ -376,6 +381,7 @@ REQUIRED_QT = {
 }
 
 QT_ARGUMENTS = {
+    "validate_desktop_tls_runtime.py",
     "validate_desktop_pinned_messages.py",
     "validate_windows_native_diagnostics.py",
     "validate_desktop_language_packs.py",
@@ -468,6 +474,8 @@ COMMAND_TIMEOUTS = {
 
 # These validators' default paths require Windows plugins, DLLs or protected storage.
 NEEDS_PLATFORM = {
+    "validate_portable_tls.py": {"linux", "darwin"},
+    "validate_desktop_tls_runtime.py": {"linux", "darwin"},
     "validate_archive_windows.py": {"win32"},
     "validate_channel_creation.py": {"win32"},
     "validate_cpp_tls_client.py": {"win32"},

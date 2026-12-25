@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import ssl
 import subprocess
 import sys
 import threading
@@ -145,7 +146,8 @@ class RestartChild:
 
 
 @contextmanager
-def public_service(folder: Path, ui: Path, storage: str, case: str, source: Path, witness: dict):
+def public_service(folder: Path, ui: Path, storage: str, case: str, source: Path, witness: dict,
+                   tls_files: tuple[Path, Path] | None = None):
     root = folder / "owned-public"
     root.mkdir()
     options = ({"db_file": str(root / "state.sqlite3")} if storage == "sqlite"
@@ -161,6 +163,8 @@ def public_service(folder: Path, ui: Path, storage: str, case: str, source: Path
 
         def command(path: Path, backend: str, port: int = 0) -> list[str]:
             result = original(path, backend, port) + ["--language-packs-file", str(source)]
+            if tls_files:
+                result += ["--tls-cert-file", str(tls_files[0]), "--tls-key-file", str(tls_files[1])]
             for code in codes:
                 result += ["--public-language-code", code]
             return result
@@ -170,6 +174,7 @@ def public_service(folder: Path, ui: Path, storage: str, case: str, source: Path
         ) as (child, address):
             witness["service_kind"] = "actual-no-seed-main-cli"
             witness["service_pid"] = child.pid
+            witness["verified_tls"] = bool(tls_files)
             yield address
         assert child.poll() is not None
         return
@@ -212,9 +217,12 @@ def public_service(folder: Path, ui: Path, storage: str, case: str, source: Path
 
 
 @contextmanager
-def service(folder: Path, ui: Path, storage: str, case: str, source: Path, witness: dict):
+def service(folder: Path, ui: Path, storage: str, case: str, source: Path, witness: dict,
+            tls_files: tuple[Path, Path] | None = None):
+    if tls_files and case not in {"public-success", "public-default-closed", "public-legacy"}:
+        raise ValueError("Owned TLS native runs require the actual no-seed main CLI public workflow")
     if case in PUBLIC_CASES:
-        with public_service(folder, ui, storage, case, source, witness) as address:
+        with public_service(folder, ui, storage, case, source, witness, tls_files) as address:
             yield address
         return
     if case in {"success", "english", "empty", "plurals"}:
@@ -366,9 +374,11 @@ def verify_restart_file_observation(evidence: Path) -> None:
 
 
 def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: dict, *,
-               public_access: bool = False) -> dict:
+               public_access: bool = False, tls: bool = False) -> dict:
     command = [str(binary), "--ui-language-packs-smoke", "--host", address[0],
                "--port", str(address[1])]
+    if tls:
+        command += ["--tls", "--tls-server-name", "localhost"]
     if not public_access:
         command += ["--user", "alice", "--password", "alice_pw", "--device", "language-packs-desktop",
                     "--conversation", "conv_alice_bob"]
@@ -441,7 +451,8 @@ def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: di
 
 
 def verify_case(binary: Path, evidence: Path, storage: str, case: str,
-                theme: str, environment: dict, expected_qt: str) -> dict:
+                theme: str, environment: dict, expected_qt: str,
+                tls_files: tuple[Path, Path] | None = None) -> dict:
     public_access = case in PUBLIC_CASES
     folder = evidence / (storage + "-" + case + "-" + theme)
     ui = folder / "ui"
@@ -517,7 +528,7 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     witness = {"operations": [], "injected": []}
     try:
-        with service(folder, ui, storage, case, source, witness) as address:
+        with service(folder, ui, storage, case, source, witness, tls_files) as address:
             plural_peers = []
             if case == "plurals":
                 with Peer(address) as owner:
@@ -559,7 +570,8 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                 (ui / "language-resources.json").write_text(
                     json.dumps(cached, ensure_ascii=False), encoding="utf-8",
                 )
-            report = run_native(binary, ui, address, environment, public_access=public_access)
+            report = run_native(binary, ui, address, environment, public_access=public_access,
+                                tls=bool(tls_files))
             for observation in (report["parent"],
                                 *([report["restart"]["observation"]] if report["restart"] else [])):
                 assert observation["compiled_qt"] == observation["runtime_qt"] == expected_qt
@@ -615,6 +627,11 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                 codes = () if case == "public-default-closed" else ("en", "zh-CN")
                 expected = LanguagePacksService(read_language_packs(source)).public_subset(codes)
                 with Peer(address) as guest:
+                    if tls_files:
+                        guest.stream.close()
+                        context = ssl.create_default_context(cafile=str(tls_files[0]))
+                        guest.socket = context.wrap_socket(guest.socket, server_hostname="localhost")
+                        guest.stream = guest.socket.makefile("rwb")
                     language.public_resources(guest, expected)
             else:
                 with Peer(address) as owner:

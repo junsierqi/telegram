@@ -629,3 +629,10 @@ Python 服务新增独立的 `public_languages_get_request` / `public_language_p
 无 Qt SDK 提供可选的 `public_languages()` / `public_language_pack()`，复用有界资源解析；公开响应必须属于独立命名空间且身份为空，已登录 SDK 不允许调用这些公开方法。真实 TCP 和无演示账号的 main CLI 已作为现有语言验证器的检查路径；JSON、SQLite 分别检查服务进程替换及重新打开持久数据后账号、会话仍为空。语言发布配置仍由运营文件提供，不是新建的账号数据，也不包含虚构的完整翻译。
 
 这是首次安装功能的服务与 Core 部分。真实桌面登录前语言页、选择、缓存、确认及实际重启的完整联调仍须紧接着实现与验收；本条不表示语言功能、第一阶段或第二阶段已完成。新增公开方法涉及共享接口头文件，当前实际工作树和独立候选均须重新构建并验证兼容性，不用旧 GUI 程序代替当前源码构建。
+# TASK-457：便携 Core TLS（开发与验收进行中）
+
+Linux／macOS 的 `connect_tls` 原先直接失败，现正在接入 OpenSSL 3，保持 Core 无 Qt、Windows
+Schannel 接口及 Python 权限与持久化边界。新增真实 Python TLS 和原生语言页面联调入口，分别
+覆盖传输、账号权限、服务重启与 UI 真实进程替换。实现说明见
+[便携 TLS](../development/portable-tls.md)。当前仍需实际／候选工作树构建、运行、渲染及平台 CI
+结果；本条不是通过记录。完整桌面、系统集成、安装交付及前两阶段总体验收仍未完成。

@@ -45,6 +45,7 @@ add_library(client_core STATIC
     "${core_sources}/net/socket_error.cpp"
     "${core_sources}/net/socket_subsystem.cpp"
     "${core_sources}/net/tcp_line_client.cpp"
+    "${core_sources}/net/posix_tls_stream.cpp"
     "${core_sources}/transport/control_plane_client.cpp"
     "${core_sources}/transport/business_bot_codec.cpp"
     "${core_sources}/transport/business_bot_codec.h"
@@ -82,6 +83,12 @@ find_package(Threads REQUIRED)
 target_link_libraries(client_core PUBLIC Threads::Threads)
 if(WIN32)
     target_link_libraries(client_core PUBLIC ws2_32 secur32)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    find_package(OpenSSL 3 REQUIRED)
+    target_compile_definitions(client_core PRIVATE TELEGRAM_OPENSSL_TLS=1)
+    target_link_libraries(client_core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    add_executable(portable_tls_test "${core_sources}/net/portable_tls_test.cpp")
+    target_link_libraries(portable_tls_test PRIVATE client_core)
 endif()
 
 if(MSVC)

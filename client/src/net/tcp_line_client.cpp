@@ -1,5 +1,9 @@
 #include "net/tcp_line_client.h"
 
+#if !defined(_WIN32)
+#include "net/posix_tls_stream.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -46,6 +50,20 @@ bool TcpLineClient::connect_tls(const std::string& host,
         tls_cleanup();
         return false;
     }
+    start_reader();
+    return true;
+#elif defined(TELEGRAM_OPENSSL_TLS)
+    if (!connect_socket(host, port)) {
+        return false;
+    }
+    auto stream = std::make_unique<PosixTlsStream>(socket_.get());
+    if (!stream->handshake(server_name.empty() ? host : server_name,
+                           verify_mode != TlsVerifyMode::InsecureSkipVerify)) {
+        last_error_.store(NetErrorCode::kUnknown);
+        socket_.reset();
+        return false;
+    }
+    tls_stream_ = std::move(stream);
     start_reader();
     return true;
 #else
@@ -105,6 +123,11 @@ void TcpLineClient::start_reader() {
 
 void TcpLineClient::disconnect() {
     shutdown_reader();
+#if !defined(_WIN32)
+    // stop() releases pending senders before joining; hold their mutex before freeing the stream.
+    std::lock_guard write_lock(write_mutex_);
+    tls_stream_.reset();
+#endif
     socket_.reset();
 #if defined(_WIN32)
     tls_cleanup();
@@ -235,6 +258,10 @@ long long TcpLineClient::transport_send(const void* data, std::size_t size) {
     if (tls_enabled_) {
         return tls_send(data, size);
     }
+#else
+    if (tls_stream_) {
+        return tls_stream_->send(data, size);
+    }
 #endif
     return native_send(socket_.get(), data, size);
 }
@@ -243,6 +270,10 @@ long long TcpLineClient::transport_recv(void* data, std::size_t size) {
 #if defined(_WIN32)
     if (tls_enabled_) {
         return tls_recv(data, size);
+    }
+#else
+    if (tls_stream_) {
+        return tls_stream_->receive(data, size);
     }
 #endif
     return native_recv(socket_.get(), data, size);
@@ -257,6 +288,9 @@ void TcpLineClient::shutdown_reader() {
         ::shutdown(socket_.get(), SD_BOTH);
     }
 #else
+    if (tls_stream_) {
+        tls_stream_->stop();
+    }
     if (socket_.valid()) {
         ::shutdown(socket_.get(), SHUT_RDWR);
     }

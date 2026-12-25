@@ -52,13 +52,11 @@ def main() -> int:
     args = parser.parse_args()
     if args.binary is not None and not args.binary.is_file():
         parser.error(f"Executable not found: {args.binary}")
-    # C++ TLS is Schannel-only — gated on _WIN32 in tcp_line_client.cpp.
-    # On non-Windows hosts the connect_tls call returns false immediately,
-    # so the test would always fail. Skip cleanly with rc=0 so CI doesn't
-    # flag it; the sweep harness's NEEDS_PLATFORM gate also catches this,
-    # but having the validator self-check keeps direct invocation honest.
+    # This existing validator covers Windows Schannel specifically. Linux/macOS
+    # OpenSSL and verified native UI paths have separate portable TLS validators.
+    # Retain the explicit platform skip for direct Schannel invocation.
     if sys.platform != "win32":
-        print(f"SKIP_PLATFORM ({sys.platform}) — C++ TLS is Schannel-only (Windows-only)")
+        print(f"SKIP_PLATFORM ({sys.platform}) — this validator covers Windows Schannel")
         return 0
     app_chat = (args.binary.resolve() if args.binary is not None
                 else next((path for path in APP_CHAT_CANDIDATES if path.is_file()), None))

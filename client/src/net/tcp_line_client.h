@@ -18,6 +18,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -34,6 +35,10 @@
 #endif
 
 namespace telegram_like::client::net {
+
+#if !defined(_WIN32)
+class PosixTlsStream;
+#endif
 
 class TcpLineClient {
 public:
@@ -111,6 +116,8 @@ private:
     SecPkgContext_StreamSizes tls_sizes_ {};
     std::vector<char> tls_encrypted_in_;
     std::vector<char> tls_plain_in_;
+#else
+    std::unique_ptr<PosixTlsStream> tls_stream_;
 #endif
 };
 

@@ -324,6 +324,37 @@ def _t18():
     assert "if: always()" in evidence and "path: artifacts/postgres" in evidence
 
 
+@scenario("portable_tls_has_real_standalone_and_native_platform_acceptance")
+def _t19():
+    standalone = _job_step("linux-cpp", "Build standalone client_core")
+    assert "portable_tls_test" in standalone
+    assert "-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE" in standalone
+    assert "libssl-dev" in _job_step("linux-cpp", "Install build deps")
+    run = _job_step("linux-cpp", "Verify standalone portable TLS against the real Python service")
+    assert ("python scripts/validate_portable_tls.py --binary build-core/portable_tls_test "
+            "--evidence-dir artifacts/linux-portable-tls") in run
+    retained = _job_step("linux-cpp", "Retain standalone portable TLS evidence")
+    assert "if: always()" in retained and "path: artifacts/linux-portable-tls" in retained
+    for job, build, binary in (
+        ("linux-desktop", "build-linux", "build-linux/client/src/app_desktop"),
+        ("macos-build", "build-macos", "build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop"),
+    ):
+        step = _job_step(job, "Verify portable and native TLS against the real Python service")
+        assert "set -o pipefail" in step and "QT_QPA_PLATFORM: offscreen" in step
+        assert (f"python scripts/validate_portable_tls.py --binary {build}/client/src/core/portable_tls_test "
+                "--evidence-dir artifacts/platform-tls/core") in step
+        assert (f"python scripts/validate_desktop_tls_runtime.py --binary {binary} "
+                '--qt-bin "$QT_ROOT_DIR/bin" --evidence-dir artifacts/platform-tls/native') in step
+        assert "portable_tls_test" in _job_step(job, "Build Qt desktop + mobile + portable targets")
+        retained = _job_step(job, "Retain Linux build and runtime evidence" if job == "linux-desktop"
+                             else "Retain macOS build and runtime evidence")
+        assert "if: always()" in retained and "artifacts/platform-tls" in retained
+        for forbidden in ("continue-on-error:", "|| true", "--tls-insecure"):
+            assert forbidden not in step
+    assert "brew install openssl@3" in _job_step("macos-build", "Install portable TLS dependency")
+    assert '-DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"' in _job_step("macos-build", "Configure")
+
+
 def main() -> int:
     failed = 0
     for name, fn in SCENARIOS:

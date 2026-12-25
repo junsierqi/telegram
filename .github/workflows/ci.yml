@@ -83,13 +83,24 @@ jobs:
       - name: Install build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build ffmpeg
+          sudo apt-get install -y build-essential cmake ninja-build ffmpeg libssl-dev
           ffmpeg -version
 
       - name: Build standalone client_core
         run: |
           cmake -S client/core -B build-core -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
-          cmake --build build-core --target client_core language_pack_sdk_test
+          cmake --build build-core --target client_core language_pack_sdk_test portable_tls_test
+
+      - name: Verify standalone portable TLS against the real Python service
+        run: python scripts/validate_portable_tls.py --binary build-core/portable_tls_test --evidence-dir artifacts/linux-portable-tls
+
+      - name: Retain standalone portable TLS evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-standalone-portable-tls
+          path: artifacts/linux-portable-tls
+          if-no-files-found: warn
 
       - name: Verify language packs through the standalone Qt-free SDK
         run: python scripts/validate_language_packs.py --binary build-core/language_pack_sdk_test --evidence-dir artifacts/linux-language-sdk
@@ -204,7 +215,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential cmake ninja-build ffmpeg libgl1-mesa-dev \
+            build-essential cmake ninja-build ffmpeg libgl1-mesa-dev libssl-dev \
             fontconfig fonts-noto-cjk \
             zlib1g-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
             libxcb-keysyms1 libxcb-xinerama0 libxcb-xkb1 libxcb-render-util0
@@ -242,7 +253,7 @@ jobs:
             app_desktop app_mobile mobile_request_lifecycle_test \
             local_download_index_test file_launch_policy_test download_history_test download_tasks_test \
             client_core json_parser_test app_desktop_store_test service_commands_test \
-            language_pack_sdk_test language_resources_test \
+            language_pack_sdk_test language_resources_test portable_tls_test \
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke 2>&1 | tee platform-build.log
 
@@ -266,6 +277,14 @@ jobs:
           "${language_native[@]}" --case tags --theme dark --evidence-dir artifacts/platform-language/tags-dark 2>&1 | tee platform-language-tags-dark.log
           "${language_native[@]}" --case update --storage sqlite --theme dark --evidence-dir artifacts/platform-language/update-dark 2>&1 | tee platform-language-update-dark.log
           "${language_native[@]}" --case plurals --theme dark --evidence-dir artifacts/platform-language/plurals-dark 2>&1 | tee platform-language-plurals-dark.log
+
+      - name: Verify portable and native TLS against the real Python service
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          python scripts/validate_portable_tls.py --binary build-linux/client/src/core/portable_tls_test --evidence-dir artifacts/platform-tls/core 2>&1 | tee platform-tls-core.log
+          python scripts/validate_desktop_tls_runtime.py --binary build-linux/client/src/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --evidence-dir artifacts/platform-tls/native 2>&1 | tee platform-tls-native.log
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -337,6 +356,7 @@ jobs:
             build-linux/CMakeCache.txt
             artifacts/platform-smoke
             artifacts/platform-language
+            artifacts/platform-tls
             artifacts/lottie-frames
             artifacts/archive-fixtures
           if-no-files-found: warn
@@ -394,6 +414,11 @@ jobs:
             ninja --version
           } 2>&1 | tee platform-tools.log
 
+      - name: Install portable TLS dependency
+        run: |
+          brew install openssl@3
+          "$(brew --prefix openssl@3)/bin/openssl" version
+
       - name: Install acceptance Qt 6.11.3
         uses: jurplel/install-qt-action@v4
         with:
@@ -413,6 +438,7 @@ jobs:
           set -o pipefail
           cmake -S . -B build-macos -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" 2>&1 | tee platform-configure.log
 
       - name: Build Qt desktop + mobile + portable targets
@@ -420,7 +446,7 @@ jobs:
           set -o pipefail
           cmake --build build-macos --parallel 2 --target \
             client_core json_parser_test app_desktop_store_test service_commands_test \
-            language_pack_sdk_test language_resources_test \
+            language_pack_sdk_test language_resources_test portable_tls_test \
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke \
             app_desktop app_mobile 2>&1 | tee platform-build.log
@@ -458,6 +484,14 @@ jobs:
           "${language_native[@]}" --case tags --theme dark --evidence-dir artifacts/platform-language/tags-dark 2>&1 | tee platform-language-tags-dark.log
           "${language_native[@]}" --case update --storage sqlite --theme dark --evidence-dir artifacts/platform-language/update-dark 2>&1 | tee platform-language-update-dark.log
           "${language_native[@]}" --case plurals --theme dark --evidence-dir artifacts/platform-language/plurals-dark 2>&1 | tee platform-language-plurals-dark.log
+
+      - name: Verify portable and native TLS against the real Python service
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          python scripts/validate_portable_tls.py --binary build-macos/client/src/core/portable_tls_test --evidence-dir artifacts/platform-tls/core 2>&1 | tee platform-tls-core.log
+          python scripts/validate_desktop_tls_runtime.py --binary build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --evidence-dir artifacts/platform-tls/native 2>&1 | tee platform-tls-native.log
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -513,6 +547,7 @@ jobs:
             build-macos/CMakeCache.txt
             artifacts/platform-smoke
             artifacts/platform-language
+            artifacts/platform-tls
             artifacts/lottie-frames
             artifacts/archive-fixtures
           if-no-files-found: warn
