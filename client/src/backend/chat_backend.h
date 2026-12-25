@@ -499,6 +499,9 @@ public:
         result.error_code = "unsupported_message_type";
         return result;
     }
+    virtual AckResult manage_stories(const std::vector<std::string>&, StoryManageOperation) {
+        return {false, "unsupported_message_type", "Story management is unavailable for this provider."};
+    }
     virtual StoryResult set_story_like(const std::string&, bool) { return {}; }
     virtual StoryResult story_details(const std::string&) { return {}; }
     virtual StoryAlbums story_albums(const std::string&, const std::optional<StoryAlbumMutation>& = {}) { return {}; }

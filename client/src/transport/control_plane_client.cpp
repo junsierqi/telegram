@@ -4861,6 +4861,70 @@ backend::StoryResult ControlPlaneClient::manage_story(const std::string& id, con
     return result;
 }
 
+backend::AckResult ControlPlaneClient::manage_stories(const std::vector<std::string>& ids,
+    backend::StoryManageOperation operation) {
+    const char* wire_operation = nullptr;
+    switch (operation) {
+    case backend::StoryManageOperation::Delete:
+        wire_operation = "delete";
+        break;
+    case backend::StoryManageOperation::AddToProfile:
+        wire_operation = "add_to_profile";
+        break;
+    case backend::StoryManageOperation::RemoveFromProfile:
+        wire_operation = "remove_from_profile";
+        break;
+    default:
+        return {false, "invalid_input_payload", "Choose a valid Story action."};
+    }
+    if (ids.empty() || ids.size() > 100 || std::any_of(ids.begin(), ids.end(), [](const auto& id) {
+            return id.size() != 38 || id.find('\0') != std::string::npos;
+        })) {
+        return {false, "invalid_input_payload", "Choose up to 100 valid stories."};
+    }
+    const std::set<std::string> expected(ids.begin(), ids.end());
+    if (expected.size() != ids.size()) {
+        return {false, "invalid_input_payload", "Choose unique stories."};
+    }
+    const std::vector<std::string> canonical(expected.begin(), expected.end());
+    const auto key = quote(user_id_) + ":story_manage:" + wire_operation + ":" + quote_string_array(canonical);
+    const auto request_id = mutation_requests_->acquire(key);
+    if (!request_id) {
+        return {false, "rate_limited", "Could not start another pending Story action. Try again later."};
+    }
+    const auto response = send_and_wait("story_manage_batch_request",
+        "{\"story_ids\":" + quote_string_array(ids) + ",\"operation\":" + quote(wire_operation)
+            + ",\"request_id\":" + quote(*request_id) + '}');
+    auto result = parse_ack_response(response, "story_manage_batch_response");
+    if (!result.ok) {
+        if (result.error_code == "invalid_input_payload" || result.error_code == "unknown_message"
+            || result.error_code == "conversation_access_denied" || result.error_code == "session_actor_mismatch"
+            || result.error_code == "unsupported_message_type") {
+            mutation_requests_->complete(key, *request_id);
+        }
+        return result;
+    }
+    const auto body = response ? parse_payload(*response) : std::nullopt;
+    const auto* managed = body ? find_member(*body, "managed_story_ids") : nullptr;
+    if (!body || !managed || !managed->is_array() || managed->as_array()->size() != expected.size()
+        || extract_string(*body, "owner_user_id") != user_id_
+        || extract_string(*body, "operation") != wire_operation
+        || extract_string(*body, "request_id") != *request_id) {
+        return {false, "bad_response", "The server did not confirm this Story action."};
+    }
+    std::set<std::string> actual;
+    for (const auto& value : *managed->as_array()) {
+        if (!value.is_string() || !actual.insert(*value.as_string()).second) {
+            return {false, "bad_response", "The server returned invalid Story identifiers."};
+        }
+    }
+    if (actual != expected) {
+        return {false, "bad_response", "The server did not confirm the complete Story selection."};
+    }
+    mutation_requests_->complete(key, *request_id);
+    return result;
+}
+
 backend::StoryResult ControlPlaneClient::set_story_like(const std::string& id, bool liked) {
     const auto request = "{\"story_id\":" + quote(id) + ",\"liked\":" + (liked ? "true" : "false") + '}';
     backend::StoryResult result;

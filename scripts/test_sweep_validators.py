@@ -388,5 +388,35 @@ class ValidatorSweepTest(unittest.TestCase):
             binary.unlink()
 
 
+    def test_story_management_api_runs_without_optional_sdk(self) -> None:
+        name = "validate_story_management.py"
+        self.args.qt_bin = None
+        plan = self.plan(name)
+        self.assertFalse(plan.skip)
+        self.assertNotIn("--binary", plan.command)
+        self.assertIn("--evidence-dir", plan.command)
+        binary = self.binary("story_management_test")
+        plan = self.plan(name)
+        self.assertFalse(plan.skip)
+        self.assertEqual(plan.command[plan.command.index("--binary") + 1], str(binary))
+        self.assertNotIn("--qt-bin", plan.command)
+
+    def test_story_management_native_never_falls_back_to_api_only(self) -> None:
+        name = "validate_desktop_story_management.py"
+        self.assertIn("SKIP_NO_BINARY", self.plan(name).skip)
+        binary = self.binary("app_desktop")
+        for platform in ("win32", "linux", "darwin"):
+            plan = self.plan(name, platform=platform)
+            self.assertFalse(plan.skip)
+            self.assertEqual(plan.command[plan.command.index("--binary") + 1], str(binary))
+            self.assertEqual(plan.command[plan.command.index("--qt-bin") + 1], str(self.args.qt_bin))
+            self.assertEqual(plan.command[plan.command.index("--evidence-dir") + 1],
+                             str(self.args.evidence_root / "validate_desktop_story_management"))
+            self.assertEqual(plan.command[plan.command.index("--case") + 1], "delete")
+            self.assertNotIn("--api-only", plan.command)
+        self.args.qt_bin = None
+        self.assertIn("SKIP_NO_QT", self.plan(name).skip)
+
+
 if __name__ == "__main__":
     unittest.main()

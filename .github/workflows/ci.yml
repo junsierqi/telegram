@@ -89,7 +89,7 @@ jobs:
       - name: Build standalone client_core
         run: |
           cmake -S client/core -B build-core -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
-          cmake --build build-core --target client_core language_pack_sdk_test portable_tls_test
+          cmake --build build-core --target client_core language_pack_sdk_test portable_tls_test story_management_test
 
       - name: Verify standalone portable TLS against the real Python service
         run: python scripts/validate_portable_tls.py --binary build-core/portable_tls_test --evidence-dir artifacts/linux-portable-tls
@@ -104,6 +104,17 @@ jobs:
 
       - name: Verify language packs through the standalone Qt-free SDK
         run: python scripts/validate_language_packs.py --binary build-core/language_pack_sdk_test --evidence-dir artifacts/linux-language-sdk
+
+      - name: Verify standalone atomic Story management
+        run: python scripts/validate_story_management.py --binary build-core/story_management_test --evidence-dir artifacts/linux-story-management
+
+      - name: Retain standalone Story management evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-standalone-story-management
+          path: artifacts/linux-story-management
+          if-no-files-found: warn
 
       - name: Configure
         run: |
@@ -253,7 +264,7 @@ jobs:
             app_desktop app_mobile mobile_request_lifecycle_test \
             local_download_index_test file_launch_policy_test download_history_test download_tasks_test \
             client_core json_parser_test app_desktop_store_test service_commands_test \
-            language_pack_sdk_test language_resources_test portable_tls_test \
+            story_management_test language_pack_sdk_test language_resources_test portable_tls_test \
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke 2>&1 | tee platform-build.log
 
@@ -285,6 +296,18 @@ jobs:
           set -o pipefail
           python scripts/validate_portable_tls.py --binary build-linux/client/src/core/portable_tls_test --evidence-dir artifacts/platform-tls/core 2>&1 | tee platform-tls-core.log
           python scripts/validate_desktop_tls_runtime.py --binary build-linux/client/src/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --evidence-dir artifacts/platform-tls/native 2>&1 | tee platform-tls-native.log
+
+      - name: Verify atomic Story management through SDK
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          python scripts/validate_story_management.py --binary build-linux/client/src/core/story_management_test --evidence-dir artifacts/platform-story-management/sdk 2>&1 | tee platform-story-management-sdk.log
+
+      - name: Verify atomic Story management through native UI
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          python scripts/validate_desktop_story_management.py --binary build-linux/client/src/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --platform offscreen --evidence-dir artifacts/platform-story-management/native 2>&1 | tee platform-story-management-native.log
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -357,6 +380,7 @@ jobs:
             artifacts/platform-smoke
             artifacts/platform-language
             artifacts/platform-tls
+            artifacts/platform-story-management
             artifacts/lottie-frames
             artifacts/archive-fixtures
           if-no-files-found: warn
@@ -446,7 +470,7 @@ jobs:
           set -o pipefail
           cmake --build build-macos --parallel 2 --target \
             client_core json_parser_test app_desktop_store_test service_commands_test \
-            language_pack_sdk_test language_resources_test portable_tls_test \
+            story_management_test language_pack_sdk_test language_resources_test portable_tls_test \
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke \
             app_desktop app_mobile 2>&1 | tee platform-build.log
@@ -492,6 +516,18 @@ jobs:
           set -o pipefail
           python scripts/validate_portable_tls.py --binary build-macos/client/src/core/portable_tls_test --evidence-dir artifacts/platform-tls/core 2>&1 | tee platform-tls-core.log
           python scripts/validate_desktop_tls_runtime.py --binary build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --evidence-dir artifacts/platform-tls/native 2>&1 | tee platform-tls-native.log
+
+      - name: Verify atomic Story management through SDK
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          python scripts/validate_story_management.py --binary build-macos/client/src/core/story_management_test --evidence-dir artifacts/platform-story-management/sdk 2>&1 | tee platform-story-management-sdk.log
+
+      - name: Verify atomic Story management through native UI
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          python scripts/validate_desktop_story_management.py --binary build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --platform offscreen --evidence-dir artifacts/platform-story-management/native 2>&1 | tee platform-story-management-native.log
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -548,6 +584,7 @@ jobs:
             artifacts/platform-smoke
             artifacts/platform-language
             artifacts/platform-tls
+            artifacts/platform-story-management
             artifacts/lottie-frames
             artifacts/archive-fixtures
           if-no-files-found: warn
@@ -610,7 +647,7 @@ jobs:
           app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
           service_commands_test lottie_animation_test app_desktop_prepared_archive_test
-          language_pack_sdk_test language_resources_test
+          language_pack_sdk_test language_resources_test story_management_test
 
       - name: Validate Windows runtime package
         shell: pwsh
@@ -705,6 +742,26 @@ jobs:
           python scripts\validate_desktop_language_packs.py --binary build\client\src\Release\app_desktop.exe --resources-binary build\client\src\Release\language_resources_test.exe --qt-bin "%QT_ROOT_DIR%\bin" --case tags --theme dark --evidence-dir artifacts\windows-language-extra\tags-dark || exit /b 1
           python scripts\validate_desktop_language_packs.py --binary build\client\src\Release\app_desktop.exe --resources-binary build\client\src\Release\language_resources_test.exe --qt-bin "%QT_ROOT_DIR%\bin" --case update --storage sqlite --theme dark --evidence-dir artifacts\windows-language-extra\update-dark || exit /b 1
           python scripts\validate_desktop_language_packs.py --binary build\client\src\Release\app_desktop.exe --resources-binary build\client\src\Release\language_resources_test.exe --qt-bin "%QT_ROOT_DIR%\bin" --case plurals --theme dark --evidence-dir artifacts\windows-language-extra\plurals-dark || exit /b 1
+
+      - name: Verify atomic Story management through SDK
+        if: success() || failure()
+        shell: cmd
+        run: |
+          python scripts\validate_story_management.py --binary build\client\src\core\Release\story_management_test.exe --evidence-dir artifacts\windows-story-management\sdk || exit /b 1
+
+      - name: Verify atomic Story management through native UI
+        if: success() || failure()
+        shell: cmd
+        run: |
+          python scripts\validate_desktop_story_management.py --binary build\client\src\Release\app_desktop.exe --qt-bin "%QT_ROOT_DIR%\bin" --expected-qt-version 6.11.3 --platform offscreen --evidence-dir artifacts\windows-story-management\native || exit /b 1
+
+      - name: Retain Windows Story management evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-story-management
+          path: artifacts/windows-story-management
+          if-no-files-found: warn
 
       - name: Probe original video forwarding exit
         if: success() || failure()
@@ -935,6 +992,15 @@ jobs:
           set -o pipefail
           mkdir -p artifacts/postgres
           python scripts/validate_story_read_state.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" 2>&1 | tee artifacts/postgres/story.log
+      - name: Verify atomic Story management with owned PostgreSQL
+        if: success() || failure()
+        env:
+          TELEGRAM_TEST_PG_DSN: postgresql://telegram_ci:ci_owned_test_password@127.0.0.1:${{ job.services.postgres.ports[5432] }}/telegram_ci
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/postgres
+          python scripts/validate_story_management.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-management 2>&1 | tee artifacts/postgres/story-management.log
+
       - name: Verify isolated PostgreSQL backup and restore
         if: success() || failure()
         env:

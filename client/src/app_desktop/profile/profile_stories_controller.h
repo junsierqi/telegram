@@ -5,18 +5,24 @@
 #include <QImage>
 #include <QObject>
 #include <QPointer>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <set>
 #include <vector>
 
 class QDialog;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QWidget;
 
 namespace telegram_like::client::app_desktop {
 
 class NativeStoriesPhotoGrid;
+class NativeStorySelectionBar;
+enum class NativeStoryGridRangePhase;
 
 // Production profile projection. Preview metadata remains in the preview provider.
 class ProfileStoriesController final : public QObject {
@@ -24,7 +30,11 @@ public:
     ProfileStoriesController(QDialog* page, std::shared_ptr<backend::ChatBackend> provider,
         std::string actor, std::function<bool()> context_valid);
     void refresh();
+    [[nodiscard]] bool management_pending() const { return management_pending_; }
     std::function<void(const backend::StoryItem&)> open_story;
+    std::function<void(QMenu*)> configure_menu;
+    std::function<void(QMenu*, const QString&, const QString&, std::function<void()>)> add_menu_action;
+    std::function<void(backend::StoryManageOperation, std::vector<std::string>, std::function<void(bool)>)> manage_stories;
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -32,10 +42,18 @@ protected:
 private:
     void load(bool append);
     void update_geometry();
+    [[nodiscard]] bool can_manage() const;
+    void show_menu(int index, QPoint position);
+    void set_selection(std::set<std::string> ids);
+    void refresh_selection(bool animated = true);
+    void select_range(int from, int to, bool selected, NativeStoryGridRangePhase phase);
+    void request_management(backend::StoryManageOperation operation, std::vector<std::string> ids);
+    void complete_management(bool applied);
 
     QPointer<QDialog> page_;
     QPointer<QWidget> section_;
     QPointer<NativeStoriesPhotoGrid> grid_;
+    QPointer<NativeStorySelectionBar> selection_bar_;
     QPointer<QLabel> status_;
     QPointer<QPushButton> more_;
     std::shared_ptr<backend::ChatBackend> provider_;
@@ -44,7 +62,11 @@ private:
     std::vector<backend::StoryItem> stories_;
     std::vector<QImage> photos_;
     std::string next_before_;
+    std::set<std::string> selected_ids_;
+    std::optional<std::set<std::string>> range_base_;
+    std::uint64_t selection_revision_ = 0;
     bool pending_ = false;
+    bool management_pending_ = false;
     bool refresh_requested_ = false;
     bool retry_append_ = false;
 };

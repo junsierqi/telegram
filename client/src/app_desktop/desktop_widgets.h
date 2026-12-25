@@ -1203,6 +1203,7 @@ enum class NativeStorySelectionAction {Clear,Forward,Delete,PostProfile,Archive,
 struct NativeStorySelectionState {
     int count=0;
     bool can_forward=false,can_delete=false,can_manage=false,all_in_profile=false,any_pinned=false;
+    bool can_toggle_pin=true;
 };
 // My Profile uses infoTopBar metrics inside its 56px overlay; standalone layers
 // use infoLayerTopBar metrics. Neither changes the cover's height or scroll.

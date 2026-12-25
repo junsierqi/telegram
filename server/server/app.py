@@ -51,6 +51,7 @@ from .protocol import (
     EmojiStatusCatalogRequestPayload,
     StoryListRequestPayload,
     StoryManageRequestPayload,
+    StoryManageBatchRequestPayload,
     StoryPhotoRequestPayload,
     StoryReadRequestPayload,
     StoryPublishRequestPayload,
@@ -1716,16 +1717,19 @@ class ServerApplication:
 
         if message_type in (MessageType.STORY_READ_REQUEST, MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_LIST_REQUEST,
                             MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MANAGE_REQUEST, MessageType.STORY_LIKE_REQUEST,
+                            MessageType.STORY_MANAGE_BATCH_REQUEST,
                             MessageType.STORY_VIEWERS_REQUEST, MessageType.STORY_MEDIA_REQUEST,
                             MessageType.STORY_DETAILS_REQUEST):
             try:
                 changes_feed = message_type in (
                     MessageType.STORY_READ_REQUEST, MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_MANAGE_REQUEST,
-                    MessageType.STORY_LIKE_REQUEST,
+                    MessageType.STORY_LIKE_REQUEST, MessageType.STORY_MANAGE_BATCH_REQUEST,
                 ) or (message_type in (MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MEDIA_REQUEST)
                       and payload.mark_viewed)
                 tracking = self.stories_service.track_feed_changes(
-                    (session.user_id,) if message_type == MessageType.STORY_PUBLISH_REQUEST else (),
+                    (session.user_id,) if message_type in (
+                        MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_MANAGE_BATCH_REQUEST,
+                    ) else (),
                     story_id=getattr(payload, "story_id", ""),
                 ) if changes_feed else nullcontext(set())
                 with tracking as story_changes:
@@ -1759,6 +1763,12 @@ class ServerApplication:
                     elif message_type == MessageType.STORY_VIEWERS_REQUEST:
                         result = self.stories_service.viewers(session.user_id, payload.story_id, payload.liked_only, payload.before)
                         kind = MessageType.STORY_VIEWERS_RESPONSE
+                    elif message_type == MessageType.STORY_MANAGE_BATCH_REQUEST:
+                        assert isinstance(payload, StoryManageBatchRequestPayload)
+                        result = self.stories_service.manage_batch(
+                            session.user_id, payload.story_ids, payload.operation, payload.request_id,
+                        )
+                        kind = MessageType.STORY_MANAGE_BATCH_RESPONSE
                     else:
                         assert isinstance(payload, StoryManageRequestPayload)
                         result = self.stories_service.manage(session.user_id, payload.story_id, payload.operation)

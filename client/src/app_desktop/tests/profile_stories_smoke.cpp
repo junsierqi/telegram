@@ -1,4 +1,5 @@
 #include "app_desktop/tests/profile_stories_smoke.h"
+#include "app_desktop/tests/profile_story_management_smoke.h"
 
 #include "app_desktop/desktop_profile_header.h"
 #include "app_desktop/profile/profile_stories_controller.h"
@@ -53,6 +54,10 @@ void verify_profile_stories(const ProfileStoriesSmokeActions& actions) {
     QFile input(folder.filePath("profile-stories-input.json"));
     require(input.open(QIODevice::ReadOnly), "Owned profile fixture input missing");
     const auto scenario = QJsonDocument::fromJson(input.readAll()).object().value("case").toString();
+    if (scenario.startsWith("manage-")) {
+        verify_profile_story_management(actions);
+        return;
+    }
     require(scenario == "refresh" || scenario == "failure" || scenario == "close" || scenario == "pagination",
         "Unknown owned profile freshness scenario");
     const auto signal = [&](const QString& name) {

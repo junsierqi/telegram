@@ -1,5 +1,19 @@
 # Current-state architecture
 
+## TASK-459 / REQ-166：自己资料页 Stories 真实管理接入
+
+本批按 D-02／P-03 继续贯通原生选择／删除／归档、Qt 无关 Core、认证后的
+Python 批量管理、相册清理及耐久回执。旧单条接口、阅读高水位和分页保持兼容。
+详细契约及验证入口见 [Story 管理](../development/story-management.md)。
+
+TASK458 的有界观测能力已有两份完整源码回归及精确提交的托管原始探测记录；
+探测未重现旧 AV，因此它不是生产崩溃修复，也不代表任一阶段完成。
+
+TASK459 的服务初验与原服务回归和后续 App／Core 构建、原生界面、物理 PG、
+平台 CI、整体验收分别记账。代码和 CI 入口存在不能代替运行结果。Stories
+置顶、归档页其余操作、完整转发及频道条件分支继续保留；完整 UI、系统与安装
+交付和前两阶段的总验收仍未关闭。移动端和 Wallet 按原定后续阶段处理。
+
 TASK-458 / REQ-165 extends the existing opt-in Windows native observer with
 numeric exception/access addresses and ordinary application COM lifecycle phases.
 Explicit native-test-only apartment/provider trials compare the unchanged original

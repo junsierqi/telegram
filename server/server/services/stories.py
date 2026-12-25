@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 import base64
 import binascii
+import re
 import secrets
 import struct
 import time
@@ -16,6 +17,7 @@ from ..protocol import ErrorCode, ServiceError, StoryAlbumRequestPayload
 from ..state import InMemoryState, StoryRecord
 from .attachment_store import AttachmentBlobStore
 from .image_metadata import png_dimensions
+from .story_management_receipts import StoryManagementReceiptChange, StoryManagementReceipts
 
 _MAX_STORY_ORDER = (1 << 53) - 1
 
@@ -25,6 +27,7 @@ class StoriesService:
         self._state = state
         self._blobs = blobs
         self._clock = clock
+        self._management_receipts = StoryManagementReceipts(state)
 
     def _feed_projection(
         self, owners: set[str], viewers: set[str],
@@ -396,31 +399,78 @@ class StoriesService:
             story = self._require(story_id)
             if story.owner_user_id != owner:
                 raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
-            if operation == "delete":
-                with self._state.persistence_guard():
-                    features = self._state.account_features.get(owner, {})
-                    collection = features.get("story_albums", {})
-                    albums = collection.get("albums", {})
-                    referenced = any(story_id in album["story_ids"] for album in albums.values())
-                    if referenced:
-                        updated = {identifier: {**album, "story_ids": [value for value in album["story_ids"] if value != story_id]}
-                                   for identifier, album in albums.items()}
-                        self._state.account_features[owner] = {**features, "story_albums": {
-                            "revision": collection["revision"] + 1, "albums": updated,
-                        }}
-                    del self._state.stories[story_id]
-                    try:
-                        self._save()
-                    except ServiceError:
-                        self._state.stories[story_id] = story
-                        if referenced:
-                            self._state.account_features[owner] = features
-                        raise
-                self.discard_media(story.storage_key)
-                return {"story_id": story_id, "removed": True}
-            updated = replace(story, on_profile=operation == "add_to_profile")
-            self._replace(story, updated)
-            return {**self._descriptor(updated, owner), "removed": False}
+            with self._state.persistence_guard():
+                discarded = self._apply_management(owner, [story], operation)
+            for key in discarded:
+                self.discard_media(key)
+            return ({"story_id": story_id, "removed": True} if operation == "delete" else
+                    {**self._descriptor(self._state.stories[story_id], owner), "removed": False})
+
+    def manage_batch(self, owner: str, story_ids: list[str], operation: str, request_id: str) -> dict:
+        if (not isinstance(operation, str) or operation not in {"delete", "add_to_profile", "remove_from_profile"}
+                or not isinstance(story_ids, list) or not 1 <= len(story_ids) <= 100
+                or any(not isinstance(value, str) or len(value) != 38 or "\0" in value for value in story_ids)
+                or len(set(story_ids)) != len(story_ids)
+                or not isinstance(request_id, str) or re.fullmatch(r"[0-9a-f]{32}", request_id) is None):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose up to 100 valid own stories.")
+        response = {"owner_user_id": owner, "operation": operation,
+                    "managed_story_ids": list(story_ids), "request_id": request_id}
+        with self._state.stories_lock, self._state.account_settings_lock:
+            with self._state.persistence_guard():
+                fingerprint = self._management_receipts.fingerprint(operation, story_ids)
+                now = self._now()
+                if self._management_receipts.replayed(owner, request_id, fingerprint, now):
+                    return response
+                stories = [self._require(identifier) for identifier in story_ids]
+                if any(story.owner_user_id != owner for story in stories):
+                    raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+                receipt = self._management_receipts.prepare(owner, request_id, fingerprint, now)
+                discarded = self._apply_management(owner, stories, operation, receipt)
+            for key in discarded:
+                self.discard_media(key)
+            return response
+
+    def _apply_management(self, owner: str, stories: list[StoryRecord], operation: str,
+                          receipt: StoryManagementReceiptChange | None = None) -> list[str]:
+        # The caller holds the Story/account locks and persistence guard. Build
+        # every replacement before publishing any staged state to the snapshot.
+        previous = {story.story_id: story for story in stories}
+        features = receipt.previous if receipt else self._state.account_features.get(owner)
+        updated_features = receipt.updated if receipt else features
+        discarded = []
+        replacements = {}
+        if operation == "delete":
+            collection = (features or {}).get("story_albums", {})
+            albums = collection.get("albums", {})
+            if any(previous.keys() & set(album["story_ids"]) for album in albums.values()):
+                updated_albums = {
+                    identifier: {**album, "story_ids": [value for value in album["story_ids"] if value not in previous]}
+                    for identifier, album in albums.items()
+                }
+                updated_features = {**(updated_features or {}), "story_albums": {
+                    "revision": collection["revision"] + 1, "albums": updated_albums,
+                }}
+            discarded = [story.storage_key for story in stories]
+        else:
+            replacements = {identifier: replace(story, on_profile=operation == "add_to_profile")
+                            for identifier, story in previous.items()}
+        if operation == "delete":
+            for identifier in previous:
+                del self._state.stories[identifier]
+        else:
+            self._state.stories.update(replacements)
+        if updated_features is not features:
+            self._state.account_features[owner] = updated_features
+        try:
+            self._save()
+        except ServiceError:
+            self._state.stories.update(previous)
+            if features is None:
+                self._state.account_features.pop(owner, None)
+            else:
+                self._state.account_features[owner] = features
+            raise
+        return discarded
 
     def _visible(self, story: StoryRecord, viewer: str, now: int) -> bool:
         owner = story.owner_user_id

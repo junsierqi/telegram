@@ -411,6 +411,8 @@ public:
     [[nodiscard]] backend::MessageResult send_story_reply(const std::string& id, const std::string& text,
         const std::string& send_key, const backend::TextFormatting& formatting = {}) override;
     [[nodiscard]] backend::StoryResult manage_story(const std::string& id, const std::string& operation) override;
+    [[nodiscard]] backend::AckResult manage_stories(const std::vector<std::string>& ids,
+        backend::StoryManageOperation operation) override;
     [[nodiscard]] backend::StoryResult set_story_like(const std::string& id, bool liked) override;
     [[nodiscard]] backend::StoryViewers story_viewers(const std::string& id, bool liked_only,
                                                        const std::string& before = {}) override;

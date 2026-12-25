@@ -872,6 +872,8 @@ class MessageType(StrEnum):
     STORY_PUBLISH_REQUEST = "story_publish_request"
     STORY_READ_REQUEST = "story_read_request"
     STORY_MANAGE_REQUEST = "story_manage_request"
+    STORY_MANAGE_BATCH_REQUEST = "story_manage_batch_request"
+    STORY_MANAGE_BATCH_RESPONSE = "story_manage_batch_response"
     STORY_LIKE_REQUEST = "story_like_request"
     STORY_VIEWERS_REQUEST = "story_viewers_request"
     STORY_VIEWERS_RESPONSE = "story_viewers_response"
@@ -3631,6 +3633,13 @@ class StoryManageRequestPayload:
     operation: str
 
 
+@dataclass(slots=True)
+class StoryManageBatchRequestPayload:
+    story_ids: list[str]
+    operation: str
+    request_id: str
+
+
 # ---- M103 group permissions + admin roles ----
 
 @dataclass(slots=True)
@@ -4800,6 +4809,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return StoryLikeRequestPayload(payload.get("story_id", ""), payload.get("liked"))
     if message_type == MessageType.STORY_MANAGE_REQUEST:
         return StoryManageRequestPayload(payload.get("story_id", ""), payload.get("operation", ""))
+    if message_type == MessageType.STORY_MANAGE_BATCH_REQUEST:
+        return StoryManageBatchRequestPayload(
+            payload.get("story_ids", []), payload.get("operation", ""), payload.get("request_id", ""),
+        )
     if message_type == MessageType.CONVERSATION_ROLE_UPDATE_REQUEST:
         return ConversationRoleUpdateRequestPayload(
             conversation_id=payload.get("conversation_id", ""),

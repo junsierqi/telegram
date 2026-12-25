@@ -991,6 +991,8 @@ struct StoryResult : AckResult {
     bool removed {false};
 };
 
+enum class StoryManageOperation { Delete, AddToProfile, RemoveFromProfile };
+
 struct StoryListResult : AckResult {
     std::vector<StoryItem> stories;
     std::string next_before;

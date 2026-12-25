@@ -154,6 +154,11 @@ def _t12():
 def _t13():
     text = WORKFLOW.read_text(encoding="utf-8")
     block = text.split("  postgres-service:\n", 1)[1]
+    # Preserve the original three gates as their own acceptance boundary. The
+    # additive Story management gate, including its actual DSN, is checked by _t21.
+    management_name = "Verify atomic Story management with owned PostgreSQL"
+    block = re.sub(r"(?ms)^      - name: " + re.escape(management_name)
+                   + r"\n.*?(?=^      - |\Z)", "", block)
     for command in ("python scripts/validate_postgres_repository.py",
                     'python scripts/validate_story_read_state.py --pg-dsn "$TELEGRAM_TEST_PG_DSN"'):
         assert command in block, f"physical PostgreSQL job must execute {command}"
@@ -170,7 +175,8 @@ def _t13():
         job = doc["jobs"]["postgres-service"]
         assert job["services"]["postgres"]["ports"] == ["5432/tcp"]
         assert "TELEGRAM_TEST_PG_DSN" not in job.get("env", {})
-        checks = [step for step in job["steps"] if "scripts/validate_" in step.get("run", "")]
+        checks = [step for step in job["steps"] if "scripts/validate_" in step.get("run", "")
+                  and step.get("name") != management_name]
         assert len(checks) == 3
         for step in checks:
             assert "job.services.postgres.ports[5432]" in step["env"]["TELEGRAM_TEST_PG_DSN"]
@@ -383,6 +389,77 @@ def _t20():
         for forbidden in ("continue-on-error:", "|| exit /b 0", "--timeout", "--silent", "--scheduled",
                           "--without-comment", "QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "QT_MEDIA_BACKEND"):
             assert forbidden not in step, f"Trial must preserve original workflow: {forbidden}"
+
+
+@scenario("story_management_runs_real_sdk_native_and_owned_pg_with_retained_evidence")
+def _t21():
+    def command(step: str, prefix: str) -> str:
+        active = [line.strip().removeprefix("run: ") for line in step.splitlines()]
+        matches = [line for line in active if line.startswith(prefix)]
+        assert len(matches) == 1, f"Missing or ambiguous active Story command: {prefix}"
+        return matches[0]
+
+    standalone = _job_step("linux-cpp", "Build standalone client_core")
+    assert "story_management_test" in standalone and "-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE" in standalone
+    sdk = _job_step("linux-cpp", "Verify standalone atomic Story management")
+    line = command(sdk, "python scripts/validate_story_management.py ")
+    assert "--binary build-core/story_management_test" in line
+    assert "--evidence-dir artifacts/linux-story-management" in line
+    retained = _job_step("linux-cpp", "Retain standalone Story management evidence")
+    assert "if: always()" in retained and "path: artifacts/linux-story-management" in retained
+    for job, build, binary, retained_name in (
+        ("linux-desktop", "build-linux", "build-linux/client/src/app_desktop", "Retain Linux build and runtime evidence"),
+        ("macos-build", "build-macos", "build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop",
+         "Retain macOS build and runtime evidence"),
+    ):
+        assert "story_management_test" in _job_step(job, "Build Qt desktop + mobile + portable targets")
+        sdk = _job_step(job, "Verify atomic Story management through SDK")
+        native = _job_step(job, "Verify atomic Story management through native UI")
+        assert "if: success() || failure()" in sdk and "if: success() || failure()" in native
+        assert "set -o pipefail" in sdk and "set -o pipefail" in native
+        sdk_line = command(sdk, "python scripts/validate_story_management.py ")
+        native_line = command(native, "python scripts/validate_desktop_story_management.py ")
+        assert f"--binary {build}/client/src/core/story_management_test" in sdk_line
+        assert "--evidence-dir artifacts/platform-story-management/sdk" in sdk_line
+        assert "| tee platform-story-management-sdk.log" in sdk_line
+        assert f"--binary {binary}" in native_line and '--qt-bin "$QT_ROOT_DIR/bin"' in native_line
+        assert "--expected-qt-version 6.11.3 --platform offscreen" in native_line
+        assert "--evidence-dir artifacts/platform-story-management/native" in native_line
+        assert "| tee platform-story-management-native.log" in native_line
+        retained = _job_step(job, retained_name)
+        assert "if: always()" in retained and "artifacts/platform-story-management" in retained
+        for step in (sdk, native):
+            for forbidden in ("continue-on-error:", "|| true", "if: false", "--api-only", "--case", "--storage", "--theme"):
+                assert forbidden not in step, f"Story matrix/failure propagation was weakened: {forbidden}"
+    assert "story_management_test" in _job_step("windows-build", "Build all targets")
+    for name, script, binary, suffix in (
+        ("Verify atomic Story management through SDK", "validate_story_management.py",
+         r"build\client\src\core\Release\story_management_test.exe", "sdk"),
+        ("Verify atomic Story management through native UI", "validate_desktop_story_management.py",
+         r"build\client\src\Release\app_desktop.exe", "native"),
+    ):
+        step = _job_step("windows-build", name)
+        assert "if: success() || failure()" in step and "shell: cmd" in step
+        line = command(step, "python scripts\\" + script + " ")
+        assert "--binary " + binary in line and rf"--evidence-dir artifacts\windows-story-management\{suffix}" in line
+        assert line.endswith("|| exit /b 1")
+        if suffix == "native":
+            assert '--qt-bin "%QT_ROOT_DIR%\\bin"' in line
+            assert "--expected-qt-version 6.11.3 --platform offscreen" in line
+        for forbidden in ("continue-on-error:", "|| exit /b 0", "if: false", "--api-only", "--case", "--storage", "--theme"):
+            assert forbidden not in step
+    retained = _job_step("windows-build", "Retain Windows Story management evidence")
+    assert "if: always()" in retained and "path: artifacts/windows-story-management" in retained
+    text = WORKFLOW.read_text(encoding="utf-8").split("  windows-build:\n", 1)[1]
+    assert text.index("      - name: Retain Windows Story management evidence\n") < text.index(
+        "      - name: Validator sweep with built binaries\n")
+    pg = _job_step("postgres-service", "Verify atomic Story management with owned PostgreSQL")
+    assert "if: success() || failure()" in pg and "set -o pipefail" in pg
+    assert "job.services.postgres.ports[5432]" in pg
+    line = command(pg, "python scripts/validate_story_management.py ")
+    assert '--pg-dsn "$TELEGRAM_TEST_PG_DSN"' in line
+    assert "--evidence-dir artifacts/postgres/story-management" in line and "| tee artifacts/postgres/story-management.log" in line
+    assert "continue-on-error:" not in pg and "|| true" not in pg
 
 
 def main() -> int:

@@ -8873,7 +8873,7 @@ struct NativeStorySelectionBar::Impl {
         const std::array<QString,5> keys={"story_select_close","story_select_forward","story_select_delete",display.all_in_profile?"archive":"story_select_profile",display.any_pinned?"unpin":"pin"};
         const std::array<QString,5> labels={"Clear Selection","Forward Selected","Delete Selected",display.all_in_profile?"Archive Story":"Post to Profile",display.any_pinned?"Unpin":"Pin"};
         for(int i=0;i<5;++i){buttons[i]->key=keys[i];buttons[i]->setAccessibleName(labels[i]);buttons[i]->setToolTip(labels[i]);buttons[i]->update();}
-        buttons[0]->setVisible(display.count>0);buttons[1]->setVisible(display.count==1&&display.can_forward);buttons[2]->setVisible(display.count>0&&display.can_delete);buttons[3]->setVisible(display.count>0&&display.can_manage);buttons[4]->setVisible(display.count>0&&display.can_manage);
+        buttons[0]->setVisible(display.count>0);buttons[1]->setVisible(display.count==1&&display.can_forward);buttons[2]->setVisible(display.count>0&&display.can_delete);buttons[3]->setVisible(display.count>0&&display.can_manage);buttons[4]->setVisible(display.count>0&&display.can_manage&&display.can_toggle_pin);
         const auto place=[this](QWidget* w,int x){w->move(q->isRightToLeft()?q->width()-x-w->width():x,0);};place(buttons[0],0);int right=layer?6:4;
         for(int i:{2,3,4,1})if(!buttons[i]->isHidden()){place(buttons[i],q->width()-right-buttons[i]->width());right+=buttons[i]->width();}
         text=QRect(buttons[0]->width(),0,std::max(0,q->width()-buttons[0]->width()-right),56);if(q->isRightToLeft())text.moveLeft(q->width()-text.x()-text.width());

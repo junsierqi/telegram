@@ -10,11 +10,13 @@
 #include <QEvent>
 #include <QImageReader>
 #include <QLabel>
+#include <QMenu>
 #include <QPainter>
 #include <QPushButton>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <iterator>
 #include <set>
 #include <thread>
 
@@ -66,6 +68,7 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
     section_->setMinimumHeight(77);
     section_->setMaximumHeight(QWIDGETSIZE_MAX);
     section_->installEventFilter(this);
+    page_->installEventFilter(this);
     more_ = new QPushButton("Show more", section_);
     more_->setObjectName("profileStoriesMore");
     more_->setAutoDefault(false);
@@ -73,9 +76,44 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
     auto* layout = qobject_cast<QVBoxLayout*>(section_->layout());
     layout->insertWidget(layout->count() - 1, more_, 0, Qt::AlignHCenter);
     connect(more_, &QPushButton::clicked, this, [this] { load(retry_append_); });
+    if (auto* cover = page->findChild<QWidget*>("profileModalHero")) {
+        selection_bar_ = new NativeStorySelectionBar(false, cover);
+        selection_bar_->actionTriggered = [this](NativeStorySelectionAction action) {
+            if (!can_manage()) {
+                return;
+            }
+            if (action == NativeStorySelectionAction::Clear) {
+                set_selection({});
+            } else if (action == NativeStorySelectionAction::Delete || action == NativeStorySelectionAction::Archive) {
+                request_management(action == NativeStorySelectionAction::Delete
+                    ? backend::StoryManageOperation::Delete : backend::StoryManageOperation::RemoveFromProfile,
+                    std::vector<std::string>(selected_ids_.begin(), selected_ids_.end()));
+            }
+        };
+    }
+    grid_->setSelectionInteractionEnabled(true);
+    grid_->contextMenuRequested = [this](int index, QPoint position) { show_menu(index, position); };
+    grid_->selectionCancelled = [this] {
+        if (can_manage()) {
+            set_selection({});
+        }
+    };
+    grid_->selectionRangeChanged = [this](int from, int to, bool selected, NativeStoryGridRangePhase phase) {
+        select_range(from, to, selected, phase);
+    };
     grid_->photoActivated = [this](int index) {
-        if (context_valid_() && page_->isVisible() && index >= 0
-            && index < static_cast<int>(stories_.size()) && open_story) {
+        if (!context_valid_() || !page_->isVisible() || index < 0 || index >= static_cast<int>(stories_.size())) {
+            return;
+        }
+        if (!selected_ids_.empty()) {
+            if (can_manage()) {
+                auto selected = selected_ids_;
+                if (!selected.erase(stories_[index].id) && selected.size() < 100) {
+                    selected.insert(stories_[index].id);
+                }
+                set_selection(std::move(selected));
+            }
+        } else if (!management_pending_ && open_story) {
             open_story(stories_[index]);
         }
     };
@@ -83,13 +121,18 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
     timer->setInterval(15000);
     connect(timer, &QTimer::timeout, this, [this] {
         if (!context_valid_()) {
+            selected_ids_.clear();
+            range_base_.reset();
+            if (selection_bar_) {
+                selection_bar_->hide();
+            }
             grid_->setPhotos({});
             grid_->hide();
             status_->clear();
             more_->hide();
             return;
         }
-        if (page_->isVisible() && !pending_) {
+        if (page_->isVisible() && !pending_ && !management_pending_) {
             refresh();
         }
     });
@@ -98,16 +141,176 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
 }
 
 void ProfileStoriesController::refresh() {
-    if (pending_) {
+    if (pending_ || management_pending_) {
         refresh_requested_ = true;
         return;
     }
     load(false);
 }
 
+bool ProfileStoriesController::can_manage() const {
+    return page_ && grid_ && selection_bar_ && context_valid_() && page_->isVisible()
+        && !pending_ && !management_pending_ && static_cast<bool>(manage_stories);
+}
+
+void ProfileStoriesController::set_selection(std::set<std::string> ids) {
+    std::erase_if(ids, [this](const auto& id) {
+        return std::none_of(stories_.begin(), stories_.end(), [&](const auto& item) {
+            return item.id == id && item.owner_user_id == actor_ && item.on_profile;
+        });
+    });
+    while (ids.size() > 100) {
+        ids.erase(std::prev(ids.end()));
+    }
+    if (ids != selected_ids_) {
+        selected_ids_ = std::move(ids);
+        ++selection_revision_;
+    }
+    range_base_.reset();
+    refresh_selection();
+}
+
+void ProfileStoriesController::refresh_selection(bool animated) {
+    if (!grid_ || !selection_bar_) {
+        return;
+    }
+    std::vector<bool> flags;
+    for (const auto& story : stories_) {
+        flags.push_back(selected_ids_.contains(story.id));
+    }
+    grid_->setSelection(std::move(flags), !selected_ids_.empty(), animated);
+    NativeStorySelectionState state;
+    state.count = static_cast<int>(selected_ids_.size());
+    state.can_delete = state.can_manage = state.all_in_profile = true;
+    state.can_toggle_pin = false;
+    selection_bar_->setState(state, animated);
+    selection_bar_->setEnabled(can_manage());
+}
+
+void ProfileStoriesController::select_range(int from, int to, bool selected, NativeStoryGridRangePhase phase) {
+    if (phase == NativeStoryGridRangePhase::Cancel) {
+        range_base_.reset();
+        refresh_selection();
+        return;
+    }
+    if (!can_manage() || from < 0 || to < 0 || from >= static_cast<int>(stories_.size())
+        || to >= static_cast<int>(stories_.size())) {
+        return;
+    }
+    if (!range_base_) {
+        range_base_ = selected_ids_;
+    }
+    auto selection = *range_base_;
+    for (int index = std::min(from, to); index <= std::max(from, to); ++index) {
+        if (selected && selection.size() < 100) {
+            selection.insert(stories_[index].id);
+        } else if (!selected) {
+            selection.erase(stories_[index].id);
+        }
+    }
+    if (phase == NativeStoryGridRangePhase::Commit) {
+        set_selection(std::move(selection));
+    } else {
+        std::vector<bool> flags;
+        for (const auto& story : stories_) {
+            flags.push_back(selection.contains(story.id));
+        }
+        grid_->setSelection(std::move(flags), !selection.empty() || !range_base_->empty());
+    }
+}
+
+void ProfileStoriesController::show_menu(int index, QPoint position) {
+    if (!can_manage() || !configure_menu || !add_menu_action || index < 0
+        || index >= static_cast<int>(stories_.size())) {
+        return;
+    }
+    const auto id = stories_[index].id;
+    const bool over_selected = selected_ids_.contains(id);
+    const std::vector<std::string> targets = over_selected
+        ? std::vector<std::string>(selected_ids_.begin(), selected_ids_.end()) : std::vector<std::string>{id};
+    const auto revision = selection_revision_;
+    const QPointer<ProfileStoriesController> owner(this);
+    const auto current = [owner, revision] {
+        return owner && owner->can_manage() && owner->selection_revision_ == revision;
+    };
+    auto* menu = new QMenu(page_);
+    menu->setObjectName("storyGridContextMenu");
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    configure_menu(menu);
+    if (selected_ids_.empty() || over_selected) {
+        add_menu_action(menu, over_selected ? "Archive" : "Archive Story", "archive", [owner, current, targets] {
+            if (current()) {
+                owner->request_management(backend::StoryManageOperation::RemoveFromProfile, targets);
+            }
+        });
+        add_menu_action(menu, over_selected ? "Delete Selected" : "Delete", "delete", [owner, current, targets] {
+            if (current()) {
+                owner->request_management(backend::StoryManageOperation::Delete, targets);
+            }
+        });
+    }
+    add_menu_action(menu, over_selected ? "Clear Selection" : "Select", "header_checklist",
+        [owner, current, id, over_selected] {
+            if (!current()) {
+                return;
+            }
+            if (over_selected) {
+                owner->set_selection({});
+            } else if (owner->selected_ids_.size() < 100) {
+                auto selected = owner->selected_ids_;
+                selected.insert(id);
+                owner->set_selection(std::move(selected));
+            }
+        });
+    menu->popup(position);
+}
+
+void ProfileStoriesController::request_management(backend::StoryManageOperation operation, std::vector<std::string> ids) {
+    if (!can_manage() || ids.empty() || ids.size() > 100 || std::any_of(ids.begin(), ids.end(), [this](const auto& id) {
+            return std::none_of(stories_.begin(), stories_.end(), [&](const auto& item) {
+                return item.id == id && item.owner_user_id == actor_ && item.on_profile;
+            });
+        })) {
+        return;
+    }
+    management_pending_ = true;
+    ++selection_revision_;
+    refresh_selection();
+    grid_->setEnabled(false);
+    const QPointer<ProfileStoriesController> owner(this);
+    manage_stories(operation, std::move(ids), [owner](bool applied) {
+        if (owner) {
+            owner->complete_management(applied);
+        }
+    });
+}
+
+void ProfileStoriesController::complete_management(bool applied) {
+    management_pending_ = false;
+    if (!page_ || !grid_ || !context_valid_()) {
+        return;
+    }
+    grid_->setEnabled(true);
+    if (applied) {
+        set_selection({});
+    }
+    refresh_selection();
+    if (applied || refresh_requested_) {
+        refresh_requested_ = false;
+        refresh();
+    }
+}
+
 bool ProfileStoriesController::eventFilter(QObject* watched, QEvent* event) {
     if (watched == section_ && event->type() == QEvent::Resize) {
         update_geometry();
+    }
+    if (watched == page_ && event->type() == QEvent::Show) {
+        QTimer::singleShot(0, this, [this] {
+            if (context_valid_()) {
+                refresh_selection(false);
+            }
+        });
     }
     return QObject::eventFilter(watched, event);
 }
@@ -121,10 +324,11 @@ void ProfileStoriesController::update_geometry() {
 }
 
 void ProfileStoriesController::load(bool append) {
-    if (!grid_ || pending_ || !context_valid_() || (append && next_before_.empty())) {
+    if (!grid_ || pending_ || management_pending_ || !context_valid_() || (append && next_before_.empty())) {
         return;
     }
     pending_ = true;
+    refresh_selection();
     retry_append_ = append;
     more_->setEnabled(false);
     if (stories_.empty()) {
@@ -200,6 +404,7 @@ void ProfileStoriesController::load(bool append) {
                 owner->more_->setEnabled(true);
                 owner->more_->show();
                 owner->update_geometry();
+                owner->refresh_selection();
                 return;
             }
             if (!append) {
@@ -221,7 +426,11 @@ void ProfileStoriesController::load(bool append) {
             }
             // Retry the failed page before advancing its pagination cursor.
             owner->next_before_ = failed_media && append ? cursor : result.next_before;
+            ++owner->selection_revision_;
+            owner->range_base_.reset();
+            auto selected = owner->selected_ids_;
             owner->grid_->setPhotos(owner->photos_, std::vector<bool>(owner->photos_.size(), true));
+            owner->set_selection(std::move(selected));
             owner->grid_->setVisible(!owner->photos_.empty());
             owner->section_->setProperty("nativeStoriesCountKnown", true);
             owner->status_->setText(owner->stories_.empty() ? "Your stories will be here."

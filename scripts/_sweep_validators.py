@@ -36,6 +36,7 @@ SOURCE_REFERENCE = {
 REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
+    "validate_desktop_story_management.py": "app_desktop",
     "validate_portable_tls.py": "portable_tls_test",
     "validate_desktop_tls_runtime.py": "app_desktop",
     "validate_windows_native_diagnostics.py": "app_desktop",
@@ -143,6 +144,7 @@ BINARY_ARGUMENTS = {
 
 # These consumers can run real Python service checks without a compiled client.
 OPTIONAL_BINARY_ARGUMENTS = {
+    "validate_story_management.py": "story_management_test",
     "validate_call_messages.py": "call_message_test",
     "validate_language_packs.py": "language_pack_sdk_test",
     "validate_notification_tones.py": "notification_tones_test",
@@ -159,6 +161,7 @@ SOURCE_MANIFEST_CONSUMERS = {
 
 # Named baseline variants; their other modes remain separate acceptance cases.
 EXTRA_ARGUMENTS = {
+    "validate_desktop_story_management.py": ["--case", "delete", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_business_bot_media_deletion_events.py": [
         "--media-kind",
         "photo"
@@ -213,6 +216,8 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_story_management.py": "--evidence-dir",
+    "validate_desktop_story_management.py": "--evidence-dir",
     "validate_portable_tls.py": "--evidence-dir",
     "validate_desktop_tls_runtime.py": "--evidence-dir",
     "validate_windows_native_diagnostics.py": "--evidence-dir",
@@ -328,6 +333,7 @@ EVIDENCE_ARGUMENTS = {
 }
 
 REQUIRED_QT = {
+    "validate_desktop_story_management.py",
     "validate_desktop_tls_runtime.py",
     "validate_desktop_pinned_messages.py",
     "validate_windows_native_diagnostics.py",
@@ -381,6 +387,7 @@ REQUIRED_QT = {
 }
 
 QT_ARGUMENTS = {
+    "validate_desktop_story_management.py",
     "validate_desktop_tls_runtime.py",
     "validate_desktop_pinned_messages.py",
     "validate_windows_native_diagnostics.py",

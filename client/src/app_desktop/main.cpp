@@ -24373,11 +24373,89 @@ protected:
         };
     }
 
+    void manage_project_profile_stories(QPointer<QDialog> page,
+        QPointer<desktop_ui::ProfileStoriesController> controller, std::function<bool()> current,
+        backend::StoryManageOperation operation, std::vector<std::string> ids, std::function<void(bool)> complete) {
+        using Operation = backend::StoryManageOperation;
+        if (!page || !controller || !current() || !page->isVisible() || !modal_host_
+            || modal_host_->activeDialog() != page || ids.empty() || ids.size() > 100
+            || (operation != Operation::Delete && operation != Operation::RemoveFromProfile)) {
+            complete(false);
+            return;
+        }
+        const bool deleting = operation == Operation::Delete;
+        const int count = static_cast<int>(ids.size());
+        const auto text = deleting
+            ? (count == 1 ? QStringLiteral("Are you sure you want to delete this story?")
+                          : QString("Are you sure you want to delete %1 stories?").arg(count))
+            : (count == 1 ? QStringLiteral("Do you want to hide this story from your profile?")
+                          : QString("Do you want to remove %1 stories from your profile?").arg(count));
+        auto* dialog = new NativeMessageDialog(this, {}, text, QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No, deleting ? "Delete" : "OK", "Cancel", deleting);
+        dialog->setObjectName("storyGridConfirmModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        const QPointer<NativeMessageDialog> confirmation(dialog);
+        const auto applied = std::make_shared<bool>(false);
+        QObject::connect(dialog, &QDialog::finished, dialog,
+            [complete = std::move(complete), applied] { complete(*applied); });
+        dialog->setConfirmationHandler([this, page, controller, current, confirmation, applied,
+                                        operation, ids = std::move(ids), deleting, count] {
+            if (!confirmation || confirmation->property("projectStoryManagementSaving").toBool()) {
+                return;
+            }
+            if (!page || !controller || !current() || !modal_host_
+                || modal_host_->activeDialog() != confirmation) {
+                confirmation->setErrorMessage("This Story selection is no longer active.");
+                return;
+            }
+            confirmation->setProperty("projectStoryManagementSaving", true);
+            confirmation->standardButton(QMessageBox::Yes)->setEnabled(false);
+            run_project_invite_task(confirmation, [operation, ids](auto& provider) {
+                return provider.manage_stories(ids, operation);
+            }, [this, page, controller, current, confirmation, applied, deleting, count](const backend::AckResult& result) {
+                if (!confirmation || !page || !controller || !current()) {
+                    return;
+                }
+                confirmation->setProperty("projectStoryManagementSaving", false);
+                confirmation->standardButton(QMessageBox::Yes)->setEnabled(true);
+                if (!result.ok) {
+                    confirmation->setErrorMessage(result.error_message.empty()
+                        ? QStringLiteral("Could not confirm these Story changes. Try again.") : qstr(result.error_message));
+                    controller->refresh();
+                    return;
+                }
+                *applied = true;
+                // The modal host removes this exact sheet, including when another
+                // sheet covers it. It never dismisses the unrelated top sheet.
+                confirmation->accept();
+                if (!deleting && page && current() && modal_host_ && modal_host_->activeDialog() == page) {
+                    show_story_feedback(desktop_ui::NativeStoryFeedbackKind::Archive, count, page);
+                }
+            }, false);
+        });
+        QObject::connect(page, &QDialog::finished, dialog, &QDialog::reject);
+        present_dialog(dialog);
+        dialog->standardButton(QMessageBox::No)->setFocus();
+    }
+
     void setup_own_profile_stories(QDialog* page){
         if (uses_project_backend()) {
+            const auto current = own_photo_context(page);
             auto* controller = new desktop_ui::ProfileStoriesController(
-                page, client_, store_.current_user_id(), own_photo_context(page));
+                page, client_, store_.current_user_id(), current);
             const auto guarded = QPointer<desktop_ui::ProfileStoriesController>(controller);
+            controller->configure_menu = [this](QMenu* menu) { configure_telegram_menu(menu); };
+            controller->add_menu_action = [this](QMenu* menu, const QString& text, const QString& icon,
+                                                std::function<void()> action) {
+                auto* item = add_native_icon_menu_action(menu, text, icon, std::move(action));
+                if (icon == "delete") {
+                    item->setProperty("nativeMenuAttention", true);
+                }
+            };
+            controller->manage_stories = [this, page = QPointer<QDialog>(page), guarded, current]
+                (backend::StoryManageOperation operation, std::vector<std::string> ids, std::function<void(bool)> complete) {
+                manage_project_profile_stories(page, guarded, current, operation, std::move(ids), std::move(complete));
+            };
             controller->open_story = [this, guarded](const backend::StoryItem& item) {
                 show_project_story_photo(item, [guarded] {
                     if (guarded) {
@@ -52658,9 +52736,93 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             connect_for_direct_workflow_smoke();
             desktop_ui::ProfileStoriesSmokeActions actions;
             actions.evidence = qstr(args_.smoke_save_dir);
-            actions.open_profile = [this]() -> QDialog* {
+            actions.host = this;
+            const auto profile = std::make_shared<QPointer<QDialog>>();
+            actions.open_profile = [this, profile]() -> QDialog* {
                 show_profile_reference_dialog();
-                return qobject_cast<QDialog*>(first_top_level("profileModal"));
+                *profile = qobject_cast<QDialog*>(first_top_level("profileModal"));
+                return profile->data();
+            };
+            actions.active = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+            actions.cover = [this] {
+                auto* page = new QDialog(this);
+                page->setObjectName("storyManagementUnrelatedCover");
+                page->setAttribute(Qt::WA_DeleteOnClose);
+                page->resize(220, 120);
+                present_dialog(page);
+                return page;
+            };
+            actions.switch_account = [this, profile] {
+                const auto source_provider = client_;
+                const auto source_actor = store_.current_user_id();
+                const auto source_runtime = account_runtimes().find(source_provider);
+                const auto source_generation = session_generation_;
+                const auto* controller = profile->data() ? dynamic_cast<desktop_ui::ProfileStoriesController*>(
+                    profile->data()->findChild<QObject*>("projectProfileStoriesController")) : nullptr;
+                const bool pending = controller && controller->management_pending();
+                if (!pending || !active_account_connection_ || !source_runtime || !source_runtime->session()->valid()) {
+                    throw std::runtime_error("Owned pending Story source account missing");
+                }
+                desktop_ui::AccountActivation activation;
+                activation.connection = *active_account_connection_;
+                activation.identifier = "bob";
+                activation.provider = backend::make_backend(activation.connection.provider);
+                const auto& connection = activation.connection;
+                const auto connected = activation.provider && (connection.tls
+                    ? activation.provider->connect_tls(connection.host, connection.port,
+                        connection.insecure_skip_verify, connection.server_name)
+                    : activation.provider->connect(connection.host, connection.port));
+                if (!connected) {
+                    throw std::runtime_error("Owned replacement Story account could not connect");
+                }
+                activation.authentication = activation.provider->login("bob", "bob_pw", "story-management-bob");
+                activation.synchronization = activation.provider->conversation_sync();
+                if (!activation.authentication.ok || !activation.synchronization.ok
+                    || activation.authentication.user_id == source_actor) {
+                    throw std::runtime_error("Owned replacement Story identity missing");
+                }
+                desktop_ui::DesktopChatStore canonical;
+                canonical.set_account_scope("story-management-bob");
+                canonical.set_current_user(activation.authentication.user_id);
+                canonical.apply_sync(activation.synchronization);
+                const auto account_key = account_runtime_key(activation);
+                std::unique_ptr<desktop_ui::PreparedAccountSession> prepared;
+                const auto runtime = account_runtimes().adopt(account_key, activation, std::move(canonical), prepared);
+                if (!runtime || !runtime->session()->valid()) {
+                    throw std::runtime_error("Owned replacement Story runtime missing");
+                }
+                prepare_account_view_switch(false);
+                client_ = activation.provider;
+                static_cast<telegram_like::client::chat::ChatStore&>(store_) = runtime->session()->fork_view();
+                presented_session_ = runtime->session();
+                runtime->view_owner = this;
+                active_saved_account_key_ = account_key;
+                logged_in_ = true;
+                account_runtimes().set_active(account_key);
+                if (!account_windows().bind(account_key, this)) {
+                    throw std::runtime_error("Owned replacement Story window could not bind");
+                }
+                apply_account_connection_fields(activation);
+                render_store();
+                const QJsonObject witness{
+                    {"source_actor", qstr(source_actor)}, {"target_actor", qstr(store_.current_user_id())},
+                    {"provider_changed", client_ != source_provider},
+                    {"session_changed", client_->session_id() != source_provider->session_id()},
+                    {"generation_changed", session_generation_ > source_generation},
+                    {"source_retained", account_runtimes().find(source_provider) == source_runtime
+                        && source_runtime->session()->valid() && source_provider->user_id() == source_actor},
+                    {"source_store_preserved", source_runtime->session()->store().current_user_id() == source_actor},
+                    {"independent_store", &store_.conversation_view() != &source_runtime->session()->store().conversation_view()},
+                    {"canonical_target", presented_session_ == runtime->session() && active_saved_account_key_ == account_key
+                        && store_.current_user_id() == client_->user_id()
+                        && &store_.conversation_view() == &runtime->session()->store().conversation_view()},
+                    {"source_request_pending", pending},
+                };
+                const auto bytes = QJsonDocument(witness).toJson(QJsonDocument::Compact);
+                QFile output(QDir(qstr(args_.smoke_save_dir)).filePath("management-account-switch.json"));
+                if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size()) {
+                    throw std::runtime_error("Owned Story account switch witness could not be saved");
+                }
             };
             desktop_ui::verify_profile_stories(actions);
             qApp->exit(0);
