@@ -69,3 +69,20 @@ status records as `windows-native-diagnostic-probes` before the full sweep start
 This allows exact-head stack observations to be read while overall regression
 continues. Existing complete Windows evidence remains separately retained.
 Source wiring checks do not substitute for actual hosted execution or a causal fix.
+
+Exact head `abc2f76` early evidence retained a successful video-files exit and a
+120-second pinned SQLite startup timeout. Its sampled QtGui RVA `0x9ccc8`
+corresponds to the instruction after `MessageBoxW` in the local Qt 6.11.3 DLL;
+the Qt source displays that dialog when platform integration cannot initialize.
+Hosted/local DLL identity has not been independently matched, so this is a
+callsite correlation. The pinned harness also hardcoded a local Qt root while
+CI installs elsewhere, a separate confirmed configuration defect.
+
+The pinned harness now accepts `--qt-bin` and derives DLL/plugin directories from
+that runtime. Early CI and the full sweep both supply the installed Qt path.
+`TELEGRAM_QT_BIN` and the previous local default remain available for direct
+invocations. Missing bin/platform-plugin directories fail before fixtures launch;
+the success manifest retains selected paths. Native assertions and the original
+120-second deadline remain unchanged. Actual new-head hosted execution is still
+required to close the timeout cause; one video success does not close its older
+intermittent access violation.

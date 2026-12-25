@@ -679,7 +679,7 @@ jobs:
       - name: Probe original pinned startup
         if: success() || failure()
         shell: cmd
-        run: python scripts\validate_desktop_pinned_messages.py --binary build\client\src\Release\app_desktop.exe --store sqlite --mode normal --evidence artifacts\windows-native-probes\pinned || exit /b 1
+        run: python scripts\validate_desktop_pinned_messages.py --binary build\client\src\Release\app_desktop.exe --qt-bin "%QT_ROOT_DIR%\bin" --store sqlite --mode normal --evidence artifacts\windows-native-probes\pinned || exit /b 1
 
       - name: Retain early Windows native stack evidence
         if: always()

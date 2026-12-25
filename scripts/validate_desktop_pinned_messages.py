@@ -33,7 +33,14 @@ from server.server.protocol import MessageType
 from server.server.services.group_policy import GroupPermission
 
 
-def native_case(binary: Path, evidence: Path, store: str, theme: str, mode: str) -> None:
+def native_case(binary: Path, evidence: Path, store: str, theme: str, mode: str,
+                qt_bin: Path | None = None) -> None:
+    if qt_bin is None:
+        qt_bin = Path(os.environ.get("TELEGRAM_QT_BIN", "C:/Qt/6.11.3/msvc2022_64/bin"))
+    qt_bin = qt_bin.resolve()
+    plugins = qt_bin.parent / "plugins"
+    assert qt_bin.is_dir(), f"Qt bin directory missing: {qt_bin}"
+    assert (plugins / "platforms").is_dir(), f"Qt platform plugin directory missing: {plugins}"
     evidence.mkdir(parents=True, exist_ok=False)
     names = subprocess.check_output(["git", "ls-files", "client", "server", "shared", "scripts"], cwd=ROOT,
                                     text=True).splitlines()
@@ -138,10 +145,9 @@ def native_case(binary: Path, evidence: Path, store: str, theme: str, mode: str)
                         })
                         assert result["type"] == "group_policy_response"
                 environment = dict(os.environ)
-                qt = Path("C:/Qt/6.11.3/msvc2022_64")
                 environment.update(QT_QPA_PLATFORM="offscreen", QT_QPA_FONTDIR="C:/Windows/Fonts", QT_SCALE_FACTOR="1",
-                                   TELEGRAM_LIKE_THEME=theme, PATH=str(qt / "bin") + os.pathsep + environment.get("PATH", ""),
-                                   QT_PLUGIN_PATH=str(qt / "plugins"), QT_QPA_PLATFORM_PLUGIN_PATH=str(qt / "plugins/platforms"))
+                                   TELEGRAM_LIKE_THEME=theme, PATH=str(qt_bin) + os.pathsep + environment.get("PATH", ""),
+                                   QT_PLUGIN_PATH=str(plugins), QT_QPA_PLATFORM_PLUGIN_PATH=str(plugins / "platforms"))
                 user = "bob" if mode == "readonly" else "alice"
                 command = [str(binary), "--ui-pinned-messages-smoke", "--host", server.server_address[0],
                            "--port", str(server.server_address[1]), "--user", user, "--password", user + "_pw",
@@ -204,6 +210,8 @@ def native_case(binary: Path, evidence: Path, store: str, theme: str, mode: str)
         (evidence / "manifest.json").write_text(json.dumps({
             "result": "PASS", "store": store, "theme": theme, "mode": mode, "requests": requests,
             "binary_sha256": binary_hash, "process_timeout_seconds": 120, "native_wait_ms": 10000,
+            "qt_bin": str(qt_bin), "qt_plugin_path": str(plugins),
+            "qt_platform_plugin_path": str(plugins / "platforms"),
             "boundary": "real-product-path Qt Widgets and native mouse/TCP/durable reload; dropped acknowledgment is fixture-only; no physical Windows or pixel-equivalence claim",
         }, indent=2), encoding="utf-8")
     print("[ok] actual pinned history", store, theme, mode, flush=True)
@@ -212,6 +220,8 @@ def native_case(binary: Path, evidence: Path, store: str, theme: str, mode: str)
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--qt-bin", type=Path,
+                        default=Path(os.environ.get("TELEGRAM_QT_BIN", "C:/Qt/6.11.3/msvc2022_64/bin")))
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--mode", choices=("normal", "drop", "readonly", "conflict"))
     parser.add_argument("--store", choices=("json", "sqlite"))
@@ -220,4 +230,5 @@ if __name__ == "__main__":
         if arguments.store and arguments.store != storage:
             continue
         for case in (arguments.mode,) if arguments.mode else ("normal", "drop", "readonly", "conflict"):
-            native_case(arguments.binary.resolve(strict=True), arguments.evidence / (storage + "-" + case), storage, appearance, case)
+            native_case(arguments.binary.resolve(strict=True), arguments.evidence / (storage + "-" + case),
+                        storage, appearance, case, arguments.qt_bin)

@@ -1,5 +1,15 @@
 # Current-state architecture
 
+TASK-455 / REQ-162 makes the pinned native harness use its selected `--qt-bin`
+runtime for DLL and platform-plugin paths. The early Windows probe passes the
+installed CI runtime; the full sweep supplies the same argument through its
+existing Qt routing. Missing runtime/plugin directories fail before fixture
+startup. The optional local default and `TELEGRAM_QT_BIN` remain compatible.
+Original pinned UI/API/durable assertions and 120-second deadline are retained;
+runtime paths join the existing manifest. Exact453 timeout/dialog observations,
+local non-default-runtime checks and later hosted causal acceptance remain
+distinct. Product App/Core/service behavior and both stage checkpoints stay open.
+
 TASK-454 / REQ-161 adds an explicit owned-instance PostgreSQL backup acceptance
 wrapper around the unchanged existing application snapshot check. A unique fresh
 database receives the destructive roundtrip; cleanup is bound to its created OID,

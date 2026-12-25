@@ -265,7 +265,8 @@ def _t16():
          (r'--qt-bin "%QT_ROOT_DIR%\bin"', "--case video-files", "--theme light",
           "--platform offscreen", r"--evidence-dir artifacts\windows-native-probes\video-files")),
         ("Probe original pinned startup", r"python scripts\validate_desktop_pinned_messages.py",
-         ("--store sqlite", "--mode normal", r"--evidence artifacts\windows-native-probes\pinned")),
+         (r'--qt-bin "%QT_ROOT_DIR%\bin"', "--store sqlite", "--mode normal",
+          r"--evidence artifacts\windows-native-probes\pinned")),
     )
     for name, command, arguments in cases:
         step = _job_step("windows-build", name)

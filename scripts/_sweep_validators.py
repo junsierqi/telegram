@@ -324,6 +324,7 @@ EVIDENCE_ARGUMENTS = {
 }
 
 REQUIRED_QT = {
+    "validate_desktop_pinned_messages.py",
     "validate_windows_native_diagnostics.py",
     "validate_desktop_language_packs.py",
     "validate_archive_windows.py",
@@ -375,6 +376,7 @@ REQUIRED_QT = {
 }
 
 QT_ARGUMENTS = {
+    "validate_desktop_pinned_messages.py",
     "validate_windows_native_diagnostics.py",
     "validate_desktop_language_packs.py",
     "validate_archive_windows.py",
