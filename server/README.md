@@ -191,3 +191,20 @@ email delivery and injected failures have explicit fixture boundaries.
 PostgreSQL repository and feature checks are separate from the JSON/SQLite
 checks above. Passing these checks does not establish complete desktop pages,
 physical media, platform integration, installation or either whole stage.
+
+For application-level PostgreSQL backup/restore acceptance, use an explicitly
+owned loopback test instance and a fresh evidence directory:
+
+~~~powershell
+python scripts/test_owned_postgres_backup.py
+python scripts/validate_owned_postgres_backup.py --owned-instance --evidence-dir artifacts/owned-postgres-backup
+~~~
+
+Set `TELEGRAM_TEST_PG_DSN` for that owned instance before the second command. The
+wrapper requires explicit host, port, user and parent database; it creates a
+separate unique database and invokes the unchanged existing backup check there.
+Its captured database identity must still match before cleanup. It never runs
+the destructive stripped-snapshot check on the parent database and never uses
+the legacy development DSN default. The generic sweep reports this tool as
+external-only; the owned CI job invokes it explicitly and retains its logs/proof.
+Injected ownership tests are labelled separately from physical database runs.

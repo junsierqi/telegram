@@ -1,5 +1,14 @@
 # Current-state architecture
 
+TASK-454 / REQ-161 adds an explicit owned-instance PostgreSQL backup acceptance
+wrapper around the unchanged existing application snapshot check. A unique fresh
+database receives the destructive roundtrip; cleanup is bound to its created OID,
+and the parent is never pruned/restored. Ownership/error units are labelled as
+injected fixtures, separately from real PG runs. The owned CI job retains its
+original repository/Story checks and adds the wrapper with per-step dynamic DSN
+and pipefail evidence. Production service/Core/API/UI code stays unchanged;
+physical local/candidate/hosted results and overall stage status remain in the ledger.
+
 TASK-453 / REQ-160 routes the unchanged original video-files and SQLite-normal
 pinned commands into independent Windows CI probes after the existing native
 gates. Narrow log/status evidence is always uploaded before the central sweep;

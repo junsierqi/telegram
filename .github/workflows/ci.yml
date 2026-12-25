@@ -886,6 +886,16 @@ jobs:
           set -o pipefail
           mkdir -p artifacts/postgres
           python scripts/validate_story_read_state.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" 2>&1 | tee artifacts/postgres/story.log
+      - name: Verify isolated PostgreSQL backup and restore
+        if: success() || failure()
+        env:
+          TELEGRAM_TEST_PG_DSN: postgresql://telegram_ci:ci_owned_test_password@127.0.0.1:${{ job.services.postgres.ports[5432] }}/telegram_ci
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/postgres
+          python scripts/test_owned_postgres_backup.py
+          python scripts/validate_owned_postgres_backup.py --owned-instance --evidence-dir artifacts/postgres/backup-restore 2>&1 | tee artifacts/postgres/backup-restore.log
+
       - name: Retain physical PostgreSQL results
         if: always()
         uses: actions/upload-artifact@v4

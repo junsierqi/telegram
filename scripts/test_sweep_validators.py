@@ -77,6 +77,10 @@ class ValidatorSweepTest(unittest.TestCase):
                 continue
             plan = self.plan(path.name, platform="win32")
             with self.subTest(consumer=path.name):
+                if path.name in sweep.EXTERNAL_ONLY:
+                    self.assertIn("SKIP_EXTERNAL", plan.skip)
+                    self.assertFalse(plan.command)
+                    continue
                 self.assertFalse(plan.skip)
                 self.assertFalse(required - set(plan.command), required - set(plan.command))
                 accepted = {

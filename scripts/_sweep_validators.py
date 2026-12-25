@@ -19,6 +19,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 
 EXTERNAL_ONLY = {
+    "validate_owned_postgres_backup.py",
     "validate_docker_deploy.py",
     "validate_postgres_backup_restore.py",
     "validate_postgres_repository.py",

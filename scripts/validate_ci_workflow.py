@@ -161,7 +161,7 @@ def _t13():
     assert "job.services.postgres.ports[5432]" in block
     assert "pg_isready" in block
     assert '"psycopg[binary]>=3.2,<4"' in block
-    assert block.count("set -o pipefail") == 2
+    assert block.count("set -o pipefail") == 3
     assert "tee artifacts/postgres/repository.log" in block
     assert "tee artifacts/postgres/story.log" in block
     assert "if: always()" in block and "actions/upload-artifact@v4" in block
@@ -171,7 +171,7 @@ def _t13():
         assert job["services"]["postgres"]["ports"] == ["5432/tcp"]
         assert "TELEGRAM_TEST_PG_DSN" not in job.get("env", {})
         checks = [step for step in job["steps"] if "scripts/validate_" in step.get("run", "")]
-        assert len(checks) == 2
+        assert len(checks) == 3
         for step in checks:
             assert "job.services.postgres.ports[5432]" in step["env"]["TELEGRAM_TEST_PG_DSN"]
 
@@ -305,6 +305,22 @@ def _t17():
     assert "if: success() || failure()" in sweep, "Full sweep must run even after a probe fails"
     assert "continue-on-error:" not in sweep and "|| exit /b 0" not in sweep
     assert "--evidence-root artifacts\\windows-sweep --result-json artifacts\\windows-results.json" in sweep
+
+
+@scenario("owned_postgres_backup_uses_explicit_fresh_database_wrapper")
+def _t18():
+    step = _job_step("postgres-service", "Verify isolated PostgreSQL backup and restore")
+    assert "if: success() || failure()" in step
+    assert "job.services.postgres.ports[5432]" in step
+    assert "TELEGRAM_TEST_PG_DSN:" in step
+    assert "set -o pipefail" in step
+    assert "python scripts/test_owned_postgres_backup.py" in step
+    assert ("python scripts/validate_owned_postgres_backup.py --owned-instance "
+            "--evidence-dir artifacts/postgres/backup-restore 2>&1 | tee artifacts/postgres/backup-restore.log") in step
+    assert "continue-on-error:" not in step and "|| true" not in step
+    assert "python scripts/validate_postgres_backup_restore.py" not in step
+    evidence = _job_step("postgres-service", "Retain physical PostgreSQL results")
+    assert "if: always()" in evidence and "path: artifacts/postgres" in evidence
 
 
 def main() -> int:
