@@ -1,5 +1,25 @@
 # Language publication and portable client resources
 
+## Bundled Han font fallback
+
+The desktop embeds the unchanged static Noto Sans CJK SC Regular font from
+Noto CJK Sans 2.004, commit `523d033d6cb47f4a80c58a35753646f5c3608a78`.
+The original OFL license, Adobe copyright and pinned hashes accompany the font
+under `assets/localization/fonts`. Registration runs with the existing native
+font initializer. Qt 6.8 and later use the application Han script fallback API;
+the existing older Qt source baseline remains compilable through a version guard.
+The four canonical Open Sans assets and primary Latin family retain their contract.
+
+This supplies application resources without installing system fonts. It addresses
+the actual Windows CI title missing-glyph failure observed at commit 8d6ed76;
+Linux and both macOS architectures rendered those language fixtures successfully.
+The native tags check verifies embedded bytes, license, provenance, actual family
+and required Chinese glyphs separately from the existing shaped UI glyph probes
+and Latin-only missing-font controls. Current application builds, raw light/dark
+renders and new exact-head hosted Windows feedback are required for acceptance.
+This regular font does not establish all regional forms, weights or complete
+translations. Fresh-install language selection and automatic refresh remain open.
+
 TASK-441 adds a Qt independent `format_language_text` helper for owned plain text.
 The canonical original template defines allowed ASCII letter/digit/underscore tags.
 All original arguments must be supplied; translated text may omit tags but cannot

@@ -7,6 +7,7 @@
 #include "app_desktop/desktop_icon_mask.h"
 
 #include <QCache>
+#include <QDebug>
 #include <QFile>
 #include <QFontDatabase>
 #include <QFontMetrics>
@@ -599,6 +600,16 @@ FontRegistration register_native_fonts() {
         result.italic = load("OpenSans-Italic.ttf");
         result.semibold = load("OpenSans-SemiBold.ttf");
         result.semibold_italic = load("OpenSans-SemiBoldItalic.ttf");
+        const auto han_family = QStringLiteral("Noto Sans CJK SC");
+        const auto han_font = QFontDatabase::addApplicationFont(
+            QStringLiteral(":/localization/fonts/NotoSansCJKsc-Regular.otf"));
+        if (han_font >= 0 && QFontDatabase::applicationFontFamilies(han_font).contains(han_family)) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+            QFontDatabase::addApplicationFallbackFontFamily(QChar::Script_Han, han_family);
+#endif
+        } else {
+            qWarning("Could not load the bundled Han fallback font.");
+        }
         return result;
     }();
     return registration;

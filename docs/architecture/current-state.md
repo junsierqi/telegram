@@ -1,5 +1,19 @@
 # Current-state architecture
 
+TASK-449 / REQ-156 bundles an unchanged pinned static Noto Sans CJK SC Regular
+font, original OFL license and copyright/provenance as desktop resources. Native
+initialization selects it as application Han fallback on Qt 6.8 and later, with
+an older-version compilation guard. The canonical Open Sans contract, primary
+Latin family, Qt-free Core and service authorization remain unchanged. Native
+language tags add embedded-resource/family/glyph diagnostics while retaining
+the existing shaped UI positives and Latin-only missing-glyph negatives.
+This addresses the observed 8d6ed76 hosted Windows title missing glyph; that run
+skipped the following central sweep. Linux and both macOS architectures produced
+readable language frames, but new exact-head Windows and overall acceptance are
+still required. Earlier Windows video exit and pinned startup causes remain open.
+TASK-448 public language APIs are locally verified; actual prelogin desktop entry,
+complete UI/system/install delivery and both stage checkpoints remain unfinished.
+
 TASK-445 / REQ-152 adds Linux CJK runtime font prerequisites and a retained
 fontconfig resolution log. Native language acceptance inspects actual Qt shaped
 glyphs for cached titles, Settings values and Away dates, with diagnostic JSON

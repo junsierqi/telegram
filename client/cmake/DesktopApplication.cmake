@@ -422,6 +422,13 @@ file(GLOB_RECURSE TELEGRAM_CONTROL_ASSETS CONFIGURE_DEPENDS
 qt_add_resources(app_desktop desktop_control_assets PREFIX "/controls"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/controls"
     FILES ${TELEGRAM_CONTROL_ASSETS})
+set(TELEGRAM_LANGUAGE_FONT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/localization/fonts")
+qt_add_resources(app_desktop desktop_language_font_assets PREFIX "/localization/fonts"
+    BASE "${TELEGRAM_LANGUAGE_FONT_ROOT}"
+    FILES
+        "${TELEGRAM_LANGUAGE_FONT_ROOT}/NotoSansCJKsc-Regular.otf"
+        "${TELEGRAM_LANGUAGE_FONT_ROOT}/OFL.txt"
+        "${TELEGRAM_LANGUAGE_FONT_ROOT}/SOURCE.json")
 file(GLOB TELEGRAM_PEER_QR_ASSETS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/peer_qr/*.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/peer_qr/*.tgs")

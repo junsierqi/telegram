@@ -13,6 +13,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QFontMetrics>
 #include <QGlyphRun>
 #include <QJsonArray>
@@ -153,7 +154,55 @@ void result(const LanguagePacksSmokeActions& actions, const QDir& folder, const 
     write(folder.filePath("language-"+phase+"-result.json"), QJsonDocument(proof).toJson());
 }
 
+void verify_bundled_han_font(const QDir& folder) {
+    const auto metadata = QJsonDocument::fromJson(read(
+        QStringLiteral(":/localization/fonts/SOURCE.json"))).object();
+    const auto family = QStringLiteral("Noto Sans CJK SC");
+    const auto font = read(QStringLiteral(":/localization/fonts/NotoSansCJKsc-Regular.otf"));
+    const auto license = read(QStringLiteral(":/localization/fonts/OFL.txt"));
+    const auto font_hash = QCryptographicHash::hash(font, QCryptographicHash::Sha256).toHex();
+    const auto license_hash = QCryptographicHash::hash(license, QCryptographicHash::Sha256).toHex();
+    require(metadata.value("schema").toInt() == 1 && metadata.value("modified").isBool()
+        && !metadata.value("modified").toBool() && metadata.value("font_family").toString() == family
+        && metadata.value("upstream_commit").toString() == "523d033d6cb47f4a80c58a35753646f5c3608a78"
+        && metadata.value("copyright").toString().contains("Adobe"),
+        "Bundled Han font provenance or original copyright notice missing");
+    require(font.size() == 16437364 && font.startsWith("OTTO")
+        && font_hash == "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
+        && QString::fromLatin1(font_hash) == metadata.value("sha256").toString()
+        && license_hash == "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+        && QString::fromLatin1(license_hash) == metadata.value("license_sha256").toString()
+        && license.contains("SIL OPEN FONT LICENSE Version 1.1"),
+        "Bundled Han font or original license bytes differ from the pinned source");
+    QFont requested(family);
+    requested.setPixelSize(14);
+    requested.setStyleStrategy(QFont::NoFontMerging);
+    const auto raw = QRawFont::fromFont(requested);
+    const auto sample = QString::fromUtf8("语言简体中文设置时间日期次位成员订阅者");
+    const auto glyphs = raw.glyphIndexesForString(sample);
+    require(raw.isValid() && raw.familyName() == family && glyphs.size() == sample.size()
+        && std::all_of(glyphs.begin(), glyphs.end(), [](quint32 glyph) { return glyph != 0; }),
+        "Actual registered bundled Han font cannot render the required Chinese characters");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    const auto fallback_registered = QFontDatabase::applicationFallbackFontFamilies(QChar::Script_Han).contains(family);
+    require(fallback_registered, "Bundled Han family is not registered as an application script fallback");
+#else
+    const auto fallback_registered = false;
+#endif
+    require(QApplication::font().family() == "Open Sans", "Han fallback changed the primary Latin family");
+    QJsonArray glyph_ids;
+    for (const auto glyph : glyphs) {
+        glyph_ids.push_back(int(glyph));
+    }
+    write(folder.filePath("language-bundled-font.json"), QJsonDocument(QJsonObject{
+        {"font_sha256", QString::fromLatin1(font_hash)}, {"license_sha256", QString::fromLatin1(license_hash)},
+        {"source_commit", metadata.value("upstream_commit")}, {"copyright", metadata.value("copyright")},
+        {"family", raw.familyName()}, {"sample", sample}, {"glyph_ids", glyph_ids}, {"missing_glyphs", 0},
+        {"primary_family", QApplication::font().family()}, {"han_fallback_registered", fallback_registered}}).toJson());
+}
+
 void verify_tags(const LanguagePacksSmokeActions& actions, const QDir& folder) {
+    verify_bundled_han_font(folder);
     const QDate date(2026, 5, 9);
     const QTime time(12, 34);
     const auto clock = QLocale().toString(time, QLocale::ShortFormat);
