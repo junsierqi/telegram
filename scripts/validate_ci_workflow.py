@@ -257,6 +257,56 @@ def _t15():
                 assert f"artifacts/{evidence}" in step
 
 
+@scenario("windows_original_fault_probes_keep_independent_failures")
+def _t16():
+    cases = (
+        ("Probe original video forwarding exit",
+         r"python scripts\validate_desktop_photo_album_forward_batches.py",
+         (r'--qt-bin "%QT_ROOT_DIR%\bin"', "--case video-files", "--theme light",
+          "--platform offscreen", r"--evidence-dir artifacts\windows-native-probes\video-files")),
+        ("Probe original pinned startup", r"python scripts\validate_desktop_pinned_messages.py",
+         ("--store sqlite", "--mode normal", r"--evidence artifacts\windows-native-probes\pinned")),
+    )
+    for name, command, arguments in cases:
+        step = _job_step("windows-build", name)
+        assert "if: success() || failure()" in step, f"{name} must run after the other probe fails"
+        assert "shell: cmd" in step and command in step
+        assert r"--binary build\client\src\Release\app_desktop.exe" in step
+        assert "|| exit /b 1" in step, f"{name} must preserve its nonzero exit"
+        for argument in arguments:
+            assert argument in step, f"{name} missing original selection: {argument}"
+        for forbidden in ("continue-on-error:", "|| exit /b 0", "--silent", "--scheduled",
+                          "--without-comment", "--timeout"):
+            assert forbidden not in step, f"{name} must not alter the original workflow: {forbidden}"
+
+
+@scenario("windows_probe_evidence_precedes_full_regression_after_failure")
+def _t17():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    block = text.split("  windows-build:\n", 1)[1]
+    block = re.split(r"\n  [a-z][a-z0-9-]*:\n", block, maxsplit=1)[0]
+    names = (
+        "Build all targets", "Verify dark native language workflows",
+        "Probe original video forwarding exit", "Probe original pinned startup",
+        "Retain early Windows native stack evidence", "Validator sweep with built binaries",
+        "Retain Windows validator results",
+    )
+    positions = [block.index(f"      - name: {name}\n") for name in names]
+    assert positions == sorted(positions), "Earlier native gates, independent probes, early upload and full sweep order changed"
+    evidence = _job_step("windows-build", names[4])
+    assert "if: always()" in evidence and "uses: actions/upload-artifact@v4" in evidence
+    assert "name: windows-native-diagnostic-probes" in evidence
+    paths = evidence.split("path: |", 1)[1].split("if-no-files-found:", 1)[0]
+    assert {line.strip() for line in paths.splitlines() if line.strip()} == {
+        "artifacts/windows-native-probes/**/*.log",
+        "artifacts/windows-native-probes/**/*-status.json",
+    }, "Early diagnostic artifact must contain only logs and process status"
+    sweep = _job_step("windows-build", names[5])
+    assert "if: success() || failure()" in sweep, "Full sweep must run even after a probe fails"
+    assert "continue-on-error:" not in sweep and "|| exit /b 0" not in sweep
+    assert "--evidence-root artifacts\\windows-sweep --result-json artifacts\\windows-results.json" in sweep
+
+
 def main() -> int:
     failed = 0
     for name, fn in SCENARIOS:

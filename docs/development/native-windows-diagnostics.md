@@ -60,3 +60,12 @@ API contracts: [vectored exception registration](https://learn.microsoft.com/en-
 [thread context capture](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadcontext),
 [x64 virtual unwind](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlvirtualunwind),
 and [mapped-file names](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-getmappedfilenamea).
+
+Windows CI runs the original `video-files` and SQLite `normal` pinned workflows
+as independent probes after its existing native checks and before the full sweep.
+Each probe preserves its nonzero result; the second probe and full sweep also run
+after a failure. An `always()` upload publishes only the probe logs and process
+status records as `windows-native-diagnostic-probes` before the full sweep starts.
+This allows exact-head stack observations to be read while overall regression
+continues. Existing complete Windows evidence remains separately retained.
+Source wiring checks do not substitute for actual hosted execution or a causal fix.

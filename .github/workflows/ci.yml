@@ -671,7 +671,28 @@ jobs:
           python scripts\validate_desktop_language_packs.py --binary build\client\src\Release\app_desktop.exe --resources-binary build\client\src\Release\language_resources_test.exe --qt-bin "%QT_ROOT_DIR%\bin" --case update --storage sqlite --theme dark --evidence-dir artifacts\windows-language-extra\update-dark || exit /b 1
           python scripts\validate_desktop_language_packs.py --binary build\client\src\Release\app_desktop.exe --resources-binary build\client\src\Release\language_resources_test.exe --qt-bin "%QT_ROOT_DIR%\bin" --case plurals --theme dark --evidence-dir artifacts\windows-language-extra\plurals-dark || exit /b 1
 
+      - name: Probe original video forwarding exit
+        if: success() || failure()
+        shell: cmd
+        run: python scripts\validate_desktop_photo_album_forward_batches.py --binary build\client\src\Release\app_desktop.exe --qt-bin "%QT_ROOT_DIR%\bin" --case video-files --theme light --platform offscreen --evidence-dir artifacts\windows-native-probes\video-files || exit /b 1
+
+      - name: Probe original pinned startup
+        if: success() || failure()
+        shell: cmd
+        run: python scripts\validate_desktop_pinned_messages.py --binary build\client\src\Release\app_desktop.exe --store sqlite --mode normal --evidence artifacts\windows-native-probes\pinned || exit /b 1
+
+      - name: Retain early Windows native stack evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-diagnostic-probes
+          path: |
+            artifacts/windows-native-probes/**/*.log
+            artifacts/windows-native-probes/**/*-status.json
+          if-no-files-found: warn
+
       - name: Validator sweep with built binaries
+        if: success() || failure()
         shell: cmd
         run: python scripts\_sweep_validators.py --build-dir build --qt-bin "%QT_ROOT_DIR%\bin" --evidence-root artifacts\windows-sweep --result-json artifacts\windows-results.json
 

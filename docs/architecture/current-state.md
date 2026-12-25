@@ -1,5 +1,13 @@
 # Current-state architecture
 
+TASK-453 / REQ-160 routes the unchanged original video-files and SQLite-normal
+pinned commands into independent Windows CI probes after the existing native
+gates. Narrow log/status evidence is always uploaded before the central sweep;
+probe failures retain failure status and the second probe/full sweep still run.
+All App, Core and service producers remain TASK-452 bytes. Local source wiring
+and mutation checks are separate from required exact-head hosted observations,
+causal repairs and full platform/stage acceptance. No runtime failure is waived.
+
 TASK-452 / REQ-159 adds MSVC-x64 smoke-only Windows exception/startup stack
 observations for the existing photo-forward and pinned flows. The stateless EXE
 handler continues original exception dispatch through late Qt teardown; a one-shot
