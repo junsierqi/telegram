@@ -1,3 +1,12 @@
+TASK-452 / REQ-159 为 Windows MSVC-x64 的真实视频转发／置顶原生检查增加有界
+调用位置和启动等待采样；仅明确测试入口启用，普通程序不启用。异常观察继续原始
+分发，静态 EXE 回调覆盖 Qt 后期退出；30 秒启动观察仅短暂停住本进程持有句柄的
+主线程，取得上下文后立即恢复，再输出模块／偏移。原断言、退出码、120 秒期限、
+解码和编译配置不变，不输出内存转储或参数凭据。显式 App 控制与 sweep 接线验证
+诊断能力；当前449托管视频 C0000005 和置顶 QApplication 构造超时仍须实际堆栈、
+有据修复及托管回归，不能以本地通过或诊断完成关闭根因或阶段。详情和边界见
+docs/development/native-windows-diagnostics.md，实际构建／运行结果以账本为准。
+
 TASK-451 / REQ-158 对照固定 7.4.4 的 LanguageBox，将真实选择框标题和现有手动
 访客入口绑定到 lng_languages，搜索提示和可访问名称绑定到 lng_participant_filter；
 Settings 行继续使用其独立的 lng_settings_language。旧项目语言包仅在规范键整条

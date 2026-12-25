@@ -1,5 +1,18 @@
 # Current-state architecture
 
+TASK-452 / REQ-159 adds MSVC-x64 smoke-only Windows exception/startup stack
+observations for the existing photo-forward and pinned flows. The stateless EXE
+handler continues original exception dispatch through late Qt teardown; a one-shot
+30-second startup worker samples only its owned main thread and resumes it before
+output/unwind. Normal launches remain disabled; original native assertions,
+numeric exits and 120-second deadlines are retained. Explicit actual App fault/
+stall controls and Windows sweep routing distinguish capability from reproduction.
+No memory dumps, command arguments or credentials are recorded; Core and service
+boundaries stay unchanged. Implementation, current builds and hosted repair status
+are recorded in the ledger. Exact449Windows video C0000005 and pinned startup
+timeout causes, full UI/system/install/platform and both stages remain open.
+See [native diagnostic boundaries](../development/native-windows-diagnostics.md).
+
 TASK-451 / REQ-158 binds the actual picker title/manual guest entry to the pinned
 7.4.4 `lng_languages` key, with the existing `lng_settings_language` lookup as a
 legacy fallback when canonical selected/base lookup is unavailable. Explicit

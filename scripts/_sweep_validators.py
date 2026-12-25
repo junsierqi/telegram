@@ -35,6 +35,7 @@ SOURCE_REFERENCE = {
 REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
+    "validate_windows_native_diagnostics.py": "app_desktop",
     "validate_desktop_language_packs.py": "app_desktop",
     "validate_call_replacement.py": "core_service_chain_test",
     "validate_conference_invitation_replacement.py": "core_service_chain_test",
@@ -209,6 +210,7 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_windows_native_diagnostics.py": "--evidence-dir",
     "validate_desktop_language_packs.py": "--evidence-dir",
     "validate_language_packs.py": "--evidence-dir",
     "validate_archive_windows.py": "--evidence-dir",
@@ -321,6 +323,7 @@ EVIDENCE_ARGUMENTS = {
 }
 
 REQUIRED_QT = {
+    "validate_windows_native_diagnostics.py",
     "validate_desktop_language_packs.py",
     "validate_archive_windows.py",
     "validate_channel_creation.py",
@@ -371,6 +374,7 @@ REQUIRED_QT = {
 }
 
 QT_ARGUMENTS = {
+    "validate_windows_native_diagnostics.py",
     "validate_desktop_language_packs.py",
     "validate_archive_windows.py",
     "validate_channel_creation.py",
@@ -479,6 +483,7 @@ NEEDS_PLATFORM = {
     "validate_desktop_scheduled_snapshot.py": {"win32"},
     "validate_profile_stories.py": {"win32"},
     "validate_windows_installer.py": {"win32"},
+    "validate_windows_native_diagnostics.py": {"win32"},
 }
 
 

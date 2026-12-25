@@ -255,6 +255,12 @@ class ValidatorSweepTest(unittest.TestCase):
             "SKIP_PLATFORM", self.plan("validate_desktop_cache_storage.py", platform="linux").skip
         )
         self.assertIn("SKIP_EXTERNAL", self.plan("validate_postgres_repository.py").skip)
+        self.assertIn(
+            "SKIP_PLATFORM", self.plan("validate_windows_native_diagnostics.py", platform="linux").skip
+        )
+        self.assertIn(
+            "SKIP_NO_QT", self.plan("validate_windows_native_diagnostics.py", platform="win32").skip
+        )
 
     def test_evidence_paths_are_separate_and_readiness_uses_actual_source(self) -> None:
         self.binary("contact_details_test")

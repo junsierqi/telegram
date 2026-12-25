@@ -37,6 +37,7 @@
 #include "app_desktop/tests/call_message_smoke.h"
 #include "app_desktop/tests/interface_scale_smoke.h"
 #include "app_desktop/tests/language_packs_smoke.h"
+#include "app_desktop/tests/windows_native_diagnostics.h"
 #include "app_desktop/tests/support_chat_smoke.h"
 #include "app_desktop/tests/notification_sound_smoke.h"
 #include "app_desktop/tests/notification_rules_smoke.h"
@@ -464,6 +465,7 @@ struct Args {
     bool cache_file_set = false;
     bool cache_storage_smoke = false;
     std::string smoke_save_dir;
+    std::string windows_native_diagnostics_control;
     std::string smoke_reference_map;
     bool smoke_dark_theme {false};
     bool smoke = false;
@@ -3871,6 +3873,12 @@ bool parse_args(int argc, char** argv, Args& out) {
         };
         if (arg == "--smoke") {
             out.smoke = true;
+        } else if (arg == "--native-windows-diagnostics-control") {
+            const auto* value = next("--native-windows-diagnostics-control");
+            if (!value || !*value) {
+                return false;
+            }
+            out.windows_native_diagnostics_control = value;
         } else if (arg == "--ui-preview-document-media-smoke") {
             out.ui_preview = true;
             out.preview_smoke = true;
@@ -79119,6 +79127,9 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (!args.windows_native_diagnostics_control.empty()) {
+        return desktop_ui::run_windows_native_diagnostics_control(args.windows_native_diagnostics_control);
+    }
     if (args.cache_storage_smoke && (args.smoke_save_dir.empty() || !QDir::isAbsolutePath(qstr(args.smoke_save_dir)))) {
         std::cerr << "cache-storage-smoke requires an absolute isolated --smoke-save-dir\n";
         return 2;
@@ -79140,10 +79151,13 @@ int main(int argc, char** argv) {
         }
     }
     const bool trace_startup = args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke;
+    desktop_ui::WindowsNativeDiagnostics windows_diagnostics(
+        args.ui_photo_album_forward_smoke || args.ui_pinned_messages_smoke);
     if (trace_startup) {
         std::cout << "[startup] QApplication begin" << std::endl;
     }
     QApplication app(argc, argv);
+    windows_diagnostics.application_ready();
     if (trace_startup) {
         std::cout << "[startup] QApplication constructed" << std::endl;
     }

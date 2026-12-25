@@ -34,6 +34,9 @@ target_link_libraries(app_desktop PRIVATE chat_desktop_language_resources)
 target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/language_packs_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/language_packs_smoke.h")
+target_sources(app_desktop PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/windows_native_diagnostics.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/windows_native_diagnostics.h")
 add_executable(language_resources_test
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/language_resources_test.cpp")
 target_link_libraries(language_resources_test PRIVATE chat_desktop_language_resources)
