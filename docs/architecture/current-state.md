@@ -1,5 +1,16 @@
 # Current-state architecture
 
+TASK-458 / REQ-165 extends the existing opt-in Windows native observer with
+numeric exception/access addresses and ordinary application COM lifecycle phases.
+Explicit native-test-only apartment/provider trials compare the unchanged original
+video workflow; normal application startup ignores their environment selector.
+The apartment guard outlives QApplication and the audio-only monitor dies before
+it. Original exits, dispatch, assertions, deadlines and baseline CI probes remain.
+Local worker playback controls did not reproduce the hosted audio teardown AV;
+this observation/control capability is not a production workaround or causal fix.
+Actual source/build/runtime/hosted outcomes remain in the ledger. Portable TLS
+has separate TASK-457 evidence; full UI, system, installation and both stages stay open.
+
 TASK-456 / REQ-163 connects the real welcome action to `lng_start_msgs` and the
 existing custom-backend explanation to project-owned `lng_intro_backend_about`.
 Missing keys retain the exact existing English; reference-only preview copy and

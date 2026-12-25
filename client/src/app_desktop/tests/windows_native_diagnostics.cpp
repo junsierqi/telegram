@@ -3,6 +3,7 @@
 #if defined(_WIN32) && defined(_MSC_VER) && defined(_M_X64)
 #include <Windows.h>
 #include <Psapi.h>
+#include <objbase.h>
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -141,6 +142,16 @@ LONG CALLBACK observe_exception(EXCEPTION_POINTERS* exception) noexcept {
         line.hex(exception->ExceptionRecord->ExceptionCode);
         line.text(" thread=");
         line.hex(GetCurrentThreadId());
+        line.text(" exception-pc=");
+        line.hex(reinterpret_cast<ULONG_PTR>(exception->ExceptionRecord->ExceptionAddress));
+        line.text(" parameters=");
+        line.hex(exception->ExceptionRecord->NumberParameters);
+        if (exception->ExceptionRecord->NumberParameters >= 2) {
+            line.text(" access=");
+            line.hex(exception->ExceptionRecord->ExceptionInformation[0]);
+            line.text(" address=");
+            line.hex(exception->ExceptionRecord->ExceptionInformation[1]);
+        }
         line.text(" dispatch=continue-search");
         line.write();
         stack_sample("first-chance-av", GetCurrentThreadId(), *exception->ContextRecord);
@@ -158,14 +169,36 @@ void install_process_handler() noexcept {
     }
 }
 
-__declspec(noinline) void raise_control_exception() {
-    const ULONG_PTR information[]{0, 0};
-    RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 2, information);
+WindowsNativeAudioControl selected_audio_control() noexcept {
+    wchar_t value[32]{};
+    const auto length = GetEnvironmentVariableW(L"TELEGRAM_NATIVE_AUDIO_LIFETIME_CONTROL", value, 32);
+    if (!length) {
+        return WindowsNativeAudioControl::Baseline;
+    }
+    if (length >= 32) {
+        return WindowsNativeAudioControl::Invalid;
+    }
+    const std::wstring_view selection(value, length);
+    if (selection == L"baseline") {
+        return WindowsNativeAudioControl::Baseline;
+    }
+    if (selection == L"main-apartment") {
+        return WindowsNativeAudioControl::MainApartment;
+    }
+    if (selection == L"main-provider") {
+        return WindowsNativeAudioControl::MainProvider;
+    }
+    return WindowsNativeAudioControl::Invalid;
 }
 
-void handled_control_exception() {
+__declspec(noinline) void raise_control_exception(ULONG_PTR access = 0, DWORD parameters = 2) {
+    const ULONG_PTR information[]{access, 0};
+    RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, parameters, information);
+}
+
+void handled_control_exception(ULONG_PTR access = 0, DWORD parameters = 2) {
     __try {
-        raise_control_exception();
+        raise_control_exception(access, parameters);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         // The outer application handler, not the diagnostic callback, handles it.
     }
@@ -178,8 +211,25 @@ struct WindowsNativeDiagnostics::State {
     HANDLE worker = nullptr;
     DWORD main_thread_id = GetCurrentThreadId();
     DWORD startup_wait_ms = 30000;
+    WindowsNativeAudioControl audio_control = WindowsNativeAudioControl::Baseline;
+    bool apartment_initialized = false;
+    unsigned reported_phases = 0;
 
     explicit State(std::uint32_t wait_ms) noexcept : startup_wait_ms(wait_ms) {
+        audio_control = selected_audio_control();
+        if (audio_control == WindowsNativeAudioControl::Invalid) {
+            unavailable("audio-control-selection", ERROR_INVALID_PARAMETER);
+            return;
+        }
+        if (audio_control == WindowsNativeAudioControl::MainApartment) {
+            const auto result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            if (FAILED(result)) {
+                unavailable("audio-control-apartment", static_cast<DWORD>(result));
+                audio_control = WindowsNativeAudioControl::Invalid;
+                return;
+            }
+            apartment_initialized = true;
+        }
         main_thread = OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION,
             FALSE, main_thread_id);
         ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -206,6 +256,9 @@ struct WindowsNativeDiagnostics::State {
         }
         if (ready) {
             CloseHandle(ready);
+        }
+        if (apartment_initialized) {
+            CoUninitialize();
         }
     }
 
@@ -260,8 +313,71 @@ void WindowsNativeDiagnostics::application_ready() noexcept {
     }
 }
 
+WindowsNativeAudioControl WindowsNativeDiagnostics::audio_lifetime_control() const noexcept {
+    return state_ ? state_->audio_control : WindowsNativeAudioControl::Baseline;
+}
+
+void WindowsNativeDiagnostics::observe_application_phase(WindowsNativeApplicationPhase phase) noexcept {
+    if (!state_) {
+        return;
+    }
+    const char* name = nullptr;
+    switch (phase) {
+    case WindowsNativeApplicationPhase::Constructed:
+        name = "application-constructed";
+        break;
+    case WindowsNativeApplicationPhase::Ready:
+        name = "application-ready";
+        break;
+    case WindowsNativeApplicationPhase::AboutToQuit:
+        name = "application-about-to-quit";
+        break;
+    case WindowsNativeApplicationPhase::ObjectDestroyed:
+        name = "application-object-destroyed";
+        break;
+    default:
+        return;
+    }
+    const auto mask = 1u << static_cast<unsigned>(phase);
+    if (state_->reported_phases & mask) {
+        return;
+    }
+    state_->reported_phases |= mask;
+    // Ordinary application callbacks only. Never query COM in observe_exception.
+    APTTYPE type = APTTYPE_CURRENT;
+    APTTYPEQUALIFIER qualifier = APTTYPEQUALIFIER_NONE;
+    const auto result = CoGetApartmentType(&type, &qualifier);
+    Line line;
+    line.text("[windows-native] application-phase=");
+    line.text(name);
+    line.text(" thread=");
+    line.hex(GetCurrentThreadId());
+    line.text(" owner-thread=");
+    line.hex(state_->main_thread_id);
+    line.text(" com-result=");
+    line.hex(static_cast<DWORD>(result));
+    line.text(" apartment=");
+    line.hex(static_cast<DWORD>(type));
+    line.text(" qualifier=");
+    line.hex(static_cast<DWORD>(qualifier));
+    line.text(" audio-control=");
+    switch (state_->audio_control) {
+    case WindowsNativeAudioControl::MainApartment:
+        line.text("main-apartment");
+        break;
+    case WindowsNativeAudioControl::MainProvider:
+        line.text("main-provider");
+        break;
+    default:
+        line.text("baseline");
+        break;
+    }
+    line.write();
+}
+
 int run_windows_native_diagnostics_control(std::string_view mode) {
     if (mode != "normal" && mode != "disabled" && mode != "handled-av"
+        && mode != "handled-write-av" && mode != "handled-execute-av" && mode != "handled-short-av"
         && mode != "unhandled-av" && mode != "disabled-av" && mode != "startup-stall") {
         return 2;
     }
@@ -275,6 +391,12 @@ int run_windows_native_diagnostics_control(std::string_view mode) {
     diagnostics.application_ready();
     if (mode == "handled-av") {
         handled_control_exception();
+    } else if (mode == "handled-write-av") {
+        handled_control_exception(1);
+    } else if (mode == "handled-execute-av") {
+        handled_control_exception(8);
+    } else if (mode == "handled-short-av") {
+        handled_control_exception(0, 0);
     } else if (mode == "unhandled-av" || mode == "disabled-av") {
         raise_control_exception();
         return 91;
@@ -290,6 +412,10 @@ struct WindowsNativeDiagnostics::State {};
 WindowsNativeDiagnostics::WindowsNativeDiagnostics(bool, std::uint32_t) noexcept {}
 WindowsNativeDiagnostics::~WindowsNativeDiagnostics() = default;
 void WindowsNativeDiagnostics::application_ready() noexcept {}
+void WindowsNativeDiagnostics::observe_application_phase(WindowsNativeApplicationPhase) noexcept {}
+WindowsNativeAudioControl WindowsNativeDiagnostics::audio_lifetime_control() const noexcept {
+    return WindowsNativeAudioControl::Baseline;
+}
 int run_windows_native_diagnostics_control(std::string_view) { return 2; }
 } // namespace telegram_like::client::app_desktop
 #endif

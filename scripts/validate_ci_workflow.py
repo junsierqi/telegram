@@ -355,6 +355,36 @@ def _t19():
     assert '-DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"' in _job_step("macos-build", "Configure")
 
 
+@scenario("windows_audio_lifetime_trials_preserve_original_baselines_and_failures")
+def _t20():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    block = text.split("  windows-build:\n", 1)[1]
+    block = re.split(r"\n  [a-z][a-z0-9-]*:\n", block, maxsplit=1)[0]
+    names = (
+        "Probe original video forwarding exit", "Probe original pinned startup",
+        "Probe video with main-thread COM lifetime", "Probe video with main-thread audio provider",
+        "Retain early Windows native stack evidence", "Validator sweep with built binaries",
+    )
+    positions = [block.index(f"      - name: {name}\n") for name in names]
+    assert positions == sorted(positions), "Audio trials must follow baselines and precede early upload/full sweep"
+    assert block.count("TELEGRAM_NATIVE_AUDIO_LIFETIME_CONTROL:") == 2
+    for name in names[:2]:
+        assert "TELEGRAM_NATIVE_AUDIO_LIFETIME_CONTROL" not in _job_step("windows-build", name)
+    for name, selection in zip(names[2:4], ("main-apartment", "main-provider")):
+        step = _job_step("windows-build", name)
+        assert "if: success() || failure()" in step and "shell: cmd" in step
+        assert f"TELEGRAM_NATIVE_AUDIO_LIFETIME_CONTROL: {selection}" in step
+        assert r"python scripts\validate_desktop_photo_album_forward_batches.py" in step
+        assert r"--binary build\client\src\Release\app_desktop.exe" in step
+        assert r'--qt-bin "%QT_ROOT_DIR%\bin"' in step
+        assert "--case video-files --theme light --platform offscreen" in step
+        assert rf"--evidence-dir artifacts\windows-native-probes\audio-{selection}" in step
+        assert "|| exit /b 1" in step
+        for forbidden in ("continue-on-error:", "|| exit /b 0", "--timeout", "--silent", "--scheduled",
+                          "--without-comment", "QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "QT_MEDIA_BACKEND"):
+            assert forbidden not in step, f"Trial must preserve original workflow: {forbidden}"
+
+
 def main() -> int:
     failed = 0
     for name, fn in SCENARIOS:

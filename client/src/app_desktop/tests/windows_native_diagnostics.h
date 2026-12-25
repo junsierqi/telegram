@@ -6,6 +6,9 @@
 
 namespace telegram_like::client::app_desktop {
 
+enum class WindowsNativeAudioControl { Baseline, MainApartment, MainProvider, Invalid };
+enum class WindowsNativeApplicationPhase { Constructed, Ready, AboutToQuit, ObjectDestroyed };
+
 // Only explicit native test entry points enable this own-process diagnostic.
 class WindowsNativeDiagnostics final {
 public:
@@ -16,6 +19,8 @@ public:
     WindowsNativeDiagnostics& operator=(const WindowsNativeDiagnostics&) = delete;
 
     void application_ready() noexcept;
+    void observe_application_phase(WindowsNativeApplicationPhase phase) noexcept;
+    [[nodiscard]] WindowsNativeAudioControl audio_lifetime_control() const noexcept;
 
 private:
     struct State;

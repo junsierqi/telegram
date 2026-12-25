@@ -86,3 +86,44 @@ the success manifest retains selected paths. Native assertions and the original
 120-second deadline remain unchanged. Actual new-head hosted execution is still
 required to close the timeout cause; one video success does not close its older
 intermittent access violation.
+
+## Actual application phases and explicit audio lifetime trials
+
+TASK-458 adds `exception-pc`, `parameters` and, only when at least two exception
+parameters exist, numeric `access` and `address` fields to the existing AV header.
+The observer still uses fixed buffers, bounded events/frames and original
+`EXCEPTION_CONTINUE_SEARCH`; it does not read faulted memory or query COM.
+Read/write/execute and missing-parameter controls are software exception fixtures,
+not malformed media or reproductions of the hosted failure. See Microsoft's
+[exception record contract](https://learn.microsoft.com/en-us/windows/desktop/api/winnt/ns-winnt-exception_record).
+
+Only the existing photo-forward/pinned native test entries enable ordinary
+application phase callbacks. They record construction, ready, about-to-quit and
+QObject destruction, with current/owned thread IDs and the numeric HRESULT,
+apartment type and qualifier from
+[CoGetApartmentType](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-cogetapartmenttype).
+An uninitialized apartment is an observation, not automatically a diagnostic
+failure. The destruction observer is connected before the trial or players
+initialize Qt's application-static multimedia holder. These queries run outside
+the exception callback and introduce no dump, account data or argument logging.
+
+For those explicit native tests only, `TELEGRAM_NATIVE_AUDIO_LIFETIME_CONTROL`
+accepts empty/`baseline`, `main-apartment` or `main-provider`. Other values fail
+the explicit native test without echoing their contents. Normal application
+launches ignore the variable. The apartment trial balances a successful
+`CoInitializeEx` after QApplication destruction. The provider trial connects only
+the public `QMediaDevices::audioOutputsChanged` signal on the application thread;
+its monitor is destroyed before QApplication. It does not construct the project's
+camera/device model or change devices, volume, acceleration or system settings.
+
+Windows CI keeps both original probes unchanged, then runs two independent
+original `video-files` trials with this selector and separate evidence folders.
+Nonzero exits remain failures; early log/status upload and the full sweep run
+after failures. Current build/runtime/hosted outcomes belong to the ledger.
+Neither local trial success nor a different apartment state proves a causal fix.
+The earlier main-thread playback fixture did not match the real worker's audio
+creation; the corrected owned worker fixture also exited zero in all six local
+processes. Exact `0823edae` full pinned checks passed with the selected Qt runtime,
+while its original video workflow still exited `0xC0000005` during Qt teardown.
+The latter remains unresolved pending actual original hosted observations and a
+verified correction.

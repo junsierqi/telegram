@@ -29,6 +29,7 @@ def verify(binary: Path, qt_bin: Path, evidence: Path) -> None:
         ("normal", 0), ("disabled", 0), ("handled-av", 0),
         ("unhandled-av", 0xC0000005), ("disabled-av", 0xC0000005),
         ("startup-stall", 0), ("invalid", 2), ("", 2),
+        ("handled-write-av", 0), ("handled-execute-av", 0), ("handled-short-av", 0),
     )
     rows = []
     for mode, expected_exit in cases:
@@ -54,11 +55,18 @@ def verify(binary: Path, qt_bin: Path, evidence: Path) -> None:
         assert private_argument not in output
         assert "unavailable=" not in output, status
         frames = re.findall(r"^\[windows-native\] stack-frame .*", output, re.MULTILINE)
-        if mode in {"handled-av", "unhandled-av"}:
+        if mode in {"handled-av", "unhandled-av", "handled-write-av", "handled-execute-av", "handled-short-av"}:
             assert "first-chance-access-violation code=0xC0000005" in output
             assert "dispatch=continue-search" in output and 2 <= len(frames) <= 32
             assert all("reason=first-chance-av" in frame for frame in frames)
             assert any("module=" in frame and " rva=" in frame for frame in frames)
+            assert re.search(r" exception-pc=0x[0-9A-F]+ parameters=0x[0-9A-F]+", output)
+            if mode == "handled-short-av":
+                assert " parameters=0x0" in output and " access=" not in output
+            else:
+                access = {"handled-write-av": "1", "handled-execute-av": "8"}.get(mode, "0")
+                assert " parameters=0x2" in output
+                assert f" access=0x{access} address=0x0" in output
         elif mode == "startup-stall":
             assert "startup-stall-sample owned-main-resumed=1 wait-ms=0x32" in output
             assert 2 <= len(frames) <= 32

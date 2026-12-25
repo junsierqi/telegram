@@ -210,6 +210,7 @@
 #include <QMovie>
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
 #include <QtMultimedia/QMediaPlayer>
+#include <QtMultimedia/QMediaDevices>
 #include <QtMultimedia/QMediaMetaData>
 #include <QtMultimedia/QMediaFormat>
 #include <QtMultimedia/QVideoSink>
@@ -79154,13 +79155,45 @@ int main(int argc, char** argv) {
         }
     }
     const bool trace_startup = args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke;
-    desktop_ui::WindowsNativeDiagnostics windows_diagnostics(
-        args.ui_photo_album_forward_smoke || args.ui_pinned_messages_smoke);
+    const bool native_diagnostics_enabled = args.ui_photo_album_forward_smoke || args.ui_pinned_messages_smoke;
+    desktop_ui::WindowsNativeDiagnostics windows_diagnostics(native_diagnostics_enabled);
+    const auto native_audio_control = windows_diagnostics.audio_lifetime_control();
+    if (native_audio_control == desktop_ui::WindowsNativeAudioControl::Invalid) {
+        std::cerr << "Invalid or unavailable owned Windows audio lifetime control\n";
+        return 2;
+    }
     if (trace_startup) {
         std::cout << "[startup] QApplication begin" << std::endl;
     }
     QApplication app(argc, argv);
     windows_diagnostics.application_ready();
+    if (native_diagnostics_enabled) {
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&windows_diagnostics] {
+            windows_diagnostics.observe_application_phase(desktop_ui::WindowsNativeApplicationPhase::AboutToQuit);
+        }, Qt::DirectConnection);
+        // Install before any trial/player initializes Q_APPLICATION_STATIC media state.
+        QObject::connect(&app, &QObject::destroyed, [&windows_diagnostics] {
+            windows_diagnostics.observe_application_phase(desktop_ui::WindowsNativeApplicationPhase::ObjectDestroyed);
+        });
+        windows_diagnostics.observe_application_phase(desktop_ui::WindowsNativeApplicationPhase::Constructed);
+    }
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    // A test-only public audio signal connection; no camera/device model is constructed.
+    // Declared after app so the monitor dies before QApplication, while the optional
+    // diagnostic COM guard declared before app remains alive through its destruction.
+    std::unique_ptr<QMediaDevices> native_audio_provider;
+    if (native_audio_control == desktop_ui::WindowsNativeAudioControl::MainProvider) {
+        native_audio_provider = std::make_unique<QMediaDevices>();
+        QObject::connect(native_audio_provider.get(), &QMediaDevices::audioOutputsChanged,
+            native_audio_provider.get(), [] {});
+    }
+#else
+    if (native_audio_control == desktop_ui::WindowsNativeAudioControl::MainProvider) {
+        std::cerr << "Owned Windows audio lifetime control requires Qt Multimedia\n";
+        return 2;
+    }
+#endif
+    windows_diagnostics.observe_application_phase(desktop_ui::WindowsNativeApplicationPhase::Ready);
     if (trace_startup) {
         std::cout << "[startup] QApplication constructed" << std::endl;
     }

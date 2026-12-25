@@ -459,7 +459,7 @@ target_link_libraries(app_desktop
         Qt6::Widgets
 )
 if(WIN32)
-    target_link_libraries(app_desktop PRIVATE shell32 advapi32)
+    target_link_libraries(app_desktop PRIVATE shell32 advapi32 ole32)
 endif()
 if(TARGET chat_client_animation)
     target_link_libraries(app_desktop PRIVATE chat_client_animation chat_client_sticker_playback)

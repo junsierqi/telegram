@@ -716,6 +716,20 @@ jobs:
         shell: cmd
         run: python scripts\validate_desktop_pinned_messages.py --binary build\client\src\Release\app_desktop.exe --qt-bin "%QT_ROOT_DIR%\bin" --store sqlite --mode normal --evidence artifacts\windows-native-probes\pinned || exit /b 1
 
+      - name: Probe video with main-thread COM lifetime
+        if: success() || failure()
+        shell: cmd
+        env:
+          TELEGRAM_NATIVE_AUDIO_LIFETIME_CONTROL: main-apartment
+        run: python scripts\validate_desktop_photo_album_forward_batches.py --binary build\client\src\Release\app_desktop.exe --qt-bin "%QT_ROOT_DIR%\bin" --case video-files --theme light --platform offscreen --evidence-dir artifacts\windows-native-probes\audio-main-apartment || exit /b 1
+
+      - name: Probe video with main-thread audio provider
+        if: success() || failure()
+        shell: cmd
+        env:
+          TELEGRAM_NATIVE_AUDIO_LIFETIME_CONTROL: main-provider
+        run: python scripts\validate_desktop_photo_album_forward_batches.py --binary build\client\src\Release\app_desktop.exe --qt-bin "%QT_ROOT_DIR%\bin" --case video-files --theme light --platform offscreen --evidence-dir artifacts\windows-native-probes\audio-main-provider || exit /b 1
+
       - name: Retain early Windows native stack evidence
         if: always()
         uses: actions/upload-artifact@v4
