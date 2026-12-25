@@ -17,7 +17,59 @@ void require(bool condition, const char* message) {
     }
 }
 
+void verify_pins(const std::string& host, unsigned short port, const std::string& photo, const std::string& mode) {
+    require(std::set<std::string>{"pin-happy", "pin-drop", "pin-rollback", "pin-partial", "pin-metadata"}.contains(mode),
+        "Unknown owned pin SDK scenario");
+    ControlPlaneClient alice;
+    require(alice.connect(host, port) && alice.login("alice", "alice_pw", "story-pin-sdk").ok,
+        "Actual pin SDK login failed");
+    backend::StoryOptions options;
+    options.audience = "only_me";
+    std::vector<std::string> ids;
+    for (int index = 0; index < 4; ++index) {
+        const auto result = alice.publish_story(options, photo);
+        require(result.ok, "Actual pin SDK publication failed");
+        ids.push_back(result.story.id);
+    }
+    const std::vector<std::string> selected{ids[0], ids[1]};
+    const auto first = alice.manage_stories(selected, Operation::PinToTop);
+    if (mode == "pin-drop" || mode == "pin-rollback" || mode == "pin-partial") {
+        const auto error = mode == "pin-drop" ? "transport_error" : mode == "pin-rollback" ? "unknown" : "bad_response";
+        require(!first.ok && first.error_code == error, "Unconfirmed pin intent was reported as successful");
+        require(alice.manage_stories(selected, Operation::PinToTop).ok, "Same pin intent retry failed");
+    } else {
+        require(first.ok, "Actual pin SDK mutation failed");
+    }
+    auto page = alice.list_stories("u_alice", "profile");
+    if (mode == "pin-metadata") {
+        require(!page.ok && page.error_code == "bad_response", "Malformed typed pin metadata was accepted");
+        page = alice.list_stories("u_alice", "profile");
+    }
+    require(page.ok && page.stories.size() == 4 && page.pin_limit == 3 && page.pinned_count == 2,
+        "Actual profile pin capability/state missing");
+    require(page.stories[0].id == ids[1] && page.stories[1].id == ids[0]
+        && page.stories[0].pinned_to_top && page.stories[1].pinned_to_top
+        && !page.stories[2].pinned_to_top, "Actual Core pin order/flags do not match server order");
+    require(alice.manage_stories({ids[2]}, Operation::PinToTop).ok, "Third Story pin failed");
+    const auto limit = alice.manage_stories({ids[3]}, Operation::PinToTop);
+    require(!limit.ok && limit.error_code == "invalid_input_payload", "Core bypassed server pin limit");
+    require(alice.manage_stories(selected, Operation::UnpinFromTop).ok, "Typed unpin failed");
+    require(alice.manage_stories({ids[2]}, Operation::RemoveFromProfile).ok, "Pinned Story archive failed");
+    page = alice.list_stories("u_alice", "profile");
+    require(page.ok && page.pinned_count == 0 && page.stories.size() == 3,
+        "Archive did not clear the authoritative pin reference");
+    ControlPlaneClient bob;
+    require(bob.connect(host, port) && bob.login("bob", "bob_pw", "story-pin-foreign-sdk").ok,
+        "Foreign pin SDK login failed");
+    require(bob.manage_stories({ids[0]}, Operation::PinToTop).error_code == "unknown_message",
+        "Typed pin crossed account ownership");
+}
+
 void verify(const std::string& host, unsigned short port, const std::string& photo, const std::string& mode) {
+    if (mode.starts_with("pin-")) {
+        verify_pins(host, port, photo, mode);
+        return;
+    }
     const std::set<std::string> modes{"happy", "drop", "rollback", "partial", "wrong-id", "wrong-owner",
         "wrong-operation", "wrong-request", "duplicate", "wrong-type"};
     require(modes.contains(mode), "Unknown owned Story management scenario");

@@ -108,6 +108,9 @@ jobs:
       - name: Verify standalone atomic Story management
         run: python scripts/validate_story_management.py --binary build-core/story_management_test --evidence-dir artifacts/linux-story-management
 
+      - name: Verify standalone profile Story pins
+        run: python scripts/validate_story_pinning.py --binary build-core/story_management_test --evidence-dir artifacts/linux-story-management/pins
+
       - name: Retain standalone Story management evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -302,6 +305,7 @@ jobs:
         run: |
           set -o pipefail
           python scripts/validate_story_management.py --binary build-linux/client/src/core/story_management_test --evidence-dir artifacts/platform-story-management/sdk 2>&1 | tee platform-story-management-sdk.log
+          python scripts/validate_story_pinning.py --binary build-linux/client/src/core/story_management_test --evidence-dir artifacts/platform-story-management/pin-sdk 2>&1 | tee platform-story-pins-sdk.log
 
       - name: Verify atomic Story management through native UI
         if: success() || failure()
@@ -522,6 +526,7 @@ jobs:
         run: |
           set -o pipefail
           python scripts/validate_story_management.py --binary build-macos/client/src/core/story_management_test --evidence-dir artifacts/platform-story-management/sdk 2>&1 | tee platform-story-management-sdk.log
+          python scripts/validate_story_pinning.py --binary build-macos/client/src/core/story_management_test --evidence-dir artifacts/platform-story-management/pin-sdk 2>&1 | tee platform-story-pins-sdk.log
 
       - name: Verify atomic Story management through native UI
         if: success() || failure()
@@ -748,6 +753,7 @@ jobs:
         shell: cmd
         run: |
           python scripts\validate_story_management.py --binary build\client\src\core\Release\story_management_test.exe --evidence-dir artifacts\windows-story-management\sdk || exit /b 1
+          python scripts\validate_story_pinning.py --binary build\client\src\core\Release\story_management_test.exe --evidence-dir artifacts\windows-story-management\pin-sdk || exit /b 1
 
       - name: Verify atomic Story management through native UI
         if: success() || failure()
@@ -1000,6 +1006,7 @@ jobs:
           set -o pipefail
           mkdir -p artifacts/postgres
           python scripts/validate_story_management.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-management 2>&1 | tee artifacts/postgres/story-management.log
+          python scripts/validate_story_pinning.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-pins 2>&1 | tee artifacts/postgres/story-pins.log
 
       - name: Verify isolated PostgreSQL backup and restore
         if: success() || failure()

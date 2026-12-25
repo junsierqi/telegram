@@ -144,6 +144,7 @@ BINARY_ARGUMENTS = {
 
 # These consumers can run real Python service checks without a compiled client.
 OPTIONAL_BINARY_ARGUMENTS = {
+    "validate_story_pinning.py": "story_management_test",
     "validate_story_management.py": "story_management_test",
     "validate_call_messages.py": "call_message_test",
     "validate_language_packs.py": "language_pack_sdk_test",
@@ -216,6 +217,7 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_story_pinning.py": "--evidence-dir",
     "validate_story_management.py": "--evidence-dir",
     "validate_desktop_story_management.py": "--evidence-dir",
     "validate_portable_tls.py": "--evidence-dir",

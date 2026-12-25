@@ -661,3 +661,12 @@ Schannel 接口及 Python 权限与持久化边界。新增真实 Python TLS 和
 覆盖传输、账号权限、服务重启与 UI 真实进程替换。实现说明见
 [便携 TLS](../development/portable-tls.md)。当前仍需实际／候选工作树构建、运行、渲染及平台 CI
 结果；本条不是通过记录。完整桌面、系统集成、安装交付及前两阶段总体验收仍未完成。
+# Profile Story top pins continuation
+
+Real My Profile top pins now use the existing atomic Story management path
+through the Qt-free client and authenticated Python service. Account feature
+data owns the ordered list and three-pin limit; profile paging, read state and
+old APIs retain their contracts. Native selection/menu/grid decorations project
+service state. Verification and current-platform results are recorded in the
+idea-to-code TASK-460 ledger; implementation alone does not complete either
+Desktop or Python acceptance stage.

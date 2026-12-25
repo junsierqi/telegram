@@ -4,8 +4,9 @@
 `ChatBackend`／`ControlPlaneClient` → 认证后的 Python API → 权限和持久化。
 原有 `story_manage_request` 单条接口及返回字段继续使用。
 
-这是 D-02／P-03 的一个功能子项。置顶／取消置顶的顺序和上限、归档页其余
-操作、完整转发、频道 Stories、整页视觉、系统及安装交付仍须分别完成。
+这部分记录 TASK-459 的 D-02／P-03 首批管理链路。后续置顶／取消置顶的
+顺序和上限见本页“Profile Story pins”。归档页其余操作、完整转发、频道
+Stories、整页视觉、系统及安装交付仍须分别完成。
 不能由本功能的源码、一个成功截图或单个平台作业推断整个阶段通过。
 
 ## 协议和账号边界
@@ -57,9 +58,9 @@ Core 复用 `MutationRequestCache`。超时、未知保存结果或无效 ACK �
 不会关闭无关弹层；返回资料页后恢复可用的选择状态。发出请求后关闭页面不表示
 撤销已经提交的服务操作。
 
-选择栏新增独立的 `can_toggle_pin`，缺省保持既有预览行为。当前真实管理入口
-不显示尚未接入的置顶或转发操作。预览适配器仍是预览用途，不能代替 Python
-权限或成功回执。
+选择栏新增独立的 `can_toggle_pin`，缺省保持既有预览行为。TASK-459 首批
+入口未显示当时尚未接入的置顶或转发操作；后续真实置顶入口由服务返回的
+能力元数据启用。预览适配器仍是预览用途，不能代替 Python 权限或成功回执。
 
 ## 验证入口
 
@@ -88,3 +89,37 @@ python scripts/validate_desktop_story_management.py --binary build/client/src/Re
 Windows、Linux、macOS 的编译／运行与原始画面，独立 Linux 无 Qt Core，以及
 物理 PostgreSQL 结果分别记录。当前实现的验收状态以开发账本和对应源码、
 程序、原始报告为准，不从 CI 接线或代码存在推断已通过。
+# Profile Story pins
+
+The real My Profile grid supports Pin and Unpin through its context menu and
+selection bar. Python owns the ordered IDs in the existing account feature
+payload, with a limit of three, matching the fixed Desktop 7.4.4 default.
+New pins follow descending publication order before existing pins. Unpinning
+restores the normal chronological position. Only the authenticated owner can
+change profile pins; every selected Story must belong to that owner and remain
+on the profile. Delete and Archive remove pin references in the same durable
+save as Story, album and retry receipt changes. Failed saves restore all state.
+
+`story_manage_batch_request` adds `pin_to_top` and `unpin_from_top` operations.
+Existing single operations and literal `pin` remain unchanged. The existing
+complete owner/operation/ID/request acknowledgement and bounded retry receipts
+apply. Optional `pinned_to_top` descriptor flags and own-profile `pin_limit` /
+`pinned_count` metadata drive the real native decorations and available actions.
+Older servers without capability metadata keep pin actions hidden. Other viewers
+receive only visible Story descriptors, with no private pin ID list or count.
+
+Profile paging retains its 50-row bound and timestamp/Story-ID cursor. Pins
+appear first on the first page; later pages exclude pins and continue natural
+chronology. Publication counters, read high-water marks and view records do not
+change when pinning. Pin/unpin submits directly through the guarded background
+worker, retains selection and brings the error status fully into the current
+profile viewport after an unconfirmed response, and
+refreshes from the service after an exact acknowledgement.
+
+Run `python scripts/validate_story_pinning.py` for real JSON/SQLite TCP and
+public CLI replacement checks. Supply `--binary <story_management_test>` for
+the actual Qt-free SDK and `--pg-dsn <owned parent>` for isolated physical
+PostgreSQL. The existing native management validator includes pin/unpin and
+named save/reply-loss fixtures in both themes and persistence modes. Retain raw
+frames and inspect them separately. These checks cover this bounded feature;
+remaining Story, full-page UI, OS, installation and stage acceptance continue.

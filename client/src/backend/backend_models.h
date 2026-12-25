@@ -975,6 +975,7 @@ struct StoryItem {
     std::string mime_type = "image/png";
     long long publication_order = 0;
     bool read = false;
+    bool pinned_to_top = false;
 };
 
 struct StoryOptions {
@@ -991,11 +992,13 @@ struct StoryResult : AckResult {
     bool removed {false};
 };
 
-enum class StoryManageOperation { Delete, AddToProfile, RemoveFromProfile };
+enum class StoryManageOperation { Delete, AddToProfile, RemoveFromProfile, PinToTop, UnpinFromTop };
 
 struct StoryListResult : AckResult {
     std::vector<StoryItem> stories;
     std::string next_before;
+    int pin_limit = 0;
+    int pinned_count = 0;
 };
 
 struct StoryViewer {

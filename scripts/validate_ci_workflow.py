@@ -462,6 +462,38 @@ def _t21():
     assert "continue-on-error:" not in pg and "|| true" not in pg
 
 
+@scenario("profile_story_pins_use_real_core_owned_pg_and_full_native_matrix")
+def _t22():
+    standalone = _job_step("linux-cpp", "Verify standalone profile Story pins")
+    assert "run: python scripts/validate_story_pinning.py --binary build-core/story_management_test" in standalone
+    assert "--evidence-dir artifacts/linux-story-management/pins" in standalone
+    for job, build in (("linux-desktop", "build-linux"), ("macos-build", "build-macos")):
+        step = _job_step(job, "Verify atomic Story management through SDK")
+        active = [line.strip() for line in step.splitlines()
+                  if line.strip().startswith("python scripts/validate_story_pinning.py ")]
+        assert len(active) == 1
+        assert f"--binary {build}/client/src/core/story_management_test" in active[0]
+        assert "--evidence-dir artifacts/platform-story-management/pin-sdk" in active[0]
+        assert "| tee platform-story-pins-sdk.log" in active[0]
+        assert "set -o pipefail" in step and "if: success() || failure()" in step
+        native = _job_step(job, "Verify atomic Story management through native UI")
+        assert all(value not in native for value in ("--case", "--storage", "--theme", "--api-only"))
+    windows = _job_step("windows-build", "Verify atomic Story management through SDK")
+    active = [line.strip() for line in windows.splitlines()
+              if line.strip().startswith("python scripts\\validate_story_pinning.py ")]
+    assert len(active) == 1 and active[0].endswith("|| exit /b 1")
+    assert r"--binary build\client\src\core\Release\story_management_test.exe" in active[0]
+    assert r"--evidence-dir artifacts\windows-story-management\pin-sdk" in active[0]
+    pg = _job_step("postgres-service", "Verify atomic Story management with owned PostgreSQL")
+    active = [line.strip() for line in pg.splitlines()
+              if line.strip().startswith("python scripts/validate_story_pinning.py ")]
+    assert len(active) == 1 and '--pg-dsn "$TELEGRAM_TEST_PG_DSN"' in active[0]
+    assert "--evidence-dir artifacts/postgres/story-pins" in active[0]
+    assert "| tee artifacts/postgres/story-pins.log" in active[0] and "set -o pipefail" in pg
+    for step in (standalone, windows, pg):
+        assert all(value not in step for value in ("continue-on-error:", "|| exit /b 0", "|| true", "if: false"))
+
+
 def main() -> int:
     failed = 0
     for name, fn in SCENARIOS:

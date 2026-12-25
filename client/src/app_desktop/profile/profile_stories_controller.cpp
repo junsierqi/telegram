@@ -13,6 +13,7 @@
 #include <QMenu>
 #include <QPainter>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -84,6 +85,10 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
             }
             if (action == NativeStorySelectionAction::Clear) {
                 set_selection({});
+            } else if (action == NativeStorySelectionAction::Pin || action == NativeStorySelectionAction::Unpin) {
+                request_management(action == NativeStorySelectionAction::Pin
+                    ? backend::StoryManageOperation::PinToTop : backend::StoryManageOperation::UnpinFromTop,
+                    std::vector<std::string>(selected_ids_.begin(), selected_ids_.end()));
             } else if (action == NativeStorySelectionAction::Delete || action == NativeStorySelectionAction::Archive) {
                 request_management(action == NativeStorySelectionAction::Delete
                     ? backend::StoryManageOperation::Delete : backend::StoryManageOperation::RemoveFromProfile,
@@ -182,7 +187,10 @@ void ProfileStoriesController::refresh_selection(bool animated) {
     NativeStorySelectionState state;
     state.count = static_cast<int>(selected_ids_.size());
     state.can_delete = state.can_manage = state.all_in_profile = true;
-    state.can_toggle_pin = false;
+    state.can_toggle_pin = pin_limit_ > 0;
+    state.any_pinned = std::any_of(stories_.begin(), stories_.end(), [this](const auto& story) {
+        return selected_ids_.contains(story.id) && story.pinned_to_top;
+    });
     selection_bar_->setState(state, animated);
     selection_bar_->setEnabled(can_manage());
 }
@@ -238,6 +246,18 @@ void ProfileStoriesController::show_menu(int index, QPoint position) {
     menu->setAttribute(Qt::WA_DeleteOnClose);
     configure_menu(menu);
     if (selected_ids_.empty() || over_selected) {
+        if (pin_limit_ > 0) {
+            const bool unpin = std::any_of(stories_.begin(), stories_.end(), [&](const auto& story) {
+                return story.pinned_to_top && std::find(targets.begin(), targets.end(), story.id) != targets.end();
+            });
+            add_menu_action(menu, unpin ? "Unpin" : "Pin", unpin ? "unpin" : "pin",
+                [owner, current, targets, unpin] {
+                    if (current()) {
+                        owner->request_management(unpin ? backend::StoryManageOperation::UnpinFromTop
+                            : backend::StoryManageOperation::PinToTop, targets);
+                    }
+                });
+        }
         add_menu_action(menu, over_selected ? "Archive" : "Archive Story", "archive", [owner, current, targets] {
             if (current()) {
                 owner->request_management(backend::StoryManageOperation::RemoveFromProfile, targets);
@@ -298,6 +318,25 @@ void ProfileStoriesController::complete_management(bool applied) {
     if (applied || refresh_requested_) {
         refresh_requested_ = false;
         refresh();
+    }
+}
+
+void ProfileStoriesController::show_management_error(const std::string& message) {
+    if (status_ && context_valid_()) {
+        status_->setTextFormat(Qt::PlainText);
+        status_->setText(message.empty() ? QStringLiteral("Could not confirm these Story changes. Try again.")
+                                        : QString::fromStdString(message));
+        status_->show();
+        update_geometry();
+        const QPointer<ProfileStoriesController> owner(this);
+        QTimer::singleShot(0, this, [owner] {
+            if (!owner || !owner->page_ || !owner->status_ || !owner->context_valid_()) {
+                return;
+            }
+            if (auto* scroll = owner->page_->findChild<QScrollArea*>("profileModalScroll")) {
+                scroll->ensureWidgetVisible(owner->status_, 0, 8);
+            }
+        });
     }
 }
 
@@ -411,6 +450,7 @@ void ProfileStoriesController::load(bool append) {
                 owner->stories_.clear();
                 owner->photos_.clear();
             }
+            owner->pin_limit_ = result.pin_limit;
             for (size_t index = 0; index < result.stories.size(); ++index) {
                 const auto& story = result.stories[index];
                 const auto existing = std::find_if(owner->stories_.begin(), owner->stories_.end(),
@@ -430,6 +470,11 @@ void ProfileStoriesController::load(bool append) {
             owner->range_base_.reset();
             auto selected = owner->selected_ids_;
             owner->grid_->setPhotos(owner->photos_, std::vector<bool>(owner->photos_.size(), true));
+            std::vector<bool> pinned;
+            for (const auto& story : owner->stories_) {
+                pinned.push_back(story.pinned_to_top);
+            }
+            owner->grid_->setDecorations({}, std::move(pinned));
             owner->set_selection(std::move(selected));
             owner->grid_->setVisible(!owner->photos_.empty());
             owner->section_->setProperty("nativeStoriesCountKnown", true);

@@ -24377,14 +24377,34 @@ protected:
         QPointer<desktop_ui::ProfileStoriesController> controller, std::function<bool()> current,
         backend::StoryManageOperation operation, std::vector<std::string> ids, std::function<void(bool)> complete) {
         using Operation = backend::StoryManageOperation;
+        const bool pinning = operation == Operation::PinToTop || operation == Operation::UnpinFromTop;
         if (!page || !controller || !current() || !page->isVisible() || !modal_host_
             || modal_host_->activeDialog() != page || ids.empty() || ids.size() > 100
-            || (operation != Operation::Delete && operation != Operation::RemoveFromProfile)) {
+            || (!pinning && operation != Operation::Delete && operation != Operation::RemoveFromProfile)) {
             complete(false);
             return;
         }
         const bool deleting = operation == Operation::Delete;
         const int count = static_cast<int>(ids.size());
+        if (pinning) {
+            run_project_invite_task(page, [operation, ids](auto& provider) {
+                return provider.manage_stories(ids, operation);
+            }, [this, page, controller, current, operation, count, complete = std::move(complete)]
+                (const backend::AckResult& result) {
+                if (!page || !controller || !current()) {
+                    return;
+                }
+                complete(result.ok);
+                if (!result.ok) {
+                    controller->show_management_error(result.error_message);
+                } else if (modal_host_ && modal_host_->activeDialog() == page) {
+                    show_story_feedback(operation == Operation::PinToTop
+                        ? desktop_ui::NativeStoryFeedbackKind::Pin : desktop_ui::NativeStoryFeedbackKind::Unpin,
+                        count, page);
+                }
+            }, false);
+            return;
+        }
         const auto text = deleting
             ? (count == 1 ? QStringLiteral("Are you sure you want to delete this story?")
                           : QString("Are you sure you want to delete %1 stories?").arg(count))

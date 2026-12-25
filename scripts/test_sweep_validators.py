@@ -418,5 +418,20 @@ class ValidatorSweepTest(unittest.TestCase):
         self.assertIn("SKIP_NO_QT", self.plan(name).skip)
 
 
+    def test_story_pins_run_real_api_without_qt_and_use_optional_sdk(self) -> None:
+        name = "validate_story_pinning.py"
+        self.args.qt_bin = None
+        plan = self.plan(name)
+        self.assertFalse(plan.skip)
+        self.assertNotIn("--binary", plan.command)
+        self.assertIn("--evidence-dir", plan.command)
+        binary = self.binary("story_management_test")
+        for platform in ("win32", "linux", "darwin"):
+            plan = self.plan(name, platform=platform)
+            self.assertFalse(plan.skip)
+            self.assertEqual(plan.command[plan.command.index("--binary") + 1], str(binary))
+            self.assertNotIn("--qt-bin", plan.command)
+
+
 if __name__ == "__main__":
     unittest.main()

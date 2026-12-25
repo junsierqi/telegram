@@ -20,6 +20,7 @@ from .image_metadata import png_dimensions
 from .story_management_receipts import StoryManagementReceiptChange, StoryManagementReceipts
 
 _MAX_STORY_ORDER = (1 << 53) - 1
+_MAX_PROFILE_PINS = 3
 
 
 class StoriesService:
@@ -197,21 +198,29 @@ class StoriesService:
                 raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
             cursor = (int(timestamp), story_id)
         now = self._now()
-        with self._state.stories_lock:
+        with self._state.stories_lock, self._state.account_settings_lock:
             contacts = set(self._state.contacts.get(viewer, ())) | {viewer}
+            pins = self._profile_pins(owner) if section == "profile" else []
             rows = [
                 story for story in self._state.stories.values()
                 if (story.owner_user_id == owner if owner else story.owner_user_id in contacts)
-                and (cursor is None or (story.created_at_ms, story.story_id) < cursor)
+                and (cursor is None or (story.story_id not in pins
+                     and (story.created_at_ms, story.story_id) < cursor))
                 and self._visible(story, viewer, now)
                 and ((section == "active" and now < story.expires_at_ms)
                      or (section == "profile" and story.on_profile)
                      or (section == "archive" and now >= story.expires_at_ms))
             ]
             rows.sort(key=lambda item: (item.created_at_ms, item.story_id), reverse=True)
+            if pins and cursor is None:
+                positions = {identifier: index for index, identifier in enumerate(pins)}
+                rows.sort(key=lambda item: positions.get(item.story_id, len(pins)))
             page = rows[:50]
-            return {"stories": [self._descriptor(story, viewer) for story in page],
-                    "next_before": f"{page[-1].created_at_ms}.{page[-1].story_id}" if len(rows) > len(page) else ""}
+            result = {"stories": [self._descriptor(story, viewer) for story in page],
+                      "next_before": f"{page[-1].created_at_ms}.{page[-1].story_id}" if len(rows) > len(page) else ""}
+            if section == "profile" and viewer == owner:
+                result.update(pin_limit=_MAX_PROFILE_PINS, pinned_count=len(pins))
+            return result
 
     def photo(self, viewer: str, story_id: str, mark_viewed: bool) -> str:
         return self.media(viewer, story_id, mark_viewed, photos_only=True)["content_b64"]
@@ -407,7 +416,8 @@ class StoriesService:
                     {**self._descriptor(self._state.stories[story_id], owner), "removed": False})
 
     def manage_batch(self, owner: str, story_ids: list[str], operation: str, request_id: str) -> dict:
-        if (not isinstance(operation, str) or operation not in {"delete", "add_to_profile", "remove_from_profile"}
+        if (not isinstance(operation, str) or operation not in {
+                "delete", "add_to_profile", "remove_from_profile", "pin_to_top", "unpin_from_top"}
                 or not isinstance(story_ids, list) or not 1 <= len(story_ids) <= 100
                 or any(not isinstance(value, str) or len(value) != 38 or "\0" in value for value in story_ids)
                 or len(set(story_ids)) != len(story_ids)
@@ -424,6 +434,8 @@ class StoriesService:
                 stories = [self._require(identifier) for identifier in story_ids]
                 if any(story.owner_user_id != owner for story in stories):
                     raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+                if operation in {"pin_to_top", "unpin_from_top"} and any(not story.on_profile for story in stories):
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose stories on your profile.")
                 receipt = self._management_receipts.prepare(owner, request_id, fingerprint, now)
                 discarded = self._apply_management(owner, stories, operation, receipt)
             for key in discarded:
@@ -439,6 +451,18 @@ class StoriesService:
         updated_features = receipt.updated if receipt else features
         discarded = []
         replacements = {}
+        pins = self._profile_pins(owner)
+        updated_pins = pins
+        if operation == "pin_to_top":
+            added = sorted((story for story in stories if story.story_id not in pins),
+                           key=lambda item: (item.publication_order, item.story_id), reverse=True)
+            updated_pins = [story.story_id for story in added] + pins
+            if len(updated_pins) > _MAX_PROFILE_PINS:
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "You can pin up to 3 stories to your profile.")
+        elif operation in {"delete", "remove_from_profile", "unpin_from_top"}:
+            updated_pins = [identifier for identifier in pins if identifier not in previous]
+        if updated_pins != pins:
+            updated_features = {**(updated_features or {}), "story_profile_pins": updated_pins}
         if operation == "delete":
             collection = (features or {}).get("story_albums", {})
             albums = collection.get("albums", {})
@@ -451,7 +475,7 @@ class StoriesService:
                     "revision": collection["revision"] + 1, "albums": updated_albums,
                 }}
             discarded = [story.storage_key for story in stories]
-        else:
+        elif operation in {"add_to_profile", "remove_from_profile"}:
             replacements = {identifier: replace(story, on_profile=operation == "add_to_profile")
                             for identifier, story in previous.items()}
         if operation == "delete":
@@ -471,6 +495,14 @@ class StoriesService:
                 self._state.account_features[owner] = features
             raise
         return discarded
+
+    def _profile_pins(self, owner: str) -> list[str]:
+        values = self._state.account_features.get(owner, {}).get("story_profile_pins", [])
+        if (not isinstance(values, list) or len(values) > _MAX_PROFILE_PINS
+                or any(not isinstance(value, str) or len(value) != 38 for value in values)
+                or len(set(values)) != len(values)):
+            raise ServiceError(ErrorCode.UNKNOWN, "Profile Story pins could not be loaded.")
+        return list(values)
 
     def _visible(self, story: StoryRecord, viewer: str, now: int) -> bool:
         owner = story.owner_user_id
@@ -509,6 +541,7 @@ class StoriesService:
             "liked": viewer in story.likes, "like_count": len(story.likes) if own else -1,
             "mime_type": story.mime_type,
             "publication_order": story.publication_order, "read": self._is_read(story, viewer),
+            "pinned_to_top": story.on_profile and story.story_id in self._profile_pins(story.owner_user_id),
         }
 
     def _save(self) -> None:

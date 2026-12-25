@@ -108,7 +108,8 @@ void verify_profile_story_management(const ProfileStoriesSmokeActions& actions) 
     QFile input(folder.filePath("profile-stories-input.json"));
     require(input.open(QIODevice::ReadOnly), "Owned management input missing");
     const auto mode = QJsonDocument::fromJson(input.readAll()).object().value("case").toString().mid(7);
-    require(QStringList{"delete", "archive", "rollback", "drop", "close", "covered", "switch"}.contains(mode),
+    require(QStringList{"delete", "archive", "rollback", "drop", "close", "covered", "switch",
+        "pin", "pin-rollback", "pin-drop"}.contains(mode),
         "Unknown owned native Story management scenario");
     require(actions.host && actions.open_profile && actions.active, "Actual native management hooks missing");
     const auto signal = [&](const QString& name) {
@@ -141,13 +142,13 @@ void verify_profile_story_management(const ProfileStoriesSmokeActions& actions) 
     capture(page, "management-before");
 
     int menu_capture = 0;
-    const auto select_two = [&] {
-        const auto position = grid->photoRect(0).center();
+    const auto select_two = [&](int first = 0) {
+        const auto position = grid->photoRect(first).center();
         QContextMenuEvent context(QContextMenuEvent::Mouse, position, grid->mapToGlobal(position));
         QCoreApplication::sendEvent(grid, &context);
         require(wait([] { return visible_menu() != nullptr; }), "Actual Story context menu did not open");
         for (auto* action : visible_menu()->actions()) {
-            require(action->text() != "Pin" && action->text() != "Forward", "Actual unfinished Story capability was advertised");
+            require(action->text() != "Forward", "Actual unfinished forwarding capability was advertised");
         }
         capture(visible_menu(), QString("management-menu-%1").arg(++menu_capture));
         menu_action(visible_menu(), "Select");
@@ -155,10 +156,48 @@ void verify_profile_story_management(const ProfileStoriesSmokeActions& actions) 
         key(grid, Qt::Key_Space);
         require(wait([&] { return bar->state().count == 2 && bar->isEnabled(); }),
             "Actual keyboard selection did not reach two own Stories");
-        require(grid->selected(0) && grid->selected(1) && !grid->selected(2), "Actual selection chose different visual rows");
-        require(bar->actionRect(NativeStorySelectionAction::Pin).isEmpty(), "Actual unimplemented pin button remained visible");
+        for (int index = 0; index < 3; ++index) {
+            require(grid->selected(index) == (index == first || index == first + 1),
+                "Actual selection chose different visual rows");
+        }
+        require(bar->state().can_toggle_pin && !bar->actionRect(bar->state().any_pinned
+            ? NativeStorySelectionAction::Unpin : NativeStorySelectionAction::Pin).isEmpty(),
+            "Actual supported profile pin action is missing");
     };
-    select_two();
+    select_two(mode.startsWith("pin") ? 1 : 0);
+    if (mode.startsWith("pin")) {
+        capture(page, "pin-selected");
+        click_bar(bar, NativeStorySelectionAction::Pin);
+        if (mode == "pin-rollback" || mode == "pin-drop") {
+            require(wait([&] {
+                auto* status = page ? page->findChild<QLabel*>("profileModalStoriesEmpty") : nullptr;
+                return controller && !controller->management_pending() && bar->isEnabled()
+                    && bar->state().count == 2 && status && status->isVisible() && !status->text().isEmpty()
+                    && scroll->viewport()->rect().contains(QRect(status->mapTo(scroll->viewport(), QPoint()), status->size()));
+            }), "Unconfirmed pin did not retain selection/error/retry inside the profile viewport");
+            require(grid->photoCount() == 3, "Unconfirmed pin lost actual Story rows");
+            capture(page, "pin-error");
+            auto* status = page->findChild<QLabel*>("profileModalStoriesEmpty");
+            require(status && scroll->viewport()->rect().contains(
+                QRect(status->mapTo(scroll->viewport(), QPoint()), status->size())),
+                "Captured pin error moved outside the actual profile viewport");
+            click_bar(bar, NativeStorySelectionAction::Pin);
+        }
+        require(wait([&] { return !controller->management_pending() && bar->state().count == 0 && bar->isEnabled(); }),
+            "Acknowledged pin did not refresh the real profile");
+        select_two();
+        require(bar->state().any_pinned, "Authoritative pinned rows did not reach the native selection bar");
+        capture(page, "pin-pinned");
+        click_bar(bar, NativeStorySelectionAction::Unpin);
+        require(wait([&] { return !controller->management_pending() && bar->state().count == 0 && bar->isEnabled(); }),
+            "Acknowledged unpin did not refresh the real profile");
+        select_two(1);
+        require(!bar->state().any_pinned, "Native unpin retained stale pinned flags");
+        capture(page, "pin-after");
+        page->reject();
+        std::cout << "[ok] actual native Story management " << mode.toStdString() << '\n';
+        return;
+    }
     // Exercise a real range preview and Escape rather than editing model state.
     const auto from = grid->photoRect(0).center();
     const auto to = grid->photoRect(2).center();
@@ -249,7 +288,37 @@ void verify_profile_story_management(const ProfileStoriesSmokeActions& actions) 
         capture(replacement, "management-after-switch");
         replacement->reject();
     } else {
-        require(wait([&] { return controller && !controller->management_pending() && grid->photoCount() == 1; }),
+        const bool refreshed = wait([&] {
+            return controller && !controller->management_pending() && grid->photoCount() == 1;
+        });
+        if (!refreshed) {
+            const auto* active = actions.active();
+            const auto* error = confirmation ? confirmation->findChild<QLabel*>("nativeMessageError") : nullptr;
+            const auto* status = page ? page->findChild<QLabel*>("profileModalStoriesEmpty") : nullptr;
+            const QJsonObject details{
+                {"case", mode}, {"page_exists", bool(page)}, {"page_visible", page && page->isVisible()},
+                {"controller_exists", bool(controller)},
+                {"management_pending", controller && controller->management_pending()},
+                {"grid_count", grid ? grid->photoCount() : -1},
+                {"selection_count", bar ? bar->state().count : -1},
+                {"active_dialog", active ? active->objectName() : QString()},
+                {"confirmation_exists", bool(confirmation)},
+                {"confirmation_visible", confirmation && confirmation->isVisible()},
+                {"saving", confirmation && confirmation->property("projectStoryManagementSaving").toBool()},
+                {"confirmation_error", error ? error->text() : QString()},
+                {"profile_status", status ? status->text() : QString()},
+                {"page_actor", page ? page->property("nativeProfileAccountId").toString() : QString()},
+                {"page_generation", page ? QJsonValue::fromVariant(page->property("nativeProfileAccountGeneration"))
+                                         : QJsonValue()}};
+            QFile file(folder.filePath("management-failure.json"));
+            if (file.open(QIODevice::WriteOnly)) {
+                file.write(QJsonDocument(details).toJson());
+            }
+            if (actions.host && actions.host->isVisible()) {
+                actions.host->grab().save(folder.filePath("management-failure.png"));
+            }
+        }
+        require(refreshed,
             "Actual committed management did not refresh its exact remaining profile row");
         if (mode == "covered") {
             require(cover && actions.active() == cover, "Covered ACK dismissed an unrelated top sheet");

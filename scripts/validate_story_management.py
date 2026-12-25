@@ -73,6 +73,8 @@ def verify_component(storage: dict, media: Path) -> dict:
         alice.login("alice")
         bob.login("bob")
         own = [publish(alice), publish(alice, audience="only_me"), publish(alice)]
+        descriptor = request(alice, T.STORY_DETAILS_REQUEST, {"story_id": own[0]}, "story_updated")
+        assert descriptor["pinned_to_top"] is False, "An unpinned Story acquired a pin decoration"
         foreign = publish(bob)
         request(bob, T.STORY_READ_REQUEST, {"story_id": own[0], "record_view": False}, "story_updated")
         boundary = deepcopy(app.state.story_read_boundaries)

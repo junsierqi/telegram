@@ -4642,6 +4642,13 @@ static backend::StoryItem story_item(const JsonObject& body) {
     item.on_profile = extract_bool(body, "on_profile");
     item.viewed = extract_bool(body, "viewed");
     item.read = item.viewed;
+    if (const auto* value = find_member(body, "pinned_to_top")) {
+        const auto* flag = std::get_if<bool>(&value->storage);
+        if (!flag) {
+            return {};
+        }
+        item.pinned_to_top = *flag;
+    }
     if (const auto* value = find_member(body, "read")) {
         const auto* flag = std::get_if<bool>(&value->storage);
         if (!flag) {
@@ -4705,6 +4712,21 @@ backend::StoryListResult ControlPlaneClient::list_stories(const std::string& own
     backend::StoryListResult result;
     const auto payload = parse_domain_response(send_and_wait("story_list_request", request), "story_list_response", result);
     if (!payload) return result;
+    const auto* limit = find_member(*payload, "pin_limit");
+    const auto* count = find_member(*payload, "pinned_count");
+    if (limit || count) {
+        const auto* maximum = limit ? std::get_if<double>(&limit->storage) : nullptr;
+        const auto* current = count ? std::get_if<double>(&count->storage) : nullptr;
+        if (!maximum || !current || !std::isfinite(*maximum) || !std::isfinite(*current)
+            || *maximum < 0 || *maximum > 100 || std::floor(*maximum) != *maximum
+            || *current < 0 || *current > *maximum || std::floor(*current) != *current
+            || owner != user_id_ || section != "profile") {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.pin_limit = static_cast<int>(*maximum);
+        result.pinned_count = static_cast<int>(*current);
+    }
     const auto* rows = find_member(*payload, "stories");
     if (!rows || !rows->is_array() || rows->as_array()->size() > 50) { result.error_code = "bad_response"; return result; }
     for (const auto& row : *rows->as_array()) {
@@ -4873,6 +4895,12 @@ backend::AckResult ControlPlaneClient::manage_stories(const std::vector<std::str
         break;
     case backend::StoryManageOperation::RemoveFromProfile:
         wire_operation = "remove_from_profile";
+        break;
+    case backend::StoryManageOperation::PinToTop:
+        wire_operation = "pin_to_top";
+        break;
+    case backend::StoryManageOperation::UnpinFromTop:
+        wire_operation = "unpin_from_top";
         break;
     default:
         return {false, "invalid_input_payload", "Choose a valid Story action."};

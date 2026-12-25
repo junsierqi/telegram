@@ -30,6 +30,7 @@ public:
     ProfileStoriesController(QDialog* page, std::shared_ptr<backend::ChatBackend> provider,
         std::string actor, std::function<bool()> context_valid);
     void refresh();
+    void show_management_error(const std::string& message);
     [[nodiscard]] bool management_pending() const { return management_pending_; }
     std::function<void(const backend::StoryItem&)> open_story;
     std::function<void(QMenu*)> configure_menu;
@@ -62,6 +63,7 @@ private:
     std::vector<backend::StoryItem> stories_;
     std::vector<QImage> photos_;
     std::string next_before_;
+    int pin_limit_ = 0;
     std::set<std::string> selected_ids_;
     std::optional<std::set<std::string>> range_base_;
     std::uint64_t selection_revision_ = 0;

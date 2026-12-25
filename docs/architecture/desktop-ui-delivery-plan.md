@@ -6190,3 +6190,12 @@ JSON／SQLite 持久化与重启，再以现有原生语言页面验证真实 UI
 Schannel、语言页断言和超时保留。独立 Core 与完整桌面分别构建，实际工作树与候选提交分别核验；
 Linux 本机 WSL 运行，macOS 两种架构通过授权工作分支 CI 取得结果。当前处于开发与验收中，
 不得将编译成功、跳过检查或测试翻译目录记作完整阶段通过。
+# Profile Story pin delivery continuation
+
+TASK-460 / REQ-167 continues MB-7 D-02/P-03 with actual profile Pin/Unpin,
+service-owned ordering and limits, atomic archive/delete cleanup and durable
+retry. Validate real UI, Qt-free Core, authenticated API, JSON/SQLite and owned
+PostgreSQL together; preserve original management/freshness workflows and
+inspect new light/dark captures. Windows, Linux and macOS results remain
+separate evidence. Remaining Story branches, full-page parity, system integration,
+installation delivery and native stability keep both first stages open.
