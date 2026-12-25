@@ -6199,3 +6199,25 @@ PostgreSQL together; preserve original management/freshness workflows and
 inspect new light/dark captures. Windows, Linux and macOS results remain
 separate evidence. Remaining Story branches, full-page parity, system integration,
 installation delivery and native stability keep both first stages open.
+
+### TASK-461: Windows cached-audio application ownership (in progress)
+
+The first Windows audio-enabled cached-video worker now establishes a public
+application-owned Qt audio provider before starting. Per-clip decoding and
+existing draining remain asynchronous; no-audio/GIF and non-Windows paths retain
+their guards. The lazy signal connection initializes the backend and includes
+synchronous endpoint enumeration, so hardware-dependent latency keeps its
+original workflow deadline and acceptance boundary.
+
+The new actual native output check requires both final application phases on
+the same owner with an explicit apartment. Three valid and16 invalid metadata
+fixtures pass the checker contract. A retained normal4f App completes the real
+video forward with numeric0 but the new check rejects its implicitMTA end phases
+as expected. This is a regression guard baseline, not a reproduced or repaired
+access violation. New normal actual/candidate builds, affected real workflows,
+raw frames, complete393 sweeps and new exact-head full platform results remain
+pending. Original5f Windows failure and current4f feedback are retained.
+
+Details: `docs/development/native-audio-ownership.md`. Complete desktop/Python
+stages, remaining Story/archive/forward/channel UI, system integration and
+installation delivery remain open. Android/iOS and Wallet keep their later order.

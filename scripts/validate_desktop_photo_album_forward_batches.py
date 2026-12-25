@@ -645,6 +645,40 @@ def verify_scheduled_native(args: argparse.Namespace) -> dict:
         "inputs_unchanged": True, "boundary": "Actual scheduled native controls and durable Python. Owned generated media/ACK loss/older feature/cache/time fixtures; no full-page/platform/stage acceptance."}
 
 
+def windows_audio_lifetime_phases(output: str) -> list[dict[str, str]]:
+    """Require the application owner to retain an explicit apartment at shutdown."""
+    phases = ("application-about-to-quit", "application-object-destroyed")
+    prefix = "[windows-native] application-phase="
+    lines = [line for line in output.splitlines()
+             if any(line.startswith(prefix + phase) for phase in phases)]
+    assert len(lines) == 2, "Windows audio lifetime end phases are missing or duplicated"
+    pattern = (
+        r"\[windows-native\] application-phase=(?P<phase>application-about-to-quit|application-object-destroyed)"
+        r" thread=(?P<thread>0x[0-9A-Fa-f]+) owner-thread=(?P<owner_thread>0x[0-9A-Fa-f]+)"
+        r" com-result=(?P<com_result>0x[0-9A-Fa-f]+) apartment=(?P<apartment>0x[0-9A-Fa-f]+)"
+        r" qualifier=(?P<qualifier>0x[0-9A-Fa-f]+) audio-control=(?P<audio_control>\S+)"
+    )
+    records = []
+    for phase, line in zip(phases, lines):
+        match = re.fullmatch(pattern, line)
+        assert match, "Windows audio lifetime end phase is malformed"
+        row = match.groupdict()
+        assert row["phase"] == phase, "Windows audio lifetime end phases are out of order"
+        assert int(row["thread"], 16) > 0 and int(row["thread"], 16) == int(row["owner_thread"], 16), \
+            "Windows audio lifetime end phase is not on the application owner thread"
+        assert int(row["com_result"], 16) == 0, "Windows audio application apartment is unavailable"
+        assert int(row["apartment"], 16) in {0, 1, 3} and int(row["qualifier"], 16) == 0, \
+            "Windows audio application lifetime has no explicit apartment"
+        assert row["audio_control"] in {"baseline", "main-apartment", "main-provider"}, \
+            "Windows audio lifetime control is unknown"
+        records.append(row)
+    assert int(records[0]["thread"], 16) == int(records[1]["thread"], 16), \
+        "Windows audio application owner changed during shutdown"
+    assert records[0]["audio_control"] == records[1]["audio_control"], \
+        "Windows audio lifetime control changed during shutdown"
+    return records
+
+
 def verify(args: argparse.Namespace) -> dict:
     without_comment = getattr(args, "without_comment", False)
     recipient_batch = getattr(args, "recipient_batch", False)
@@ -660,6 +694,7 @@ def verify(args: argparse.Namespace) -> dict:
         "scripts/validate_contact_vcard.py",
         "scripts/validate_message_forward_once.py",
         "client/src/app_desktop/main.cpp", "client/src/app_desktop/bubble_list_view.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
         "client/src/chat/chat_store.h", "client/src/chat/chat_store.cpp",
         "client/src/accounts/account_session.cpp", "client/src/transport/control_plane_client.cpp",
         "client/src/app_desktop/tests/photo_album_forward_batch_smoke.cpp",
@@ -833,6 +868,7 @@ def verify(args: argparse.Namespace) -> dict:
                 config.update(animation_bytes=base64.b64encode(files[0][2]).decode("ascii"),
                     animation_document=document)
             versions = []
+            audio_lifetime = []
             originals = []
 
             def launch(phase: str, port: int) -> dict:
@@ -880,8 +916,11 @@ def verify(args: argparse.Namespace) -> dict:
                 if phase == "first" and config.get("stash_menu_stale"):
                     assert (folder / "scalar-forward-silent-menu.png").is_file()
                     assert (folder / "scalar-stash-menu-refused.png").is_file()
-                version = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)",
-                    (folder / (phase + ".log")).read_text(encoding="utf-8"))
+                native_output = (folder / (phase + ".log")).read_text(encoding="utf-8")
+                if sys.platform == "win32" and video_case and phase == "first":
+                    audio_lifetime.append({"process_phase": phase,
+                                           "phases": windows_audio_lifetime_phases(native_output)})
+                version = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", native_output)
                 assert version and version[1] == version[2] == "6.11.3"
                 versions.append({"compile": version[1], "runtime": version[2]})
                 proof = json.loads((ui / ("album-batch-" + phase + ".json")).read_text())
@@ -1443,6 +1482,8 @@ def verify(args: argparse.Namespace) -> dict:
                         assert len(receipt.message_ids) == len(operation["ids"]) if operation["kind"] == "group" else bool(receipt.message_id) and not receipt.message_ids
                 records[-1].update(recipient_original_bytes_and_order=True, newer_input_preserved=True)
             records[-1]["qt_versions"] = versions
+            if audio_lifetime:
+                records[-1]["windows_audio_lifetime"] = audio_lifetime
             if config["entry"] in {"stash", "batch"}:
                 assert len(all_observed["preserved_stash_drafts"]) == len(all_observed["requests"])
             if config["entry"] == "stash":

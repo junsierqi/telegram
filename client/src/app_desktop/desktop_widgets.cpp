@@ -5288,6 +5288,9 @@ struct NativeCachedVideoRegistry {
     std::vector<Entry> entries;
     QTimer* reaper=nullptr;
     bool closing=false;
+#if defined(Q_OS_WIN) && defined(DESKTOP_HAVE_AUDIO_CAPTURE)
+    QPointer<QMediaDevices> audio_provider;
+#endif
     static NativeCachedVideoRegistry& instance() {
         static auto* registry=[] {
             auto* result=new NativeCachedVideoRegistry();
@@ -5306,6 +5309,15 @@ struct NativeCachedVideoRegistry {
     }
     void add(std::shared_ptr<NativeCachedVideoPlayer::State> state) {
         if(closing) { state->closed=true; return; }
+#if defined(Q_OS_WIN) && defined(DESKTOP_HAVE_AUDIO_CAPTURE)
+        if (state->audioEnabled && !audio_provider) {
+            Q_ASSERT(qApp && QThread::currentThread() == qApp->thread());
+            // Qt's global audio provider must outlive the per-clip worker's apartment.
+            audio_provider = new QMediaDevices(qApp);
+            QObject::connect(audio_provider.data(), &QMediaDevices::audioOutputsChanged,
+                audio_provider.data(), [] {});
+        }
+#endif
         prune(); auto thread=std::unique_ptr<QThread>(QThread::create([state] { state->run(); }));
         QObject::connect(thread.get(),&QThread::finished,qApp,[this] { reaper->start(0); });
         thread->setObjectName("DesktopCachedVideo"); thread->start(); entries.push_back({std::move(state),std::move(thread)});
