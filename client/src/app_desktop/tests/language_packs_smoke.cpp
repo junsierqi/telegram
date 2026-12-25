@@ -67,7 +67,8 @@ void write(const QString& path, const QByteArray& bytes) {
         "Cannot write owned language evidence");
 }
 
-bool renderable_glyphs(const QString& text, const QFont& font, const QDir& folder, const QString& name) {
+bool renderable_glyphs(const QString& text, const QFont& font, const QDir& folder, const QString& name,
+    const QString& prefix = QStringLiteral("language-glyphs-")) {
     QTextLayout layout(text, font);
     layout.beginLayout();
     for (auto line = layout.createLine(); line.isValid(); line = layout.createLine()) {
@@ -93,7 +94,7 @@ bool renderable_glyphs(const QString& text, const QFont& font, const QDir& folde
         }
     }
     const bool renderable = glyph_count > 0 && missing_count == 0;
-    write(folder.filePath("language-glyphs-" + name + ".json"), QJsonDocument(QJsonObject{
+    write(folder.filePath(prefix + name + ".json"), QJsonDocument(QJsonObject{
         {"text", text}, {"requested_font", font.toString()},
         {"families", QJsonArray::fromStringList(families)},
         {"glyph_count", glyph_count}, {"missing_count", missing_count},
@@ -328,6 +329,7 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
     const auto original_scenario = QString::fromUtf8(read(folder.filePath("language-case"))).trimmed();
     const auto public_access = original_scenario.startsWith("public-");
     const auto scenario = original_scenario == "public-default-closed" ? QStringLiteral("empty")
+        : original_scenario == "public-legacy" ? QStringLiteral("success")
         : public_access ? original_scenario.mid(7) : original_scenario;
     if (public_access) {
         require(actions.unauthenticated && actions.unauthenticated(), "Public language workflow began with an identity");
@@ -361,10 +363,22 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         auto* title = page ? page->findChild<QLabel*>("nativeLanguageTitle") : nullptr;
         auto* selected = page ? choice(page, code) : nullptr;
         const auto expected = code == "en" ? QStringLiteral("Language") : QString::fromUtf8("\xe8\xaf\xad\xe8\xa8\x80");
-        require(title && title->text() == expected && selected && selected->isChecked(),
+        const auto legacy = original_scenario == "public-legacy";
+        const auto expected_title = code == "en" || legacy ? expected : QString::fromUtf8("可用语言");
+        require(title && title->text() == expected_title && selected && selected->isChecked(),
             "Pre-login cached language did not reach the actual title/current choice");
         require(renderable_glyphs(title->text(), title->font(), folder, "title"),
             "Actual cached language title glyphs are unavailable");
+        auto* search = page->findChild<QLineEdit*>("languageSearchInput");
+        const auto expected_search = code == "en" || legacy ? QStringLiteral("Search") : QString::fromUtf8("搜索语言");
+        require(search && search->placeholderText() == expected_search && search->accessibleName() == expected_search,
+            "Actual language search lost its pinned source key, fallback or accessible caption");
+        require(renderable_glyphs(search->placeholderText(), search->font(), folder, "search",
+            "language-control-glyphs-"), "Actual language search caption glyphs are unavailable");
+        write(folder.filePath("language-caption-binding.json"), QJsonDocument(QJsonObject{
+            {"language_code", code}, {"title_key", "lng_languages"}, {"title", title->text()},
+            {"search_key", "lng_participant_filter"}, {"search", search->placeholderText()},
+            {"accessible_name", search->accessibleName()}, {"legacy_catalogue", legacy}}).toJson());
         capture(page, folder, "language-cached-restart");
         actions.close_all();
         if (public_access) {

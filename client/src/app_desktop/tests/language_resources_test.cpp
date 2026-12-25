@@ -48,6 +48,29 @@ ui::LanguageResourceSnapshot resources() {
     return {std::string(64, 'a'), "zh-CN", {english, chinese}};
 }
 
+void verify_picker_caption() {
+    const auto resolve = [](const ui::LanguageResourceSnapshot& snapshot) {
+        ui::NativeLanguageResources active;
+        QString error;
+        require(active.apply(snapshot, error), "Owned language caption fixture was invalid");
+        ui::native_language_resources() = active;
+        return ui::native_language_picker_title();
+    };
+    auto legacy = resources();
+    legacy.packs[1].strings["lng_settings_language"] = "Legacy settings caption";
+    require(resolve(legacy) == "Legacy settings caption", "Legacy-only language caption was lost");
+    auto canonical = legacy;
+    canonical.packs[1].strings["lng_languages"] = "Canonical picker caption";
+    require(resolve(canonical) == "Canonical picker caption", "Picker reused the Settings key over its canonical key");
+    canonical.packs[1].strings["lng_languages"] = "";
+    require(resolve(canonical).isEmpty(), "Explicit empty canonical caption was replaced by the legacy key");
+    auto base = legacy;
+    base.packs[0].strings["lng_languages"] = "Canonical base caption";
+    require(resolve(base) == "Canonical base caption", "Canonical base lookup lost precedence over legacy fallback");
+    require(resolve(resources()) == "Language", "Original English caption fallback changed");
+    ui::native_language_resources() = {};
+}
+
 void verify_public_fetch() {
     const auto provider = telegram_like::client::backend::make_backend("project");
     require(provider && provider->user_id().empty() && provider->session_id().empty(),
@@ -84,6 +107,7 @@ void verify_public_fetch() {
 }
 
 void verify() {
+    verify_picker_caption();
     verify_public_fetch();
     QTemporaryDir temporary;
     require(temporary.isValid(), "Owned cache directory unavailable");

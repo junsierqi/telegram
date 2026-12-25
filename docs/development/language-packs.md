@@ -1,5 +1,24 @@
 # Language publication and portable client resources
 
+## Language picker source keys and compatibility
+
+The real picker title and manual guest entry prefer `lng_languages`, the key
+used by the pinned Telegram Desktop 7.4.4 LanguageBox. The picker search
+placeholder and accessible name use `lng_participant_filter`. The Settings row
+keeps its distinct `lng_settings_language` key.
+
+Older project catalogues that omit `lng_languages` keep their existing
+`lng_settings_language` caption. Canonical selected/base lookup runs first;
+the legacy caption is only the fallback when the canonical key is unavailable
+through that chain. An explicitly empty canonical value stays empty. Missing
+search resources retain original English. This presentation fallback does not
+rename service fields or change publication/authentication policy.
+
+Acceptance uses different canonical and Settings fixture values, actual
+translated search text/glyphs, and a named old-key-only no-seed CLI/native
+replacement path in both JSON and SQLite. Runtime evidence belongs to the ledger;
+full introduction copy/suggested switching and complete translations remain open.
+
 ## Language selection before sign-in
 
 The real primary login page provides a Language link. It uses the displayed

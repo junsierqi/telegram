@@ -407,6 +407,10 @@ QString native_language_text(const char* key, const QString& original) {
     return native_language_resources().text(key, original);
 }
 
+QString native_language_picker_title() {
+    return native_language_text("lng_languages", native_language_text("lng_settings_language", "Language"));
+}
+
 QString native_language_format(const char* key, const QString& original,
         const std::map<std::string, std::string>& arguments) {
     return native_language_resources().format(key, original, arguments);

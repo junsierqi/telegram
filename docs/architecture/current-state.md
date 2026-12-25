@@ -1,5 +1,17 @@
 # Current-state architecture
 
+TASK-451 / REQ-158 binds the actual picker title/manual guest entry to the pinned
+7.4.4 `lng_languages` key, with the existing `lng_settings_language` lookup as a
+legacy fallback when canonical selected/base lookup is unavailable. Explicit
+empty canonical values remain empty. The Settings row retains its own key;
+picker search placeholder/accessibility use `lng_participant_filter`.
+Current resource/native acceptance distinguishes canonical and Settings values,
+checks translated search glyphs separately from old probes and exercises a real
+old-key-only no-seed JSON/SQLite guest replacement without accounts/sessions.
+TASK-450 actual guest integration is locally accepted. Current build/runtime/
+render results and remaining exact-head platform feedback belong to the ledger;
+complete intro, translation, refresh, UI/system/install and stage checks remain open.
+
 TASK-450 / REQ-157 connects the real primary login Language link to a dedicated
 blank-identity backend using the configured provider/endpoint/TLS/trust on the
 existing request worker. Public directory and full selected/base resource reads

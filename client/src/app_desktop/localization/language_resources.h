@@ -74,6 +74,7 @@ private:
 // Accessed on the Qt application thread. The active choice is local to the device.
 [[nodiscard]] NativeLanguageResources& native_language_resources();
 [[nodiscard]] QString native_language_text(const char* key, const QString& original);
+[[nodiscard]] QString native_language_picker_title();
 [[nodiscard]] QString native_language_format(const char* key, const QString& original,
     const std::map<std::string, std::string>& arguments);
 [[nodiscard]] QString native_language_plural(const char* key, std::uint64_t count,

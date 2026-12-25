@@ -21642,7 +21642,7 @@ protected:
         root->setAlignment(register_btn, Qt::AlignHCenter);
 
         if (!secondary && !(args_.gui_smoke || args_.ui_preview)) {
-            auto* language = new QPushButton(desktop_ui::native_language_text("lng_settings_language", "Language"));
+            auto* language = new QPushButton(desktop_ui::native_language_picker_title());
             language->setObjectName("loginLanguageLink");
             language->setFixedHeight(20);
             root->addWidget(language, 0, Qt::AlignHCenter);
@@ -37200,7 +37200,7 @@ protected:
         auto* root = new QVBoxLayout(dialog);
         root->setContentsMargins(0, 0, 0, 0);
         root->setSpacing(0);
-        auto* title = new NativeSettingsTitle(desktop_ui::native_language_text("lng_settings_language", "Language"));
+        auto* title = new NativeSettingsTitle(desktop_ui::native_language_picker_title());
         title->setObjectName("nativeLanguageTitle");
         title->setFixedHeight(48);
         title->setContentsMargins(24, 0, 24, 0);
@@ -37243,8 +37243,9 @@ protected:
         search_layout->addWidget(search_icon);
         auto* search = new NativeLanguageSearch();
         search->setObjectName("languageSearchInput");
-        search->setAccessibleName("Search languages");
-        search->setPlaceholderText("Search");
+        const auto search_caption = desktop_ui::native_language_text("lng_participant_filter", "Search");
+        search->setAccessibleName(search_caption);
+        search->setPlaceholderText(search_caption);
         search->setFixedHeight(32);
         search->setTextMargins(2, 0, 2, 0);
         search->setClearButtonEnabled(true);

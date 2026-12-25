@@ -38,7 +38,7 @@ CASES = (
 )
 PUBLIC_CASES = (
     "public-success", "public-default-closed", "public-directory-closed",
-    "public-closed", "public-stale", "public-config-changed",
+    "public-closed", "public-stale", "public-config-changed", "public-legacy",
 )
 CASES += PUBLIC_CASES
 
@@ -52,6 +52,7 @@ def publication() -> dict:
         "lng_settings_advanced": "高级", "lng_settings_section_devices": "扬声器和摄像头",
         "lng_settings_power_menu": "电量和动画", "lng_box_ok": "确定",
         "lng_sure_save_language": "Telegram 将重新启动以更改语言",
+        "lng_languages": "可用语言", "lng_participant_filter": "搜索语言",
     })
     return value
 
@@ -151,7 +152,7 @@ def public_service(folder: Path, ui: Path, storage: str, case: str, source: Path
     app = create_app(language_packs=read_language_packs(source), public_language_codes=codes,
                      seed_defaults=False, **options)
     app.state.save_runtime_state()
-    if case in {"public-success", "public-default-closed"}:
+    if case in {"public-success", "public-default-closed", "public-legacy"}:
         evidence = folder / "main-evidence"
         evidence.mkdir()
         original = language.entrypoint.cli_command
@@ -451,6 +452,10 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
     )
     (ui / "language-case").write_text(case, encoding="utf-8")
     value = publication()
+    if case == "public-legacy":
+        for pack in value["packs"]:
+            pack["strings"].pop("lng_languages", None)
+            pack["strings"].pop("lng_participant_filter", None)
     if case == "plurals":
         # Owned catalogue deliberately separates displayed language from the descriptor's rules.
         selected = value["packs"][1]
@@ -544,11 +549,25 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                     assert observation["actor_user_id"] == observation["session_id"] == ""
             if public_access:
                 assert (ui / "language-guest-entry.png").is_file(), "Actual visible guest entry capture missing"
-            if case in {"success", "english", "update", "update-base", "update-full", "tags", "plurals", "public-success"}:
+            if case in {
+                "success", "english", "update", "update-base", "update-full", "tags", "plurals",
+                "public-success", "public-legacy",
+            }:
                 assert report["restart"] is not None, "Actual replacement observation missing"
                 expected = "en" if case == "english" else "zh-CN"
                 assert report["parent"]["language_code"] == expected
                 assert (ui / "language-cached-restart.png").is_file()
+                binding = json.loads((ui / "language-caption-binding.json").read_text(encoding="utf-8"))
+                legacy = case == "public-legacy"
+                expected_title = "Language" if expected == "en" else "语言" if legacy else "可用语言"
+                expected_search = "Search" if expected == "en" or legacy else "搜索语言"
+                assert binding["title_key"] == "lng_languages" and binding["title"] == expected_title
+                assert binding["search_key"] == "lng_participant_filter" and binding["search"] == expected_search
+                assert binding["accessible_name"] == expected_search and binding["legacy_catalogue"] == legacy
+                search_glyphs = json.loads((ui / "language-control-glyphs-search.json").read_text(encoding="utf-8"))
+                assert search_glyphs["renderable"] and search_glyphs["missing_count"] == 0
+                assert search_glyphs["glyph_count"] > 0 and search_glyphs["text"] == expected_search
+                witness["caption_binding"] = binding
                 if not public_access:
                     assert (ui / "language-settings-restart.png").is_file()
                 if case == "tags":
