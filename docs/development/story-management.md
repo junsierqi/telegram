@@ -271,3 +271,56 @@ idea-to-code ledger; this section does not claim their pending results. Native
 member selection/drag/sharing, decoded video grid posters, full independent viewer,
 complete reference pages/DPI/system integration/install and both whole stages remain
 unfinished. Android/iOS and Wallet remain later work.
+
+
+## TASK-467: real native album members (acceptance in progress)
+
+The real album context menu now opens Add Stories using the same native dialog
+presentation as the existing preview editor. That factory only creates widgets;
+preview metadata, integer album IDs and preview mutations remain in the preview
+binding. The production binding uses canonical service IDs and a focused member
+controller. The generic real checklist editor remains compatible.
+
+The existing `story_list_request` accepts the additional `album_candidates`
+section. It requires an explicit owner equal to the authenticated actor and
+includes all that owner's active, private, hidden and expired Stories. It keeps
+the existing fifty-row descending `(created_at_ms, story_id)` order and cursor.
+The old active/profile filters and expired-only Archive are unchanged. There is
+no new Core interface, protocol DTO, storage schema or Qt dependency in Core.
+
+Native selection preserves initial members that have not been paged into view.
+Surviving originals retain stored order; additions append in catalogue order.
+Member updates preserve the complete legal forty-eight-character album title,
+independently of the native name editor's twelve-unit limit. The wide footer is
+forty-two pixels high and reads Add Stories for additions only, Save otherwise.
+Cancel and unchanged Save send no mutation. Selecting more than one hundred
+members shows feedback without truncating or silently dropping old members.
+
+The member coordinator delegates Update to the existing parent album mutation
+and reconciliation path. Owner, captured revision/title, checked acknowledgement,
+pending state and uncertain-write handling remain there. Page/account retirement
+and exact child guards cover close, covering sheets and late replies. Candidate
+load/media/write errors retain selection; malformed, duplicate, foreign-owner or
+cyclic pages do not become partial selectable authority. PNG previews share the
+existing bounded decoder (8 MiB, 8192-pixel dimensions, 240 by 350 scaled result).
+Placeholders are created on the GUI thread and decoding runs off it. Video IDs
+can be selected with the existing placeholder; decoded posters/duration remain
+separate work.
+
+The existing API checks now exercise real TCP permissions, all-own paging,
+ordered updates, full titles, no-op/save rollback, unchanged read/media state,
+restart and independent CLI replacement. JSON/SQLite and an owned physical
+PostgreSQL cluster have passed development checks. The typed Qt-free SDK adds
+real own/foreign catalogue calls. The native driver retains all twenty-six old
+cases and adds twenty-two member cases with the original sixty-second process
+bound. Save/drop/hold/past-clock/media and malformed-response controls are named
+fixtures, recorded separately from production behavior. Empty own catalogues,
+keyboard selection and committed range dragging receive explicit native checks.
+
+Compilation, native matrix, original raw frame inspection, shared preview
+regression, affected workflows, final overall regression and exact-head hosted
+platform acceptance are tracked separately in the idea-to-code ledger. This
+section does not claim those pending results or whole-stage completion. Member
+drag/sharing, decoded video posters, full independent viewer, complete pages/DPI,
+system integration/install and both whole stages remain open; mobile and Wallet
+remain later work.

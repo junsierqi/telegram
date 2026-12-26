@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.validate_connection_resume import Peer, drop_first_reply, local_server
 from scripts.validate_stories import png
 from scripts.validate_story_archive import seed_archive
+from scripts.validate_story_albums import candidate_rows
 from scripts.validate_story_album_reorder import albums
 from scripts.validate_story_management import request
 from server.server.app import ServerApplication
@@ -34,11 +35,19 @@ from server.server.protocol import ErrorCode, MessageType as T, ServiceError, St
 CRUD_CASES = ("crud-basic", "crud-legacy-name", "crud-add-only", "crud-no-own", "crud-foreign-only",
               "crud-deleted-last", "crud-limit", "crud-legacy-capability", "crud-conflict", "crud-rollback",
               "crud-drop", "crud-close", "crud-covered", "crud-switch")
+MEMBER_CASES = ("members-basic", "members-empty", "members-noop", "members-cancel", "members-clear",
+                "members-paging", "members-limit", "members-video", "members-load-failure",
+                "members-media-failure", "members-foreign", "members-duplicate", "members-cycle",
+                "members-rollback", "members-conflict", "members-drop", "members-close",
+                "members-covered", "members-switch", "members-read-close", "members-read-covered",
+                "members-read-switch")
 CASES = ("tabs", "empty", "reorder", "cancel", "rollback", "conflict", "drop", "load-failure",
-         "refresh", "close", "covered", "switch") + CRUD_CASES
+         "refresh", "close", "covered", "switch") + CRUD_CASES + MEMBER_CASES
 
 
 def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mode: str) -> dict:
+    if mode in MEMBER_CASES:
+        return run_members_case(args, evidence, kind, theme, mode)
     evidence.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="native-story-albums-") as temporary:
         workspace = Path(temporary)
@@ -362,6 +371,216 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
             images_personally_viewed=False, durable_reload=True, hidden_expired_member=bool(hidden),
             native_crud_case=crud_mode, named_legacy_response_fixture=(mode == "crud-legacy-capability"),
             boundary="Actual requested native case through Core/TCP/durable state, with explicit named save/drop/hold/legacy/source controls. Raw images need separate personal inspection. Other native actions/member editing/drag/full viewer/platform/system/install/whole stages remain separate.")
+        (evidence / "verification.json").write_text(json.dumps(proof, indent=2) + "\n")
+        return proof
+
+
+
+def run_members_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mode: str) -> dict:
+    """Real member route; malformed responses and hold/save/drop controls are named fixtures."""
+    evidence.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix="native-album-members-") as temporary:
+        workspace = Path(temporary)
+        storage = {"state_file" if kind == "json" else "db_file": str(workspace / ("state." + kind))}
+        media = workspace / "media"
+        app = ServerApplication(**storage, attachment_dir=str(media))
+        original_dispatch = app.dispatch
+        original_save = app.state.save_runtime_state
+        writes, pages, faults, held, dropped, conflicts = [], [], [], [], [], []
+        stopped = threading.Event()
+        read_hold = mode in ("members-read-close", "members-read-covered", "members-read-switch")
+        write_hold = mode in ("members-close", "members-covered", "members-switch")
+
+        def dispatch(message: dict, **kwargs) -> dict:
+            payload = message.get("payload", {})
+            own = message.get("actor_user_id") == "u_alice"
+            listing = own and message.get("type") == T.STORY_LIST_REQUEST.value and payload.get("section") == "album_candidates"
+            writing = own and message.get("type") == T.STORY_ALBUM_MUTATE_REQUEST.value
+            holding = not held and ((listing and read_hold) or (writing and write_hold))
+            if holding:
+                held.append("read" if listing else "write")
+                (evidence / "members-held").write_text("ready", encoding="utf-8")
+                deadline = time.monotonic() + 3
+                while not (evidence / "members-release").is_file():
+                    if stopped.wait(.005) or time.monotonic() > deadline:
+                        raise TimeoutError("Owned member hold exceeded original RPC budget")
+            if writing and mode == "members-conflict" and not conflicts:
+                current = app.stories_service.albums("u_alice", "u_alice")
+                first = current["albums"][0]
+                app.stories_service.mutate_album("u_alice", StoryAlbumRequestPayload(
+                    "u_alice", first["album_id"], "update", current["revision"], "Changed elsewhere",
+                    [row["story_id"] for row in first["stories"]]))
+                conflicts.append(True)
+            if listing and mode == "members-load-failure" and not faults:
+                faults.append("load")
+                response = app._error_response(correlation_id=message["correlation_id"],
+                    session_id=message["session_id"], actor_user_id=message["actor_user_id"],
+                    message=ServiceError(ErrorCode.UNKNOWN, "Owned candidate load failure"))
+            elif (own and message.get("type") == T.STORY_PHOTO_REQUEST.value
+                  and mode == "members-media-failure" and pages and not faults
+                  and payload.get("story_id") == add_id):
+                faults.append("media")
+                response = app._error_response(correlation_id=message["correlation_id"],
+                    session_id=message["session_id"], actor_user_id=message["actor_user_id"],
+                    message=ServiceError(ErrorCode.UNKNOWN, "Owned candidate thumbnail failure"))
+            else:
+                response = original_dispatch(message, **kwargs)
+            if listing and not faults:
+                if mode == "members-foreign":
+                    response["payload"]["stories"][0]["owner_user_id"] = "u_bob"
+                    faults.append("foreign-response")
+                elif mode == "members-duplicate":
+                    response["payload"]["stories"].append(deepcopy(response["payload"]["stories"][0]))
+                    faults.append("duplicate-response")
+                elif mode == "members-cycle" and payload.get("before"):
+                    response["payload"]["next_before"] = payload["before"]
+                    faults.append("cyclic-response")
+            if listing:
+                pages.append(dict(request=deepcopy(payload), response=deepcopy(response)))
+            if writing:
+                writes.append(dict(actor=message["actor_user_id"], payload=deepcopy(payload), response=deepcopy(response)))
+            if holding:
+                (evidence / "members-released").write_text("ready", encoding="utf-8")
+            return response
+
+        def save() -> None:
+            revision = app.state.account_features.get("u_alice", {}).get("story_albums", {}).get("revision")
+            if mode == "members-rollback" and revision == 4 and not faults:
+                faults.append("save")
+                raise OSError("Owned member staged-save failure")
+            original_save()
+
+        def configure(server) -> None:
+            nonlocal dropped
+            if mode == "members-drop":
+                dropped = drop_first_reply(server, lambda envelope:
+                    envelope.get("type") == T.STORY_ALBUMS_RESPONSE.value
+                    and envelope.get("payload", {}).get("revision") == 4, "owner_user_id")
+
+        with local_server(app, configure) as endpoint:
+            with Peer(endpoint) as alice, Peer(endpoint) as bob:
+                alice.login("alice")
+                bob.login("bob")
+                options = {"caption": "Real member candidate", "audience": "only_me", "on_profile": False,
+                           "content_b64": base64.b64encode(png()).decode("ascii")}
+                own = []
+                if mode != "members-empty":
+                    own = [request(alice, T.STORY_PUBLISH_REQUEST, options, "story_updated")["story_id"] for _ in range(2)]
+                    count = 100 if mode == "members-limit" else 52 if mode in ("members-paging", "members-cycle") else 2
+                    own.extend(seed_archive(app, alice, count, video=mode == "members-video"))
+                candidates = candidate_rows(alice)
+                candidate_ids = [row["story_id"] for row in candidates]
+                initial_ids = []
+                add_id = ""
+                remove_id = ""
+                if candidates:
+                    initial_ids = candidate_ids[2:] if mode == "members-limit" else [candidate_ids[-1], candidate_ids[0]]
+                    add_id = next(identifier for identifier in candidate_ids if identifier not in initial_ids)
+                    if mode == "members-video":
+                        add_id = next(row["story_id"] for row in candidates if row["mime_type"] == "video/mp4")
+                        initial_ids = [identifier for identifier in initial_ids if identifier != add_id]
+                    if mode == "members-limit":
+                        remove_id = candidate_ids[2]
+                    else:
+                        remove_id = initial_ids[0] if mode in ("members-paging", "members-cycle") else initial_ids[-1]
+                initial = albums(alice)
+                for title, ids in (("L" * 48, initial_ids), ("Other", own[:1]), ("Empty", [])):
+                    initial = request(alice, T.STORY_ALBUM_MUTATE_REQUEST,
+                        {"operation": "create", "revision": initial["revision"], "title": title,
+                         "story_ids": ids}, "story_albums_response")
+                foreign = request(bob, T.STORY_PUBLISH_REQUEST, options, "story_updated")["story_id"]
+                request(bob, T.STORY_ALBUM_MUTATE_REQUEST,
+                    {"operation": "create", "revision": 0, "title": "Bob only", "story_ids": [foreign]},
+                    "story_albums_response")
+            before_stories = deepcopy(app.state.stories)
+            before_reads = deepcopy(app.state.story_read_boundaries)
+            (evidence / "profile-stories-input.json").write_text(json.dumps(dict(case="album-" + mode,
+                candidate_ids=candidate_ids, add_id=add_id, remove_id=remove_id)), encoding="utf-8")
+            settings = evidence / "Telegram-like"
+            settings.mkdir()
+            (settings / "app_desktop_workflow_test.ini").write_text(
+                "[appearance]\ntheme_name=" + ("Tinted" if theme == "dark" else "Classic") + "\n", encoding="utf-8")
+            environment = {key: value for key, value in os.environ.items()
+                           if not key.upper().startswith(("QT_", "QML_", "TELEGRAM_"))}
+            environment.update(XDG_CONFIG_HOME=str(evidence), QT_QPA_PLATFORM=args.platform, QT_SCALE_FACTOR="1",
+                QT_PLUGIN_PATH=str(args.qt_bin.parent / "plugins"),
+                QT_QPA_PLATFORM_PLUGIN_PATH=str(args.qt_bin.parent / "plugins/platforms"))
+            if os.name == "nt" and args.platform == "offscreen":
+                fonts = Path(environment.get("SystemRoot", "C:/Windows")) / "Fonts"
+                if fonts.is_dir():
+                    environment["QT_QPA_FONTDIR"] = str(fonts)
+            environment["PATH"] = str(args.qt_bin) + os.pathsep + environment.get("PATH", "")
+            command = [str(args.binary.resolve()), "--ui-profile-stories-smoke", "--host", endpoint[0],
+                "--port", str(endpoint[1]), "--user", "alice", "--password", "alice_pw", "--device", "album-members-native",
+                "--cache-file", "", "--smoke-save-dir", str(evidence)]
+            started = time.monotonic()
+            try:
+                with patch.object(app, "dispatch", side_effect=dispatch), patch.object(app.state, "save_runtime_state", side_effect=save):
+                    result = subprocess.run(command, cwd=ROOT, env=environment, capture_output=True,
+                        text=True, encoding="utf-8", errors="replace", timeout=60)
+                output = result.stdout + result.stderr
+                status = dict(exit=result.returncode, timed_out=False, timeout_seconds=60,
+                              elapsed_seconds=time.monotonic() - started)
+            except subprocess.TimeoutExpired as failure:
+                output = "".join(value.decode("utf-8", errors="replace") if isinstance(value, bytes)
+                                 else value or "" for value in (failure.stdout, failure.stderr))
+                status = dict(exit=None, timed_out=True, timeout_seconds=60,
+                              elapsed_seconds=time.monotonic() - started)
+                raise
+            finally:
+                stopped.set()
+                if "output" in locals():
+                    (evidence / "original-native.log").write_text(output, encoding="utf-8")
+                    (evidence / "original-native-status.json").write_text(json.dumps(status, indent=2) + "\n")
+                (evidence / "service-observations.json").write_text(json.dumps(dict(
+                    writes=writes, pages=pages, faults=faults, held=held, dropped=dropped, conflicts=conflicts), indent=2) + "\n")
+            print(output, end="", flush=True)
+            assert result.returncode == 0 and "[ok] actual native Story albums " + mode in output
+            qt = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", output)
+            assert qt and qt.groups() == (args.expected_qt_version, args.expected_qt_version)
+            assert app.state.stories == before_stories and app.state.story_read_boundaries == before_reads
+            assert all(row["actor"] == "u_alice" and row["payload"]["owner_user_id"] == "u_alice"
+                       and row["payload"]["operation"] == "update"
+                       and row["payload"]["album_id"] == initial["albums"][0]["album_id"]
+                       and row["payload"]["title"] == "L" * 48 for row in writes)
+            read_only = read_hold or mode in ("members-noop", "members-cancel", "members-empty")
+            expected_writes = 0 if read_only else 2 if mode in ("members-paging", "members-cycle", "members-rollback") else 1
+            assert len(writes) == expected_writes
+            assert len(dropped) == int(mode == "members-drop")
+            assert len(conflicts) == int(mode == "members-conflict")
+            assert len(held) == int(read_hold or write_hold)
+            with Peer(endpoint) as alice:
+                alice.login("alice")
+                final = albums(alice)
+                assert candidate_rows(alice) == candidates
+            if read_only:
+                assert final == initial
+            elif mode == "members-conflict":
+                assert writes[0]["response"]["payload"]["code"] == "story_album_conflict"
+                assert final["albums"][0]["title"] == "Changed elsewhere"
+                assert final["albums"][0]["stories"] == initial["albums"][0]["stories"]
+                assert final["revision"] == 4
+            else:
+                expected_ids = [] if mode == "members-clear" else [*initial_ids, add_id]
+                if mode in ("members-paging", "members-cycle", "members-limit"):
+                    expected_ids.remove(remove_id)
+                assert [row["story_id"] for row in final["albums"][0]["stories"]] == expected_ids
+                assert final["albums"][0]["title"] == "L" * 48
+                assert final["revision"] == (5 if mode in ("members-paging", "members-cycle") else 4)
+            assert final["albums"][1:] == initial["albums"][1:]
+            assert [row["album_id"] for row in final["albums"]] == [row["album_id"] for row in initial["albums"]]
+        restored = ServerApplication(**storage, attachment_dir=str(media))
+        with local_server(restored) as endpoint, Peer(endpoint) as alice:
+            alice.login("alice")
+            assert albums(alice) == final and candidate_rows(alice) == candidates
+        frames = [dict(name=path.name, bytes=path.stat().st_size,
+            sha256=hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted(evidence.glob("*.png"))]
+        assert frames
+        proof = dict(passed=True, case=mode, storage=kind, theme=theme, status=status, frames=frames,
+            platform=args.platform, font_directory=environment.get("QT_QPA_FONTDIR"),
+            images_personally_viewed=False, durable_reload=True, native_members_case=True,
+            named_response_fixture=mode in ("members-foreign", "members-duplicate", "members-cycle"),
+            boundary="Actual own member UI/Core/TCP/durable update and catalogue; explicit named clock/media/save/drop/hold/malformed-response fixtures. Video uses existing placeholder. Original images require separate inspection; drag/sharing/posters/full viewer/system/install/whole stages remain open.")
         (evidence / "verification.json").write_text(json.dumps(proof, indent=2) + "\n")
         return proof
 

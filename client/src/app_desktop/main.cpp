@@ -28,6 +28,7 @@
 #include "app_desktop/profile/profile_stories_controller.h"
 #include "app_desktop/profile/profile_story_collections_controller.h"
 #include "app_desktop/profile/profile_story_albums_controller.h"
+#include "app_desktop/profile/profile_story_album_members_controller.h"
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/desktop_media_playback.h"
 #include "app_desktop/calls/call_membership_controller.h"
@@ -24631,6 +24632,11 @@ protected:
                             album_owner->snapshot().albums.size(), std::move(save));
                     }
                 };
+                albums->show_members = [this, parent = QPointer<QDialog>(page), current]
+                    (QString id, std::vector<std::string> initial,
+                     desktop_ui::ProfileStoryAlbumsController::SaveMembers save) {
+                    show_project_story_album_members(parent, current, std::move(id), std::move(initial), std::move(save));
+                };
                 albums->confirm_delete = [this, parent = QPointer<QDialog>(page), album_owner, current]
                     (QString title, desktop_ui::ProfileStoryAlbumsController::DeleteAlbum remove) {
                     if (album_owner) {
@@ -24708,11 +24714,206 @@ protected:
             if(!result.ok){if(result.error_code=="ALBUMS_TOO_MANY"){guarded->reject();auto* limit=new NativeMessageDialog(this,"Limit Reached","Please remove one of the existing albums to add a new one.",QMessageBox::Ok,QMessageBox::Ok,{}, {},false,"Limit Reached");limit->setObjectName("storyAlbumLimitModal");limit->setAttribute(Qt::WA_DeleteOnClose);present_dialog(limit);}else show_native_toast(qstr(result.error_message),guarded);return;}if(!id)state->page->setProperty("nativeStoryAlbumId",result.album_id);if(const auto latest=desktop_ui::preview_own_stories_empty_metadata(*state->provider,state->actor,state->scope))apply_own_profile_stories(state->page,*latest);guarded->accept();};
         field->submit=submit;dialog->setConfirmationHandler(submit);QObject::connect(state->page,&QDialog::finished,dialog,[guarded]{if(guarded)guarded->reject();});present_dialog(dialog);field->editor->setFocus();
     }
-    void show_story_album_editor(const std::shared_ptr<NativeStoryAlbumContext>& state,int id){
-        if(!state->page||!state->provider||!state->valid()||modal_host_->activeDialog()!=state->page)return;const auto metadata=desktop_ui::preview_own_stories_empty_metadata(*state->provider,state->actor,state->scope);const auto* album=metadata?own_story_album(*metadata,id):nullptr;if(!metadata||!album||!metadata->albums->can_manage)return;const auto expected=metadata->revision;const auto albumIds=album->ids;
-        auto* dialog=new QDialog(this);dialog->setObjectName("storyAlbumEditorModal");dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->resize(364,500);dialog->setFixedWidth(364);auto* root=new QVBoxLayout(dialog);root->setContentsMargins(0,0,0,0);root->setSpacing(0);auto* header=new QWidget(dialog);header->setFixedHeight(48);auto* title=new NativeSettingsTitle("Add Stories",header);title->setGeometry(24,0,280,48);title->setProperty("nativeSourceTextTop",13);auto* close=new NativeTopBarButton("close",header);close->setObjectName("storyAlbumEditorClose");close->setProperty("nativeBoxTitleControl",true);close->setProperty("nativeSettingsHeaderIcon","close");close->setIcon(line_icon("close",40,native_settings_header_ink()));close->setIconSize({40,40});close->setGeometry(316,0,48,48);close->setAccessibleName("Close");QObject::connect(close,&QToolButton::clicked,dialog,&QDialog::reject);root->addWidget(header);auto* scroll=new NativeSettingsScrollArea(dialog);scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);root->addWidget(scroll,1);auto* body=new QWidget(scroll);auto* layout=new QVBoxLayout(body);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto* grid=new desktop_ui::NativeStoriesPhotoGrid(body);grid->setObjectName("storyAlbumSelectionGrid");std::vector<QImage> images;auto ids=std::make_shared<QStringList>();std::vector<bool> hidden;std::vector<std::optional<qint64>> videoDurations;for(const auto& photo:metadata->photos)if(photo.in_archive){videoDurations.push_back((photo.video_can_be_played||(photo.video&&photo.video->cached))?photo.video_duration_seconds:std::nullopt);images.push_back(photo.thumbnail);ids->push_back(qstr(photo.id));hidden.push_back(!photo.in_profile);}grid->setPhotos(std::move(images),std::vector<bool>(ids->size(),true));grid->setDecorations(std::move(hidden));grid->setVideoDurations(std::move(videoDurations));auto selected=std::make_shared<std::vector<bool>>(ids->size());for(int i=0;i<ids->size();++i)(*selected)[i]=std::find(albumIds.begin(),albumIds.end(),str((*ids)[i]))!=albumIds.end();const auto initial=*selected;grid->setSelection(*selected,true,false);layout->addWidget(grid);auto* empty=new QLabel(metadata->archive_count&&*metadata->archive_count==0?"Your stories will be here.":"Loading...",body);empty->setObjectName("storyAlbumSelectionEmpty");empty->setContentsMargins(12,24,12,24);empty->setAlignment(Qt::AlignCenter);empty->setVisible(ids->empty());layout->addWidget(empty);layout->addStretch();scroll->setWidget(body);auto* error=new QLabel(dialog);error->setObjectName("storyAlbumSelectionError");error->setWordWrap(true);error->setContentsMargins(24,0,24,0);error->hide();root->addWidget(error);
-        auto* footer=new QWidget(dialog);auto* buttons=new QVBoxLayout(footer);buttons->setContentsMargins(16,12,16,12);auto* save=new NativeRoundButton("Save",12,3,true,footer);save->setObjectName("storyAlbumSelectionSave");save->setFixedHeight(42);style_story_album_button(save);buttons->addWidget(save);root->addWidget(footer);const auto label=[selected,initial,save]{bool added=false,removed=false;for(int i=0;i<int(selected->size());++i){added|=(*selected)[i]&&!initial[i];removed|=!(*selected)[i]&&initial[i];}save->setText(added&&!removed?"Add Stories":"Save");};grid->photoActivated=[grid,selected,label](int index){if(index<0||index>=int(selected->size()))return;(*selected)[index]=!(*selected)[index];grid->setSelection(*selected,true);label();};const QPointer<QDialog> guarded(dialog);
-        QObject::connect(save,&QPushButton::clicked,dialog,[this,state,guarded,selected,initial,ids,error,expected,id]{if(!guarded||!guarded->isVisible()||modal_host_->activeDialog()!=guarded||!state->valid())return;if(*selected==initial){guarded->accept();return;}const auto latest=desktop_ui::preview_own_stories_empty_metadata(*state->provider,state->actor,state->scope);if(!latest||latest->revision!=expected||!latest->albums||!latest->albums->can_manage||!own_story_album(*latest,id)){error->setText("These stories have changed. Reopen the album to edit.");error->show();return;}desktop_ui::PreviewStoryAlbumMutation mutation;mutation.operation=desktop_ui::PreviewStoryAlbumOperation::SetStories;mutation.id=id;for(int i=0;i<ids->size();++i)if((*selected)[i])mutation.ids.push_back(str((*ids)[i]));const auto result=desktop_ui::preview_mutate_story_album(*state->provider,state->actor,state->scope,expected,std::move(mutation));if(!result.ok){error->setText(qstr(result.error_message));error->show();return;}if(const auto value=desktop_ui::preview_own_stories_empty_metadata(*state->provider,state->actor,state->scope))apply_own_profile_stories(state->page,*value);guarded->accept();});QObject::connect(state->page,&QDialog::finished,dialog,[guarded]{if(guarded)guarded->reject();});dialog->resize(364,std::clamp(48+grid->heightForWidth(364)+66,220,700));present_dialog(dialog);
+    struct StoryAlbumMembersView {
+        QDialog* dialog;
+        desktop_ui::NativeStoriesPhotoGrid* grid;
+        QLabel* empty;
+        QLabel* error;
+        QPushButton* more;
+        QPushButton* save;
+    };
+
+    StoryAlbumMembersView story_album_members_view(const QString& object_name) {
+        auto* dialog = new QDialog(this);
+        dialog->setObjectName(object_name);
+        dialog->setWindowTitle("Add Stories");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->resize(364, 500);
+        dialog->setFixedWidth(364);
+        auto* root = new QVBoxLayout(dialog);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+        auto* header = new QWidget(dialog);
+        header->setFixedHeight(48);
+        auto* title = new NativeSettingsTitle("Add Stories", header);
+        title->setGeometry(24, 0, 280, 48);
+        title->setProperty("nativeSourceTextTop", 13);
+        auto* close = new NativeTopBarButton("close", header);
+        close->setObjectName("storyAlbumEditorClose");
+        close->setProperty("nativeBoxTitleControl", true);
+        close->setProperty("nativeSettingsHeaderIcon", "close");
+        close->setIcon(line_icon("close", 40, native_settings_header_ink()));
+        close->setIconSize({40, 40});
+        close->setGeometry(316, 0, 48, 48);
+        close->setAccessibleName("Close");
+        QObject::connect(close, &QToolButton::clicked, dialog, &QDialog::reject);
+        root->addWidget(header);
+        auto* scroll = new NativeSettingsScrollArea(dialog);
+        scroll->setObjectName("storyAlbumSelectionScroll");
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        root->addWidget(scroll, 1);
+        auto* body = new QWidget(scroll);
+        auto* layout = new QVBoxLayout(body);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        auto* grid = new desktop_ui::NativeStoriesPhotoGrid(body);
+        grid->setObjectName("storyAlbumSelectionGrid");
+        layout->addWidget(grid);
+        auto* empty = new QLabel("Loading...", body);
+        empty->setObjectName("storyAlbumSelectionEmpty");
+        empty->setTextFormat(Qt::PlainText);
+        empty->setContentsMargins(12, 24, 12, 24);
+        empty->setAlignment(Qt::AlignCenter);
+        layout->addWidget(empty);
+        auto* more = new QPushButton("Show more", body);
+        more->setObjectName("storyAlbumSelectionMore");
+        more->setAutoDefault(false);
+        style_native_box_button(more);
+        more->hide();
+        layout->addWidget(more, 0, Qt::AlignHCenter);
+        layout->addStretch();
+        scroll->setWidget(body);
+        auto* error = new QLabel(dialog);
+        error->setObjectName("storyAlbumSelectionError");
+        error->setTextFormat(Qt::PlainText);
+        error->setWordWrap(true);
+        error->setContentsMargins(24, 0, 24, 0);
+        error->hide();
+        root->addWidget(error);
+        auto* footer = new QWidget(dialog);
+        auto* buttons = new QVBoxLayout(footer);
+        buttons->setContentsMargins(16, 12, 16, 12);
+        auto* save = new NativeRoundButton("Save", 12, 3, true, footer);
+        save->setObjectName("storyAlbumSelectionSave");
+        save->setFixedHeight(42);
+        style_story_album_button(save);
+        buttons->addWidget(save);
+        root->addWidget(footer);
+        return {dialog, grid, empty, error, more, save};
+    }
+
+    void show_project_story_album_members(QPointer<QDialog> page, std::function<bool()> current,
+        QString id, std::vector<std::string> initial, desktop_ui::ProfileStoryAlbumsController::SaveMembers save) {
+        if (!page || !current() || !modal_host_ || modal_host_->activeDialog() != page) {
+            return;
+        }
+        const auto view = story_album_members_view("projectStoryAlbumMembersModal");
+        view.dialog->setProperty("projectStoryAlbumId", id);
+        const QPointer<QDialog> guarded(view.dialog);
+        auto* controller = new desktop_ui::ProfileStoryAlbumMembersController(view.dialog, view.grid,
+            view.empty, view.error, view.more, view.save, client_, store_.current_user_id(), std::move(initial),
+            [page, guarded, current] { return page && guarded && current(); },
+            [this, guarded] { return guarded && guarded->isVisible() && modal_host_
+                && modal_host_->activeDialog() == guarded; }, std::move(save));
+        QObject::connect(page, &QDialog::finished, view.dialog, [guarded] {
+            if (guarded) {
+                guarded->reject();
+            }
+        });
+        present_dialog(view.dialog);
+        controller->refresh();
+    }
+
+    void show_story_album_editor(const std::shared_ptr<NativeStoryAlbumContext>& state, int id) {
+        if (!state->page || !state->provider || !state->valid() || modal_host_->activeDialog() != state->page) {
+            return;
+        }
+        const auto metadata = desktop_ui::preview_own_stories_empty_metadata(*state->provider, state->actor, state->scope);
+        const auto* album = metadata ? own_story_album(*metadata, id) : nullptr;
+        if (!metadata || !album || !metadata->albums->can_manage) {
+            return;
+        }
+        const auto expected = metadata->revision;
+        const auto album_ids = album->ids;
+        const auto view = story_album_members_view("storyAlbumEditorModal");
+        auto* grid = view.grid;
+        std::vector<QImage> images;
+        auto ids = std::make_shared<QStringList>();
+        std::vector<bool> hidden;
+        std::vector<std::optional<qint64>> video_durations;
+        for (const auto& photo : metadata->photos) {
+            if (photo.in_archive) {
+                video_durations.push_back((photo.video_can_be_played || (photo.video && photo.video->cached))
+                    ? photo.video_duration_seconds : std::nullopt);
+                images.push_back(photo.thumbnail);
+                ids->push_back(qstr(photo.id));
+                hidden.push_back(!photo.in_profile);
+            }
+        }
+        grid->setPhotos(std::move(images), std::vector<bool>(ids->size(), true));
+        grid->setDecorations(std::move(hidden));
+        grid->setVideoDurations(std::move(video_durations));
+        auto selected = std::make_shared<std::vector<bool>>(ids->size());
+        for (int index = 0; index < ids->size(); ++index) {
+            (*selected)[index] = std::find(album_ids.begin(), album_ids.end(), str((*ids)[index])) != album_ids.end();
+        }
+        const auto initial = *selected;
+        grid->setSelection(*selected, true, false);
+        view.empty->setText(metadata->archive_count && *metadata->archive_count == 0
+            ? "Your stories will be here." : "Loading...");
+        view.empty->setVisible(ids->empty());
+        const auto label = [selected, initial, save = view.save] {
+            bool added = false;
+            bool removed = false;
+            for (int index = 0; index < static_cast<int>(selected->size()); ++index) {
+                added |= (*selected)[index] && !initial[index];
+                removed |= !(*selected)[index] && initial[index];
+            }
+            save->setText(added && !removed ? "Add Stories" : "Save");
+        };
+        grid->photoActivated = [grid, selected, label](int index) {
+            if (index < 0 || index >= static_cast<int>(selected->size())) {
+                return;
+            }
+            (*selected)[index] = !(*selected)[index];
+            grid->setSelection(*selected, true);
+            label();
+        };
+        const QPointer<QDialog> guarded(view.dialog);
+        QObject::connect(view.save, &QPushButton::clicked, view.dialog,
+            [this, state, guarded, selected, initial, ids, error = view.error, expected, id] {
+                if (!guarded || !guarded->isVisible() || modal_host_->activeDialog() != guarded || !state->valid()) {
+                    return;
+                }
+                if (*selected == initial) {
+                    guarded->accept();
+                    return;
+                }
+                const auto latest = desktop_ui::preview_own_stories_empty_metadata(*state->provider, state->actor, state->scope);
+                if (!latest || latest->revision != expected || !latest->albums || !latest->albums->can_manage
+                    || !own_story_album(*latest, id)) {
+                    error->setText("These stories have changed. Reopen the album to edit.");
+                    error->show();
+                    return;
+                }
+                desktop_ui::PreviewStoryAlbumMutation mutation;
+                mutation.operation = desktop_ui::PreviewStoryAlbumOperation::SetStories;
+                mutation.id = id;
+                for (int index = 0; index < ids->size(); ++index) {
+                    if ((*selected)[index]) {
+                        mutation.ids.push_back(str((*ids)[index]));
+                    }
+                }
+                const auto result = desktop_ui::preview_mutate_story_album(*state->provider, state->actor,
+                    state->scope, expected, std::move(mutation));
+                if (!result.ok) {
+                    error->setText(qstr(result.error_message));
+                    error->show();
+                    return;
+                }
+                if (const auto value = desktop_ui::preview_own_stories_empty_metadata(*state->provider, state->actor, state->scope)) {
+                    apply_own_profile_stories(state->page, *value);
+                }
+                guarded->accept();
+            });
+        QObject::connect(state->page, &QDialog::finished, view.dialog, [guarded] {
+            if (guarded) {
+                guarded->reject();
+            }
+        });
+        view.dialog->resize(364, std::clamp(48 + grid->heightForWidth(364) + 66, 220, 700));
+        present_dialog(view.dialog);
     }
     void show_story_album_menu(const std::shared_ptr<NativeStoryAlbumContext>& state,int id,QPoint point){
         if(!state->page||!state->provider||!state->valid()||modal_host_->activeDialog()!=state->page)return;const auto metadata=desktop_ui::preview_own_stories_empty_metadata(*state->provider,state->actor,state->scope);if(!metadata||!metadata->albums||!own_story_album(*metadata,id))return;auto* tabs=dynamic_cast<desktop_ui::NativeStoryAlbumTabs*>(state->page->findChild<QWidget*>("profileStoryAlbums"));if(!tabs)return;const auto expected=metadata->revision;const auto current=[state,expected]{if(!state->page||!state->valid())return false;const auto value=desktop_ui::preview_own_stories_empty_metadata(*state->provider,state->actor,state->scope);return value&&value->revision==expected;};auto* menu=new QMenu(state->page);menu->setObjectName("storyAlbumContextMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
@@ -53019,7 +53220,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto* albums = profile->data()
                     ? dynamic_cast<desktop_ui::ProfileStoryAlbumsController*>(
                         profile->data()->findChild<QObject*>("projectStoryAlbumsController")) : nullptr;
-                const bool pending = album_read ? albums && albums->pending()
+                const auto* member_page = first_top_level("projectStoryAlbumMembersModal");
+                const auto* members = member_page
+                    ? dynamic_cast<desktop_ui::ProfileStoryAlbumMembersController*>(
+                        member_page->findChild<QObject*>("projectStoryAlbumMembersController")) : nullptr;
+                const bool member_request = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("members-held"));
+                const bool pending = member_request ? members && members->pending()
+                    : album_read ? albums && albums->pending()
                     : recent_read ? collections && collections->pending()
                     : controller && controller->management_pending();
                 if (!pending || !active_account_connection_ || !source_runtime || !source_runtime->session()->valid()) {
@@ -67673,6 +67880,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         for(auto* dialog:findChildren<QDialog*>("storyArchiveModal")) refresh_own_story_archive_palette(dialog);
         for(auto* dialog:findChildren<QDialog*>("profileModal")) refresh_own_story_album_palette(dialog);
         for(auto* dialog:findChildren<QDialog*>("storyAlbumEditorModal")) refresh_own_story_album_palette(dialog);
+        for (auto* dialog : findChildren<QDialog*>("projectStoryAlbumMembersModal")) {
+            refresh_own_story_album_palette(dialog);
+        }
         for(auto* dialog:findChildren<QDialog*>("settingsModal")) refresh_native_general_palette(dialog);
         for(auto* slider:findChildren<QSlider*>()) if(slider->property("nativeSettingsScale").toBool()) static_cast<NativeSettingsScaleSlider*>(slider)->refreshNativePalette();
         for(auto* button:findChildren<QToolButton*>()) { const auto key=button->property("nativeAccentIcon").toString(); if(!key.isEmpty()) button->setIcon(line_icon(key,24,QColor(dt::native_settings_colors().active_text))); }

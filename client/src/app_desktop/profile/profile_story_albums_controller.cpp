@@ -267,6 +267,11 @@ void ProfileStoryAlbumsController::show_menu(const QString& id, QPoint position)
         }
     };
     if (!reordering && snapshot_.can_edit) {
+        add("Add Stories", "story_save", [owner, current, id] {
+            if (current() && owner->snapshot_.can_edit) {
+                owner->request_members(id);
+            }
+        });
         add("Edit Name", "edit", [owner, current, id] {
             if (current() && owner->snapshot_.can_edit) {
                 owner->request_name(id);
@@ -353,6 +358,60 @@ void ProfileStoryAlbumsController::request_name(const QString& id) {
         }
         auto request = mutation;
         request.title = title.toStdString();
+        owner->error_.clear();
+        owner->load({}, std::move(request), std::move(complete));
+    });
+}
+
+void ProfileStoryAlbumsController::request_members(const QString& id) {
+    if (!valid() || !interaction_valid_() || pending_ || grid_->management_pending()
+        || tabs_->reorderEnabled() || !snapshot_.can_edit || !show_members) {
+        return;
+    }
+    const auto found = std::find_if(snapshot_.albums.begin(), snapshot_.albums.end(),
+        [&](const auto& album) { return QString::fromStdString(album.id) == id; });
+    if (found == snapshot_.albums.end()) {
+        return;
+    }
+    backend::StoryAlbumMutation mutation;
+    mutation.operation = backend::StoryAlbumOperation::Update;
+    mutation.id = found->id;
+    mutation.revision = snapshot_.revision;
+    mutation.title = found->title;
+    const auto initial = member_ids(*found);
+    const QPointer<ProfileStoryAlbumsController> owner(this);
+    show_members(id, initial, [owner, mutation, initial](std::vector<std::string> ids, Completion complete) {
+        const auto fail = [&](const QString& text) {
+            if (complete) {
+                complete(text);
+            }
+        };
+        if (!owner || !owner->valid()) {
+            fail("This profile is no longer active.");
+            return;
+        }
+        if (owner->pending_ || owner->grid_->management_pending()) {
+            fail("Story albums are loading. Try again.");
+            return;
+        }
+        if (!owner->snapshot_.can_edit || owner->snapshot_.revision != mutation.revision) {
+            fail("Story albums changed. Reopen the album to try again.");
+            if (owner && owner->valid()) {
+                owner->refresh();
+            }
+            return;
+        }
+        const std::set<std::string> unique(ids.begin(), ids.end());
+        if (ids.size() > 100 || unique.size() != ids.size() || unique.contains(std::string{})) {
+            fail("Choose up to 100 different stories.");
+            return;
+        }
+        if (ids == initial) {
+            fail({});
+            return;
+        }
+        auto request = mutation;
+        request.story_ids = std::move(ids);
         owner->error_.clear();
         owner->load({}, std::move(request), std::move(complete));
     });

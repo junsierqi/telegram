@@ -24,6 +24,7 @@ class ProfileStoryAlbumsController final : public QObject {
 public:
     using Completion = std::function<void(QString)>;
     using SaveName = std::function<void(QString, Completion)>;
+    using SaveMembers = std::function<void(std::vector<std::string>, Completion)>;
     using DeleteAlbum = std::function<void(Completion)>;
 
     ProfileStoryAlbumsController(QDialog* page, ProfileStoriesController* grid,
@@ -35,6 +36,7 @@ public:
     std::function<void(QMenu*)> configure_menu;
     std::function<void(QMenu*, const QString&, const QString&, std::function<void()>)> add_menu_action;
     std::function<void(QString, bool, SaveName)> show_name;
+    std::function<void(QString, std::vector<std::string>, SaveMembers)> show_members;
     std::function<void(QString, DeleteAlbum)> confirm_delete;
 
 private:
@@ -43,6 +45,7 @@ private:
     void load(std::optional<std::vector<std::string>> order = {},
         std::optional<backend::StoryAlbumMutation> mutation = {}, Completion complete = {});
     void request_name(const QString& id);
+    void request_members(const QString& id);
     void request_delete(const QString& id);
     void cancel_draft();
     void show_menu(const QString& id, QPoint position);

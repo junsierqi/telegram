@@ -490,11 +490,17 @@ void verify_story_archive(const ProfileStoriesSmokeActions& actions) {
         const bool decoded = await_frame([&] { return viewer && !viewer->currentMediaFrame().isNull(); });
         activation.record("after-frame-wait");
         activation.save(folder.filePath("archive-media-activation.json"));
-        if (!decoded) {
+        const bool running_after_frame = viewer && viewer->playbackRunning();
+        if (!decoded || !running_after_frame) {
             QFile details(folder.filePath("archive-media-failure.json"));
             if (details.open(QIODevice::WriteOnly)) {
                 details.write(QJsonDocument(QJsonObject{
                     {"viewer_exists", bool(viewer)}, {"visible", viewer && viewer->isVisible()},
+                    {"decoded", decoded}, {"running_after_frame", running_after_frame},
+                    {"position_ms", viewer ? viewer->playback_position_ms() : qint64(-1)},
+                    {"progress", viewer ? viewer->progress() : -1.0},
+                    {"application_state", static_cast<int>(QGuiApplication::applicationState())},
+                    {"frame_wait_ms", first_frame_clock.elapsed()},
                     {"index", viewer ? viewer->currentIndex() : -1},
                     {"ready", viewer && viewer->imageReady()}, {"paused", viewer && viewer->paused()},
                     {"closed", !viewer || viewer->closed()},
@@ -985,7 +991,7 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
     const bool add_available = initial.can_edit && initial.has_own_stories;
     const auto expected_tabs = initial.albums.size() + (initial.albums.empty() ? 0 : 1) + (add_available ? 1 : 0);
     require(tabs->tabs().size() == expected_tabs, "Actual album entry count disagreed with service data");
-    if (!crud) {
+    if (!crud && !mode.startsWith("members-")) {
         require(tabs->tabs().size() == 5 && add_available, "Existing real album fixture lost its Add entry");
         require(initial.can_reorder && initial.albums.size() == 3 && tabs->tabs().front().id == "all"
             && tabs->tabs().front().pinned, "Real album capability/fixed All Stories tab missing");
@@ -1083,6 +1089,340 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
             "Draft tab drag persisted before Apply");
         capture("draft");
     };
+    if (mode.startsWith("members-")) {
+        QFile specification(folder.filePath("profile-stories-input.json"));
+        require(specification.open(QIODevice::ReadOnly), "Member input missing");
+        const auto data = QJsonDocument::fromJson(specification.readAll()).object();
+        QStringList candidate_ids;
+        for (const auto& value : data.value("candidate_ids").toArray()) {
+            candidate_ids.push_back(value.toString());
+        }
+        const auto album_id = QString::fromStdString(initial.albums.front().id);
+        const auto original_count = static_cast<int>(initial.albums.front().stories.size());
+        const auto add_id = data.value("add_id").toString();
+        const auto remove_id = data.value("remove_id").toString();
+        auto revision = initial.revision;
+        if (mode == "members-basic") {
+            activate(initial.albums.front().id);
+            require(wait([&] { return controller->selected_album() == initial.albums.front().id
+                && controller->stories_snapshot().size() == static_cast<std::size_t>(original_count); }),
+                "Selected member album did not load its original ordered source");
+        }
+        QPointer<QDialog> form;
+        NativeStoriesPhotoGrid* members = nullptr;
+        QPushButton* save_members = nullptr;
+        QPushButton* more_members = nullptr;
+        QLabel* member_error = nullptr;
+        const auto open = [&] {
+            menu(album_id, "Add Stories");
+            form = actions.active();
+            require(form && form->isVisible() && form->objectName() == "projectStoryAlbumMembersModal",
+                "Actual member editor did not open");
+            members = dynamic_cast<NativeStoriesPhotoGrid*>(form->findChild<QWidget*>("storyAlbumSelectionGrid"));
+            save_members = form->findChild<QPushButton*>("storyAlbumSelectionSave");
+            more_members = form->findChild<QPushButton*>("storyAlbumSelectionMore");
+            member_error = form->findChild<QLabel*>("storyAlbumSelectionError");
+            require(members && save_members && more_members && member_error && save_members->height() == 42,
+                "Native member controls/42px footer missing");
+        };
+        const auto ready = [&] {
+            return form && form->property("projectStoryAlbumCandidatesLoaded").toBool()
+                && save_members->isEnabled();
+        };
+        const auto selected = [&] { return form->property("projectStoryAlbumSelectedCount").toInt(); };
+        const auto click_more = [&] {
+            auto* member_scroll = form->findChild<QScrollArea*>("storyAlbumSelectionScroll");
+            require(member_scroll && more_members->isVisible() && more_members->isEnabled(),
+                "Candidate More/Retry control was unavailable");
+            require(wait([&] {
+                member_scroll->ensureWidgetVisible(more_members, 0, 20);
+                settle(40);
+                return more_members->visibleRegion().contains(more_members->rect().center());
+            }), "Candidate More/Retry click point did not become visible");
+            require(more_members->visibleRegion().contains(more_members->rect().center()),
+                "Candidate More/Retry click point was outside its viewport");
+            more_members->click();
+        };
+        const auto save_current = [&] {
+            require(save_members->isVisible() && save_members->isEnabled()
+                && save_members->visibleRegion().contains(save_members->rect().center()),
+                "Native member Save click point was outside its viewport or disabled");
+            save_members->click();
+        };
+        const auto click = [&](const QString& id) {
+            const int index = candidate_ids.indexOf(id);
+            require(index >= 0 && index < members->photoCount(), "Actual candidate was not loaded");
+            auto* member_scroll = form->findChild<QScrollArea*>("storyAlbumSelectionScroll");
+            require(member_scroll, "Member scroll missing");
+            // Page layout and viewport changes can arrive after the catalogue reply.
+            // Use the existing wait budget and Qt scroll path before injecting a click.
+            QJsonArray scroll_attempts;
+            const bool card_visible = wait([&] {
+                const auto rect = members->photoRect(index);
+                const int previous_value = member_scroll->verticalScrollBar()->value();
+                const int previous_maximum = member_scroll->verticalScrollBar()->maximum();
+                const int previous_viewport_height = member_scroll->viewport()->height();
+                const auto center = members->mapTo(member_scroll->widget(), rect.center());
+                member_scroll->ensureVisible(center.x(), center.y(),
+                    rect.width() / 2 + 8, rect.height() / 2 + 8);
+                const int requested_value = member_scroll->verticalScrollBar()->value();
+                settle(40);
+                const auto actual_rect = members->photoRect(index);
+                const QRect viewport_rect(members->mapTo(member_scroll->viewport(), actual_rect.topLeft()),
+                    actual_rect.size());
+                const bool visible = member_scroll->viewport()->rect().contains(viewport_rect)
+                    && members->visibleRegion().contains(actual_rect.center());
+                scroll_attempts.append(QJsonObject{
+                    {"previous_value", previous_value}, {"previous_maximum", previous_maximum},
+                    {"previous_viewport_height", previous_viewport_height},
+                    {"requested_value", requested_value},
+                    {"actual_value", member_scroll->verticalScrollBar()->value()},
+                    {"actual_maximum", member_scroll->verticalScrollBar()->maximum()},
+                    {"actual_viewport_height", member_scroll->viewport()->height()},
+                    {"whole_card_visible", visible}});
+                return visible;
+            });
+            QFile scroll_details(folder.filePath("members-last-scroll.json"));
+            require(scroll_details.open(QIODevice::WriteOnly), "Member scroll evidence could not be retained");
+            scroll_details.write(QJsonDocument(QJsonObject{{"index", index}, {"id", id},
+                {"whole_card_visible", card_visible}, {"attempts", scroll_attempts}}).toJson());
+            scroll_details.close();
+            const auto rect = members->photoRect(index);
+            const auto position = rect.center();
+            const bool hit_visible = members->visibleRegion().contains(position);
+            if (!hit_visible) {
+                const auto rectangle = [](QRect value) {
+                    return QJsonArray{value.x(), value.y(), value.width(), value.height()};
+                };
+                const auto point = [](QPoint value) { return QJsonArray{value.x(), value.y()}; };
+                const auto* body = member_scroll->widget();
+                const QJsonObject geometry{
+                    {"index", index}, {"id", id}, {"candidate_count", members->photoCount()},
+                    {"requested_rect", rectangle(rect)}, {"actual_rect", rectangle(members->photoRect(index))},
+                    {"grid_rect", rectangle(members->rect())}, {"grid_geometry", rectangle(members->geometry())},
+                    {"grid_in_body", point(members->mapTo(body, QPoint()))},
+                    {"point_in_grid", point(position)},
+                    {"point_in_viewport", point(members->mapTo(member_scroll->viewport(), position))},
+                    {"visible_bounds", rectangle(members->visibleRegion().boundingRect())},
+                    {"viewport_rect", rectangle(member_scroll->viewport()->rect())},
+                    {"body_rect", rectangle(body->rect())},
+                    {"body_minimum_hint", QJsonArray{body->minimumSizeHint().width(), body->minimumSizeHint().height()}},
+                    {"scroll_value", member_scroll->verticalScrollBar()->value()},
+                    {"scroll_maximum", member_scroll->verticalScrollBar()->maximum()},
+                    {"scroll_page_step", member_scroll->verticalScrollBar()->pageStep()},
+                    {"dialog_rect", rectangle(form->rect())},
+                    {"dialog_geometry", rectangle(form->geometry())},
+                    {"host_rect", rectangle(actions.host->rect())},
+                    {"device_pixel_ratio", members->devicePixelRatioF()},
+                    {"grid_visible", members->isVisible()}, {"grid_enabled", members->isEnabled()},
+                    {"dialog_visible", form->isVisible()},
+                    {"selected_count", selected()}, {"hit_visible_before_capture", hit_visible}};
+                QFile details(folder.filePath("members-hit-failure.json"));
+                require(details.open(QIODevice::WriteOnly), "Member hit diagnostics could not be retained");
+                details.write(QJsonDocument(geometry).toJson());
+                details.close();
+                require(form->grab().save(folder.filePath("members-hit-failure.png")),
+                    "Original member hit failure image could not be retained");
+                require(actions.host->grab().save(folder.filePath("members-hit-host-failure.png")),
+                    "Original member host failure image could not be retained");
+            }
+            require(hit_visible, "Candidate click point was outside its viewport");
+            require(card_visible, "Candidate card did not become fully visible within its scroll wait");
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(position), QPointF(members->mapToGlobal(position)),
+                Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(position), QPointF(members->mapToGlobal(position)),
+                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(members, &press);
+            QApplication::sendEvent(members, &release);
+            settle();
+        };
+        const auto commit = [&] {
+            save_current();
+            require(wait([&] { return albums && !albums->pending() && albums->snapshot().revision == revision + 1
+                && (!form || !form->isVisible()); }), "Native member write did not confirm its exact child");
+            ++revision;
+        };
+        open();
+        const bool read_hold = mode == "members-read-close" || mode == "members-read-covered" || mode == "members-read-switch";
+        const bool write_hold = mode == "members-close" || mode == "members-covered" || mode == "members-switch";
+        if (!read_hold) {
+            if (mode == "members-load-failure" || mode == "members-media-failure"
+                || mode == "members-foreign" || mode == "members-duplicate") {
+                require(wait([&] { return member_error->isVisible() && more_members->isEnabled(); }),
+                    "Malformed/unavailable candidate load lost error/retry");
+                require(members->photoCount() == 0 && !save_members->isEnabled(),
+                    "Rejected candidate page became selectable or writable");
+                capture("members-load-error", form);
+                click_more();
+            }
+            require(wait(ready), "Real own catalogue did not load");
+            require(selected() == original_count && members->selecting(),
+                "Loading candidates pruned unseen members or left player mode");
+            capture("members-initial", form);
+            if (mode == "members-empty") {
+                auto* empty = form->findChild<QLabel*>("storyAlbumSelectionEmpty");
+                require(members->photoCount() == 0 && selected() == 0 && empty && empty->isVisible()
+                    && empty->text() == "Your stories will be here.", "Known empty own catalogue lost its native message");
+                capture("members-empty", form);
+            }
+            if (mode == "members-basic") {
+                key(members, Qt::Key_Space);
+                require(selected() == original_count - 1, "Member keyboard deselection failed");
+                key(members, Qt::Key_Space);
+                require(selected() == original_count, "Member keyboard selection failed");
+                const auto from = members->photoRect(0).center();
+                const auto to = members->photoRect(1).center();
+                QMouseEvent press(QEvent::MouseButtonPress, QPointF(from), QPointF(members->mapToGlobal(from)),
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent move(QEvent::MouseMove, QPointF(to), QPointF(members->mapToGlobal(to)),
+                    Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent release(QEvent::MouseButtonRelease, QPointF(to), QPointF(members->mapToGlobal(to)),
+                    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(members, &press);
+                QApplication::sendEvent(members, &move);
+                QApplication::sendEvent(members, &release);
+                require(selected() == original_count - 1 && !members->selected(0) && !members->selected(1),
+                    "Member range drag did not commit its exact visible range");
+                click(candidate_ids[0]);
+                require(selected() == original_count, "Range draft restoration failed");
+            }
+        }
+        if (read_hold || write_hold) {
+            if (write_hold) {
+                click(add_id);
+                save_current();
+                // A second event must not issue a second write while the first is held.
+                save_members->click();
+            }
+            require(wait([&] { return exists("members-held"); }), "Owned member request was not held");
+            QPointer<QDialog> cover;
+            QPointer<QDialog> replacement;
+            if (mode.endsWith("covered")) {
+                cover = actions.cover();
+                require(cover && actions.active() == cover, "Member covering sheet missing");
+            } else if (mode.endsWith("switch")) {
+                actions.switch_account();
+                replacement = actions.open_profile();
+                require(replacement && replacement != page, "Member account replacement missing");
+            } else {
+                page->reject();
+            }
+            signal("members-release");
+            require(wait([&] { return exists("members-released"); }), "Held member request did not finish");
+            settle(400);
+            if (cover) {
+                require(actions.active() == cover, "Member reply dismissed unrelated top sheet");
+                if (write_hold) {
+                    require(wait([&] { return albums && !albums->pending() && albums->snapshot().revision == revision + 1; })
+                        && (!form || !form->isVisible()), "Covered member acknowledgement did not close exact child");
+                } else {
+                    require(form && wait(ready), "Covered catalogue result was lost");
+                }
+                capture("members-covered", cover);
+                cover->reject();
+                if (form && form->isVisible()) {
+                    form->reject();
+                }
+                page->reject();
+            } else if (replacement) {
+                const auto* replacement_albums = dynamic_cast<ProfileStoryAlbumsController*>(
+                    replacement->findChild<QObject*>("projectStoryAlbumsController"));
+                require(replacement_albums && wait([&] { return replacement_albums->snapshot().ok; })
+                    && replacement_albums->snapshot().owner_user_id == "u_bob", "Old member reply crossed account");
+                capture("members-switched", replacement);
+                replacement->reject();
+            } else {
+                require(!page || !page->isVisible(), "Member reply reopened closed profile");
+                capture("members-closed", actions.host);
+            }
+        } else if (mode == "members-noop" || mode == "members-cancel" || mode == "members-empty") {
+            if (mode.endsWith("cancel")) {
+                click(add_id);
+                key(members, Qt::Key_Escape);
+            } else {
+                save_current();
+            }
+            require(wait([&] { return !form || !form->isVisible(); }) && albums->snapshot().revision == revision,
+                "Cancel/unchanged Save mutated album");
+            page->reject();
+        } else {
+            if (mode == "members-limit") {
+                require(selected() == 100, "Limit fixture missing original 100");
+                click(add_id);
+                require(selected() == 100 && member_error->isVisible() && member_error->text().contains("100"),
+                    "Member limit silently accepted/pruned selection");
+                capture("members-limit", form);
+                click(remove_id);
+            }
+            if (mode == "members-clear") {
+                for (const auto& story : initial.albums.front().stories) {
+                    click(QString::fromStdString(story.id));
+                }
+                require(selected() == 0 && members->selecting(), "Clear entered player mode or retained members");
+            } else {
+                click(add_id);
+                require(save_members->text() == (mode == "members-limit" ? "Save" : "Add Stories"),
+                    "Addition/removal footer label disagreed with draft");
+            }
+            capture("members-selected", form);
+            if (mode == "members-rollback" || mode == "members-conflict" || mode == "members-drop") {
+                save_current();
+                require(wait([&] { return form && member_error->isVisible() && save_members->isEnabled()
+                    && !albums->pending(); }), "Unconfirmed member write lost draft/error");
+                capture("members-write-error", form);
+                require(selected() == original_count + 1, "Failed write lost selected draft");
+                if (mode == "members-rollback") {
+                    commit();
+                } else {
+                    form->reject();
+                    require(wait([&] { return albums && !albums->pending()
+                        && albums->snapshot().revision == revision + 1; }), "Uncertain member write did not reconcile");
+                    ++revision;
+                }
+            } else {
+                commit();
+            }
+            if (mode == "members-paging" || mode == "members-cycle") {
+                open();
+                require(wait(ready) && members->photoCount() == 50, "Candidate first page boundary changed");
+                click_more();
+                if (mode == "members-cycle") {
+                    require(wait([&] { return member_error->isVisible() && more_members->isEnabled(); })
+                        && members->photoCount() == 50 && !save_members->isEnabled(),
+                        "Cyclic candidate page was appended or became writable");
+                    capture("members-cycle-error", form);
+                    click_more();
+                }
+                require(wait(ready) && members->photoCount() == candidate_ids.size() && more_members->isHidden(),
+                    "Candidate pagination lost final page");
+                require(selected() == original_count + 1, "Pagination pruned unseen selected member");
+                click(remove_id);
+                capture("members-paged", form);
+                commit();
+            }
+            if (mode == "members-basic") {
+                std::vector<std::string> expected;
+                for (const auto& story : initial.albums.front().stories) {
+                    expected.push_back(story.id);
+                }
+                expected.push_back(add_id.toStdString());
+                require(wait([&] {
+                    std::vector<std::string> actual;
+                    for (const auto& story : controller->stories_snapshot()) {
+                        actual.push_back(story.id);
+                    }
+                    return controller->selected_album() == initial.albums.front().id && actual == expected
+                        && grid->photoCount() == static_cast<int>(expected.size());
+                }), "Confirmed member update did not refresh the selected album's exact ordered grid source");
+                capture("members");
+            }
+            capture("members-final", page);
+            page->reject();
+        }
+        std::cout << "[ok] actual native Story albums " << mode.toStdString() << '\n';
+        return;
+    }
+
     if (crud) {
         require(initial.owner_user_id == "u_alice", "Native album edit crossed account ownership");
         const auto sheet = [&](const QString& name) {
@@ -1301,8 +1641,9 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
                 "Existing empty album invented own Story availability");
             const auto id = initial.albums.front().id;
             menu(QString::fromStdString(id), "Edit Name", [&](QMenu* popup) {
-                require(popup->actions().size() == 2 && popup->actions()[0]->text() == "Edit Name"
-                    && popup->actions()[1]->text() == "Delete Album", "One album confused edit and reorder permissions");
+                require(popup->actions().size() == 3 && popup->actions()[0]->text() == "Add Stories"
+                    && popup->actions()[1]->text() == "Edit Name" && popup->actions()[2]->text() == "Delete Album",
+                    "One album lost member/name/delete actions or exposed reorder permission");
             });
             auto form = sheet("projectStoryAlbumNameModal");
             save(form, "Kept");

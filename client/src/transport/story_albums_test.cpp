@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -51,6 +52,16 @@ int main(int argc, char** argv) {
         require(current.ok && current.can_edit && current.can_reorder
             && current.has_own_stories && current.albums.empty(),
             "Typed album capability missing");
+        const auto candidates = alice.list_stories("u_alice", "album_candidates");
+        require(candidates.ok && candidates.stories.size() == 2 && candidates.next_before.empty(),
+            "Actual typed own album catalogue was incomplete");
+        std::set<std::string> candidate_ids;
+        for (const auto& story : candidates.stories) {
+            require(story.owner_user_id == "u_alice", "Typed album catalogue crossed account ownership");
+            candidate_ids.insert(story.id);
+        }
+        require(candidate_ids == std::set<std::string>{first.story.id, second.story.id},
+            "Typed album catalogue lost or duplicated actual private Stories");
         backend::StoryAlbumMutation mutation;
         mutation.title = "Reversed";
         mutation.story_ids = {second.story.id, first.story.id};
@@ -81,6 +92,9 @@ int main(int argc, char** argv) {
         ControlPlaneClient bob;
         require(bob.connect(argv[1], static_cast<unsigned short>(port))
             && bob.login("bob", "bob_pw", "story-albums-sdk-foreign").ok, "Foreign album SDK login failed");
+        const auto denied_candidates = bob.list_stories("u_alice", "album_candidates");
+        require(!denied_candidates.ok && denied_candidates.error_code == "conversation_access_denied",
+            "Typed album catalogue disclosed another account's candidates");
         require(bob.reorder_story_albums("u_alice", changed.revision, order).error_code == "invalid_input_payload",
             "Typed reorder crossed owner permission");
         const auto foreign = bob.story_albums("u_alice");

@@ -187,11 +187,13 @@ class StoriesService:
             return self._descriptor(record, viewer)
 
     def list(self, viewer: str, owner: str, section: str, before: str) -> dict:
-        if (not isinstance(owner, str) or not isinstance(section, str) or section not in {"active", "profile", "archive"}
+        if (not isinstance(owner, str) or not isinstance(section, str)
+                or section not in {"active", "profile", "archive", "album_candidates"}
                 or not isinstance(before, str) or len(before) > 64
                 or (section != "active" and not owner)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        if section == "archive" and viewer != owner:
+        # Member selection includes all own Stories; Archive remains expired-only.
+        if section in {"archive", "album_candidates"} and viewer != owner:
             raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
         cursor = None
         if before:
@@ -211,7 +213,8 @@ class StoriesService:
                 and self._visible(story, viewer, now)
                 and ((section == "active" and now < story.expires_at_ms)
                      or (section == "profile" and story.on_profile)
-                     or (section == "archive" and now >= story.expires_at_ms))
+                     or (section == "archive" and now >= story.expires_at_ms)
+                     or section == "album_candidates")
             ]
             rows.sort(key=lambda item: (item.created_at_ms, item.story_id), reverse=True)
             if pins and cursor is None:
