@@ -547,6 +547,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 for name in ("group-count-runtime.png", "channel-singular-runtime.png",
                              "profile-avatar-cache-invalidated.png", "profile-avatar-cache-revalidated.png",
                              "real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
+                             "profile-recent-direct.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png",
                              "quick-reply-sticker-selector.png", "quick-reply-sticker-0.png", "quick-reply-sticker-2.png", "quick-reply-sticker-3.png", "quick-reply-sticker-timeline.png", "quick-reply-sticker-workflow.json", "quick-reply-sticker-capacity.json",
                              "automatic-sticker-rule.png", "automatic-sticker-timeline-0.png", "automatic-sticker-timeline-1.png", "automatic-sticker-timeline-2.png", "automatic-sticker-workflow.json",

@@ -1,6 +1,7 @@
 #include "chat/mark_all_read.h"
 #include "async/qt_request_context.h"
 #include "presentation/message_media_summary.h"
+#include "stories/story_state.h"
 
 #include "contacts/vcard.h"
 #include "backend/contact_card.h"
@@ -61280,15 +61281,36 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop sent a private rich story reply and reopened the original story from the chat\n";
                 show_profile_reference_dialog();
-                auto* own_profile = first_top_level("profileModal");
+                const QPointer<QWidget> own_profile(first_top_level("profileModal"));
                 auto* recent_stories = own_profile ? own_profile->findChild<QPushButton*>("profileStoryRecent") : nullptr;
-                require(recent_stories && wait_for([&] { return recent_stories->isVisible(); }),
-                        "My Profile did not expose the real account's recent stories");
+                const QPointer<desktop_ui::ProfileStoryCollectionsController> recent_controller(own_profile
+                    ? dynamic_cast<desktop_ui::ProfileStoryCollectionsController*>(
+                        own_profile->findChild<QObject*>("projectStoryCollectionsController")) : nullptr);
+                require(recent_stories && recent_controller && wait_for([&] {
+                    return own_profile && recent_controller && !recent_controller->pending()
+                        && recent_stories->isVisible() && !recent_controller->recent_snapshot().empty();
+                }), "My Profile did not expose the real account's recent stories");
+                const auto recent_source = recent_controller->recent_snapshot();
+                const auto recent_first = telegram_like::client::stories::first_story_to_open(recent_source);
+                const auto recent_actor = store_.current_user_id();
+                require(recent_first && std::all_of(recent_source.begin(), recent_source.end(),
+                    [&](const auto& story) { return !story.id.empty() && story.owner_user_id == recent_actor; }),
+                    "My Profile Recent source did not belong to the authenticated account");
+                const auto recent_id = qstr(recent_source[*recent_first].id);
                 recent_stories->click();
-                auto* recent_collection = first_top_level("projectStoryCollection");
-                auto* recent_filter = recent_collection ? recent_collection->findChild<QComboBox*>("projectStoryFilter") : nullptr;
-                require(recent_filter && recent_filter->currentData().toString() == "active",
-                        "My Profile recent stories did not route to the live service collection");
+                require(wait_for([&] {
+                    auto* page = first_top_level("projectStoryPhoto");
+                    auto* viewer = page ? dynamic_cast<desktop_ui::NativeStoriesPhotoViewer*>(
+                        page->findChild<QWidget*>("projectStoryViewer")) : nullptr;
+                    return page && page->isVisible() && modal_host_ && modal_host_->activeDialog() == page
+                        && viewer && viewer->currentPhoto().id == recent_id && viewer->imageReady();
+                }), "My Profile Recent did not open the authorized direct Story player");
+                if (!args_.smoke_save_dir.empty()) {
+                    auto* page = first_top_level("projectStoryPhoto");
+                    require(page && page->grab().save(
+                        QDir(qstr(args_.smoke_save_dir)).filePath("profile-recent-direct.png")),
+                        "My Profile Recent direct-player capture could not be saved");
+                }
                 modal_host_->dismissAll();
                 std::cout << "[ok ] My Profile opened recent stories from the real account service\n";
 
