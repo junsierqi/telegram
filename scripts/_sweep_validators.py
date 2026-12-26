@@ -37,6 +37,7 @@ REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
     "validate_desktop_story_management.py": "app_desktop",
+    "validate_desktop_story_archive.py": "app_desktop",
     "validate_portable_tls.py": "portable_tls_test",
     "validate_desktop_tls_runtime.py": "app_desktop",
     "validate_windows_native_diagnostics.py": "app_desktop",
@@ -163,6 +164,7 @@ SOURCE_MANIFEST_CONSUMERS = {
 # Named baseline variants; their other modes remain separate acceptance cases.
 EXTRA_ARGUMENTS = {
     "validate_desktop_story_management.py": ["--case", "delete", "--storage", "sqlite", "--theme", "light"],
+    "validate_desktop_story_archive.py": ["--case", "post", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_business_bot_media_deletion_events.py": [
         "--media-kind",
         "photo"
@@ -220,6 +222,8 @@ EVIDENCE_ARGUMENTS = {
     "validate_story_pinning.py": "--evidence-dir",
     "validate_story_management.py": "--evidence-dir",
     "validate_desktop_story_management.py": "--evidence-dir",
+    "validate_desktop_story_archive.py": "--evidence-dir",
+    "validate_story_archive.py": "--evidence-dir",
     "validate_portable_tls.py": "--evidence-dir",
     "validate_desktop_tls_runtime.py": "--evidence-dir",
     "validate_windows_native_diagnostics.py": "--evidence-dir",
@@ -335,6 +339,7 @@ EVIDENCE_ARGUMENTS = {
 }
 
 REQUIRED_QT = {
+    "validate_desktop_story_archive.py",
     "validate_desktop_story_management.py",
     "validate_desktop_tls_runtime.py",
     "validate_desktop_pinned_messages.py",
@@ -389,6 +394,7 @@ REQUIRED_QT = {
 }
 
 QT_ARGUMENTS = {
+    "validate_desktop_story_archive.py",
     "validate_desktop_story_management.py",
     "validate_desktop_tls_runtime.py",
     "validate_desktop_pinned_messages.py",

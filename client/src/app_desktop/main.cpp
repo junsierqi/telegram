@@ -24380,11 +24380,13 @@ protected:
         const bool pinning = operation == Operation::PinToTop || operation == Operation::UnpinFromTop;
         if (!page || !controller || !current() || !page->isVisible() || !modal_host_
             || modal_host_->activeDialog() != page || ids.empty() || ids.size() > 100
-            || (!pinning && operation != Operation::Delete && operation != Operation::RemoveFromProfile)) {
+            || (!pinning && operation != Operation::Delete && operation != Operation::RemoveFromProfile
+                && operation != Operation::AddToProfile)) {
             complete(false);
             return;
         }
         const bool deleting = operation == Operation::Delete;
+        const bool posting = operation == Operation::AddToProfile;
         const int count = static_cast<int>(ids.size());
         if (pinning) {
             run_project_invite_task(page, [operation, ids](auto& provider) {
@@ -24408,6 +24410,9 @@ protected:
         const auto text = deleting
             ? (count == 1 ? QStringLiteral("Are you sure you want to delete this story?")
                           : QString("Are you sure you want to delete %1 stories?").arg(count))
+            : posting
+            ? (count == 1 ? QStringLiteral("Do you want to post this story on your profile?")
+                          : QString("Do you want to post %1 stories to your profile?").arg(count))
             : (count == 1 ? QStringLiteral("Do you want to hide this story from your profile?")
                           : QString("Do you want to remove %1 stories from your profile?").arg(count));
         auto* dialog = new NativeMessageDialog(this, {}, text, QMessageBox::Yes | QMessageBox::No,
@@ -24419,7 +24424,7 @@ protected:
         QObject::connect(dialog, &QDialog::finished, dialog,
             [complete = std::move(complete), applied] { complete(*applied); });
         dialog->setConfirmationHandler([this, page, controller, current, confirmation, applied,
-                                        operation, ids = std::move(ids), deleting, count] {
+                                        operation, ids = std::move(ids), deleting, posting, count] {
             if (!confirmation || confirmation->property("projectStoryManagementSaving").toBool()) {
                 return;
             }
@@ -24432,7 +24437,7 @@ protected:
             confirmation->standardButton(QMessageBox::Yes)->setEnabled(false);
             run_project_invite_task(confirmation, [operation, ids](auto& provider) {
                 return provider.manage_stories(ids, operation);
-            }, [this, page, controller, current, confirmation, applied, deleting, count](const backend::AckResult& result) {
+            }, [this, page, controller, current, confirmation, applied, deleting, posting, count](const backend::AckResult& result) {
                 if (!confirmation || !page || !controller || !current()) {
                     return;
                 }
@@ -24449,7 +24454,8 @@ protected:
                 // sheet covers it. It never dismisses the unrelated top sheet.
                 confirmation->accept();
                 if (!deleting && page && current() && modal_host_ && modal_host_->activeDialog() == page) {
-                    show_story_feedback(desktop_ui::NativeStoryFeedbackKind::Archive, count, page);
+                    show_story_feedback(posting ? desktop_ui::NativeStoryFeedbackKind::PostProfile
+                                                : desktop_ui::NativeStoryFeedbackKind::Archive, count, page);
                 }
             }, false);
         });
@@ -24461,8 +24467,11 @@ protected:
     void setup_own_profile_stories(QDialog* page){
         if (uses_project_backend()) {
             const auto current = own_photo_context(page);
+            const bool archive = page->property("nativeStoryArchive").toBool();
             auto* controller = new desktop_ui::ProfileStoriesController(
-                page, client_, store_.current_user_id(), current);
+                page, client_, store_.current_user_id(), current, archive
+                    ? desktop_ui::ProfileStoriesController::Collection::Archive
+                    : desktop_ui::ProfileStoriesController::Collection::Profile);
             const auto guarded = QPointer<desktop_ui::ProfileStoriesController>(controller);
             controller->configure_menu = [this](QMenu* menu) { configure_telegram_menu(menu); };
             controller->add_menu_action = [this](QMenu* menu, const QString& text, const QString& icon,
@@ -24476,12 +24485,18 @@ protected:
                 (backend::StoryManageOperation operation, std::vector<std::string> ids, std::function<void(bool)> complete) {
                 manage_project_profile_stories(page, guarded, current, operation, std::move(ids), std::move(complete));
             };
-            controller->open_story = [this, guarded](const backend::StoryItem& item) {
+            controller->open_story = [this, guarded, archive](const backend::StoryItem& item) {
+                desktop_ui::StoryPlaybackController::Source source;
+                if (archive) {
+                    source = [guarded] {
+                        return guarded ? guarded->stories_snapshot() : std::vector<backend::StoryItem>{};
+                    };
+                }
                 show_project_story_photo(item, [guarded] {
                     if (guarded) {
                         guarded->refresh();
                     }
-                });
+                }, std::move(source));
             };
             if (auto* more = page->findChild<QPushButton*>("profileStoriesMore")) {
                 style_native_box_button(more);
@@ -24552,13 +24567,59 @@ protected:
 
     void show_own_story_archive(QDialog* origin){
         const auto provider=client_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
-        if(!origin||!origin->isVisible()||!modal_host_||modal_host_->activeDialog()!=origin||!provider||!own_photo_context(origin)())return;
-        const auto metadata=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);
-        if(!metadata||!metadata->archive_count||*metadata->archive_count<=0)return;
+        if (!origin) {
+            return;
+        }
+        const auto current = own_photo_context(origin);
+        if(!origin->isVisible()||!modal_host_||modal_host_->activeDialog()!=origin||!provider||!current())return;
+        if (!uses_project_backend()) {
+            const auto metadata=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);
+            if(!metadata||!metadata->archive_count||*metadata->archive_count<=0)return;
+        }
         auto sheet=native_settings_sheet("Story Archive","storyArchiveModal",600);auto* page=sheet.dialog;page->setProperty("nativeStoryArchive",true);sheet.body->setContentsMargins(0,0,0,0);
         auto* about=new QLabel("Only you can see archived stories unless you choose to post them to your profile.");about->setObjectName("storyArchiveAbout");about->setWordWrap(true);about->setTextFormat(Qt::PlainText);about->setContentsMargins(22,12,22,12);QFont font("Open Sans");font.setPixelSize(13);about->setFont(font);about->setStyleSheet(QString("color:%1;background:transparent;").arg(native_resolved_color("windowSubTextFg",QColor("#999999")).name()));sheet.body->addWidget(about);
         auto* stories=new QWidget(page);stories->setObjectName("profileModalStories");auto* layout=new QVBoxLayout(stories);layout->setContentsMargins(12,24,12,0);layout->setSpacing(0);auto* grid=new desktop_ui::NativeStoriesPhotoGrid(stories);grid->setObjectName("profileModalStoriesGrid");grid->hide();layout->addWidget(grid);auto* empty=new QLabel("Loading...",stories);empty->setObjectName("profileModalStoriesEmpty");empty->setTextFormat(Qt::PlainText);empty->setAlignment(Qt::AlignCenter);empty->setFixedHeight(22);empty->setStyleSheet(QString("color:%1;background:transparent;font-size:14px;").arg(native_resolved_color("windowSubTextFg",QColor("#999999")).name()));layout->addWidget(empty);layout->addStretch();sheet.body->addWidget(stories);sheet.body->addStretch();
-        QObject::connect(origin,&QDialog::finished,page,[owner=QPointer<QDialog>(page)]{if(owner)owner->reject();});setup_own_profile_stories(page);refresh_own_story_archive_palette(page);present_dialog(page);
+        QObject::connect(origin,&QDialog::finished,page,[owner=QPointer<QDialog>(page)]{if(owner)owner->reject();});
+        if (uses_project_backend()) {
+            QObject::connect(page, &QDialog::finished, origin, [this, parent = QPointer<QDialog>(origin), current] {
+                if (!parent || !current()) {
+                    return;
+                }
+                if (auto* controller = dynamic_cast<desktop_ui::ProfileStoriesController*>(
+                        parent->findChild<QObject*>("projectProfileStoriesController"))) {
+                    controller->refresh();
+                }
+                refresh_project_story_collection_entries(parent);
+            });
+        }
+        setup_own_profile_stories(page);refresh_own_story_archive_palette(page);present_dialog(page);
+    }
+
+    void refresh_project_story_collection_entries(QDialog* page) {
+        if (!page || !uses_project_backend()) {
+            return;
+        }
+        const auto current = account_dialog_context(page);
+        const auto actor = store_.current_user_id();
+        const QPointer<NativeSettingsRow> archive = dynamic_cast<NativeSettingsRow*>(
+            page->findChild<QWidget*>("profileStoryArchive"));
+        const QPointer<NativeSettingsRow> recent = dynamic_cast<NativeSettingsRow*>(
+            page->findChild<QWidget*>("profileStoryRecent"));
+        run_project_invite_task(page, [actor](auto& api) {
+            return std::pair{api.list_stories(actor, "archive"), api.list_stories(actor, "active")};
+        }, [archive, recent, current](const auto& result) {
+            if (!current()) {
+                return;
+            }
+            if (archive) {
+                archive->setVisible(result.first.ok && !result.first.stories.empty());
+                archive->setToolTip(result.first.ok ? QString() : qstr(result.first.error_message));
+            }
+            if (recent) {
+                recent->setVisible(result.second.ok && !result.second.stories.empty());
+                recent->setToolTip(result.second.ok ? QString() : qstr(result.second.error_message));
+            }
+        }, false);
     }
 
     void show_profile_reference_dialog() {
@@ -24613,11 +24674,7 @@ protected:
         }
         auto* archive=new NativeSettingsRow("Story Archive",{},line_icon("story_archive",32,native_settings_body_ink()));archive->setObjectName("profileStoryArchive");archive->setProperty("nativeSettingsIcon","story_archive");archive->setProperty("nativeSettingsIconTone","body");archive->setFixedHeight(38);archive->setProperty("nativeSettingsTextFontSize",13);archive->setProperty("nativeSettingsValueFontSize",14);archive->setProperty("nativeSettingsValueTextTop",10);archive->setProperty("nativeSettingsTextLeft",79);archive->setProperty("nativeSettingsTextTop",10);archive->setProperty("nativeSettingsRightPadding",8);archive->setProperty("nativeSettingsValueRightPadding",23);archive->setProperty("nativeSettingsIconSize",32);archive->setProperty("nativeSettingsIconLeft",20);archive->setTrailingChevron(false);archive->setStyleSheet("QPushButton {background:transparent;border:none;padding:0;min-height:0;}");archive->hide();contentLayout->addWidget(archive);
         QObject::connect(archive,&QPushButton::clicked,dlg,[this,page=QPointer<QDialog>(dlg),valid]{if (page && valid()) {
-            if (uses_project_backend()) {
-                show_project_story_collection({}, false, "archive");
-            } else {
-                show_own_story_archive(page);
-            }
+            show_own_story_archive(page);
         }});
         auto* recent=new NativeSettingsRow("Recent Stories",{},line_icon("story_recent",32,native_settings_body_ink()));recent->setObjectName("profileStoryRecent");recent->setProperty("nativeSettingsIcon","story_recent");recent->setProperty("nativeSettingsIconTone","body");recent->setFixedHeight(38);recent->setProperty("nativeSettingsTextFontSize",13);recent->setProperty("nativeSettingsTextLeft",79);recent->setProperty("nativeSettingsTextTop",10);recent->setProperty("nativeSettingsIconSize",32);recent->setProperty("nativeSettingsIconLeft",20);recent->setTrailingChevron(false);recent->setStyleSheet("QPushButton {background:transparent;border:none;padding:0;min-height:0;}");recent->hide();contentLayout->addWidget(recent);auto* strip=new desktop_ui::NativeStoryRecentThumbnails(recent);strip->setObjectName("profileStoryRecentThumbnails");
         QObject::connect(recent,&QPushButton::clicked,dlg,[this,page=QPointer<QDialog>(dlg),valid,provider,actor,scope]{if(!page||!valid())return;
@@ -24664,18 +24721,7 @@ protected:
         if (uses_project_backend()) {
             archive->hide();
             recent->hide();
-            run_project_invite_task(dlg, [actor](auto& api) {
-                return std::pair{api.list_stories(actor, "archive"), api.list_stories(actor, "active")};
-            }, [archive = QPointer<NativeSettingsRow>(archive), recent = QPointer<NativeSettingsRow>(recent)](const auto& result) {
-                if (archive) {
-                    archive->setVisible(result.first.ok && !result.first.stories.empty());
-                    archive->setToolTip(result.first.ok ? QString() : qstr(result.first.error_message));
-                }
-                if (recent) {
-                    recent->setVisible(result.second.ok && !result.second.stories.empty());
-                    recent->setToolTip(result.second.ok ? QString() : qstr(result.second.error_message));
-                }
-            });
+            refresh_project_story_collection_entries(dlg);
         }
         if (uses_project_backend()) {
             bind_project_personal_channel_page(dlg);
@@ -52779,6 +52825,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto source_generation = session_generation_;
                 const auto* controller = profile->data() ? dynamic_cast<desktop_ui::ProfileStoriesController*>(
                     profile->data()->findChild<QObject*>("projectProfileStoriesController")) : nullptr;
+                if (auto* archive = first_top_level("storyArchiveModal")) {
+                    const auto* archive_controller = dynamic_cast<desktop_ui::ProfileStoriesController*>(
+                        archive->findChild<QObject*>("projectProfileStoriesController"));
+                    if (archive_controller && archive_controller->management_pending()) {
+                        controller = archive_controller;
+                    }
+                }
                 const bool pending = controller && controller->management_pending();
                 if (!pending || !active_account_connection_ || !source_runtime || !source_runtime->session()->valid()) {
                     throw std::runtime_error("Owned pending Story source account missing");

@@ -89,6 +89,32 @@ python scripts/validate_desktop_story_management.py --binary build/client/src/Re
 Windows、Linux、macOS 的编译／运行与原始画面，独立 Linux 无 Qt Core，以及
 物理 PostgreSQL 结果分别记录。当前实现的验收状态以开发账本和对应源码、
 程序、原始报告为准，不从 CI 接线或代码存在推断已通过。
+## 真实 Story Archive
+
+自己的资料页在实际服务返回非空归档后显示 Archive 入口。入口使用既有原生
+Story Archive 页面和同一个 `ProfileStoriesController` 的归档模式，读取认证
+账号的过期 Stories。归档成员关系独立于 `on_profile`：发布到资料页、移出资料页
+和置顶都保留归档项目；删除才移除项目。归档按发布时间及 ID 自然分页，每页
+最多 50 条，不继承资料页置顶顺序或置顶角标；隐藏于资料页的项目保留隐藏标记。
+
+混合选择提供 Post to Profile；全部已在资料页的选择提供 Archive，并在已确认
+服务能力时允许 Pin／Unpin。使用既有批量协议、服务权限、事务和持久化回执。
+归档响应不增加资料页专用能力字段；客户端通过已有自己的资料页查询确认能力，
+失败时保留归档内容、禁用未确认的置顶操作，显示错误及 Retry。旧服务缺少可选
+能力元数据时不显示置顶动作。确认、取消、重试、关闭和账号切换沿用相同作用域。
+
+归档媒体查看器使用当前已加载的归档快照，支持 PNG／MP4 及已加载项目间导航。
+返回资料页后重新查询资料网格和归档入口可见性。完整转发、频道和相册分支、
+完整参考查看器、整页视觉、系统及安装交付仍分别验收。
+
+`python scripts/validate_story_archive.py --evidence-dir <目录>` 检查实际 JSON／SQLite
+TCP 所有权、52 条分页、独立成员关系、事务回滚、真实 CLI 进程替换和耐久重放；
+`--pg-dsn <自有父实例>` 增加独立物理 PostgreSQL schema 验证。
+`validate_desktop_story_archive.py --binary <App> --qt-bin <Qt/bin> --evidence-dir <目录>`
+运行 13 场景 × 两种存储 × 明暗主题，共 52 条原生流程。时钟、保存失败、丢弃／
+暂缓回包、能力读取失败明确为自有夹具；保留原始退出、日志和截图，截图需另行
+核对。CI 分别执行 Windows、Linux、macOS 架构矩阵；接线和代码存在不代表通过。
+
 # Profile Story pins
 
 The real My Profile grid supports Pin and Unpin through its context menu and

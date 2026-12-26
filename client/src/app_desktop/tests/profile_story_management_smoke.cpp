@@ -2,6 +2,7 @@
 
 #include "app_desktop/desktop_profile_header.h"
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/profile/profile_stories_controller.h"
 
 #include <QAbstractButton>
@@ -11,6 +12,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -22,6 +24,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QTimer>
 
 #include <functional>
 #include <iostream>
@@ -101,6 +104,47 @@ void menu_action(QMenu* menu, const QString& text) {
     }
     throw std::runtime_error("Actual Story context action missing");
 }
+class StoryActivationRecorder final : public QObject {
+public:
+    StoryActivationRecorder() {
+        clock_.start();
+        qApp->installEventFilter(this);
+    }
+    ~StoryActivationRecorder() override {
+        qApp->removeEventFilter(this);
+    }
+    void record(const QString& phase, const QString& object = {}, int type = -1) {
+        const auto* active = QApplication::activeWindow();
+        events_.push_back(QJsonObject{{"phase", phase}, {"object", object}, {"event", type},
+            {"elapsed_ms", clock_.elapsed()}, {"application_state", int(QApplication::applicationState())},
+            {"active_window", active ? active->objectName() : QString()}});
+    }
+    void begin_settle() {
+        last_activation_ms_ = clock_.elapsed();
+    }
+    [[nodiscard]] bool settled() const {
+        return clock_.elapsed() - last_activation_ms_ >= 250;
+    }
+    void save(const QString& path) const {
+        QFile file(path);
+        require(file.open(QIODevice::WriteOnly), "Owned Story activation trace missing");
+        require(file.write(QJsonDocument(events_).toJson()) > 0, "Owned Story activation trace truncated");
+    }
+protected:
+    bool eventFilter(QObject* object, QEvent* event) override {
+        if (event->type() == QEvent::WindowActivate || event->type() == QEvent::WindowDeactivate
+            || event->type() == QEvent::ApplicationActivate || event->type() == QEvent::ApplicationDeactivate) {
+            last_activation_ms_ = clock_.elapsed();
+            record("event", object->objectName(), int(event->type()));
+        }
+        return false;
+    }
+private:
+    QElapsedTimer clock_;
+    qint64 last_activation_ms_ = 0;
+    QJsonArray events_;
+};
+
 } // namespace
 
 void verify_profile_story_management(const ProfileStoriesSmokeActions& actions) {
@@ -330,5 +374,286 @@ void verify_profile_story_management(const ProfileStoriesSmokeActions& actions) 
         page->reject();
     }
     std::cout << "[ok] actual native Story management " << mode.toStdString() << '\n';
+}
+void verify_story_archive(const ProfileStoriesSmokeActions& actions) {
+    const QDir folder(actions.evidence);
+    QFile input(folder.filePath("profile-stories-input.json"));
+    require(input.open(QIODevice::ReadOnly), "Owned archive input missing");
+    const auto mode = QJsonDocument::fromJson(input.readAll()).object().value("case").toString().mid(8);
+    require(QStringList{"post", "archive", "delete", "pin", "rollback", "drop", "capability-failure",
+        "pagination", "media", "close", "covered", "switch", "empty"}.contains(mode), "Unknown archive case");
+    const auto signal = [&](const QString& name) {
+        QFile file(folder.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Archive fixture signal failed");
+    };
+    const auto exists = [&](const QString& name) { return QFile::exists(folder.filePath(name)); };
+    const auto capture = [&](QWidget* widget, const QString& name) {
+        require(widget && widget->isVisible(), "Archive capture target hidden");
+        settle(350);
+        require(widget->grab().save(folder.filePath("archive-" + name + ".png")), "Archive raw capture failed");
+    };
+    QPointer<QDialog> profile(actions.open_profile());
+    require(profile, "Actual My Profile missing");
+    auto* entry = dynamic_cast<NativeSettingsRow*>(profile->findChild<QWidget*>("profileStoryArchive"));
+    require(entry && wait([&] { return entry->isVisible(); }), "Real nonempty archive entry missing");
+    auto* profile_scroll = profile->findChild<QScrollArea*>("profileModalScroll");
+    require(profile_scroll, "Archive entry profile scroll missing");
+    profile_scroll->ensureWidgetVisible(entry);
+    settle(50);
+    require(entry->visibleRegion().boundingRect().height() > 16, "Archive entry was outside its viewport");
+    capture(profile, "parent-before");
+    signal("archive-entry-ready");
+    entry->click();
+    QPointer<QDialog> page(actions.active());
+    require(page && page != profile && page->objectName() == "storyArchiveModal", "Real archive route missing");
+    const QPointer<ProfileStoriesController> controller(dynamic_cast<ProfileStoriesController*>(
+        page->findChild<QObject*>("projectProfileStoriesController")));
+    const QPointer<NativeStoriesPhotoGrid> grid(dynamic_cast<NativeStoriesPhotoGrid*>(
+        page->findChild<QWidget*>("profileModalStoriesGrid")));
+    const QPointer<NativeStorySelectionBar> bar(dynamic_cast<NativeStorySelectionBar*>(
+        page->findChild<QWidget*>("storyGridSelectionBar")));
+    auto* status = page->findChild<QLabel*>("profileModalStoriesEmpty");
+    auto* scroll = page->findChild<QScrollArea*>();
+    require(controller && grid && bar && status && scroll, "Real archive projection missing");
+    require(wait([&] { return grid->photoCount() == (mode == "pagination" ? 50 : 3); }), "Real archive rows missing");
+    for (auto* timer : controller->findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly)) {
+        require(timer->interval() == 15000, "Archive periodic interval changed");
+        timer->stop();
+    }
+    capture(page, "before");
+    int menu_capture = 0;
+    const auto select = [&](int index) {
+        scroll->ensureWidgetVisible(grid, 0, 0);
+        const auto position = grid->photoRect(index).center();
+        QContextMenuEvent event(QContextMenuEvent::Mouse, position, grid->mapToGlobal(position));
+        QCoreApplication::sendEvent(grid, &event);
+        require(wait([] { return visible_menu() != nullptr; }), "Archive context menu missing");
+        capture(visible_menu(), QString("menu-%1").arg(++menu_capture));
+        menu_action(visible_menu(), "Select");
+        require(wait([&] { return bar->state().count == 1; }), "Archive selection missing");
+    };
+    if (mode == "pagination") {
+        auto* more = page->findChild<QPushButton*>("profileStoriesMore");
+        require(more && more->isVisible(), "Archive second page missing");
+        more->click();
+        require(wait([&] { return grid->photoCount() == 52 && more->isHidden(); }), "Archive pagination incomplete");
+        controller->refresh();
+        require(wait([&] { return more->isEnabled() && grid->photoCount() == 52; }),
+            "Archive refresh lost loaded pages");
+    } else if (mode == "media") {
+        StoryActivationRecorder activation;
+        activation.record("before-open");
+        const auto position = grid->photoRect(0).center();
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(position), QPointF(grid->mapToGlobal(position)),
+            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(position), QPointF(grid->mapToGlobal(position)),
+            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(grid, &press);
+        QCoreApplication::sendEvent(grid, &release);
+        QPointer<NativeStoriesPhotoViewer> viewer;
+        require(wait([&] {
+            for (auto* widget : actions.host->findChildren<QWidget*>()) {
+                if (auto* candidate = dynamic_cast<NativeStoriesPhotoViewer*>(widget); candidate && candidate->isVisible()) {
+                    viewer = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }), "Archive media viewer missing");
+        // A queued window deactivation can arrive after the sheet is shown.
+        // Drive the owned Qt window after that transition has settled; use one
+        // original eight-second budget for data, activation and the first frame.
+        QElapsedTimer first_frame_clock;
+        first_frame_clock.start();
+        const auto await_frame = [&](const std::function<bool()>& predicate) {
+            while (!predicate() && first_frame_clock.elapsed() < 8000) {
+                settle(5);
+            }
+            return predicate();
+        };
+        const bool cached = await_frame([&] {
+            return viewer && viewer->currentPhoto().video && viewer->currentPhoto().video->cached;
+        });
+        activation.record(cached ? "media-cache-ready" : "media-cache-wait-exhausted");
+        activation.begin_settle();
+        if (cached && await_frame([&] { return activation.settled(); })) {
+            activation.record("before-owned-window-activation");
+            QApplication::setActiveWindow(actions.host->window());
+            activation.record("after-owned-window-activation");
+        }
+        const bool decoded = await_frame([&] { return viewer && !viewer->currentMediaFrame().isNull(); });
+        activation.record("after-frame-wait");
+        activation.save(folder.filePath("archive-media-activation.json"));
+        if (!decoded) {
+            QFile details(folder.filePath("archive-media-failure.json"));
+            if (details.open(QIODevice::WriteOnly)) {
+                details.write(QJsonDocument(QJsonObject{
+                    {"viewer_exists", bool(viewer)}, {"visible", viewer && viewer->isVisible()},
+                    {"index", viewer ? viewer->currentIndex() : -1},
+                    {"ready", viewer && viewer->imageReady()}, {"paused", viewer && viewer->paused()},
+                    {"closed", !viewer || viewer->closed()},
+                    {"running", viewer && viewer->playbackRunning()},
+                    {"load", viewer ? int(viewer->currentPhoto().load) : -1},
+                    {"video_cached", viewer && viewer->currentPhoto().video && bool(viewer->currentPhoto().video->cached)},
+                    {"description", viewer ? viewer->accessibleDescription() : QString()},
+                    {"active_window", QApplication::activeWindow() ? QApplication::activeWindow()->objectName() : QString()},
+                    {"is_active_window", viewer && viewer->isActiveWindow()},
+                    {"status", actions.active() && actions.active()->findChild<QLabel*>("projectStoryPhotoStatus")
+                        ? actions.active()->findChild<QLabel*>("projectStoryPhotoStatus")->text() : QString()},
+                    {"active_dialog", actions.active() ? actions.active()->objectName() : QString()}
+                }).toJson());
+            }
+        }
+        require(decoded, "Archive MP4 did not decode");
+        require(viewer->playbackRunning(), "Active archive video did not run");
+        QApplication::setActiveWindow(nullptr);
+        activation.record("after-owned-window-deactivation");
+        activation.save(folder.filePath("archive-media-activation.json"));
+        require(!viewer->playbackRunning(), "Inactive archive video did not pause");
+        QApplication::setActiveWindow(actions.host->window());
+        activation.record("after-owned-window-reactivation");
+        activation.save(folder.filePath("archive-media-activation.json"));
+        require(viewer->playbackRunning(), "Reactivated archive video did not resume");
+        viewer->setPaused(true);
+        capture(viewer, "media-video");
+        viewer->step(-1);
+        require(wait([&] { return viewer && viewer->currentIndex() == 1 && viewer->imageReady(); }),
+            "Archive loaded source did not navigate to PNG");
+        capture(viewer, "media-photo");
+        viewer->close();
+    } else if (mode == "capability-failure") {
+        require(wait([&] { return status->isVisible() && status->text().contains("actions"); }),
+            "Partial capability failure hid archive or omitted explicit error");
+        select(1);
+        require(!bar->state().can_toggle_pin, "Unconfirmed pin capability enabled");
+        capture(page, "capability-error");
+        click_bar(bar, NativeStorySelectionAction::Clear);
+        auto* retry = page->findChild<QPushButton*>("profileStoriesMore");
+        require(retry && retry->isVisible() && retry->text() == "Retry", "Capability retry missing");
+        retry->click();
+        require(wait([&] { return status->isHidden(); }), "Capability retry did not recover");
+        select(1);
+        require(bar->state().can_toggle_pin, "Recovered pin capability missing");
+    } else {
+        select(mode == "archive" || mode == "pin" ? 1 : 0);
+        if (mode != "archive" && mode != "pin") {
+            key(grid, Qt::Key_Right);
+            key(grid, Qt::Key_Space);
+            if (mode == "empty") {
+                key(grid, Qt::Key_Right);
+                key(grid, Qt::Key_Space);
+            }
+        }
+        const int selected = mode == "archive" || mode == "pin" ? 1 : mode == "empty" ? 3 : 2;
+        require(bar->state().count == selected, "Archive keyboard selected wrong rows");
+        capture(page, "selected");
+        if (mode == "pin") {
+            require(bar->state().all_in_profile && bar->state().can_toggle_pin, "Archive pin unavailable");
+            click_bar(bar, NativeStorySelectionAction::Pin);
+            require(wait([&] { return !controller->management_pending() && bar->state().count == 0 && bar->isEnabled(); }),
+                "Archive pin acknowledgement missing");
+            select(1);
+            require(bar->state().any_pinned, "Archive pin flag missing");
+            capture(page, "pinned");
+            click_bar(bar, NativeStorySelectionAction::Unpin);
+            require(wait([&] { return !controller->management_pending() && bar->state().count == 0 && bar->isEnabled(); }),
+                "Archive unpin acknowledgement missing");
+        } else {
+            const auto action = mode == "post" ? NativeStorySelectionAction::PostProfile
+                : mode == "archive" ? NativeStorySelectionAction::Archive : NativeStorySelectionAction::Delete;
+            click_bar(bar, action);
+            QPointer<QDialog> confirmation(actions.active());
+            require(confirmation && confirmation->objectName() == "storyGridConfirmModal", "Archive confirmation missing");
+            capture(confirmation, "confirmation");
+            standard_button(confirmation, QMessageBox::No)->click();
+            require(wait([&] { return bar->isEnabled() && bar->state().count == selected; }), "Archive cancel lost selection");
+            signal("management-cancelled");
+            click_bar(bar, action);
+            confirmation = actions.active();
+            standard_button(confirmation, QMessageBox::Yes)->click();
+            if (mode == "rollback" || mode == "drop") {
+                require(wait([&] {
+                    auto* error = confirmation ? confirmation->findChild<QLabel*>("nativeMessageError") : nullptr;
+                    return error && error->isVisible() && !error->text().isEmpty()
+                        && !confirmation->property("projectStoryManagementSaving").toBool();
+                }), "Archive failed request lost error/retry");
+                require(grid->photoCount() == 3 && bar->state().count == selected, "Unconfirmed archive update applied");
+                capture(confirmation, "error");
+                standard_button(confirmation, QMessageBox::Yes)->click();
+            }
+            QPointer<QDialog> cover;
+            QPointer<QDialog> replacement;
+            QPointer<NativeStoriesPhotoGrid> replacement_grid;
+            if (mode == "close" || mode == "covered" || mode == "switch") {
+                require(wait([&] { return exists("management-held"); }), "Archive committed response not held");
+                if (mode == "close") {
+                    page->reject();
+                } else if (mode == "covered") {
+                    cover = actions.cover();
+                    require(cover && actions.active() == cover, "Archive covering sheet missing");
+                } else {
+                    actions.switch_account();
+                    QFile witness(folder.filePath("management-account-switch.json"));
+                    require(witness.open(QIODevice::ReadOnly), "Archive account witness missing");
+                    const auto account = QJsonDocument::fromJson(witness.readAll()).object();
+                    require(account.value("target_actor").toString() == "u_bob", "Archive target account incorrect");
+                    for (const auto* field : {"provider_changed", "session_changed", "generation_changed", "source_retained",
+                             "source_store_preserved", "independent_store", "canonical_target", "source_request_pending"}) {
+                        require(account.value(QLatin1String(field)).toBool(), "Archive account isolation failed");
+                    }
+                    replacement = actions.open_profile();
+                    replacement_grid = replacement ? dynamic_cast<NativeStoriesPhotoGrid*>(
+                        replacement->findChild<QWidget*>("profileModalStoriesGrid")) : nullptr;
+                    require(replacement && replacement_grid && wait([&] { return replacement_grid->photoCount() == 2; }),
+                        "Archive account switch did not load independent Bob rows");
+                }
+                signal("management-release");
+                require(wait([&] { return exists("management-released"); }), "Archive reply release missing");
+            }
+            if (mode == "close" || mode == "switch") {
+                settle(500);
+                require(!page || !page->isVisible(), "Retired archive reopened");
+                if (replacement) {
+                    require(actions.active() == replacement && replacement_grid && replacement_grid->photoCount() == 2,
+                        "Old archive reply replaced new account rows");
+                    capture(replacement, "after-switch");
+                    capture(replacement, "parent-after");
+                    replacement->reject();
+                } else {
+                    auto* parent_grid = profile ? dynamic_cast<NativeStoriesPhotoGrid*>(
+                        profile->findChild<QWidget*>("profileModalStoriesGrid")) : nullptr;
+                    require(profile && parent_grid && wait([&] {
+                        return profile->isVisible() && parent_grid->photoCount() == 0;
+                    }), "Closed archive did not refresh its parent profile");
+                    capture(profile, "parent-after");
+                }
+                std::cout << "[ok] actual native Story archive " << mode.toStdString() << '\n';
+                return;
+            }
+            const int expected = action == NativeStorySelectionAction::Delete ? 3 - selected : 3;
+            require(wait([&] { return !controller->management_pending() && grid->photoCount() == expected
+                    && bar->state().count == 0 && (cover || bar->isEnabled()); }),
+                "Archive acknowledgement did not refresh authoritative rows");
+            if (cover) {
+                require(actions.active() == cover, "Covered archive reply dismissed unrelated sheet");
+                cover->reject();
+            }
+            if (mode == "empty") {
+                require(status->isVisible() && status->text() == "Your stories will be here.", "Archive empty state missing");
+            }
+        }
+    }
+    capture(page, "after");
+    page->reject();
+    require(wait([&] { return profile && profile->isVisible(); }), "Archive back lost My Profile");
+    const bool keeps_profile = mode == "pin" || mode == "media" || mode == "capability-failure";
+    const int expected_profile = mode == "pagination" ? 26 : mode == "post" ? 2 : keeps_profile ? 1 : 0;
+    auto* parent_grid = dynamic_cast<NativeStoriesPhotoGrid*>(profile->findChild<QWidget*>("profileModalStoriesGrid"));
+    require(parent_grid && wait([&] {
+        return parent_grid->photoCount() == expected_profile && entry->isHidden() == (mode == "empty");
+    }), "Returning archive did not refresh real profile rows and entry visibility");
+    profile_scroll->ensureWidgetVisible(profile->findChild<QWidget*>("profileModalStories"));
+    capture(profile, "parent-after");
+    std::cout << "[ok] actual native Story archive " << mode.toStdString() << '\n';
 }
 } // namespace telegram_like::client::app_desktop

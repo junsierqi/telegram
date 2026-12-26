@@ -54,6 +54,10 @@ void verify_profile_stories(const ProfileStoriesSmokeActions& actions) {
     QFile input(folder.filePath("profile-stories-input.json"));
     require(input.open(QIODevice::ReadOnly), "Owned profile fixture input missing");
     const auto scenario = QJsonDocument::fromJson(input.readAll()).object().value("case").toString();
+    if (scenario.startsWith("archive-")) {
+        verify_story_archive(actions);
+        return;
+    }
     if (scenario.startsWith("manage-")) {
         verify_profile_story_management(actions);
         return;

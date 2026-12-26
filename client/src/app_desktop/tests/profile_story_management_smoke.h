@@ -4,4 +4,5 @@
 
 namespace telegram_like::client::app_desktop {
 void verify_profile_story_management(const ProfileStoriesSmokeActions& actions);
+void verify_story_archive(const ProfileStoriesSmokeActions& actions);
 } // namespace telegram_like::client::app_desktop

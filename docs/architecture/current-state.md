@@ -1,5 +1,17 @@
 # Current-state architecture
 
+## TASK-462 / REQ-169：真实自己的 Story Archive
+
+资料页 Archive 入口使用既有原生归档页面和共享资料 Stories 控制器的归档模式，
+读取 Python 已有的本人过期归档。资料成员关系、归档自然分页和资料置顶顺序保持
+独立；原有构造接口及 Core／服务协议不变。原生选择、Post／Archive／Delete、
+Pin／Unpin、媒体及父页面刷新接到既有认证事务和耐久回执。能力读取失败时保留
+内容并提供重试。详细契约和验证入口见 [Story 管理](../development/story-management.md)。
+
+本任务运行结果以账本及原始证据为准。TASK461 的精确提交 CI 是先前代码的独立
+反馈，不能作为 TASK462 的验收。前两阶段仍未全部完成；Story 剩余参考功能、
+完整页面、系统集成、安装和各平台验收继续。移动端和 Wallet 保持后续顺序。
+
 ## TASK-459 / REQ-166：自己资料页 Stories 真实管理接入
 
 本批按 D-02／P-03 继续贯通原生选择／删除／归档、Qt 无关 Core、认证后的

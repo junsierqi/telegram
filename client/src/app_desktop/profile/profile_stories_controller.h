@@ -16,6 +16,7 @@ class QDialog;
 class QLabel;
 class QMenu;
 class QPushButton;
+class QScrollArea;
 class QWidget;
 
 namespace telegram_like::client::app_desktop {
@@ -24,13 +25,18 @@ class NativeStoriesPhotoGrid;
 class NativeStorySelectionBar;
 enum class NativeStoryGridRangePhase;
 
-// Production profile projection. Preview metadata remains in the preview provider.
+// Production own-Story projections. Preview metadata remains in the preview provider.
 class ProfileStoriesController final : public QObject {
 public:
+    enum class Collection { Profile, Archive };
+
     ProfileStoriesController(QDialog* page, std::shared_ptr<backend::ChatBackend> provider,
         std::string actor, std::function<bool()> context_valid);
+    ProfileStoriesController(QDialog* page, std::shared_ptr<backend::ChatBackend> provider,
+        std::string actor, std::function<bool()> context_valid, Collection collection);
     void refresh();
     void show_management_error(const std::string& message);
+    [[nodiscard]] std::vector<backend::StoryItem> stories_snapshot() const;
     [[nodiscard]] bool management_pending() const { return management_pending_; }
     std::function<void(const backend::StoryItem&)> open_story;
     std::function<void(QMenu*)> configure_menu;
@@ -44,6 +50,7 @@ private:
     void load(bool append);
     void update_geometry();
     [[nodiscard]] bool can_manage() const;
+    [[nodiscard]] bool belongs_to_collection(const backend::StoryItem& item) const;
     void show_menu(int index, QPoint position);
     void set_selection(std::set<std::string> ids);
     void refresh_selection(bool animated = true);
@@ -57,9 +64,11 @@ private:
     QPointer<NativeStorySelectionBar> selection_bar_;
     QPointer<QLabel> status_;
     QPointer<QPushButton> more_;
+    QPointer<QScrollArea> scroll_;
     std::shared_ptr<backend::ChatBackend> provider_;
     std::string actor_;
     std::function<bool()> context_valid_;
+    Collection collection_ = Collection::Profile;
     std::vector<backend::StoryItem> stories_;
     std::vector<QImage> photos_;
     std::string next_before_;
