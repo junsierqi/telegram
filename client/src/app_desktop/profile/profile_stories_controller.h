@@ -35,6 +35,8 @@ public:
     ProfileStoriesController(QDialog* page, std::shared_ptr<backend::ChatBackend> provider,
         std::string actor, std::function<bool()> context_valid, Collection collection);
     void refresh();
+    void select_album(std::string album_id);
+    [[nodiscard]] const std::string& selected_album() const { return album_id_; }
     void show_management_error(const std::string& message);
     [[nodiscard]] std::vector<backend::StoryItem> stories_snapshot() const;
     [[nodiscard]] bool management_pending() const { return management_pending_; }
@@ -69,6 +71,8 @@ private:
     std::string actor_;
     std::function<bool()> context_valid_;
     Collection collection_ = Collection::Profile;
+    std::string album_id_;
+    std::uint64_t source_generation_ = 0;
     std::vector<backend::StoryItem> stories_;
     std::vector<QImage> photos_;
     std::string next_before_;

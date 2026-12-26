@@ -163,6 +163,28 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
     QTimer::singleShot(0, this, [this] { refresh(); });
 }
 
+void ProfileStoriesController::select_album(std::string album_id) {
+    if (collection_ != Collection::Profile || management_pending_ || !context_valid_()
+        || album_id_ == album_id) {
+        return;
+    }
+    album_id_ = std::move(album_id);
+    ++source_generation_;
+    stories_.clear();
+    photos_.clear();
+    next_before_.clear();
+    selected_ids_.clear();
+    range_base_.reset();
+    grid_->setPhotos({});
+    grid_->hide();
+    grid_->setSelectionInteractionEnabled(album_id_.empty());
+    status_->setText("Loading...");
+    status_->show();
+    more_->hide();
+    refresh_selection(false);
+    refresh();
+}
+
 void ProfileStoriesController::refresh() {
     if (pending_ || management_pending_) {
         refresh_requested_ = true;
@@ -176,12 +198,13 @@ std::vector<backend::StoryItem> ProfileStoriesController::stories_snapshot() con
 }
 
 bool ProfileStoriesController::belongs_to_collection(const backend::StoryItem& item) const {
-    return item.owner_user_id == actor_ && (collection_ == Collection::Archive || item.on_profile);
+    return item.owner_user_id == actor_
+        && (!album_id_.empty() || collection_ == Collection::Archive || item.on_profile);
 }
 
 bool ProfileStoriesController::can_manage() const {
     return page_ && grid_ && selection_bar_ && context_valid_() && page_->isVisible()
-        && !pending_ && !management_pending_ && static_cast<bool>(manage_stories);
+        && album_id_.empty() && !pending_ && !management_pending_ && static_cast<bool>(manage_stories);
 }
 
 void ProfileStoriesController::set_selection(std::set<std::string> ids) {
@@ -429,14 +452,31 @@ void ProfileStoriesController::load(bool append) {
     const auto loaded_count = stories_.size();
     const bool archive = collection_ == Collection::Archive;
     const auto previous_pin_limit = pin_limit_;
+    const auto album_id = album_id_;
+    const auto generation = source_generation_;
     // Placeholders are painted on the GUI thread; media decoding stays off it.
     const auto photo_fallback = story_placeholder(false);
     const auto video_fallback = story_placeholder(true);
     const auto owner = QPointer<ProfileStoriesController>(this);
     std::thread([owner, provider = provider_, actor = actor_, cursor, append,
-                 photo_fallback, video_fallback, loaded_count, archive, previous_pin_limit] {
+                 photo_fallback, video_fallback, loaded_count, archive, previous_pin_limit, album_id, generation] {
         const auto section = archive ? "archive" : "profile";
-        auto result = provider->list_stories(actor, section, cursor);
+        backend::StoryListResult result;
+        if (album_id.empty()) {
+            result = provider->list_stories(actor, section, cursor);
+        } else {
+            const auto albums = provider->story_albums(actor);
+            result.error_code = albums.error_code;
+            result.error_message = albums.error_message;
+            if (albums.ok && albums.owner_user_id == actor && albums.can_edit) {
+                const auto album = std::find_if(albums.albums.begin(), albums.albums.end(),
+                    [&](const auto& value) { return value.id == album_id; });
+                if (album != albums.albums.end()) {
+                    result.ok = true;
+                    result.stories = album->stories;
+                }
+            }
+        }
         std::set<std::string> cursors;
         while (!append && result.ok && result.stories.size() < loaded_count
             && !result.next_before.empty()) {
@@ -479,7 +519,7 @@ void ProfileStoriesController::load(bool append) {
             }
         }
         QMetaObject::invokeMethod(qApp, [owner, append, cursor, result = std::move(result),
-                                       photos = std::move(photos), failed_media, failed_capability, pin_limit]() mutable {
+                                       photos = std::move(photos), failed_media, failed_capability, pin_limit, generation]() mutable {
             if (!owner) {
                 return;
             }
@@ -488,7 +528,7 @@ void ProfileStoriesController::load(bool append) {
                 owner->refresh_requested_ = false;
                 return;
             }
-            if (owner->refresh_requested_) {
+            if (owner->refresh_requested_ || generation != owner->source_generation_) {
                 owner->refresh_requested_ = false;
                 owner->load(false);
                 return;
@@ -536,7 +576,7 @@ void ProfileStoriesController::load(bool append) {
             std::vector<bool> pinned;
             std::vector<bool> hidden;
             for (const auto& story : owner->stories_) {
-                if (owner->collection_ == Collection::Archive) {
+                if (!owner->album_id_.empty() || owner->collection_ == Collection::Archive) {
                     hidden.push_back(!story.on_profile);
                 } else {
                     pinned.push_back(story.pinned_to_top);
@@ -546,8 +586,10 @@ void ProfileStoriesController::load(bool append) {
             owner->set_selection(std::move(selected));
             owner->grid_->setVisible(!owner->photos_.empty());
             owner->section_->setProperty("nativeStoriesCountKnown", true);
+            const auto empty_text = owner->album_id_.empty()
+                ? "Your stories will be here." : "Add some of your stories to this album.";
             owner->status_->setText(owner->stories_.empty()
-                ? "Your stories will be here."
+                ? empty_text
                 : failed_media ? "Some previews could not be loaded."
                 : failed_capability ? "Some Story actions could not be loaded." : QString());
             owner->status_->setVisible(owner->stories_.empty() || failed_media || failed_capability);

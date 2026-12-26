@@ -1678,9 +1678,12 @@ class ServerApplication:
                     payload=self._account_settings_payload(session.user_id),
                 ).to_dict()
 
-        if message_type in (MessageType.STORY_ALBUMS_REQUEST, MessageType.STORY_ALBUM_MUTATE_REQUEST):
+        if message_type in (MessageType.STORY_ALBUMS_REQUEST, MessageType.STORY_ALBUM_MUTATE_REQUEST,
+                            MessageType.STORY_ALBUMS_REORDER_REQUEST):
             try:
-                if message_type == MessageType.STORY_ALBUM_MUTATE_REQUEST:
+                if message_type == MessageType.STORY_ALBUMS_REORDER_REQUEST:
+                    result = self.stories_service.reorder_albums(session.user_id, payload)
+                elif message_type == MessageType.STORY_ALBUM_MUTATE_REQUEST:
                     result = self.stories_service.mutate_album(session.user_id, payload)
                 else:
                     result = self.stories_service.albums(session.user_id, payload.owner_user_id)

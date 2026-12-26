@@ -16,11 +16,16 @@ namespace telegram_like::client::app_desktop {
 class StoryPlaybackController final : public QObject {
 public:
     using Source = std::function<std::vector<backend::StoryItem>()>;
+    enum class Order { Publication, Supplied };
 
     StoryPlaybackController(QWidget* parent, std::shared_ptr<backend::ChatBackend> provider,
                             std::string actor, std::vector<backend::StoryItem> items,
                             const std::string& selected, QImage avatar,
                             std::function<bool()> valid, Source source = {});
+    StoryPlaybackController(QWidget* parent, std::shared_ptr<backend::ChatBackend> provider,
+                            std::string actor, std::vector<backend::StoryItem> items,
+                            const std::string& selected, QImage avatar,
+                            std::function<bool()> valid, Source source, Order order);
     [[nodiscard]] NativeStoriesPhotoViewer* viewer() const { return viewer_; }
     [[nodiscard]] std::optional<backend::StoryItem> current_story() const;
     [[nodiscard]] QString error_message() const;
@@ -49,6 +54,7 @@ private:
     void load_media();
     void acknowledge(const std::string& id, bool record_view);
     void sync_source();
+    [[nodiscard]] std::vector<backend::StoryItem> normalize_source(const std::vector<backend::StoryItem>& items) const;
     void notify();
 
     std::shared_ptr<backend::ChatBackend> provider_;
@@ -56,6 +62,7 @@ private:
     std::string owner_;
     std::function<bool()> valid_;
     Source source_;
+    Order order_ = Order::Publication;
     std::vector<backend::StoryItem> items_;
     std::vector<backend::StoryItem> source_items_;
     std::map<std::string, Media> media_;

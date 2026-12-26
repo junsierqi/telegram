@@ -39,6 +39,7 @@ BINARY_ARGUMENTS = {
     "validate_desktop_story_management.py": "app_desktop",
     "validate_desktop_story_archive.py": "app_desktop",
     "validate_desktop_story_recent.py": "app_desktop",
+    "validate_desktop_story_albums.py": "app_desktop",
     "validate_portable_tls.py": "portable_tls_test",
     "validate_desktop_tls_runtime.py": "app_desktop",
     "validate_windows_native_diagnostics.py": "app_desktop",
@@ -147,6 +148,7 @@ BINARY_ARGUMENTS = {
 # These consumers can run real Python service checks without a compiled client.
 OPTIONAL_BINARY_ARGUMENTS = {
     "validate_story_pinning.py": "story_management_test",
+    "validate_story_album_reorder.py": "story_albums_test",
     "validate_story_management.py": "story_management_test",
     "validate_call_messages.py": "call_message_test",
     "validate_language_packs.py": "language_pack_sdk_test",
@@ -167,6 +169,7 @@ EXTRA_ARGUMENTS = {
     "validate_desktop_story_management.py": ["--case", "delete", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_story_archive.py": ["--case", "post", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_story_recent.py": ["--case", "photo", "--storage", "sqlite", "--theme", "light"],
+    "validate_desktop_story_albums.py": ["--case", "tabs", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_business_bot_media_deletion_events.py": [
         "--media-kind",
         "photo"
@@ -226,8 +229,10 @@ EVIDENCE_ARGUMENTS = {
     "validate_desktop_story_management.py": "--evidence-dir",
     "validate_desktop_story_archive.py": "--evidence-dir",
     "validate_desktop_story_recent.py": "--evidence-dir",
+    "validate_desktop_story_albums.py": "--evidence-dir",
     "validate_story_archive.py": "--evidence-dir",
     "validate_story_recent.py": "--evidence-dir",
+    "validate_story_album_reorder.py": "--evidence-dir",
     "validate_portable_tls.py": "--evidence-dir",
     "validate_desktop_tls_runtime.py": "--evidence-dir",
     "validate_windows_native_diagnostics.py": "--evidence-dir",
@@ -345,6 +350,7 @@ EVIDENCE_ARGUMENTS = {
 REQUIRED_QT = {
     "validate_desktop_story_archive.py",
     "validate_desktop_story_recent.py",
+    "validate_desktop_story_albums.py",
     "validate_desktop_story_management.py",
     "validate_desktop_tls_runtime.py",
     "validate_desktop_pinned_messages.py",
@@ -401,6 +407,7 @@ REQUIRED_QT = {
 QT_ARGUMENTS = {
     "validate_desktop_story_archive.py",
     "validate_desktop_story_recent.py",
+    "validate_desktop_story_albums.py",
     "validate_desktop_story_management.py",
     "validate_desktop_tls_runtime.py",
     "validate_desktop_pinned_messages.py",

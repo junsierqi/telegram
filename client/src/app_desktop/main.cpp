@@ -26,6 +26,7 @@
 #include "app_desktop/profile/personal_channel_card.h"
 #include "app_desktop/profile/profile_stories_controller.h"
 #include "app_desktop/profile/profile_story_collections_controller.h"
+#include "app_desktop/profile/profile_story_albums_controller.h"
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/desktop_media_playback.h"
 #include "app_desktop/calls/call_membership_controller.h"
@@ -24486,18 +24487,40 @@ protected:
                 (backend::StoryManageOperation operation, std::vector<std::string> ids, std::function<void(bool)> complete) {
                 manage_project_profile_stories(page, guarded, current, operation, std::move(ids), std::move(complete));
             };
+            if (!archive) {
+                auto* albums = new desktop_ui::ProfileStoryAlbumsController(page, controller, client_,
+                    store_.current_user_id(), current, [this, parent = QPointer<QDialog>(page), current] {
+                        return parent && current() && modal_host_ && modal_host_->activeDialog() == parent;
+                    });
+                albums->configure_menu = [this](QMenu* menu) { configure_telegram_menu(menu); };
+                if (auto* retry = page->findChild<QPushButton*>("profileStoryAlbumsRetry")) {
+                    style_native_box_button(retry);
+                }
+            }
             controller->open_story = [this, guarded, archive](const backend::StoryItem& item) {
+                if (!guarded) {
+                    return;
+                }
+                const auto album_id = guarded->selected_album();
                 desktop_ui::StoryPlaybackController::Source source;
-                if (archive) {
-                    source = [guarded] {
-                        return guarded ? guarded->stories_snapshot() : std::vector<backend::StoryItem>{};
+                if (archive || !album_id.empty()) {
+                    source = [guarded, album_id] {
+                        return guarded && guarded->selected_album() == album_id
+                            ? guarded->stories_snapshot() : std::vector<backend::StoryItem>{};
                     };
                 }
                 show_project_story_photo(item, [guarded] {
                     if (guarded) {
                         guarded->refresh();
+                        if (auto* page = guarded->parent()) {
+                            if (auto* albums = dynamic_cast<desktop_ui::ProfileStoryAlbumsController*>(
+                                    page->findChild<QObject*>("projectStoryAlbumsController"))) {
+                                albums->refresh();
+                            }
+                        }
                     }
-                }, std::move(source));
+                }, std::move(source), album_id.empty() ? desktop_ui::StoryPlaybackController::Order::Publication
+                                                       : desktop_ui::StoryPlaybackController::Order::Supplied);
             };
             if (auto* more = page->findChild<QPushButton*>("profileStoriesMore")) {
                 style_native_box_button(more);
@@ -39983,7 +40006,9 @@ protected:
     }
 
     void show_project_story_photo(const backend::StoryItem& item, std::function<void()> refreshed,
-                                  desktop_ui::StoryPlaybackController::Source source = {}) {
+                                  desktop_ui::StoryPlaybackController::Source source = {},
+                                  desktop_ui::StoryPlaybackController::Order order =
+                                      desktop_ui::StoryPlaybackController::Order::Publication) {
         auto items = source ? source() : std::vector<backend::StoryItem>{item};
         if (items.empty()) {
             return;
@@ -40004,7 +40029,7 @@ protected:
         const auto avatar_name = own ? display_name_->text() : owner_name;
         const QPointer<desktop_ui::StoryPlaybackController> playback = new desktop_ui::StoryPlaybackController(
             page, provider, actor, std::move(items), item.id,
-            avatar_pixmap_for(item.owner_user_id, avatar_name, 28).toImage(), valid, std::move(source));
+            avatar_pixmap_for(item.owner_user_id, avatar_name, 28).toImage(), valid, std::move(source), order);
         const QPointer<desktop_ui::NativeStoriesPhotoViewer> viewer(playback->viewer());
         if (!bind_account_viewer(page)) {
             page->deleteLater();
@@ -52845,7 +52870,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     ? dynamic_cast<desktop_ui::ProfileStoryCollectionsController*>(
                         profile->data()->findChild<QObject*>("projectStoryCollectionsController")) : nullptr;
                 const bool recent_read = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("recent-read-held"));
-                const bool pending = recent_read ? collections && collections->pending()
+                const bool album_read = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("album-read-held"));
+                const auto* albums = profile->data()
+                    ? dynamic_cast<desktop_ui::ProfileStoryAlbumsController*>(
+                        profile->data()->findChild<QObject*>("projectStoryAlbumsController")) : nullptr;
+                const bool pending = album_read ? albums && albums->pending()
+                    : recent_read ? collections && collections->pending()
                     : controller && controller->management_pending();
                 if (!pending || !active_account_connection_ || !source_runtime || !source_runtime->session()->valid()) {
                     throw std::runtime_error("Owned pending Story source account missing");

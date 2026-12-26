@@ -4840,33 +4840,80 @@ backend::StoryAlbums ControlPlaneClient::story_albums(const std::string& owner,
             + ",\"title\":" + quote(update->title) + ",\"revision\":" + std::to_string(update->revision)
             + ",\"story_ids\":" + quote_string_array(update->story_ids);
     }
+    return request_story_albums(update ? "story_album_mutate_request" : "story_albums_request", request + '}', owner);
+}
+
+backend::StoryAlbums ControlPlaneClient::reorder_story_albums(const std::string& owner, long long revision,
+    const std::vector<std::string>& album_ids) {
+    if (revision < 0 || revision > 9007199254740990LL || album_ids.size() > 100
+        || std::set<std::string>(album_ids.begin(), album_ids.end()).size() != album_ids.size()
+        || std::any_of(album_ids.begin(), album_ids.end(), [](const auto& id) {
+            return id.size() != 38 || !id.starts_with("album_")
+                || id.find_first_not_of("0123456789abcdef", 6) != std::string::npos;
+        })) {
+        backend::StoryAlbums result;
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto request = "{\"owner_user_id\":" + quote(owner) + ",\"revision\":" + std::to_string(revision)
+        + ",\"album_ids\":" + quote_string_array(album_ids) + '}';
+    auto result = request_story_albums("story_albums_reorder_request", request, owner);
+    if (result.ok) {
+        std::vector<std::string> confirmed;
+        for (const auto& album : result.albums) {
+            confirmed.push_back(album.id);
+        }
+        if (!result.can_edit || !result.can_reorder || confirmed != album_ids
+            || (result.revision != revision && result.revision != revision + 1)) {
+            result.ok = false;
+            result.error_code = "bad_response";
+        }
+    }
+    return result;
+}
+
+backend::StoryAlbums ControlPlaneClient::request_story_albums(const std::string& type,
+    const std::string& request, const std::string& owner) {
     backend::StoryAlbums result;
-    const auto payload = parse_domain_response(send_and_wait(update ? "story_album_mutate_request" : "story_albums_request",
-        request + '}'), "story_albums_response", result);
+    const auto payload = parse_domain_response(send_and_wait(type, request), "story_albums_response", result);
     if (!payload) return result;
     result.owner_user_id = extract_string(*payload, "owner_user_id");
-    result.revision = extract_number(*payload, "revision");
+    const auto revision = read_nonnegative_integer(*payload, "revision");
+    const auto* editable = find_member(*payload, "can_edit");
+    const auto* reorderable = find_member(*payload, "can_reorder");
+    result.error_code = "bad_response";
+    if (!revision || !editable || !std::holds_alternative<bool>(editable->storage)
+        || (reorderable && !std::holds_alternative<bool>(reorderable->storage))) {
+        return result;
+    }
+    result.revision = *revision;
     result.can_edit = extract_bool(*payload, "can_edit");
+    result.can_reorder = extract_bool(*payload, "can_reorder");
     const auto* albums = find_member(*payload, "albums");
     if (result.owner_user_id.empty() || (!owner.empty() && result.owner_user_id != owner)
         || !albums || !albums->is_array() || albums->as_array()->size() > 100) return result;
+    std::set<std::string> album_ids;
     for (const auto& value : *albums->as_array()) {
         const auto* row = value.as_object();
         if (!row) return result;
         auto id = extract_string(*row, "album_id");
         auto title = extract_string(*row, "title");
         const auto* stories = find_member(*row, "stories");
-        if (id.empty() || title.empty() || !stories || !stories->is_array() || stories->as_array()->size() > 100) return result;
+        if (id.empty() || title.empty() || !album_ids.insert(id).second
+            || !stories || !stories->is_array() || stories->as_array()->size() > 100) return result;
         backend::StoryAlbum album{std::move(id), std::move(title), {}};
+        std::set<std::string> story_ids;
         for (const auto& value : *stories->as_array()) {
             const auto* story = value.as_object();
             if (!story) return result;
             auto item = story_item(*story);
-            if (item.id.empty() || item.owner_user_id != result.owner_user_id) return result;
+            if (item.id.empty() || item.owner_user_id != result.owner_user_id
+                || !story_ids.insert(item.id).second) return result;
             album.stories.push_back(std::move(item));
         }
         result.albums.push_back(std::move(album));
     }
+    result.error_code.clear();
     result.ok = true;
     return result;
 }

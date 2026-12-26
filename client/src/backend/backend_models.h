@@ -1033,6 +1033,7 @@ struct StoryAlbums : AckResult {
     long long revision = 0;
     bool can_edit = false;
     std::vector<StoryAlbum> albums;
+    bool can_reorder = false;
 };
 
 enum class StoryAlbumOperation { Create, Update, Delete };

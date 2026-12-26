@@ -6252,3 +6252,22 @@ each check. Preserve original failed development checks separately. Full referen
 system integration and installation still require their own acceptance.
 Neither desktop stage one nor Python stage two is complete. Mobile stage
 three and Wallet stage four remain deferred.
+
+### TASK-464 / REQ-171: actual album tabs/member source/durable tab reorder
+
+Connect native canonical-ID tabs, existing member payloads and explicitly ordered
+real playback. Verify tab draft/Apply/cancel, failed saves, conflict/drop/read
+reconciliation, empty/list-error/Retry, changed sources and account/page lifetime
+through both normal source roots and JSON/SQLite/CLI/owned PostgreSQL. Preserve
+all earlier programs and original affected regressions. Run full native matrices
+and compiled Core on Windows/Linux/macOS Intel/ARM, retaining original evidence.
+
+Development normal Windows App/Core and typed service checks, native48 active
+fixtures, two private/hidden/expired-member cases, Windows-QPA4 and owned PostgreSQL
+checks passed. Final actual/candidate/current399/raw/platform acceptance is tracked
+by exact source in the ledger; these are separate from whole-stage acceptance.
+Existing generic real album CRUD remains available;
+native CRUD editors/member drag/full viewer/UI/DPI/system/install and both whole
+first-two-stage acceptance checkpoints are unfinished. Continue remaining work
+after verified local milestones. Android/iOS stage three and Wallet stage four
+remain deferred. No deployment or guesses about missing historical messages.

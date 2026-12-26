@@ -570,6 +570,61 @@ def _t24():
     assert "set -o pipefail" in pg and "if: success() || failure()" in pg
     assert "continue-on-error:" not in pg and "|| true" not in pg
 
+@scenario("own_story_albums_uses_full_native_matrix_and_owned_postgres")
+def _t25():
+    for job, binary, retained_name in (
+        ("linux-desktop", "build-linux/client/src/app_desktop", "Retain Linux build and runtime evidence"),
+        ("macos-build", "build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop",
+         "Retain macOS build and runtime evidence"),
+        ("windows-build", r"build\client\src\Release\app_desktop.exe", "Retain Windows Story management evidence"),
+    ):
+        step = _job_step(job, "Verify real Story albums through native UI")
+        assert "if: success() || failure()" in step
+        separator = "\\" if job == "windows-build" else "/"
+        commands = [line.strip() for line in step.splitlines()
+                    if line.strip().startswith("python scripts" + separator + "validate_desktop_story_albums.py ")]
+        assert len(commands) == 1 and "--binary " + binary in commands[0]
+        assert "--expected-qt-version 6.11.3 --platform offscreen" in commands[0]
+        if job == "windows-build":
+            assert "shell: cmd" in step and commands[0].endswith("|| exit /b 1")
+            assert r'--qt-bin "%QT_ROOT_DIR%\bin"' in commands[0]
+            assert r"--evidence-dir artifacts\windows-story-management\albums-native" in commands[0]
+        else:
+            assert "set -o pipefail" in step and '--qt-bin "$QT_ROOT_DIR/bin"' in commands[0]
+            assert "--evidence-dir artifacts/platform-story-management/albums-native" in commands[0]
+            assert "| tee platform-story-albums-native.log" in commands[0]
+        for forbidden in ("continue-on-error:", "|| true", "|| exit /b 0", "if: false", "--case", "--storage", "--theme", "--api-only"):
+            assert forbidden not in step, f"Album failure/matrix was weakened: {forbidden}"
+        retained = _job_step(job, retained_name)
+        assert "if: always()" in retained
+        artifact_root = "artifacts/windows-story-management" if job == "windows-build" else "artifacts/platform-story-management"
+        assert artifact_root in retained
+        sdk = _job_step(job, "Verify real Story album reorder through Core")
+        sdk_binary = (r"build\client\src\core\Release\story_albums_test.exe" if job == "windows-build"
+                      else "build-linux/client/src/core/story_albums_test" if job == "linux-desktop"
+                      else "build-macos/client/src/core/story_albums_test")
+        sdk_commands = [line.strip() for line in sdk.splitlines()
+                        if line.strip().startswith("python scripts" + separator + "validate_story_album_reorder.py ")]
+        assert len(sdk_commands) == 1 and "--binary " + sdk_binary in sdk_commands[0]
+        assert "if: success() || failure()" in sdk
+        for forbidden in ("continue-on-error:", "|| true", "|| exit /b 0", "if: false", "--api-only"):
+            assert forbidden not in sdk, f"Album Core failure was weakened: {forbidden}"
+        if job == "windows-build":
+            assert "shell: cmd" in sdk and sdk_commands[0].endswith("|| exit /b 1")
+            assert r"--evidence-dir artifacts\windows-story-management\albums-sdk" in sdk_commands[0]
+        else:
+            assert "set -o pipefail" in sdk
+            assert "--evidence-dir artifacts/platform-story-management/albums-sdk" in sdk_commands[0]
+            assert "| tee platform-story-albums-sdk.log" in sdk_commands[0]
+    pg = _job_step("postgres-service", "Verify atomic Story management with owned PostgreSQL")
+    commands = [line.strip() for line in pg.splitlines()
+                if line.strip().startswith("python scripts/validate_story_album_reorder.py ")]
+    assert len(commands) == 1 and '--pg-dsn "$TELEGRAM_TEST_PG_DSN"' in commands[0]
+    assert "--evidence-dir artifacts/postgres/story-album-reorder" in commands[0]
+    assert "| tee artifacts/postgres/story-album-reorder.log" in commands[0]
+    assert "set -o pipefail" in pg and "if: success() || failure()" in pg
+    assert "continue-on-error:" not in pg and "|| true" not in pg
+
 
 def main() -> int:
     failed = 0

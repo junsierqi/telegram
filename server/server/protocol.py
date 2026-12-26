@@ -888,6 +888,7 @@ class MessageType(StrEnum):
     STORY_DETAILS_REQUEST = "story_details_request"
     STORY_ALBUMS_REQUEST = "story_albums_request"
     STORY_ALBUM_MUTATE_REQUEST = "story_album_mutate_request"
+    STORY_ALBUMS_REORDER_REQUEST = "story_albums_reorder_request"
     STORY_ALBUMS_RESPONSE = "story_albums_response"
     POLL_UPDATED = "poll_updated"
     # M103 group permissions + admin roles
@@ -3615,6 +3616,13 @@ class StoryAlbumRequestPayload:
 
 
 @dataclass(slots=True)
+class StoryAlbumsReorderRequestPayload:
+    owner_user_id: str
+    revision: int
+    album_ids: list[str]
+
+
+@dataclass(slots=True)
 class StoryViewersRequestPayload:
     story_id: str
     liked_only: bool
@@ -4802,6 +4810,11 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return StoryAlbumRequestPayload(payload.get("owner_user_id", ""), payload.get("album_id", ""),
                                         payload.get("operation", ""), payload.get("revision", -1),
                                         payload.get("title", ""), payload.get("story_ids", []))
+    if message_type == MessageType.STORY_ALBUMS_REORDER_REQUEST:
+        return StoryAlbumsReorderRequestPayload(
+            payload.get("owner_user_id", ""), payload.get("revision", -1),
+            payload.get("album_ids", []),
+        )
     if message_type == MessageType.STORY_VIEWERS_REQUEST:
         return StoryViewersRequestPayload(payload.get("story_id", ""), payload.get("liked_only", False),
                                           payload.get("before", ""))

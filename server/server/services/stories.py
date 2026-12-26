@@ -13,7 +13,9 @@ import time
 from dataclasses import replace
 from typing import Callable
 
-from ..protocol import ErrorCode, ServiceError, StoryAlbumRequestPayload
+from ..protocol import (
+    ErrorCode, ServiceError, StoryAlbumRequestPayload, StoryAlbumsReorderRequestPayload,
+)
 from ..state import InMemoryState, StoryRecord
 from .attachment_store import AttachmentBlobStore
 from .image_metadata import png_dimensions
@@ -287,7 +289,42 @@ class StoriesService:
                 if own or stories:
                     result.append({"album_id": identifier, "title": album["title"], "stories": stories})
             return {"owner_user_id": owner, "revision": stored.get("revision", 0) if own else 0,
-                    "can_edit": own, "albums": result}
+                    "can_edit": own, "can_reorder": own, "albums": result}
+
+    def reorder_albums(self, actor: str, request: StoryAlbumsReorderRequestPayload) -> dict:
+        ids = request.album_ids
+        invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose all your albums once.")
+        if (not isinstance(request.owner_user_id, str)
+                or request.owner_user_id not in ("", actor)
+                or type(request.revision) is not int or request.revision < 0
+                or not isinstance(ids, list) or len(ids) > 100
+                or any(not isinstance(value, str) for value in ids)
+                or len(set(ids)) != len(ids)):
+            raise invalid
+        with self._state.stories_lock, self._state.account_settings_lock:
+            features = self._state.account_features.get(actor)
+            current = (features or {}).get("story_albums", {})
+            if request.revision != current.get("revision", 0):
+                raise ServiceError(ErrorCode.STORY_ALBUM_CONFLICT,
+                                   "Story albums changed on another device.")
+            albums = current.get("albums", {})
+            if set(ids) != set(albums):
+                raise invalid
+            if ids == list(albums):
+                return self.albums(actor, actor)
+            self._state.account_features[actor] = {**(features or {}), "story_albums": {
+                "revision": request.revision + 1,
+                "albums": {identifier: albums[identifier] for identifier in ids},
+            }}
+            try:
+                self._save()
+            except ServiceError:
+                if features is None:
+                    self._state.account_features.pop(actor, None)
+                else:
+                    self._state.account_features[actor] = features
+                raise
+            return self.albums(actor, actor)
 
     def mutate_album(self, actor: str, request: StoryAlbumRequestPayload) -> dict:
         invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a valid album title and your own stories.")

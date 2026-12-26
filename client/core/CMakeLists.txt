@@ -242,6 +242,9 @@ target_link_libraries(story_read_state_test PRIVATE client_core)
 add_executable(story_management_test "${core_sources}/transport/story_management_test.cpp")
 target_link_libraries(story_management_test PRIVATE client_core)
 
+add_executable(story_albums_test "${core_sources}/transport/story_albums_test.cpp")
+target_link_libraries(story_albums_test PRIVATE client_core)
+
 add_executable(conversation_calls_test "${core_sources}/transport/conversation_calls_test.cpp")
 target_link_libraries(conversation_calls_test PRIVATE client_core)
 

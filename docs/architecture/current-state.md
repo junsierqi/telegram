@@ -718,3 +718,17 @@ frame review, original regressions, overall sweep and exact-head hosted
 platform evidence have separate acceptance records.
 This does not accept the full viewer or either of the first two whole stages.
 Android/iOS remain stage three; Wallet remains stage four and is not implemented.
+
+### TASK-464 / REQ-171: native album source and tab reorder, acceptance pending
+
+Native own-profile album tabs now use actual string IDs and authenticated data.
+The grid/player explicitly preserve stored album member order; default publication
+ordering stays compatible elsewhere. A Qt-free reorder API reaches Python's
+existing owner/global-revision/durable account feature authority, with exact
+permutation checks, no-op and rollback. Native drafts apply only explicitly;
+errors reconcile canonical data. Development normal Windows App/Core builds,
+actual typed Core, TCP JSON/SQLite, public CLI replacement and owned PostgreSQL
+checks passed. Native48 active-fixture cases, two hidden/expired member-source
+cases and Windows-QPA4 samples passed. The ledger records final actual/candidate,
+regression, physical PostgreSQL, raw-page and exact-head hosted evidence separately.
+Neither whole stage is accepted by these development results.

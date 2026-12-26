@@ -5,6 +5,7 @@
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/profile/profile_stories_controller.h"
 #include "app_desktop/profile/profile_story_collections_controller.h"
+#include "app_desktop/profile/profile_story_albums_controller.h"
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -905,4 +906,268 @@ void verify_story_recent(const ProfileStoriesSmokeActions& actions) {
     require(!controller || controller->recent_snapshot().empty(), "Finished recent profile retained usable source");
     std::cout << "[ok] actual native Story recent " << mode.toStdString() << '\n';
 }
+void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
+    const QDir folder(actions.evidence);
+    QFile input(folder.filePath("profile-stories-input.json"));
+    require(input.open(QIODevice::ReadOnly), "Owned album native input missing");
+    const auto mode = QJsonDocument::fromJson(input.readAll()).object().value("case").toString().mid(6);
+    const auto signal = [&](const QString& name) {
+        QFile file(folder.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Owned album signal failed");
+    };
+    const auto exists = [&](const QString& name) { return QFile::exists(folder.filePath(name)); };
+    QPointer<QDialog> page(actions.open_profile());
+    require(page, "Actual album My Profile missing");
+    const QPointer<ProfileStoryAlbumsController> albums(dynamic_cast<ProfileStoryAlbumsController*>(
+        page->findChild<QObject*>("projectStoryAlbumsController")));
+    const QPointer<ProfileStoriesController> controller(dynamic_cast<ProfileStoriesController*>(
+        page->findChild<QObject*>("projectProfileStoriesController")));
+    auto* tabs = dynamic_cast<NativeStoryAlbumTabs*>(page->findChild<QWidget*>("profileStoryAlbums"));
+    auto* grid = dynamic_cast<NativeStoriesPhotoGrid*>(page->findChild<QWidget*>("profileModalStoriesGrid"));
+    auto* status = page->findChild<QLabel*>("profileStoryAlbumsStatus");
+    auto* retry = page->findChild<QPushButton*>("profileStoryAlbumsRetry");
+    auto* scroll = page->findChild<QScrollArea*>("profileModalScroll");
+    require(albums && controller && tabs && grid && status && retry && scroll, "Actual album bindings missing");
+    const auto periodic_ticks = std::make_shared<int>(0);
+    const auto timers = albums->findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+    require(timers.size() == 1 && timers.front()->interval() == 15000,
+        "Production album refresh interval/owner changed");
+    QObject::connect(timers.front(), &QTimer::timeout, page, [periodic_ticks] { ++*periodic_ticks; });
+    const auto capture = [&](const QString& label, QWidget* target = nullptr) {
+        QWidget* revealed = nullptr;
+        if (!target) {
+            target = page;
+            revealed = tabs;
+            if (label.contains("error")) {
+                revealed = retry;
+            } else if (label == "members") {
+                revealed = grid;
+            } else if (label == "empty") {
+                revealed = page->findChild<QLabel*>("profileModalStoriesEmpty");
+            }
+            require(revealed, "Album capture target was missing");
+            scroll->ensureWidgetVisible(revealed, 0, 20);
+        }
+        settle(180);
+        if (revealed) {
+            require(revealed->isVisible(), "Album capture target was not visible");
+            // A feedback row changes the scroll range after the layout settles.
+            scroll->ensureWidgetVisible(revealed, 0, 20);
+            settle(40);
+            require(!revealed->visibleRegion().isEmpty(), "Album capture target was outside its viewport");
+        }
+        require(target && target->grab().save(folder.filePath("album-" + label + ".png")),
+            "Actual album raw frame missing");
+    };
+    const auto save_source = [&](const QString& name) {
+        QJsonArray ids;
+        for (const auto& story : controller->stories_snapshot()) {
+            ids.push_back(QString::fromStdString(story.id));
+        }
+        QFile file(folder.filePath("album-source-" + name + ".json"));
+        require(file.open(QIODevice::WriteOnly), "Album source evidence missing");
+        file.write(QJsonDocument(ids).toJson());
+    };
+    if (mode == "load-failure") {
+        require(wait([&] { return !albums->pending() && !status->text().isEmpty(); }), "Album load error hidden");
+        require(!albums->snapshot().ok && !retry->isHidden(), "Unconfirmed albums became success");
+        scroll->ensureWidgetVisible(retry);
+        capture("load-error");
+        retry->click();
+    }
+    require(wait([&] { return albums->snapshot().ok && !albums->pending() && tabs->tabs().size() == 4; }),
+        "Actual canonical album tabs did not load");
+    const auto initial = albums->snapshot();
+    require(initial.can_reorder && initial.albums.size() == 3 && tabs->tabs().front().id == "all"
+        && tabs->tabs().front().pinned, "Real album capability/fixed All Stories tab missing");
+    for (std::size_t index = 0; index < initial.albums.size(); ++index) {
+        require(tabs->tabs()[index + 1].id.toStdString() == initial.albums[index].id
+            && initial.albums[index].id.starts_with("album_"), "Real album ID was coerced to a preview ordinal");
+    }
+    capture("tabs");
+    const auto activate = [&](const std::string& id) {
+        scroll->ensureWidgetVisible(tabs, 0, 20);
+        settle(60);
+        const auto position = tabs->tabRect(QString::fromStdString(id)).center();
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(position), QPointF(tabs->mapToGlobal(position)),
+            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(position), QPointF(tabs->mapToGlobal(position)),
+            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(tabs, &press);
+        QApplication::sendEvent(tabs, &release);
+        settle();
+    };
+    const auto menu = [&](const QString& id, const QString& action) {
+        scroll->ensureWidgetVisible(tabs, 0, 20);
+        const auto position = tabs->tabRect(id).center();
+        QContextMenuEvent event(QContextMenuEvent::Mouse, position, tabs->mapToGlobal(position));
+        QApplication::sendEvent(tabs, &event);
+        QPointer<QMenu> popup;
+        require(wait([&] {
+            for (auto* widget : QApplication::topLevelWidgets()) {
+                if (auto* found = qobject_cast<QMenu*>(widget);
+                    found && found->isVisible() && found->objectName() == "projectStoryAlbumMenu") {
+                    popup = found;
+                    return true;
+                }
+            }
+            return false;
+        }), "Real album context menu missing");
+        menu_action(popup, action);
+    };
+    const auto drag = [&] {
+        const auto current = albums->snapshot();
+        menu(QString::fromStdString(current.albums.front().id), "Reorder Albums");
+        require(tabs->reorderEnabled(), "Actual album reorder mode missing");
+        const auto from = tabs->tabRect(QString::fromStdString(current.albums.front().id)).center();
+        const auto to = tabs->tabRect(QString::fromStdString(current.albums.back().id)).center() + QPoint(20, 0);
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(from), QPointF(tabs->mapToGlobal(from)),
+            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent move(QEvent::MouseMove, QPointF(to), QPointF(tabs->mapToGlobal(to)),
+            Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(to), QPointF(tabs->mapToGlobal(to)),
+            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(tabs, &press);
+        QApplication::sendEvent(tabs, &move);
+        QApplication::sendEvent(tabs, &release);
+        settle(200);
+        require(tabs->tabs()[1].id.toStdString() != current.albums.front().id,
+            "Real tab drag did not move an album");
+        require(albums->snapshot().revision == current.revision
+            && albums->snapshot().albums.front().id == current.albums.front().id,
+            "Draft tab drag persisted before Apply");
+        capture("draft");
+    };
+    if (mode == "empty") {
+        activate(initial.albums.back().id);
+        auto* empty = page->findChild<QLabel*>("profileModalStoriesEmpty");
+        require(wait([&] { return controller->selected_album() == initial.albums.back().id
+            && controller->stories_snapshot().empty() && grid->photoCount() == 0
+            && empty->text() == "Add some of your stories to this album."; }), "Actual empty album source missing");
+        capture("empty");
+    } else if (mode == "reorder" || mode == "cancel" || mode == "rollback" || mode == "conflict" || mode == "drop") {
+        drag();
+        if (mode == "cancel") {
+            key(tabs, Qt::Key_Escape);
+            require(!tabs->reorderEnabled() && tabs->tabs()[1].id.toStdString() == initial.albums.front().id,
+                "Escape did not discard the album draft");
+        } else {
+            menu(tabs->tabs()[1].id, "Apply Reorder");
+            if (mode == "rollback" || mode == "conflict" || mode == "drop") {
+                require(wait([&] { return !albums->pending() && !status->text().isEmpty(); }),
+                    "Unconfirmed album mutation was reported as success");
+                capture("mutation-error");
+                retry->click();
+                require(wait([&] { return !albums->pending() && status->text().isEmpty(); }),
+                    "Actual album error Retry did not reconcile authoritative state");
+                if (mode != "drop") {
+                    drag();
+                    menu(tabs->tabs()[1].id, "Apply Reorder");
+                }
+            }
+            require(wait([&] { return !albums->pending() && albums->snapshot().revision > initial.revision
+                && albums->snapshot().albums.front().id != initial.albums.front().id; }),
+                "Actual album Apply did not confirm durable order");
+        }
+        capture("after-reorder");
+    } else if (mode == "close" || mode == "covered" || mode == "switch") {
+        signal("album-refresh-ready");
+        albums->refresh();
+        require(wait([&] { return exists("album-read-held"); }), "Owned album read was not held");
+        QPointer<QDialog> cover;
+        QPointer<QDialog> replacement;
+        QPointer<ProfileStoryAlbumsController> replacement_albums;
+        if (mode == "close") {
+            capture("before-close");
+            page->reject();
+        } else if (mode == "covered") {
+            cover = actions.cover();
+            require(cover && actions.active() == cover, "Owned unrelated album cover missing");
+        } else {
+            actions.switch_account();
+            QFile witness(folder.filePath("management-account-switch.json"));
+            require(witness.open(QIODevice::ReadOnly), "Actual album account switch witness missing");
+            const auto account = QJsonDocument::fromJson(witness.readAll()).object();
+            require(account.value("target_actor").toString() == "u_bob", "Album switch target incorrect");
+            for (const auto* field : {"provider_changed", "session_changed", "generation_changed", "source_retained",
+                     "source_store_preserved", "independent_store", "canonical_target", "source_request_pending"}) {
+                require(account.value(QLatin1String(field)).toBool(), "Album switch account/store isolation failed");
+            }
+            replacement = actions.open_profile();
+            replacement_albums = replacement ? dynamic_cast<ProfileStoryAlbumsController*>(
+                replacement->findChild<QObject*>("projectStoryAlbumsController")) : nullptr;
+            require(replacement_albums && wait([&] { return replacement_albums->snapshot().ok
+                && replacement_albums->snapshot().owner_user_id == "u_bob"
+                && replacement_albums->snapshot().albums.size() == 1; }), "Bob's actual album source missing");
+        }
+        signal("album-read-release");
+        require(wait([&] { return exists("album-read-released"); }), "Owned album read was not released");
+        if (cover) {
+            require(wait([&] { return !albums->pending(); }), "Covered album read never settled");
+            require(actions.active() == cover, "Album refresh dismissed an unrelated sheet");
+            capture("covered", cover);
+            cover->reject();
+        } else {
+            settle(300);
+            require(!albums || !albums->snapshot().ok, "Retired album source remained available");
+            if (replacement) {
+                require(replacement_albums->snapshot().owner_user_id == "u_bob", "Alice reply replaced Bob's albums");
+                capture("after-switch", replacement);
+                replacement->reject();
+            }
+            std::cout << "[ok] actual native Story albums " << mode.toStdString() << '\n';
+            return;
+        }
+    } else {
+        activate(initial.albums.front().id);
+        const auto members = initial.albums.front().stories;
+        require(wait([&] { const auto source = controller->stories_snapshot();
+            return source.size() == members.size() && !source.empty() && source.front().id == members.front().id
+                && grid->photoCount() == int(members.size()); }), "Actual album member grid order missing");
+        save_source("before");
+        scroll->ensureWidgetVisible(grid, 0, 12);
+        capture("members");
+        grid->photoActivated(0);
+        auto* viewer_page = actions.active();
+        auto* viewer = viewer_page ? dynamic_cast<NativeStoriesPhotoViewer*>(
+            viewer_page->findChild<QWidget*>("projectStoryViewer")) : nullptr;
+        require(viewer && wait([&] { return viewer->imageReady(); }), "Actual album member playback missing");
+        viewer->setLayerPaused(true);
+        require(viewer->currentPhoto().id.toStdString() == members.front().id,
+            "Initial album playback reordered members by publication time");
+        viewer->step(1);
+        require(wait([&] { return viewer->imageReady() && viewer->currentPhoto().id.toStdString() == members[1].id; }),
+            "Actual album next item ignored member order");
+        capture("viewer", viewer_page);
+        if (mode == "refresh") {
+            signal("album-source-ready");
+            require(wait([&] { return exists("album-source-changed"); }), "Owned changed album source missing");
+            const auto refreshed = [&] {
+                const auto source = controller->stories_snapshot();
+                return *periodic_ticks > 0 && !albums->pending() && albums->snapshot().revision > initial.revision
+                    && !source.empty() && source.front().id == members.back().id;
+            };
+            require(wait(refreshed) || wait(refreshed) || wait(refreshed),
+                "Actual 15-second album timer did not refresh the changed source");
+            QFile periodic(folder.filePath("album-periodic-refresh.json"));
+            require(periodic.open(QIODevice::WriteOnly), "Actual album periodic witness missing");
+            periodic.write(QJsonDocument(QJsonObject{{"interval_ms", timers.front()->interval()},
+                {"observed_ticks", *periodic_ticks}}).toJson());
+            settle(300); // Existing player source polling runs every 200 ms.
+            viewer->step(-1);
+            require(wait([&] { return viewer->imageReady() && viewer->currentPhoto().id.toStdString() == members.back().id; }),
+                "Refreshed album playback sorted the supplied member order");
+            save_source("after");
+            capture("viewer-refreshed", viewer_page);
+        }
+        viewer_page->reject();
+    }
+    if (page) {
+        capture("final");
+        page->reject();
+    }
+    require(!albums || !albums->snapshot().ok, "Closed profile kept its album source available");
+    std::cout << "[ok] actual native Story albums " << mode.toStdString() << '\n';
+}
+
 } // namespace telegram_like::client::app_desktop

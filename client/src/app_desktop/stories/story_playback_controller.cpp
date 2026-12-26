@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <set>
 #include <thread>
 #include <tuple>
 
@@ -39,13 +40,24 @@ StoryPlaybackController::StoryPlaybackController(
     QWidget* parent, std::shared_ptr<backend::ChatBackend> provider, std::string actor,
     std::vector<backend::StoryItem> items, const std::string& selected_id, QImage avatar,
     std::function<bool()> valid, Source source)
+    : StoryPlaybackController(parent, std::move(provider), std::move(actor), std::move(items), selected_id,
+          std::move(avatar), std::move(valid), std::move(source), Order::Publication) {
+}
+
+StoryPlaybackController::StoryPlaybackController(
+    QWidget* parent, std::shared_ptr<backend::ChatBackend> provider, std::string actor,
+    std::vector<backend::StoryItem> items, const std::string& selected_id, QImage avatar,
+    std::function<bool()> valid, Source source, Order order)
     : QObject(parent), provider_(std::move(provider)), actor_(std::move(actor)),
-      valid_(std::move(valid)), source_(std::move(source)) {
+      valid_(std::move(valid)), source_(std::move(source)), order_(order) {
     if (!provider_ || items.empty()) {
         throw std::invalid_argument("Story playback requires an authorized source");
     }
     owner_ = items.front().owner_user_id;
-    items_ = stories::ordered_owner_stories(items, owner_);
+    items_ = normalize_source(items);
+    if (items_.empty()) {
+        throw std::invalid_argument("Story playback requires valid owner items");
+    }
     source_items_ = items_;
     std::vector<NativeStoryPhoto> photos;
     int index = 0;
@@ -313,11 +325,25 @@ void StoryPlaybackController::acknowledge(const std::string& id, bool record_vie
     }).detach();
 }
 
+std::vector<backend::StoryItem> StoryPlaybackController::normalize_source(
+    const std::vector<backend::StoryItem>& items) const {
+    if (order_ == Order::Publication) {
+        return stories::ordered_owner_stories(items, owner_);
+    }
+    std::set<std::string> ids;
+    for (const auto& item : items) {
+        if (owner_.empty() || item.id.empty() || item.owner_user_id != owner_ || !ids.insert(item.id).second) {
+            return {};
+        }
+    }
+    return items;
+}
+
 void StoryPlaybackController::sync_source() {
     if (!source_) {
         return;
     }
-    auto next = stories::ordered_owner_stories(source_(), owner_);
+    auto next = normalize_source(source_());
     if (next.empty()) {
         viewer_->close();
         return;

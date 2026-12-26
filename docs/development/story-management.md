@@ -180,3 +180,38 @@ frames, the current overall sweep and exact-head hosted acceptance.
 The complete independent reference viewer, its chrome/actions, sharing,
 channels, albums, full-page geometry, system integration and installation are
 separate unfinished work. Desktop stage one and Python stage two remain open.
+
+## TASK-464: real native album tabs and collection reorder (acceptance pending)
+
+The real own Profile now binds the existing native album tabs to canonical
+`album_...` string IDs and existing authenticated album reads. Selecting a tab
+loads that album's stored member order into the real grid and player. Existing
+Recent/Archive playback keeps its chronological default. Source generations
+discard late replies after switching tabs; page/account guards retire sources.
+
+`story_albums_reorder_request` carries `owner_user_id`, `revision`, and an exact
+`album_ids` permutation. It is separate from existing create/update/delete and
+their `story_ids`. Python owns permission, collection revision, no-op detection,
+rollback and durable dictionary order. The response adds optional `can_reorder`;
+missing capability disables reorder with legacy servers. Published album title,
+member visibility and CRUD contracts are unchanged; no storage migration is needed.
+
+Native Reorder keeps a draft until explicit Apply. Escape/hide discard it. Failed,
+stale and dropped mutation replies show an error and reconcile by reading canonical
+data. `validate_story_album_reorder.py` checks TCP JSON/SQLite, CLI replacement,
+optional physical PostgreSQL and compiled Qt-free `story_albums_test`.
+`validate_desktop_story_albums.py` has twelve cases across JSON/SQLite and both
+themes, with original sixty-second process bounds and retained raw frames.
+
+Development normal Windows App/Core builds, actual typed Core, TCP JSON/SQLite,
+CLI replacement and owned PostgreSQL checks passed. The twelve-case native matrix
+passed all48 active-fixture combinations. Additional current cases verify private,
+hidden-on-profile, expired own members in actual grid/player and real15-second
+refresh; four real Windows-QPA light/dark tab/reorder samples passed as well.
+Final acceptance is recorded separately in the idea-to-code ledger against the
+complete actual/index/candidate source, normal builds, current native48/Windows4,
+original regressions, physical PostgreSQL, final399, raw pages and exact hosted head.
+These development results do not accept either whole stage.
+Native create/name/member editor/delete, member drag UI, decoded video
+grid posters and full independent viewer are still follow-up work. Both whole
+desktop and Python stages remain unfinished; mobile and Wallet remain later.
