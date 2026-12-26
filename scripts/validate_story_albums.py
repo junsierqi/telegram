@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.validate_channel_service import error
 from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_stories import png
+from scripts.validate_story_archive import archive_rows, seed_archive
+from scripts.validate_story_management import request
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
@@ -70,8 +72,70 @@ def verify(**storage):
         assert private in app.state.stories
 
 
+def verify_presence(storage: dict[str, str], media: Path) -> dict[str, bool]:
+    """Check derived own availability without changing published CRUD/title rules."""
+    app = ServerApplication(**storage, attachment_dir=str(media))
+    get = MessageType.STORY_ALBUMS_REQUEST
+    mutate = MessageType.STORY_ALBUM_MUTATE_REQUEST
+    publish = MessageType.STORY_PUBLISH_REQUEST
+    manage = MessageType.STORY_MANAGE_REQUEST
+    public = {"caption": "Own album availability", "content_b64": base64.b64encode(png()).decode("ascii"),
+              "audience": "public", "on_profile": True}
+    title = "L" * 48
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert alice.request(get, {})["payload"]["has_own_stories"] is False
+        empty = request(alice, mutate, {"operation": "create", "revision": 0,
+            "title": title, "story_ids": []}, "story_albums_response")
+        album, = empty["albums"]
+        assert empty["has_own_stories"] is False and album["title"] == title
+        unchanged = {"operation": "update", "album_id": album["album_id"], "revision": 1,
+                     "title": title, "story_ids": []}
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("owned unchanged sentinel")) as save:
+            assert request(alice, mutate, unchanged, "story_albums_response") == empty
+            save.assert_not_called()
+        request(bob, publish, public, "story_updated")
+        assert alice.request(get, {})["payload"]["has_own_stories"] is False
+        assert bob.request(get, {})["payload"]["has_own_stories"] is True
+        assert alice.request(get, {"owner_user_id": "u_bob"})["payload"]["has_own_stories"] is False
+        active = request(alice, publish, public, "story_updated")["story_id"]
+        assert alice.request(get, {})["payload"]["has_own_stories"] is True
+        assert archive_rows(alice) == []
+        request(alice, manage, {"story_id": active, "operation": "remove_from_profile"}, "story_updated")
+        assert alice.request(get, {})["payload"]["has_own_stories"] is True
+        assert not request(alice, MessageType.STORY_LIST_REQUEST,
+            {"owner_user_id": alice.actor, "section": "profile"}, "story_list_response")["stories"]
+        request(alice, manage, {"story_id": active, "operation": "delete"}, "story_updated")
+        assert alice.request(get, {})["payload"] == empty
+        expired, = seed_archive(app, alice, 1)
+        assert alice.request(get, {})["payload"]["has_own_stories"] is True
+        assert [row["story_id"] for row in archive_rows(alice)] == [expired]
+        assert not request(alice, MessageType.STORY_LIST_REQUEST,
+            {"owner_user_id": alice.actor, "section": "active"}, "story_list_response")["stories"]
+        request(alice, manage, {"story_id": expired, "operation": "delete"}, "story_updated")
+        assert alice.request(get, {})["payload"] == empty
+        hidden = request(alice, publish, {**public, "on_profile": False}, "story_updated")["story_id"]
+        expected = alice.request(get, {})["payload"]
+        assert expected["has_own_stories"] is True
+        assert bob.request(get, {"owner_user_id": "u_alice"})["payload"]["has_own_stories"] is False
+    restored = ServerApplication(**storage, attachment_dir=str(media))
+    with local_server(restored) as endpoint, Peer(endpoint) as alice:
+        alice.login("alice")
+        assert alice.request(get, {})["payload"] == expected
+        rows = request(alice, MessageType.STORY_LIST_REQUEST,
+            {"owner_user_id": alice.actor, "section": "active"}, "story_list_response")["stories"]
+        assert [row["story_id"] for row in rows] == [hidden] and not rows[0]["on_profile"]
+        assert expected["revision"] == 1 and expected["albums"] == empty["albums"]
+    return dict(passed=True, none=True, foreign_only=True, active_only=True, hidden=True,
+        expired_only=True, deleted_last=True, existing_empty=True, legacy_title48=True,
+        unchanged_no_save=True, restart=True)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="story-albums-") as tmp:
         verify(db_file=str(Path(tmp) / "albums.sqlite"))
         verify(state_file=str(Path(tmp) / "albums.json"))
+        verify_presence({"db_file": str(Path(tmp) / "presence.sqlite")}, Path(tmp) / "media-sqlite")
+        verify_presence({"state_file": str(Path(tmp) / "presence.json")}, Path(tmp) / "media-json")
     print("[ok] Story album ownership, ordering, visibility, stale writes, rollback and restart")

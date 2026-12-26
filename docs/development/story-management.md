@@ -215,3 +215,59 @@ These development results do not accept either whole stage.
 Native create/name/member editor/delete, member drag UI, decoded video
 grid posters and full independent viewer are still follow-up work. Both whole
 desktop and Python stages remain unfinished; mobile and Wallet remain later.
+
+
+## TASK-466: real native album actions (acceptance pending)
+
+The real own Profile coordinator now connects the pinned Add entry, Edit Name
+and Delete Album to the existing generic `StoryAlbumMutation`. Main supplies the
+existing native name/confirmation widgets; the coordinator retains one canonical
+snapshot, pending state, revision and asynchronous response path. Reorder keeps
+its separate request and explicit draft/Apply/cancel behavior. Edit and delete
+remain available for a single existing album independently of reorder eligibility.
+
+`story_albums_response` adds optional boolean `has_own_stories`. Python computes
+it from the authenticated owner's stored Stories, including active, expired and
+hidden records. It is false on foreign responses; an existing empty album alone
+does not imply Story presence. Old responses without it decode as false, while
+non-boolean values fail checked Core decoding. This is native entry metadata,
+not a new permission on the published generic empty-album creation API. Expired
+Archive filtering, account authority, persistence schema and revisions are unchanged.
+
+The native strip shows only Add when own Stories exist without albums; All and
+canonical albums appear when albums exist, with a final pinned Add if available.
+Both fixed entries stay outside collection reorder. Existing albums remain usable
+with no own Story, and deleting the last Story removes creation availability after
+a confirmed refresh. The native100-album limit uses the existing limit sheet.
+
+Newly edited native names use the reference12 UTF-16-unit limit. The service's
+existing48-character and96-byte UTF-16 bounds remain compatible. A legal longer
+initial title is loaded whole before editing; Cancel and unchanged confirmation
+do not truncate or send a write. Rename copies the entire existing ordered member
+list, including private/hidden/expired own Stories. Delete removes album metadata
+only, and a deleted selected album falls back to All.
+
+Submission requires the actual active child dialog and the captured page/account
+context. Double submit is disabled. The coordinator checks the returned revision,
+canonical ID, title/member content and collection order before reporting success.
+An uncertain write reports an error and reads canonical data; further writes wait
+for a successful read rather than replaying an old request. Late callbacks cannot
+replace a retired page/account or dismiss an unrelated covering sheet.
+
+The existing API checks add own-presence and title/no-op/restart cases; their
+physical PostgreSQL path uses another owned disposable schema. The existing
+Qt-free SDK has explicit optional metadata response fixtures (absent/false and
+malformed null/integer/string/array/object), classified separately from actual
+service behavior. The native driver retains the original twelve cases and adds
+fourteen named CRUD/availability/error/lifetime cases, across JSON/SQLite and both
+themes, using the original60-second per-process bound. Save/drop/hold/legacy
+response/source-deletion controls remain explicit owned fixtures, with raw numeric
+exits, requests, persistence reloads and original PNGs.
+
+Current development TCP JSON/SQLite/CLI checks passed. Normal current compilation,
+compiled Core fixtures, native controls/raw inspection, owned physical PostgreSQL,
+overall regression and exact-head hosted acceptance are recorded separately in the
+idea-to-code ledger; this section does not claim their pending results. Native
+member selection/drag/sharing, decoded video grid posters, full independent viewer,
+complete reference pages/DPI/system integration/install and both whole stages remain
+unfinished. Android/iOS and Wallet remain later work.

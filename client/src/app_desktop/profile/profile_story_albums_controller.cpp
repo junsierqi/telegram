@@ -12,9 +12,66 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <set>
+#include <limits>
 #include <thread>
 
 namespace telegram_like::client::app_desktop {
+
+namespace {
+
+std::vector<std::string> album_ids(const backend::StoryAlbums& albums) {
+    std::vector<std::string> ids;
+    for (const auto& album : albums.albums) {
+        ids.push_back(album.id);
+    }
+    return ids;
+}
+
+std::vector<std::string> member_ids(const backend::StoryAlbum& album) {
+    std::vector<std::string> ids;
+    for (const auto& story : album.stories) {
+        ids.push_back(story.id);
+    }
+    return ids;
+}
+
+std::optional<std::string> confirmed_mutation(const backend::StoryAlbums& result,
+    const backend::StoryAlbumMutation& mutation, std::vector<std::string> original) {
+    if (mutation.revision == std::numeric_limits<long long>::max()
+        || result.revision != mutation.revision + 1) {
+        return {};
+    }
+    if (mutation.operation == backend::StoryAlbumOperation::Create) {
+        if (result.albums.size() != original.size() + 1) {
+            return {};
+        }
+        const auto& created = result.albums.back();
+        auto confirmed = album_ids(result);
+        confirmed.pop_back();
+        if (confirmed != original || std::find(original.begin(), original.end(), created.id) != original.end()
+            || created.title != mutation.title || member_ids(created) != mutation.story_ids) {
+            return {};
+        }
+        return created.id;
+    }
+    if (mutation.operation == backend::StoryAlbumOperation::Delete) {
+        const auto found = std::find(original.begin(), original.end(), mutation.id);
+        if (found == original.end()) {
+            return {};
+        }
+        original.erase(found);
+        return album_ids(result) == original ? std::optional<std::string>(std::string{}) : std::nullopt;
+    }
+    const auto found = std::find_if(result.albums.begin(), result.albums.end(),
+        [&](const auto& album) { return album.id == mutation.id; });
+    if (album_ids(result) != original || found == result.albums.end()
+        || found->title != mutation.title || member_ids(*found) != mutation.story_ids) {
+        return {};
+    }
+    return mutation.id;
+}
+
+} // namespace
 
 ProfileStoryAlbumsController::ProfileStoryAlbumsController(QDialog* page, ProfileStoriesController* grid,
     std::shared_ptr<backend::ChatBackend> provider, std::string actor,
@@ -56,7 +113,9 @@ ProfileStoryAlbumsController::ProfileStoryAlbumsController(QDialog* page, Profil
             || grid_->management_pending()) {
             return;
         }
-        if (id == "all") {
+        if (id == "add") {
+            request_name({});
+        } else if (id == "all") {
             grid_->select_album({});
         } else if (std::any_of(snapshot_.albums.begin(), snapshot_.albums.end(), [&](const auto& album) {
                 return QString::fromStdString(album.id) == id;
@@ -162,9 +221,15 @@ void ProfileStoryAlbumsController::render() {
             }
         }
     }
-    tabs_->setTabs(std::move(values), grid_ && !grid_->selected_album().empty()
-        ? QString::fromStdString(grid_->selected_album()) : QStringLiteral("all"));
-    tabs_->setVisible(valid() && !snapshot_.albums.empty());
+    if (valid() && snapshot_.can_edit && snapshot_.has_own_stories) {
+        values.push_back({"add", "+Add Album", true});
+    }
+    const bool visible = !values.empty();
+    const auto active = grid_ && !grid_->selected_album().empty()
+        ? QString::fromStdString(grid_->selected_album())
+        : snapshot_.albums.empty() ? QString{} : QStringLiteral("all");
+    tabs_->setTabs(std::move(values), active);
+    tabs_->setVisible(valid() && visible);
     tabs_->setEnabled(valid() && !pending_);
     status_->setText(error_);
     status_->setVisible(valid() && !error_.isEmpty());
@@ -174,7 +239,6 @@ void ProfileStoryAlbumsController::render() {
 
 void ProfileStoryAlbumsController::show_menu(const QString& id, QPoint position) {
     if (!valid() || !interaction_valid_() || pending_ || grid_->management_pending()
-        || !snapshot_.can_reorder || snapshot_.albums.size() < 2
         || std::none_of(snapshot_.albums.begin(), snapshot_.albums.end(), [&](const auto& album) {
             return QString::fromStdString(album.id) == id;
         })) {
@@ -186,23 +250,149 @@ void ProfileStoryAlbumsController::show_menu(const QString& id, QPoint position)
     if (configure_menu) {
         configure_menu(menu);
     }
+    const QPointer<ProfileStoryAlbumsController> owner(this);
     const auto revision = snapshot_.revision;
     const bool reordering = tabs_->reorderEnabled();
-    auto* action = menu->addAction(reordering ? "Apply Reorder" : "Reorder Albums");
-    connect(action, &QAction::triggered, this, [this, revision, reordering] {
-        if (!valid() || !interaction_valid_() || pending_ || snapshot_.revision != revision
-            || !snapshot_.can_reorder || grid_->management_pending()
-            || tabs_->reorderEnabled() != reordering) {
+    const auto current = [owner, revision, reordering] {
+        return owner && owner->valid() && owner->interaction_valid_() && !owner->pending_
+            && owner->snapshot_.revision == revision && !owner->grid_->management_pending()
+            && owner->tabs_->reorderEnabled() == reordering;
+    };
+    const auto add = [this, menu](const QString& text, const QString& icon, std::function<void()> action) {
+        if (add_menu_action) {
+            add_menu_action(menu, text, icon, std::move(action));
+        } else {
+            auto* item = menu->addAction(text);
+            connect(item, &QAction::triggered, this, std::move(action));
+        }
+    };
+    if (!reordering && snapshot_.can_edit) {
+        add("Edit Name", "edit", [owner, current, id] {
+            if (current() && owner->snapshot_.can_edit) {
+                owner->request_name(id);
+            }
+        });
+        add("Delete Album", "delete", [owner, current, id] {
+            if (current() && owner->snapshot_.can_edit) {
+                owner->request_delete(id);
+            }
+        });
+    }
+    if (snapshot_.can_reorder && snapshot_.albums.size() >= 2) {
+        add(reordering ? "Apply Reorder" : "Reorder Albums", "story_album_reorder", [owner, current, reordering] {
+            if (!current() || !owner->snapshot_.can_reorder) {
+                return;
+            }
+            if (reordering) {
+                owner->apply_reorder();
+            } else {
+                owner->draft_.clear();
+                owner->tabs_->setReorderEnabled(true);
+            }
+        });
+    }
+    if (menu->actions().empty()) {
+        menu->deleteLater();
+    } else {
+        menu->popup(position);
+    }
+}
+
+void ProfileStoryAlbumsController::request_name(const QString& id) {
+    if (!valid() || !interaction_valid_() || pending_ || grid_->management_pending()
+        || tabs_->reorderEnabled() || !snapshot_.can_edit || !show_name) {
+        return;
+    }
+    const bool creating = id.isEmpty();
+    const auto found = std::find_if(snapshot_.albums.begin(), snapshot_.albums.end(),
+        [&](const auto& album) { return QString::fromStdString(album.id) == id; });
+    if ((creating && !snapshot_.has_own_stories) || (!creating && found == snapshot_.albums.end())) {
+        return;
+    }
+    const auto initial = creating ? QString{} : QString::fromStdString(found->title);
+    backend::StoryAlbumMutation mutation;
+    mutation.operation = creating ? backend::StoryAlbumOperation::Create : backend::StoryAlbumOperation::Update;
+    mutation.revision = snapshot_.revision;
+    mutation.id = id.toStdString();
+    if (!creating) {
+        mutation.story_ids = member_ids(*found);
+    }
+    const QPointer<ProfileStoryAlbumsController> owner(this);
+    show_name(initial, creating, [owner, mutation, initial, creating](QString title, Completion complete) {
+        const auto fail = [&](const QString& text) {
+            if (complete) {
+                complete(text);
+            }
+        };
+        if (!owner || !owner->valid()) {
+            fail("This profile is no longer active.");
             return;
         }
-        if (reordering) {
-            apply_reorder();
-        } else {
-            draft_.clear();
-            tabs_->setReorderEnabled(true);
+        if (owner->pending_ || owner->grid_->management_pending()) {
+            fail("Story albums are loading. Try again.");
+            return;
         }
+        if (!owner->snapshot_.can_edit || owner->snapshot_.revision != mutation.revision
+            || (creating && !owner->snapshot_.has_own_stories)) {
+            fail("Story albums changed. Reopen the album to try again.");
+            if (owner && owner->valid()) {
+                owner->refresh();
+            }
+            return;
+        }
+        title = title.trimmed();
+        if (!creating && title == initial) {
+            if (complete) {
+                complete({});
+            }
+            return;
+        }
+        if (title.isEmpty() || title.size() > 12) {
+            fail("Choose an album name with up to 12 characters.");
+            return;
+        }
+        auto request = mutation;
+        request.title = title.toStdString();
+        owner->error_.clear();
+        owner->load({}, std::move(request), std::move(complete));
     });
-    menu->popup(position);
+}
+
+void ProfileStoryAlbumsController::request_delete(const QString& id) {
+    if (!valid() || !interaction_valid_() || pending_ || grid_->management_pending()
+        || tabs_->reorderEnabled() || !snapshot_.can_edit || !confirm_delete) {
+        return;
+    }
+    const auto found = std::find_if(snapshot_.albums.begin(), snapshot_.albums.end(),
+        [&](const auto& album) { return QString::fromStdString(album.id) == id; });
+    if (found == snapshot_.albums.end()) {
+        return;
+    }
+    backend::StoryAlbumMutation mutation;
+    mutation.operation = backend::StoryAlbumOperation::Delete;
+    mutation.id = found->id;
+    mutation.revision = snapshot_.revision;
+    const QPointer<ProfileStoryAlbumsController> owner(this);
+    confirm_delete(QString::fromStdString(found->title), [owner, mutation](Completion complete) {
+        if (!owner || !owner->valid()) {
+            if (complete) {
+                complete("This profile is no longer active.");
+            }
+            return;
+        }
+        if (owner->pending_ || owner->grid_->management_pending() || !owner->snapshot_.can_edit
+            || owner->snapshot_.revision != mutation.revision) {
+            if (complete) {
+                complete("Story albums changed. Reopen the album to try again.");
+            }
+            if (owner && owner->valid()) {
+                owner->refresh();
+            }
+            return;
+        }
+        owner->error_.clear();
+        owner->load({}, mutation, std::move(complete));
+    });
 }
 
 void ProfileStoryAlbumsController::apply_reorder() {
@@ -214,16 +404,32 @@ void ProfileStoryAlbumsController::apply_reorder() {
     }
 }
 
-void ProfileStoryAlbumsController::load(std::optional<std::vector<std::string>> order) {
+void ProfileStoryAlbumsController::load(std::optional<std::vector<std::string>> order,
+    std::optional<backend::StoryAlbumMutation> mutation, Completion complete) {
     if (!valid() || pending_) {
+        return;
+    }
+    const QPointer<ProfileStoryAlbumsController> owner(this);
+    if (write_uncertain_ && (order || mutation)) {
+        error_ = "The last album change is not confirmed. Reload before trying again.";
+        render();
+        if (complete) {
+            complete(error_);
+        }
+        if (owner && owner->valid()) {
+            owner->load();
+        }
         return;
     }
     pending_ = true;
     render();
-    const QPointer<ProfileStoryAlbumsController> owner(this);
-    std::thread([owner, provider = provider_, actor = actor_, revision = snapshot_.revision, order] {
-        auto result = order ? provider->reorder_story_albums(actor, revision, *order) : provider->story_albums(actor);
-        QMetaObject::invokeMethod(qApp, [owner, result = std::move(result), mutation = order.has_value()]() mutable {
+    const auto original = mutation ? album_ids(snapshot_) : std::vector<std::string>{};
+    std::thread([owner, provider = provider_, actor = actor_, revision = snapshot_.revision,
+                 order, mutation, original, complete = std::move(complete)]() mutable {
+        auto result = mutation ? provider->story_albums(actor, *mutation)
+            : order ? provider->reorder_story_albums(actor, revision, *order) : provider->story_albums(actor);
+        QMetaObject::invokeMethod(qApp, [owner, result = std::move(result), write = order.has_value() || mutation.has_value(),
+                                       mutation, original, complete = std::move(complete)]() mutable {
             if (!owner) {
                 return;
             }
@@ -233,31 +439,54 @@ void ProfileStoryAlbumsController::load(std::optional<std::vector<std::string>> 
                 owner->cancel_draft();
                 return;
             }
+            std::optional<std::string> confirmed;
+            if (result.ok && mutation) {
+                confirmed = confirmed_mutation(result, *mutation, original);
+                if (!confirmed) {
+                    result.ok = false;
+                    result.error_code = "bad_response";
+                    result.error_message = "Story album changes could not be confirmed. Reload before trying again.";
+                }
+            }
             if (!result.ok || result.owner_user_id != owner->actor_ || !result.can_edit) {
+                if (write) {
+                    owner->write_uncertain_ = true;
+                }
                 owner->error_ = result.error_message.empty()
                     ? QStringLiteral("Story albums could not be confirmed. Retry to reload.")
                     : QString::fromStdString(result.error_message);
             } else {
+                owner->write_uncertain_ = false;
                 const bool changed = owner->snapshot_.ok && owner->snapshot_.revision != result.revision;
                 if (changed && owner->tabs_->reorderEnabled()) {
                     owner->cancel_draft();
                     owner->error_ = "Story albums changed on another device. Reopen Reorder to try again.";
                 }
                 owner->snapshot_ = std::move(result);
-                const auto selected = owner->grid_->selected_album();
-                if (!selected.empty()) {
-                    if (std::none_of(owner->snapshot_.albums.begin(), owner->snapshot_.albums.end(),
-                            [&](const auto& album) { return album.id == selected; })) {
-                        owner->grid_->select_album({});
-                    } else {
-                        owner->grid_->refresh();
+                if (mutation && mutation->operation == backend::StoryAlbumOperation::Create) {
+                    owner->grid_->select_album(*confirmed);
+                } else {
+                    const auto selected = owner->grid_->selected_album();
+                    if (!selected.empty()) {
+                        if (std::none_of(owner->snapshot_.albums.begin(), owner->snapshot_.albums.end(),
+                                [&](const auto& album) { return album.id == selected; })) {
+                            owner->grid_->select_album({});
+                        } else {
+                            owner->grid_->refresh();
+                        }
                     }
                 }
             }
             owner->render();
-            // A dropped mutation reply may already be durable. Reconcile with a
-            // read instead of replaying a stale write or claiming success.
-            if ((mutation && !owner->error_.isEmpty()) || owner->refresh_requested_) {
+            if (complete) {
+                complete(owner->error_);
+            }
+            if (!owner || !owner->valid()) {
+                return;
+            }
+            // A dropped write reply may already be durable. Read canonical data;
+            // never replay the stale request or claim an unconfirmed success.
+            if ((write && !owner->error_.isEmpty()) || owner->refresh_requested_) {
                 owner->refresh_requested_ = false;
                 owner->load();
             }

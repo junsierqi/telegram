@@ -4,6 +4,7 @@
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
+#include <string>
 
 namespace {
 namespace backend = telegram_like::client::backend;
@@ -18,7 +19,10 @@ void require(bool condition, const char* message) {
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 4, "Expected owned host/port/photo");
+        require(argc == 4 || argc == 5, "Expected owned host/port/photo and optional metadata mode");
+        const std::string mode = argc == 5 ? argv[4] : "full";
+        require(mode == "full" || mode == "metadata-compatible" || mode == "metadata-malformed",
+            "Unknown owned metadata fixture mode");
         const int port = std::stoi(argv[2]);
         require(port > 0 && port < 65536, "Invalid owned service port");
         std::ifstream input(argv[3], std::ios::binary);
@@ -33,7 +37,19 @@ int main(int argc, char** argv) {
         const auto second = alice.publish_story(options, photo);
         require(first.ok && second.ok, "Actual album Story publication failed");
         auto current = alice.story_albums("u_alice");
-        require(current.ok && current.can_edit && current.can_reorder && current.albums.empty(),
+        if (mode != "full") {
+            if (mode == "metadata-compatible") {
+                require(current.ok && !current.has_own_stories,
+                    "Optional legacy/false metadata was not compatible");
+            } else {
+                require(!current.ok && current.error_code == "bad_response",
+                    "Malformed own-story metadata was accepted by Core");
+            }
+            std::cout << "[ok] actual Core album metadata " << mode << '\n';
+            return 0;
+        }
+        require(current.ok && current.can_edit && current.can_reorder
+            && current.has_own_stories && current.albums.empty(),
             "Typed album capability missing");
         backend::StoryAlbumMutation mutation;
         mutation.title = "Reversed";
@@ -68,7 +84,8 @@ int main(int argc, char** argv) {
         require(bob.reorder_story_albums("u_alice", changed.revision, order).error_code == "invalid_input_payload",
             "Typed reorder crossed owner permission");
         const auto foreign = bob.story_albums("u_alice");
-        require(foreign.ok && !foreign.can_edit && !foreign.can_reorder && foreign.albums.empty(),
+        require(foreign.ok && !foreign.can_edit && !foreign.can_reorder
+            && !foreign.has_own_stories && foreign.albums.empty(),
             "Typed foreign projection exposed private album members");
         std::cout << "[ok] actual Qt-free album CRUD/member order/collection reorder/no-op/revision/owner\n";
         return 0;

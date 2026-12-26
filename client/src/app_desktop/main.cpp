@@ -24467,6 +24467,134 @@ protected:
         dialog->standardButton(QMessageBox::No)->setFocus();
     }
 
+    void show_project_story_album_name(QPointer<QDialog> page, std::function<bool()> current,
+        QString initial, bool creating, std::size_t album_count, desktop_ui::ProfileStoryAlbumsController::SaveName save) {
+        if (!page || !current() || !modal_host_ || modal_host_->activeDialog() != page) {
+            return;
+        }
+        if (creating && album_count >= 100) {
+            auto* limit = new NativeMessageDialog(this, "Limit Reached",
+                "Please remove one of the existing albums to add a new one.", QMessageBox::Ok,
+                QMessageBox::Ok, {}, {}, false, "Limit Reached");
+            limit->setObjectName("projectStoryAlbumLimitModal");
+            limit->setAttribute(Qt::WA_DeleteOnClose);
+            QObject::connect(page, &QDialog::finished, limit, &QDialog::reject);
+            present_dialog(limit);
+            return;
+        }
+        const auto title = creating ? QStringLiteral("Create a New Album") : QStringLiteral("Edit Name");
+        auto* dialog = new NativeMessageDialog(this, title, {}, QMessageBox::Yes | QMessageBox::Cancel,
+            QMessageBox::Yes, creating ? "Create" : "Save", {}, false, title);
+        dialog->setObjectName("projectStoryAlbumNameModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        if (auto* text = dialog->findChild<QWidget*>("nativeMessageText")) {
+            text->hide();
+        }
+        if (creating) {
+            auto* about = new NativeRichTextParagraph(
+                "Choose a name for your album and start adding your stories there.", 272, 13, 0);
+            about->setObjectName("projectStoryAlbumNameAbout");
+            about->setProperty("nativeRichSourceColor", "boxTextFg");
+            dialog->appendContent(about, 0);
+        }
+        auto* field = new NativeRichDialogField("Title", true, dialog);
+        field->setObjectName("projectStoryAlbumTitle");
+        field->editor->setObjectName("projectStoryAlbumTitleEdit");
+        field->setStoryAlbumNameMode();
+        // The native editor limits new names to12, but opening a published
+        // legacy title must not truncate it before Cancel or unchanged Save.
+        field->editor->setHardLimit(std::max(24, static_cast<int>(initial.size())));
+        field->setFixedWidth(272);
+        field->editor->setPlainText(initial);
+        dialog->appendContent(field, 0);
+        const QPointer<NativeMessageDialog> guarded(dialog);
+        const auto submit = [this, page, current, guarded, field, initial, creating, save] {
+            if (!guarded || !guarded->isVisible() || guarded->property("projectStoryAlbumSubmitting").toBool()) {
+                return;
+            }
+            if (!page || !current() || !modal_host_ || modal_host_->activeDialog() != guarded) {
+                guarded->setErrorMessage("This album form is no longer active.");
+                return;
+            }
+            const auto value = field->editor->toPlainText().trimmed();
+            if (value.isEmpty() || ((creating || value != initial) && value.size() > 12)) {
+                field->showError("Choose a name with up to 12 characters.");
+                return;
+            }
+            guarded->setProperty("projectStoryAlbumSubmitting", true);
+            guarded->standardButton(QMessageBox::Yes)->setEnabled(false);
+            field->setEnabled(false);
+            save(value, [page, current, guarded, field](QString error) {
+                if (!guarded || !page || !current()) {
+                    return;
+                }
+                guarded->setProperty("projectStoryAlbumSubmitting", false);
+                guarded->standardButton(QMessageBox::Yes)->setEnabled(true);
+                field->setEnabled(true);
+                if (!error.isEmpty()) {
+                    guarded->setErrorMessage(error);
+                    return;
+                }
+                // Accept this exact sheet even if another sheet covers it.
+                guarded->accept();
+            });
+        };
+        field->submit = submit;
+        dialog->setConfirmationHandler(submit);
+        QObject::connect(page, &QDialog::finished, dialog, [guarded] {
+            if (guarded) {
+                guarded->reject();
+            }
+        });
+        present_dialog(dialog);
+        field->editor->setFocus();
+    }
+
+
+    void delete_project_story_album(QPointer<QDialog> page, std::function<bool()> current,
+        QString title, desktop_ui::ProfileStoryAlbumsController::DeleteAlbum remove) {
+        if (!page || !current() || !modal_host_ || modal_host_->activeDialog() != page) {
+            return;
+        }
+        auto* dialog = new NativeMessageDialog(this, "Delete Album", "Are you sure you want to delete this album?",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No, "Delete", "Cancel", true);
+        dialog->setObjectName("projectStoryAlbumDeleteModal");
+        dialog->setAccessibleDescription("Delete album " + title);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        const QPointer<NativeMessageDialog> guarded(dialog);
+        dialog->setConfirmationHandler([this, page, current, guarded, remove] {
+            if (!guarded || !guarded->isVisible() || guarded->property("projectStoryAlbumSubmitting").toBool()) {
+                return;
+            }
+            if (!page || !current() || !modal_host_ || modal_host_->activeDialog() != guarded) {
+                guarded->setErrorMessage("This album confirmation is no longer active.");
+                return;
+            }
+            guarded->setProperty("projectStoryAlbumSubmitting", true);
+            guarded->standardButton(QMessageBox::Yes)->setEnabled(false);
+            remove([page, current, guarded](QString error) {
+                if (!guarded || !page || !current()) {
+                    return;
+                }
+                guarded->setProperty("projectStoryAlbumSubmitting", false);
+                guarded->standardButton(QMessageBox::Yes)->setEnabled(true);
+                if (!error.isEmpty()) {
+                    guarded->setErrorMessage(error);
+                    return;
+                }
+                guarded->accept();
+            });
+        });
+        QObject::connect(page, &QDialog::finished, dialog, [guarded] {
+            if (guarded) {
+                guarded->reject();
+            }
+        });
+        present_dialog(dialog);
+        dialog->standardButton(QMessageBox::No)->setFocus();
+    }
+
+
     void setup_own_profile_stories(QDialog* page){
         if (uses_project_backend()) {
             const auto current = own_photo_context(page);
@@ -24494,6 +24622,21 @@ protected:
                         return parent && current() && modal_host_ && modal_host_->activeDialog() == parent;
                     });
                 albums->configure_menu = [this](QMenu* menu) { configure_telegram_menu(menu); };
+                albums->add_menu_action = controller->add_menu_action;
+                const QPointer<desktop_ui::ProfileStoryAlbumsController> album_owner(albums);
+                albums->show_name = [this, parent = QPointer<QDialog>(page), album_owner, current]
+                    (QString title, bool creating, desktop_ui::ProfileStoryAlbumsController::SaveName save) {
+                    if (album_owner) {
+                        show_project_story_album_name(parent, current, std::move(title), creating,
+                            album_owner->snapshot().albums.size(), std::move(save));
+                    }
+                };
+                albums->confirm_delete = [this, parent = QPointer<QDialog>(page), album_owner, current]
+                    (QString title, desktop_ui::ProfileStoryAlbumsController::DeleteAlbum remove) {
+                    if (album_owner) {
+                        delete_project_story_album(parent, current, std::move(title), std::move(remove));
+                    }
+                };
                 if (auto* retry = page->findChild<QPushButton*>("profileStoryAlbumsRetry")) {
                     style_native_box_button(retry);
                 }
@@ -52871,7 +53014,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     ? dynamic_cast<desktop_ui::ProfileStoryCollectionsController*>(
                         profile->data()->findChild<QObject*>("projectStoryCollectionsController")) : nullptr;
                 const bool recent_read = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("recent-read-held"));
-                const bool album_read = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("album-read-held"));
+                const bool album_read = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("album-read-held"))
+                    || QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("crud-write-held"));
                 const auto* albums = profile->data()
                     ? dynamic_cast<desktop_ui::ProfileStoryAlbumsController*>(
                         profile->data()->findChild<QObject*>("projectStoryAlbumsController")) : nullptr;

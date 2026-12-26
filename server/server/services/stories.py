@@ -289,7 +289,10 @@ class StoriesService:
                 if own or stories:
                     result.append({"album_id": identifier, "title": album["title"], "stories": stories})
             return {"owner_user_id": owner, "revision": stored.get("revision", 0) if own else 0,
-                    "can_edit": own, "can_reorder": own, "albums": result}
+                    "can_edit": own, "can_reorder": own, "albums": result,
+                    "has_own_stories": own and any(
+                        story.owner_user_id == viewer for story in self._state.stories.values()
+                    )}
 
     def reorder_albums(self, actor: str, request: StoryAlbumsReorderRequestPayload) -> dict:
         ids = request.album_ids

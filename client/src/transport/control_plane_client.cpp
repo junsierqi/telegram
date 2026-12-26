@@ -4881,14 +4881,17 @@ backend::StoryAlbums ControlPlaneClient::request_story_albums(const std::string&
     const auto revision = read_nonnegative_integer(*payload, "revision");
     const auto* editable = find_member(*payload, "can_edit");
     const auto* reorderable = find_member(*payload, "can_reorder");
+    const auto* own_stories = find_member(*payload, "has_own_stories");
     result.error_code = "bad_response";
     if (!revision || !editable || !std::holds_alternative<bool>(editable->storage)
-        || (reorderable && !std::holds_alternative<bool>(reorderable->storage))) {
+        || (reorderable && !std::holds_alternative<bool>(reorderable->storage))
+        || (own_stories && !std::holds_alternative<bool>(own_stories->storage))) {
         return result;
     }
     result.revision = *revision;
     result.can_edit = extract_bool(*payload, "can_edit");
     result.can_reorder = extract_bool(*payload, "can_reorder");
+    result.has_own_stories = extract_bool(*payload, "has_own_stories");
     const auto* albums = find_member(*payload, "albums");
     if (result.owner_user_id.empty() || (!owner.empty() && result.owner_user_id != owner)
         || !albums || !albums->is_array() || albums->as_array()->size() > 100) return result;

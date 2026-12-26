@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.validate_channel_service import error
 from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_stories import png
+from scripts.validate_story_albums import verify_presence
 from scripts.validate_story_management import request
 from scripts.validate_server_entrypoint import cli_server
 from server.server.app import ServerApplication
@@ -117,6 +118,49 @@ def verify_cli(root: Path, evidence: Path, kind: str) -> dict:
                 public_cli_reorder_survived_replacement=True)
 
 
+def verify_sdk_metadata(binary: Path, root: Path, evidence: Path) -> dict:
+    """Named response fixtures use the actual client against an owned real service."""
+    rows = []
+    photo = root / "metadata-photo.png"
+    photo.write_bytes(png())
+    for label, present, value in (("absent", False, None), ("false", True, False),
+            ("null", True, None), ("integer", True, 1), ("string", True, "true"),
+            ("array", True, []), ("object", True, {})):
+        app = ServerApplication(db_file=str(root / ("metadata-" + label + ".sqlite")),
+            attachment_dir=str(root / ("metadata-media-" + label)))
+        original = app.dispatch
+        observed = []
+
+        def dispatch(message: dict, **kwargs) -> dict:
+            response = original(message, **kwargs)
+            if (message.get("type") == T.STORY_ALBUMS_REQUEST.value
+                    and response.get("type") == T.STORY_ALBUMS_RESPONSE.value):
+                payload = response["payload"]
+                assert payload["has_own_stories"] is True
+                observed.append(True)
+                if present:
+                    payload["has_own_stories"] = value
+                else:
+                    del payload["has_own_stories"]
+            return response
+
+        app.dispatch = dispatch
+        mode = "metadata-compatible" if label in ("absent", "false") else "metadata-malformed"
+        command = [str(binary.resolve()), "", "", str(photo), mode]
+        with local_server(app) as endpoint:
+            command[1:3] = [endpoint[0], str(endpoint[1])]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        log = evidence / ("sdk-metadata-" + label + ".log")
+        with log.open("x", encoding="utf-8") as stream:
+            stream.write(result.stdout + result.stderr)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert observed == [True]
+        rows.append(dict(fixture=label, mode=mode, returncode=result.returncode, log=str(log),
+            original_real_service_presence=True, fixture_only=True))
+    return dict(passed=True, validation_type="fixture-only", compiled_core=True, cases=rows,
+        boundary="Only the named response metadata is omitted/replaced after real authenticated publication. These malformed/legacy response fixtures are not real production service behavior.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path)
@@ -133,12 +177,18 @@ def main() -> int:
                 {"state_file" if kind == "json" else "db_file": str(root / ("component." + kind))},
                 root / ("media-" + kind))
             results[kind]["cli"] = verify_cli(root / ("cli-" + kind), evidence, kind)
+            results[kind]["presence"] = verify_presence(
+                {"state_file" if kind == "json" else "db_file": str(root / ("presence." + kind))},
+                root / ("presence-media-" + kind))
             print("[ok] actual TCP " + kind + " album permutation/revision/rollback/CLI restart", flush=True)
         if args.pg_dsn:
             from scripts.validate_message_send_idempotency import disposable_pg_schema
 
             with disposable_pg_schema(args.pg_dsn) as dsn:
                 results["postgres"] = verify_component({"pg_dsn": dsn}, root / "media-postgres")
+            with disposable_pg_schema(args.pg_dsn) as presence_dsn:
+                results["postgres_presence"] = verify_presence(
+                    {"pg_dsn": presence_dsn}, root / "presence-media-postgres")
             print("[ok] physical PostgreSQL album order and reload; owned schema cleaned", flush=True)
         if args.binary:
             # This is a separate real client process, with no Qt dependency.
@@ -151,6 +201,7 @@ def main() -> int:
             (evidence / "sdk.log").write_text(result.stdout + result.stderr, encoding="utf-8")
             assert result.returncode == 0, result.stdout + result.stderr
             results["sdk"] = dict(passed=True, returncode=result.returncode)
+            results["metadata_decode"] = verify_sdk_metadata(args.binary, root, evidence)
         (evidence / "verification.json").write_text(json.dumps(dict(passed=True, results=results,
             physical_postgresql=bool(args.pg_dsn), compiled_core=bool(args.binary),
             boundary="Actual service/durable/CLI and optional compiled Core only; native UI, hosted platforms and whole stages require separate evidence."), indent=2) + "\n", encoding="utf-8")

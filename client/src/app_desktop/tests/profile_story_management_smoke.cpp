@@ -14,6 +14,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -27,6 +28,8 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTimer>
+#include <QTextEdit>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <functional>
@@ -975,20 +978,59 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
         capture("load-error");
         retry->click();
     }
-    require(wait([&] { return albums->snapshot().ok && !albums->pending() && tabs->tabs().size() == 4; }),
-        "Actual canonical album tabs did not load");
+    const bool crud = mode.startsWith("crud-");
+    require(wait([&] { return albums->snapshot().ok && !albums->pending(); }),
+        "Actual canonical album source did not load");
     const auto initial = albums->snapshot();
-    require(initial.can_reorder && initial.albums.size() == 3 && tabs->tabs().front().id == "all"
-        && tabs->tabs().front().pinned, "Real album capability/fixed All Stories tab missing");
+    const bool add_available = initial.can_edit && initial.has_own_stories;
+    const auto expected_tabs = initial.albums.size() + (initial.albums.empty() ? 0 : 1) + (add_available ? 1 : 0);
+    require(tabs->tabs().size() == expected_tabs, "Actual album entry count disagreed with service data");
+    if (!crud) {
+        require(tabs->tabs().size() == 5 && add_available, "Existing real album fixture lost its Add entry");
+        require(initial.can_reorder && initial.albums.size() == 3 && tabs->tabs().front().id == "all"
+            && tabs->tabs().front().pinned, "Real album capability/fixed All Stories tab missing");
+    }
+    if (!initial.albums.empty()) {
+        require(tabs->tabs().front().id == "all" && tabs->tabs().front().pinned,
+            "Actual All Stories fixed tab missing");
+    }
+    if (add_available) {
+        require(tabs->tabs().back().id == "add" && tabs->tabs().back().pinned,
+            "Actual Add Album entry was not pinned after real albums");
+    }
     for (std::size_t index = 0; index < initial.albums.size(); ++index) {
         require(tabs->tabs()[index + 1].id.toStdString() == initial.albums[index].id
             && initial.albums[index].id.starts_with("album_"), "Real album ID was coerced to a preview ordinal");
     }
-    capture("tabs");
-    const auto activate = [&](const std::string& id) {
+    capture("tabs", tabs->isVisible() ? nullptr : page.data());
+    const auto reachable_tab = [&](const QString& id) {
         scroll->ensureWidgetVisible(tabs, 0, 20);
         settle(60);
-        const auto position = tabs->tabRect(QString::fromStdString(id)).center();
+        require(wait([&] { return albums && !albums->pending() && tabs->isEnabled(); }),
+            "Actual album tabs remained busy before interaction");
+        for (int attempt = 0; attempt < 200; ++attempt) {
+            if (!tabs->isEnabled() || albums->pending()) {
+                settle(8);
+                continue;
+            }
+            const auto rect = tabs->tabRect(id);
+            const auto viewport = tabs->rect().intersected(tabs->visibleRegion().boundingRect());
+            const auto visible = rect.intersected(viewport);
+            if (visible.width() >= std::min(20, rect.width()) && !visible.isEmpty()) {
+                return visible.center();
+            }
+            const int direction = rect.right() < viewport.left() ? 1 : -1;
+            const auto position = tabs->rect().center();
+            QWheelEvent wheel(QPointF(position), QPointF(tabs->mapToGlobal(position)),
+                QPoint(direction * 60, 0), QPoint(direction * 120, 0), Qt::NoButton, Qt::NoModifier,
+                Qt::NoScrollPhase, false);
+            QApplication::sendEvent(tabs, &wheel);
+            settle(8);
+        }
+        throw std::runtime_error("Actual album tab could not be scrolled into its viewport");
+    };
+    const auto activate = [&](const std::string& id) {
+        const auto position = reachable_tab(QString::fromStdString(id));
         QMouseEvent press(QEvent::MouseButtonPress, QPointF(position), QPointF(tabs->mapToGlobal(position)),
             Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
         QMouseEvent release(QEvent::MouseButtonRelease, QPointF(position), QPointF(tabs->mapToGlobal(position)),
@@ -997,9 +1039,9 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
         QApplication::sendEvent(tabs, &release);
         settle();
     };
-    const auto menu = [&](const QString& id, const QString& action) {
-        scroll->ensureWidgetVisible(tabs, 0, 20);
-        const auto position = tabs->tabRect(id).center();
+    const auto menu = [&](const QString& id, const QString& action,
+                          const std::function<void(QMenu*)>& inspect = {}) {
+        const auto position = reachable_tab(id);
         QContextMenuEvent event(QContextMenuEvent::Mouse, position, tabs->mapToGlobal(position));
         QApplication::sendEvent(tabs, &event);
         QPointer<QMenu> popup;
@@ -1013,6 +1055,9 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
             }
             return false;
         }), "Real album context menu missing");
+        if (inspect) {
+            inspect(popup);
+        }
         menu_action(popup, action);
     };
     const auto drag = [&] {
@@ -1038,6 +1083,351 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
             "Draft tab drag persisted before Apply");
         capture("draft");
     };
+    if (crud) {
+        require(initial.owner_user_id == "u_alice", "Native album edit crossed account ownership");
+        const auto sheet = [&](const QString& name) {
+            QPointer<QDialog> dialog(actions.active());
+            require(dialog && dialog->isVisible() && dialog->objectName() == name,
+                "Actual native album sheet was not active");
+            return dialog;
+        };
+        const auto editor = [&](QDialog* dialog) {
+            auto* value = dialog->findChild<QTextEdit*>("projectStoryAlbumTitleEdit");
+            require(value && value->isVisible(), "Actual native album name field missing");
+            return value;
+        };
+        const auto capture_sheet = [&](const QString& label, QDialog* dialog) {
+            const auto value = QMessageBox::StandardButton(dialog->objectName() == "projectStoryAlbumLimitModal"
+                ? QMessageBox::Ok : QMessageBox::Yes);
+            auto* button = standard_button(dialog, value);
+            require(button->isVisible() && dialog->rect().contains(button->mapTo(dialog, button->rect().topLeft()))
+                && dialog->rect().contains(button->mapTo(dialog, button->rect().bottomRight())),
+                "Native album sheet confirmation was outside its captured viewport");
+            if (dialog->objectName() == "projectStoryAlbumNameModal") {
+                auto* field = editor(dialog);
+                require(dialog->rect().contains(field->mapTo(dialog, field->rect().topLeft()))
+                    && dialog->rect().contains(field->mapTo(dialog, field->rect().bottomRight())),
+                    "Native album title field was outside its captured viewport");
+            }
+            capture(label, dialog);
+        };
+        const auto open_create = [&] {
+            activate("add");
+            return sheet("projectStoryAlbumNameModal");
+        };
+        const auto open_name = [&](const std::string& id) {
+            menu(QString::fromStdString(id), "Edit Name");
+            return sheet("projectStoryAlbumNameModal");
+        };
+        const auto save = [&](QDialog* dialog, const QString& title) {
+            editor(dialog)->setPlainText(title);
+            auto* button = standard_button(dialog, QMessageBox::Yes);
+            require(button->isEnabled(), "Native album form remained busy");
+            button->click();
+            settle();
+        };
+        const auto closed = [&](const QPointer<QDialog>& dialog) {
+            return wait([&] { return !dialog || !dialog->isVisible(); });
+        };
+        const auto settled_revision = [&](long long revision) {
+            return wait([&] { return albums && !albums->pending() && albums->snapshot().revision == revision; });
+        };
+        const auto lookup = [&](const std::string& id) {
+            const auto current = albums->snapshot();
+            for (const auto& album : current.albums) {
+                if (album.id == id) {
+                    return album;
+                }
+            }
+            throw std::runtime_error("Confirmed native album target missing");
+        };
+        const auto member_ids = [](const backend::StoryAlbum& album) {
+            std::vector<std::string> ids;
+            for (const auto& story : album.stories) {
+                ids.push_back(story.id);
+            }
+            return ids;
+        };
+        const auto confirm_delete = [&](const std::string& id, bool cancel) {
+            menu(QString::fromStdString(id), "Delete Album");
+            auto dialog = sheet("projectStoryAlbumDeleteModal");
+            capture_sheet(cancel ? "crud-delete-cancel" : "crud-delete-confirm", dialog);
+            standard_button(dialog, cancel ? QMessageBox::No : QMessageBox::Yes)->click();
+            require(closed(dialog), "Native album delete confirmation did not close");
+        };
+        const auto check_error = [&](const QPointer<QDialog>& dialog) {
+            require(wait([&] {
+                auto* error = dialog ? dialog->findChild<QLabel*>("nativeMessageError") : nullptr;
+                return dialog && actions.active() == dialog && error && error->isVisible() && !error->text().isEmpty()
+                    && !dialog->property("projectStoryAlbumSubmitting").toBool() && !albums->pending();
+            }), "Unconfirmed native album write was hidden or reported as success");
+            capture_sheet("crud-write-error", dialog);
+        };
+        int raster_sequence = 0;
+        const auto require_stars = [&](const std::string& id, int expected) {
+            scroll->ensureWidgetVisible(tabs, 0, 20);
+            const auto key = QString::fromStdString(id);
+            require(wait([&] {
+                const auto box = tabs->tabRect(key);
+                return !box.isEmpty() && tabs->visibleRegion().contains(box);
+            }), "Selected emoji album tab was not fully visible");
+            ++raster_sequence;
+            capture("crud-star-before-scroll-" + QString::number(raster_sequence));
+            const auto clear_viewport = [&] {
+                return tabs->rect().intersected(tabs->visibleRegion().boundingRect()).adjusted(24, 0, -24, 0);
+            };
+            for (int attempt = 0; attempt < 40 && !clear_viewport().contains(tabs->tabRect(key)); ++attempt) {
+                const auto box = tabs->tabRect(key);
+                const auto viewport = clear_viewport();
+                const int direction = box.center().x() > viewport.center().x() ? -1 : 1;
+                const auto position = viewport.center();
+                QWheelEvent wheel(QPointF(position), QPointF(tabs->mapToGlobal(position)),
+                    QPoint(direction * 40, 0), QPoint(direction * 120, 0), Qt::NoButton, Qt::NoModifier,
+                    Qt::NoScrollPhase, false);
+                QApplication::sendEvent(tabs, &wheel);
+                settle(20);
+            }
+            capture("crud-star-raster-" + QString::number(raster_sequence));
+            const auto box = tabs->tabRect(key);
+            require(clear_viewport().contains(box), "Emoji album label remained under the actual edge fade");
+            const auto pixels = tabs->grab(box).toImage();
+            require(pixels.save(folder.filePath("album-raster-tab-" + QString::number(raster_sequence) + ".png")),
+                "Actual album tab raster evidence missing");
+            const auto dpr = pixels.devicePixelRatio();
+            int gold_pixels = 0;
+            int gold_runs = 0;
+            bool previous = false;
+            for (int x = 0; x < pixels.width(); ++x) {
+                int gold = 0;
+                for (int y = 0; y < pixels.height(); ++y) {
+                    const auto color = pixels.pixelColor(x, y);
+                    // Use the sprite's saturated core, excluding ClearType text fringes.
+                    if (color.red() > 200 && color.green() > 150 && color.blue() < 60) {
+                        ++gold;
+                    }
+                }
+                gold_pixels += gold;
+                const bool current = gold >= std::max(1, qRound(2 * dpr));
+                if (current && !previous) {
+                    ++gold_runs;
+                }
+                previous = current;
+            }
+            std::cerr << "[album-raster] expected=" << expected << " gold_runs=" << gold_runs
+                << " gold_pixels=" << gold_pixels << " dpr=" << dpr << '\n';
+            require(gold_runs == expected && gold_pixels >= expected * 24 * dpr * dpr,
+                "Actual album tab did not render the expected separate gold star emoji");
+        };
+        if (mode == "crud-basic") {
+            auto form = open_create();
+            require(editor(form)->toPlainText().isEmpty(), "New native album invented an initial name");
+            capture_sheet("crud-create", form);
+            save(form, QString());
+            require(form && !editor(form)->accessibleDescription().isEmpty()
+                && albums->snapshot().revision == initial.revision, "Empty native name sent a write");
+            save(form, QString(13, QLatin1Char('A')));
+            require(form && !editor(form)->accessibleDescription().isEmpty()
+                && albums->snapshot().revision == initial.revision, "Oversize native name sent a write");
+            capture_sheet("crud-invalid-name", form);
+            standard_button(form, QMessageBox::Cancel)->click();
+            require(closed(form), "Native create Cancel did not close");
+            form = open_create();
+            const auto title = QString::fromUtf8("🌟🌟🌟🌟🌟🌟");
+            require(title.size() == 12, "Native UTF16 name fixture changed");
+            save(form, title);
+            require(closed(form) && settled_revision(initial.revision + 1), "Native creation did not confirm");
+            const auto created = albums->snapshot().albums.back();
+            require(created.title == title.toStdString() && created.stories.empty()
+                && controller->selected_album() == created.id, "Native create invented ID/content/selection");
+            require_stars(created.id, 6);
+            capture("crud-created");
+            form = open_name(created.id);
+            save(form, title);
+            require(closed(form) && albums->snapshot().revision == initial.revision + 1,
+                "Unchanged native name sent a mutation");
+            form = open_name(created.id);
+            capture_sheet("crud-name", form);
+            const auto mixed = QString::fromUtf8("Album 🌟");
+            save(form, mixed);
+            require(closed(form) && settled_revision(initial.revision + 2)
+                && lookup(created.id).title == mixed.toStdString(), "Native name edit did not persist");
+            require_stars(created.id, 1);
+            capture("crud-mixed-title");
+            form = open_name(initial.albums.front().id);
+            const auto rtl = QString::fromUtf8("مرحبا 🌟");
+            save(form, rtl);
+            require(closed(form) && settled_revision(initial.revision + 3)
+                && member_ids(lookup(initial.albums.front().id)) == member_ids(initial.albums.front()),
+                "Native rename cleared or reordered private/hidden/expired members");
+            require(lookup(initial.albums.front().id).title == rtl.toStdString(), "RTL album title did not persist");
+            activate(initial.albums.front().id);
+            require_stars(initial.albums.front().id, 1);
+            capture("crud-rtl-title");
+            activate(created.id);
+            confirm_delete(created.id, true);
+            require(albums->snapshot().revision == initial.revision + 3, "Delete Cancel sent a write");
+            confirm_delete(created.id, false);
+            require(settled_revision(initial.revision + 4) && albums->snapshot().albums.size() == initial.albums.size()
+                && controller->selected_album().empty(), "Native delete did not remove only its album selection");
+        } else if (mode == "crud-legacy-name") {
+            const auto original = initial.albums.front();
+            const auto legacy = QString::fromStdString(original.title);
+            require(legacy.size() == 48, "Legacy native title fixture changed");
+            auto form = open_name(original.id);
+            require(editor(form)->toPlainText() == legacy, "Opening native rename truncated a legal service title");
+            capture_sheet("crud-legacy-name", form);
+            standard_button(form, QMessageBox::Cancel)->click();
+            require(closed(form) && lookup(original.id).title == original.title, "Legacy Cancel changed the title");
+            form = open_name(original.id);
+            save(form, legacy);
+            require(closed(form) && albums->snapshot().revision == initial.revision,
+                "Unchanged legacy native title was rejected or rewritten");
+            form = open_name(original.id);
+            save(form, "Native title");
+            require(closed(form) && settled_revision(initial.revision + 1)
+                && lookup(original.id).title == "Native title"
+                && member_ids(lookup(original.id)) == member_ids(original), "Legacy rename lost ordered members");
+        } else if (mode == "crud-add-only") {
+            require(initial.albums.empty() && initial.has_own_stories && tabs->tabs().size() == 1
+                && tabs->tabs().front().id == "add", "Own Story with no album lost its Add-only strip");
+            auto form = open_create();
+            capture_sheet("crud-add-only-name", form);
+            save(form, "First Album");
+            require(closed(form) && settled_revision(1) && albums->snapshot().albums.size() == 1
+                && tabs->tabs().size() == 3 && tabs->tabs().front().id == "all"
+                && tabs->tabs().back().id == "add", "Real first album did not replace the Add-only state");
+        } else if (mode == "crud-no-own") {
+            require(!initial.has_own_stories && initial.albums.size() == 1 && tabs->tabs().size() == 2,
+                "Existing empty album invented own Story availability");
+            const auto id = initial.albums.front().id;
+            menu(QString::fromStdString(id), "Edit Name", [&](QMenu* popup) {
+                require(popup->actions().size() == 2 && popup->actions()[0]->text() == "Edit Name"
+                    && popup->actions()[1]->text() == "Delete Album", "One album confused edit and reorder permissions");
+            });
+            auto form = sheet("projectStoryAlbumNameModal");
+            save(form, "Kept");
+            require(closed(form) && settled_revision(initial.revision + 1), "Existing empty album could not be renamed");
+            confirm_delete(id, false);
+            require(settled_revision(initial.revision + 2) && albums->snapshot().albums.empty()
+                && tabs->isHidden(), "Deleting last empty album invented an Add entry");
+        } else if (mode == "crud-foreign-only") {
+            require(!initial.has_own_stories && initial.albums.empty() && tabs->isHidden(),
+                "Foreign Stories enabled own album creation");
+        } else if (mode == "crud-legacy-capability") {
+            require(!initial.has_own_stories && initial.albums.size() == 3 && tabs->tabs().size() == 4,
+                "Missing optional metadata invented an Add entry or removed old albums");
+            activate(initial.albums.front().id);
+            require(wait([&] { return controller->stories_snapshot().size() == initial.albums.front().stories.size(); }),
+                "Legacy response disabled existing album member reads");
+        } else if (mode == "crud-limit") {
+            require(initial.albums.size() == 100 && initial.has_own_stories, "Native album limit fixture changed");
+            activate("add");
+            auto limit = sheet("projectStoryAlbumLimitModal");
+            capture_sheet("crud-limit", limit);
+            standard_button(limit, QMessageBox::Ok)->click();
+            require(closed(limit) && albums->snapshot().revision == initial.revision,
+                "Native album limit sent an unconfirmed write");
+        } else if (mode == "crud-deleted-last") {
+            require(initial.has_own_stories, "Deleted-last fixture began without own Stories");
+            signal("crud-delete-source-ready");
+            require(wait([&] { return exists("crud-source-deleted"); }), "Owned deletion source fixture missing");
+            albums->refresh();
+            controller->refresh();
+            require(wait([&] { return !albums->pending() && !albums->snapshot().has_own_stories
+                && controller->stories_snapshot().empty(); }), "Last own deletion left stale creation availability");
+            require(tabs->tabs().size() == initial.albums.size() + 1
+                && std::none_of(tabs->tabs().begin(), tabs->tabs().end(), [](const auto& tab) { return tab.id == "add"; }),
+                "Last own deletion removed albums or retained Add");
+        } else if (mode == "crud-conflict" || mode == "crud-rollback" || mode == "crud-drop") {
+            auto form = open_create();
+            save(form, "Native Album");
+            check_error(form);
+            if (mode == "crud-rollback") {
+                require(albums->snapshot().revision == initial.revision
+                    && albums->snapshot().albums.size() == initial.albums.size(), "Failed create escaped save rollback");
+                save(form, "Native Album");
+                require(closed(form) && settled_revision(initial.revision + 1), "Manual native retry did not confirm");
+            } else {
+                save(form, "Native Album");
+                check_error(form);
+                standard_button(form, QMessageBox::Cancel)->click();
+                require(closed(form), "Uncertain native form could not be cancelled");
+                if (albums->snapshot().revision != initial.revision + 1) {
+                    retry->click();
+                }
+                require(settled_revision(initial.revision + 1), "Uncertain native write did not read canonical state");
+                if (mode == "crud-conflict") {
+                    form = open_create();
+                    save(form, "Native Album");
+                    require(closed(form) && settled_revision(initial.revision + 2),
+                        "Reopened native form did not use the current revision");
+                } else {
+                    require(albums->snapshot().albums.size() == initial.albums.size() + 1
+                        && albums->snapshot().albums.back().title == "Native Album",
+                        "Dropped native reply lost or duplicated its durable album");
+                }
+            }
+        } else if (mode == "crud-close" || mode == "crud-covered" || mode == "crud-switch") {
+            auto form = open_create();
+            save(form, "Held Album");
+            require(wait([&] { return exists("crud-write-held"); }), "Owned native write hold missing");
+            capture_sheet("crud-write-pending", form);
+            QPointer<QDialog> cover;
+            QPointer<QDialog> replacement;
+            QPointer<ProfileStoryAlbumsController> replacement_albums;
+            if (mode == "crud-close") {
+                page->reject();
+            } else if (mode == "crud-covered") {
+                cover = actions.cover();
+                require(cover && actions.active() == cover, "Owned native write cover missing");
+            } else {
+                actions.switch_account();
+                QFile witness(folder.filePath("management-account-switch.json"));
+                require(witness.open(QIODevice::ReadOnly), "Actual native write account witness missing");
+                const auto account = QJsonDocument::fromJson(witness.readAll()).object();
+                require(account.value("target_actor").toString() == "u_bob", "Native write switch target incorrect");
+                for (const auto* field : {"provider_changed", "session_changed", "generation_changed", "source_retained",
+                         "source_store_preserved", "independent_store", "canonical_target", "source_request_pending"}) {
+                    require(account.value(QLatin1String(field)).toBool(), "Native pending write account isolation failed");
+                }
+                replacement = actions.open_profile();
+                replacement_albums = replacement ? dynamic_cast<ProfileStoryAlbumsController*>(
+                    replacement->findChild<QObject*>("projectStoryAlbumsController")) : nullptr;
+                require(replacement_albums && wait([&] { return replacement_albums->snapshot().ok
+                    && replacement_albums->snapshot().owner_user_id == "u_bob"; }), "Actual Bob album source missing");
+            }
+            signal("crud-write-release");
+            require(wait([&] { return exists("crud-write-released"); }), "Owned native write never completed");
+            if (cover) {
+                require(settled_revision(initial.revision + 1) && actions.active() == cover,
+                    "Completed native write dismissed an unrelated sheet");
+                require(!form || !form->isVisible(), "Covered native form did not close after its confirmed write");
+                capture("crud-covered", cover);
+                cover->reject();
+            } else {
+                settle(300);
+                require(!albums || !albums->snapshot().ok, "Retired native edit source remained available");
+                if (replacement) {
+                    require(replacement_albums->snapshot().owner_user_id == "u_bob",
+                        "Alice write response replaced Bob's source");
+                    capture("crud-after-switch", replacement);
+                    replacement->reject();
+                }
+                std::cout << "[ok] actual native Story albums " << mode.toStdString() << '\n';
+                return;
+            }
+        } else {
+            throw std::runtime_error("Unknown native album CRUD case");
+        }
+        if (page) {
+            capture("crud-final", page);
+            page->reject();
+        }
+        require(!albums || !albums->snapshot().ok, "Closed native edit page kept a usable source");
+        std::cout << "[ok] actual native Story albums " << mode.toStdString() << '\n';
+        return;
+    }
+
     if (mode == "empty") {
         activate(initial.albums.back().id);
         auto* empty = page->findChild<QLabel*>("profileModalStoriesEmpty");

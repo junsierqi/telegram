@@ -8919,11 +8919,79 @@ bool NativeStorySelectionBar::eventFilter(QObject* watched,QEvent* event){if(wat
 struct NativeStoryAlbumTabs::Impl {
     NativeStoryAlbumTabs* q;std::vector<NativeStoryAlbumTab> tabs;std::vector<QRect> rects;QString active;int full=0,hover=-1,pressed=-1,from=-1,to=-1;double scroll=0,startScroll=0;QPoint start,mouse;bool dragging=false,reorder=false;std::optional<Qt::Orientation> locked;QElapsedTimer elapsed;QTimer tick;NativeVariantAnimation scrollMotion,shiftMotion;std::vector<double> shifts,shiftFrom,shiftTo;
     explicit Impl(NativeStoryAlbumTabs* owner):q(owner),tick(owner),scrollMotion(owner),shiftMotion(owner){elapsed.start();tick.setInterval(16);QObject::connect(&tick,&QTimer::timeout,q,[this]{if(from>=0&&dragging){const int edge=std::clamp(mouse.x()<0?mouse.x():mouse.x()>q->width()?mouse.x()-q->width():0,-50,50);const auto old=scroll;scroll=std::clamp(scroll+edge*.1,0.,double(maxScroll()));start.rx()+=qRound(old-scroll);}q->update();});scrollMotion.setDuration(150);scrollMotion.setEasingCurve(QEasingCurve::OutCirc);QObject::connect(&scrollMotion,&QVariantAnimation::valueChanged,q,[this](const QVariant& value){scroll=value.toDouble();q->update();});shiftMotion.setDuration(150);QObject::connect(&shiftMotion,&QVariantAnimation::valueChanged,q,[this](const QVariant& value){const auto t=value.toDouble();for(std::size_t i=0;i<shifts.size();++i)if(!(dragging&&int(i)==from))shifts[i]=shiftFrom[i]+(shiftTo[i]-shiftFrom[i])*t;q->update();});native_animation_watch(q,[this]{updateTimer();q->update();});}
+    QStringList label_titles;
+    qreal label_dpr = 0.;
+    std::vector<std::unique_ptr<QTextDocument>> labels;
+
     ~Impl(){tick.stop();}
     QFont font()const{QFont f("Open Sans");f.setPixelSize(13);f.setWeight(QFont::DemiBold);return f;}
+
+    void prepare_labels() {
+        QStringList titles;
+        for (const auto& tab : tabs) {
+            titles.push_back(tab.title);
+        }
+        const auto dpr = q->devicePixelRatioF();
+        if (titles == label_titles && dpr == label_dpr) {
+            return;
+        }
+        label_titles = std::move(titles);
+        label_dpr = dpr;
+        labels.clear();
+        for (const auto& title : label_titles) {
+            const auto view = QStringView(title);
+            bool has_emoji = false;
+            for (int position = 0; position < title.size(); ++position) {
+                if (desktop_assets::native_emoji_length(view.mid(position))) {
+                    has_emoji = true;
+                    break;
+                }
+            }
+            std::unique_ptr<QTextDocument> label;
+            if (has_emoji) {
+                label = std::make_unique<QTextDocument>();
+                label->setDocumentMargin(0.);
+                label->setDefaultFont(font());
+                auto option = label->defaultTextOption();
+                option.setWrapMode(QTextOption::NoWrap);
+                label->setDefaultTextOption(option);
+                label->setPlainText(title);
+                rich_render_native_emoji(*label, dpr);
+                label->adjustSize();
+            }
+            labels.push_back(std::move(label));
+        }
+    }
+
+    void paint_label(QPainter& painter, int index, const QRect& box, const QColor& color) const {
+        if (const auto& label = labels[index]) {
+            painter.translate(box.x() + 8, box.y() + (box.height() - label->size().height()) / 2.);
+            QAbstractTextDocumentLayout::PaintContext context;
+            context.palette.setColor(QPalette::Text, color);
+            label->documentLayout()->draw(&painter, context);
+        } else {
+            painter.drawText(QPoint(box.x() + 8, box.y() + 2 + QFontMetrics(font()).ascent()), tabs[index].title);
+        }
+    }
     int maxScroll()const{return std::max(0,full-q->width());}
     int shift()const{return qRound(scroll)-(full<q->width()?(q->width()-full)/2:0);}
-    void geometry(){rects.clear();int x=20;const QFontMetrics fm(font());for(const auto& tab:tabs){const int width=qCeil(QFontMetricsF(font()).horizontalAdvance(tab.title))+16;rects.push_back({x,8,width,fm.height()+4});x+=width+2;}full=tabs.empty()?0:x-2+20;scroll=std::clamp(scroll,0.,double(maxScroll()));shifts.resize(tabs.size());q->setFixedHeight(tabs.empty()?0:fm.height()+20);}
+    void geometry() {
+        prepare_labels();
+        rects.clear();
+        int x = 20;
+        const QFontMetrics fm(font());
+        const QFontMetricsF metrics(font());
+        for (std::size_t index = 0; index < tabs.size(); ++index) {
+            const auto width = qCeil(labels[index] ? labels[index]->idealWidth()
+                : metrics.horizontalAdvance(tabs[index].title)) + 16;
+            rects.push_back({x, 8, width, fm.height() + 4});
+            x += width + 2;
+        }
+        full = tabs.empty() ? 0 : x - 2 + 20;
+        scroll = std::clamp(scroll, 0., double(maxScroll()));
+        shifts.resize(tabs.size());
+        q->setFixedHeight(tabs.empty() ? 0 : fm.height() + 20);
+    }
     int hit(QPoint point)const{point.rx()+=shift();for(int i=0;i<int(rects.size());++i)if(rects[i].contains(point))return i;return -1;}
     void animateShifts(std::vector<double> target){if(target==shiftTo&&shiftMotion.state()==QAbstractAnimation::Running)return;shiftMotion.stop();shiftFrom=shifts;shiftTo=std::move(target);shiftMotion.setStartValue(0.);shiftMotion.setEndValue(1.);if(q->isVisible()&&native_animation_allowed(NativeAnimationCategory::Interface))shiftMotion.start();else{shifts=shiftTo;q->update();}}
     void updateTimer(){const bool edge=from>=0&&dragging&&(mouse.x()<0||mouse.x()>q->width());const bool shake=reorder&&native_animation_allowed(NativeAnimationCategory::Interface);if(q->isVisible()&&(edge||shake))tick.start();else tick.stop();}
@@ -8946,8 +9014,18 @@ void NativeStoryAlbumTabs::wheelEvent(QWheelEvent* event){auto& d=*impl_;if(d.re
 void NativeStoryAlbumTabs::contextMenuEvent(QContextMenuEvent* event){const int i=impl_->hit(event->pos());if(i>=0&&contextMenuRequested)contextMenuRequested(impl_->tabs[i].id,event->globalPos());}
 void NativeStoryAlbumTabs::keyPressEvent(QKeyEvent* event){if(event->key()==Qt::Key_Escape&&reorderEnabled()){setReorderEnabled(false);event->accept();return;}QWidget::keyPressEvent(event);}
 void NativeStoryAlbumTabs::hideEvent(QHideEvent* event){if(impl_->reorder)setReorderEnabled(false);impl_->cancel();impl_->tick.stop();QWidget::hideEvent(event);}
-void NativeStoryAlbumTabs::changeEvent(QEvent* event){if(event->type()==QEvent::EnabledChange&&!isEnabled())impl_->cancel();QWidget::changeEvent(event);update();}
-void NativeStoryAlbumTabs::paintEvent(QPaintEvent*){const auto& d=*impl_;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setFont(d.font());const auto bg=native_theme_color("boxDividerBg",QColor("#f1f1f1"));p.fillRect(rect(),bg);const auto now=d.elapsed.elapsed();for(int i=0;i<int(d.tabs.size());++i){p.save();auto box=d.rects[i].translated(-d.shift()+qRound(d.shifts[i]),0);if(d.reorder&&!d.tabs[i].pinned&&native_animation_allowed(NativeAnimationCategory::Interface)){const auto diff=now+(i%2?0:200);const double x=(diff%480)/480.,y=(diff%400)/400.;const auto triangle=[](double t,double step){return t<step?.5*t/step:t<2*step?.5*(2-t/step):t<3*step?-.5*(t/step-2):t<4*step?-.5*(4-t/step):0.;};p.translate(triangle(x,.2),triangle(y,.25));}const bool active=d.tabs[i].id==d.active;if(active){p.setPen(Qt::NoPen);p.setBrush(native_theme_color("windowBgRipple",QColor("#e5e5e5")));p.drawRoundedRect(box,box.height()/2.,box.height()/2.);}p.setPen(native_theme_color(active?"windowBoldFg":"windowSubTextFg",active?Qt::black:Qt::gray));p.drawText(QPoint(box.x()+8,box.y()+2+QFontMetrics(d.font()).ascent()),d.tabs[i].title);p.restore();}if(d.maxScroll()){const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3);auto fade=desktop_assets::native_mask_image("notification_fade",scale,bg);if(!fade.isNull()){fade.setDevicePixelRatio(scale);const int w=fade.width()/scale;for(bool left:{false,true}){p.save();p.setOpacity(std::clamp((left?d.scroll:d.maxScroll()-d.scroll)/(w*.5),0.,1.));if(left){p.translate(w,0);p.scale(-1,1);}else p.translate(width()-w,0);p.drawImage(QRectF(0,0,w,height()),fade);p.restore();}}}}
+void NativeStoryAlbumTabs::changeEvent(QEvent* event) {
+    if (event->type() == QEvent::EnabledChange && !isEnabled()) {
+        impl_->cancel();
+    }
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::DevicePixelRatioChange) {
+        impl_->geometry();
+        impl_->ensureActive();
+    }
+    update();
+}
+void NativeStoryAlbumTabs::paintEvent(QPaintEvent*){const auto& d=*impl_;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setFont(d.font());const auto bg=native_theme_color("boxDividerBg",QColor("#f1f1f1"));p.fillRect(rect(),bg);const auto now=d.elapsed.elapsed();for(int i=0;i<int(d.tabs.size());++i){p.save();auto box=d.rects[i].translated(-d.shift()+qRound(d.shifts[i]),0);if(d.reorder&&!d.tabs[i].pinned&&native_animation_allowed(NativeAnimationCategory::Interface)){const auto diff=now+(i%2?0:200);const double x=(diff%480)/480.,y=(diff%400)/400.;const auto triangle=[](double t,double step){return t<step?.5*t/step:t<2*step?.5*(2-t/step):t<3*step?-.5*(t/step-2):t<4*step?-.5*(4-t/step):0.;};p.translate(triangle(x,.2),triangle(y,.25));}const bool active=d.tabs[i].id==d.active;if(active){p.setPen(Qt::NoPen);p.setBrush(native_theme_color("windowBgRipple",QColor("#e5e5e5")));p.drawRoundedRect(box,box.height()/2.,box.height()/2.);}p.setPen(native_theme_color(active?"windowBoldFg":"windowSubTextFg",active?Qt::black:Qt::gray));d.paint_label(p,i,box,p.pen().color());p.restore();}if(d.maxScroll()){const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3);auto fade=desktop_assets::native_mask_image("notification_fade",scale,bg);if(!fade.isNull()){fade.setDevicePixelRatio(scale);const int w=fade.width()/scale;for(bool left:{false,true}){p.save();p.setOpacity(std::clamp((left?d.scroll:d.maxScroll()-d.scroll)/(w*.5),0.,1.));if(left){p.translate(w,0);p.scale(-1,1);}else p.translate(width()-w,0);p.drawImage(QRectF(0,0,w,height()),fade);p.restore();}}}}
 
 
 namespace {

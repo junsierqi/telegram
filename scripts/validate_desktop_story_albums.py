@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -30,8 +31,11 @@ from scripts.validate_story_management import request
 from server.server.app import ServerApplication
 from server.server.protocol import ErrorCode, MessageType as T, ServiceError, StoryAlbumRequestPayload
 
+CRUD_CASES = ("crud-basic", "crud-legacy-name", "crud-add-only", "crud-no-own", "crud-foreign-only",
+              "crud-deleted-last", "crud-limit", "crud-legacy-capability", "crud-conflict", "crud-rollback",
+              "crud-drop", "crud-close", "crud-covered", "crud-switch")
 CASES = ("tabs", "empty", "reorder", "cancel", "rollback", "conflict", "drop", "load-failure",
-         "refresh", "close", "covered", "switch")
+         "refresh", "close", "covered", "switch") + CRUD_CASES
 
 
 def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mode: str) -> dict:
@@ -45,6 +49,8 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
         original_save = app.state.save_runtime_state
         reads, mutations, failures, held, conflicts, source_mutations, fixture_errors = [], [], [], [], [], [], []
         dropped = []
+        crud_mode = mode in CRUD_CASES
+        crud_mutations, crud_failures, crud_conflicts, crud_held, legacy_omissions = [], [], [], [], []
         stopped = threading.Event()
 
         def dispatch(message: dict, **kwargs) -> dict:
@@ -64,7 +70,34 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                     "u_alice", first["album_id"], "update", current["revision"], "Changed elsewhere",
                     [row["story_id"] for row in first["stories"]]))
                 conflicts.append(True)
+            crud_write = message.get("type") == T.STORY_ALBUM_MUTATE_REQUEST.value
+            write_held = False
+            if mode == "crud-conflict" and crud_write and own and not crud_conflicts:
+                current = app.stories_service.albums("u_alice", "u_alice")
+                first = current["albums"][0]
+                app.stories_service.mutate_album("u_alice", StoryAlbumRequestPayload(
+                    "u_alice", first["album_id"], "update", current["revision"], "Changed elsewhere",
+                    [row["story_id"] for row in first["stories"]]))
+                crud_conflicts.append(True)
+            if crud_write and own and mode in ("crud-close", "crud-covered", "crud-switch") and not crud_held:
+                crud_held.append(True)
+                write_held = True
+                (evidence / "crud-write-held").write_text("ready", encoding="utf-8")
+                deadline = time.monotonic() + 3
+                while not (evidence / "crud-write-release").is_file():
+                    if stopped.wait(.005) or time.monotonic() > deadline:
+                        raise TimeoutError("Owned native CRUD hold exceeded original RPC budget")
             response = original_dispatch(message, **kwargs)
+            if mode == "crud-legacy-capability" and listing and own:
+                assert response["payload"]["has_own_stories"] is True
+                legacy_omissions.append(True)
+                del response["payload"]["has_own_stories"]
+            if crud_write:
+                crud_mutations.append(dict(actor=message.get("actor_user_id"), payload=deepcopy(payload),
+                    response_type=response.get("type"), revision=response.get("payload", {}).get("revision"),
+                    error=response.get("payload", {}).get("code")))
+            if write_held:
+                (evidence / "crud-write-released").write_text("ready", encoding="utf-8")
             if listing:
                 reads.append(dict(actor=message.get("actor_user_id"), owner=payload.get("owner_user_id"),
                     revision=response.get("payload", {}).get("revision")))
@@ -88,11 +121,14 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
             if mode == "rollback" and revision == 4 and not failures:
                 failures.append("save")
                 raise OSError("Owned staged album reorder failure")
+            if mode == "crud-rollback" and revision == 4 and not crud_failures:
+                crud_failures.append("save")
+                raise OSError("Owned native CRUD staged-save failure")
             original_save()
 
         def configure(server) -> None:
             nonlocal dropped
-            if mode == "drop":
+            if mode in ("drop", "crud-drop"):
                 dropped = drop_first_reply(server, lambda envelope:
                     envelope.get("type") == T.STORY_ALBUMS_RESPONSE.value
                     and envelope.get("payload", {}).get("revision") == 4, "owner_user_id")
@@ -103,21 +139,36 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                 bob.login("bob")
                 options = {"caption": "Actual native album photo", "audience": "only_me", "on_profile": True,
                            "content_b64": base64.b64encode(png()).decode("ascii")}
-                own = [request(alice, T.STORY_PUBLISH_REQUEST, options, "story_updated")["story_id"] for _ in range(2)]
-                own.extend(seed_archive(app, alice, 1))
+                own = []
+                if mode not in ("crud-no-own", "crud-foreign-only"):
+                    own = [request(alice, T.STORY_PUBLISH_REQUEST, options, "story_updated")["story_id"] for _ in range(2)]
+                    own.extend(seed_archive(app, alice, 1))
                 initial = albums(alice)
-                for title, ids in (("Trips", [own[1], own[0], own[2]]), ("Home", own[1:2]), ("Empty", [])):
+                if mode in ("crud-add-only", "crud-foreign-only"):
+                    entries = []
+                elif mode == "crud-no-own":
+                    entries = [("Empty", [])]
+                elif mode == "crud-limit":
+                    entries = [("Album" + str(index), []) for index in range(100)]
+                else:
+                    entries = [("L" * 48 if mode == "crud-legacy-name" else "Trips", [own[1], own[0], own[2]]),
+                               ("Home", own[1:2]), ("Empty", [])]
+                for title, ids in entries:
                     initial = request(alice, T.STORY_ALBUM_MUTATE_REQUEST,
                         {"operation": "create", "revision": initial["revision"], "title": title,
                          "story_ids": ids}, "story_albums_response")
-                bob_story = request(bob, T.STORY_PUBLISH_REQUEST, options, "story_updated")["story_id"]
+                bob_options = {**options, "audience": "public"} if mode == "crud-foreign-only" else options
+                bob_story = request(bob, T.STORY_PUBLISH_REQUEST, bob_options, "story_updated")["story_id"]
                 request(bob, T.STORY_ALBUM_MUTATE_REQUEST,
                     {"operation": "create", "revision": 0, "title": "Bob only", "story_ids": [bob_story]},
                     "story_albums_response")
-            hidden = initial["albums"][0]["stories"][-1]
-            assert hidden["story_id"] == own[2] and not hidden["on_profile"]
-            assert hidden["expires_at_ms"] < int(time.time() * 1000)
+            hidden = None
+            if mode not in ("crud-add-only", "crud-no-own", "crud-foreign-only", "crud-limit"):
+                hidden = initial["albums"][0]["stories"][-1]
+                assert hidden["story_id"] == own[2] and not hidden["on_profile"]
+                assert hidden["expires_at_ms"] < int(time.time() * 1000)
             before_stories = set(app.state.stories)
+            before_story_state = deepcopy(app.state.stories)
             (evidence / "profile-stories-input.json").write_text(json.dumps({"case": "album-" + mode}), encoding="utf-8")
             settings = evidence / "Telegram-like"
             settings.mkdir()
@@ -125,6 +176,21 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                 "[appearance]\ntheme_name=" + ("Tinted" if theme == "dark" else "Classic") + "\n", encoding="utf-8")
 
             def change_source() -> None:
+                if mode == "crud-deleted-last":
+                    try:
+                        while not (evidence / "crud-delete-source-ready").is_file():
+                            if stopped.wait(.005):
+                                return
+                        with Peer(endpoint) as alice:
+                            alice.login("alice")
+                            for identifier in own:
+                                request(alice, T.STORY_MANAGE_REQUEST,
+                                    {"story_id": identifier, "operation": "delete"}, "story_updated")
+                                source_mutations.append(identifier)
+                        (evidence / "crud-source-deleted").write_text("ready", encoding="utf-8")
+                    except Exception as failure:
+                        fixture_errors.append(type(failure).__name__ + ": " + str(failure))
+                    return
                 if mode != "refresh":
                     return
                 try:
@@ -150,6 +216,10 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
             environment.update(XDG_CONFIG_HOME=str(evidence), QT_QPA_PLATFORM=args.platform, QT_SCALE_FACTOR="1",
                 QT_PLUGIN_PATH=str(args.qt_bin.parent / "plugins"),
                 QT_QPA_PLATFORM_PLUGIN_PATH=str(args.qt_bin.parent / "plugins/platforms"))
+            if os.name == "nt" and args.platform == "offscreen":
+                fonts = Path(environment.get("SystemRoot", "C:/Windows")) / "Fonts"
+                if fonts.is_dir():
+                    environment["QT_QPA_FONTDIR"] = str(fonts)
             environment["PATH"] = str(args.qt_bin) + os.pathsep + environment.get("PATH", "")
             command = [str(args.binary.resolve()), "--ui-profile-stories-smoke", "--host", endpoint[0],
                 "--port", str(endpoint[1]), "--user", "alice", "--password", "alice_pw", "--device", "story-albums-native",
@@ -178,33 +248,108 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                 (evidence / "service-observations.json").write_text(json.dumps(dict(
                     reads=reads, mutations=mutations, failures=failures, conflicts=conflicts,
                     dropped=dropped, held=held, source_mutations=source_mutations,
-                    fixture_errors=fixture_errors, worker_stopped=not worker.is_alive()), indent=2) + "\n")
+                    fixture_errors=fixture_errors, worker_stopped=not worker.is_alive(),
+                    crud_mutations=crud_mutations, crud_failures=crud_failures, crud_conflicts=crud_conflicts,
+                    crud_held=crud_held, legacy_omissions=legacy_omissions), indent=2) + "\n")
             print(output, end="", flush=True)
             assert result.returncode == 0 and "[ok] actual native Story albums " + mode in output
             qt = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", output)
             assert qt and qt.groups() == (args.expected_qt_version, args.expected_qt_version)
             assert not worker.is_alive() and not fixture_errors
-            assert set(app.state.stories) == before_stories and all(not story.views for story in app.state.stories.values())
-            expected_requests = 2 if mode in ("rollback", "conflict") else 1 if mode in ("reorder", "drop") else 0
-            assert len(mutations) == expected_requests
-            assert len(failures) == int(mode in ("load-failure", "rollback"))
-            assert len(conflicts) == int(mode == "conflict") and len(dropped) == int(mode == "drop")
-            assert len(held) == int(mode in ("close", "covered", "switch"))
+            if mode != "crud-deleted-last":
+                assert set(app.state.stories) == before_stories and all(not story.views for story in app.state.stories.values())
+            if not crud_mode:
+                expected_requests = 2 if mode in ("rollback", "conflict") else 1 if mode in ("reorder", "drop") else 0
+                assert len(mutations) == expected_requests
+                assert len(failures) == int(mode in ("load-failure", "rollback"))
+                assert len(conflicts) == int(mode == "conflict") and len(dropped) == int(mode == "drop")
+                assert len(held) == int(mode in ("close", "covered", "switch"))
             with Peer(endpoint) as alice:
                 alice.login("alice")
                 final = albums(alice)
-            assert all(set(item["payload"]["album_ids"]) == {row["album_id"] for row in initial["albums"]}
-                       for item in mutations)
-            expected_revision = 5 if mode == "conflict" else 4 if mode in ("reorder", "drop", "rollback", "refresh") else 3
-            assert final["revision"] == expected_revision
-            if not mutations and mode != "refresh":
-                assert final == initial
-            if mode in ("tabs", "refresh", "load-failure"):
-                assert json.loads((evidence / "album-source-before.json").read_text()) == [own[1], own[0], own[2]]
-            if mode == "refresh":
-                assert json.loads((evidence / "album-source-after.json").read_text()) == [own[2], own[0], own[1]]
-                periodic = json.loads((evidence / "album-periodic-refresh.json").read_text())
-                assert periodic["interval_ms"] == 15000 and periodic["observed_ticks"] > 0
+            if crud_mode:
+                assert not mutations
+                assert all(row["actor"] == "u_alice" and row["payload"].get("owner_user_id") == "u_alice"
+                           for row in crud_mutations)
+                expected_operations = {
+                    "crud-basic": ["create", "update", "update", "delete"],
+                    "crud-legacy-name": ["update"], "crud-add-only": ["create"],
+                    "crud-no-own": ["update", "delete"], "crud-foreign-only": [],
+                    "crud-deleted-last": [], "crud-limit": [], "crud-legacy-capability": [],
+                    "crud-conflict": ["create", "create"], "crud-rollback": ["create", "create"],
+                    "crud-drop": ["create"], "crud-close": ["create"], "crud-covered": ["create"], "crud-switch": ["create"],
+                }
+                assert [row["payload"]["operation"] for row in crud_mutations] == expected_operations[mode]
+                offsets = {"crud-basic": 4, "crud-legacy-name": 1, "crud-add-only": 1, "crud-no-own": 2,
+                           "crud-foreign-only": 0, "crud-deleted-last": len(own), "crud-limit": 0,
+                           "crud-legacy-capability": 0, "crud-conflict": 2, "crud-rollback": 1,
+                           "crud-drop": 1, "crud-close": 1, "crud-covered": 1, "crud-switch": 1}
+                assert final["revision"] == initial["revision"] + offsets[mode]
+                assert final["has_own_stories"] is (mode not in ("crud-no-own", "crud-foreign-only", "crud-deleted-last"))
+                assert len(crud_failures) == int(mode == "crud-rollback")
+                assert len(crud_conflicts) == int(mode == "crud-conflict")
+                assert len(crud_held) == int(mode in ("crud-close", "crud-covered", "crud-switch"))
+                assert len(dropped) == int(mode == "crud-drop")
+                assert bool(legacy_omissions) == (mode == "crud-legacy-capability")
+                assert not failures and not conflicts and not held
+                original_ids = [row["album_id"] for row in initial["albums"]]
+                final_ids = [row["album_id"] for row in final["albums"]]
+                if mode == "crud-deleted-last":
+                    assert source_mutations == own
+                    assert set(app.state.stories) == before_stories - set(own)
+                    assert app.state.stories == {key: value for key, value in before_story_state.items() if key not in own}
+                    assert final_ids == original_ids and all(not row["stories"] for row in final["albums"])
+                else:
+                    assert not source_mutations
+                    assert app.state.stories == before_story_state
+                if mode in ("crud-basic", "crud-legacy-name"):
+                    assert final_ids == original_ids
+                    assert [row["stories"] for row in final["albums"]] == [row["stories"] for row in initial["albums"]]
+                    assert final["albums"][0]["title"] == ("مرحبا 🌟" if mode == "crud-basic" else "Native title")
+                    assert final["albums"][1:] == initial["albums"][1:]
+                    rename = crud_mutations[2 if mode == "crud-basic" else 0]["payload"]
+                    assert rename["album_id"] == original_ids[0]
+                    assert rename["story_ids"] == [row["story_id"] for row in initial["albums"][0]["stories"]]
+                    if mode == "crud-basic":
+                        assert crud_mutations[0]["payload"]["title"] == "🌟" * 6
+                        assert crud_mutations[1]["payload"]["title"] == "Album 🌟"
+                        deleted = crud_mutations[-1]["payload"]["album_id"]
+                        assert deleted not in original_ids and deleted.startswith("album_")
+                        assert crud_mutations[1]["payload"]["album_id"] == deleted
+                elif mode == "crud-no-own":
+                    assert final["albums"] == []
+                    assert crud_mutations[0]["payload"]["title"] == "Kept"
+                    assert crud_mutations[0]["payload"].get("story_ids", []) == []
+                elif mode in ("crud-foreign-only", "crud-limit", "crud-legacy-capability"):
+                    assert final == initial
+                elif mode != "crud-deleted-last":
+                    assert len(final["albums"]) == len(initial["albums"]) + 1
+                    assert final_ids[:-1] == original_ids and final_ids[-1] not in original_ids
+                    assert not final["albums"][-1]["stories"]
+                    assert final["albums"][-1]["title"] == ("First Album" if mode == "crud-add-only"
+                        else "Held Album" if mode in ("crud-close", "crud-covered", "crud-switch") else "Native Album")
+                    if mode == "crud-conflict":
+                        assert final["albums"][0]["title"] == "Changed elsewhere"
+                        assert final["albums"][0]["stories"] == initial["albums"][0]["stories"]
+                        assert final["albums"][1:-1] == initial["albums"][1:]
+                        assert crud_mutations[0]["error"] == "story_album_conflict"
+                    else:
+                        assert final["albums"][:-1] == initial["albums"]
+                    if mode == "crud-rollback":
+                        assert crud_mutations[0]["error"] == "unknown"
+            else:
+                assert all(set(item["payload"]["album_ids"]) == {row["album_id"] for row in initial["albums"]}
+                           for item in mutations)
+                expected_revision = 5 if mode == "conflict" else 4 if mode in ("reorder", "drop", "rollback", "refresh") else 3
+                assert final["revision"] == expected_revision
+                if not mutations and mode != "refresh":
+                    assert final == initial
+                if mode in ("tabs", "refresh", "load-failure"):
+                    assert json.loads((evidence / "album-source-before.json").read_text()) == [own[1], own[0], own[2]]
+                if mode == "refresh":
+                    assert json.loads((evidence / "album-source-after.json").read_text()) == [own[2], own[0], own[1]]
+                    periodic = json.loads((evidence / "album-periodic-refresh.json").read_text())
+                    assert periodic["interval_ms"] == 15000 and periodic["observed_ticks"] > 0
         restored = ServerApplication(**storage, attachment_dir=str(media))
         with local_server(restored) as endpoint, Peer(endpoint) as alice:
             alice.login("alice")
@@ -213,8 +358,10 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
             sha256=hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted(evidence.glob("*.png"))]
         assert frames
         proof = dict(passed=True, case=mode, storage=kind, theme=theme, status=status, frames=frames,
-            images_personally_viewed=False, durable_reload=True, hidden_expired_member=True,
-            boundary="Actual native tabs/grid/player/Core/TCP/durable order and explicit owned controls. Raw images require separate inspection; native CRUD/member drag/full viewer/platform/system/install/stages remain open.")
+            platform=args.platform, font_directory=environment.get("QT_QPA_FONTDIR"),
+            images_personally_viewed=False, durable_reload=True, hidden_expired_member=bool(hidden),
+            native_crud_case=crud_mode, named_legacy_response_fixture=(mode == "crud-legacy-capability"),
+            boundary="Actual requested native case through Core/TCP/durable state, with explicit named save/drop/hold/legacy/source controls. Raw images need separate personal inspection. Other native actions/member editing/drag/full viewer/platform/system/install/whole stages remain separate.")
         (evidence / "verification.json").write_text(json.dumps(proof, indent=2) + "\n")
         return proof
 
