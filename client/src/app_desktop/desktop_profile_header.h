@@ -27,6 +27,7 @@ public:
     bool selected(int index)const;
     bool selecting()const;
     void setPhotos(std::vector<QImage> photos,std::vector<bool> openable={});
+    void setPhoto(int index, QImage photo);
     void setSelectionInteractionEnabled(bool);
     std::function<void(int)> photoActivated;
     std::function<void(int,QPoint)> contextMenuRequested;

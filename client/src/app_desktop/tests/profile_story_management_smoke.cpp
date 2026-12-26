@@ -29,6 +29,7 @@
 #include <QScrollBar>
 #include <QTimer>
 #include <QTextEdit>
+#include <QThreadPool>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -1242,6 +1243,16 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
                 && (!form || !form->isVisible()); }), "Native member write did not confirm its exact child");
             ++revision;
         };
+        const bool video_mode = mode.startsWith("members-video");
+        const auto video_ready = [&](NativeStoriesPhotoGrid* target, int index) {
+            if (!target || target->videoDurationText(index) != "00:01") {
+                return false;
+            }
+            const auto image = target->grab().toImage();
+            const auto point = target->photoRect(index).center() * image.devicePixelRatio();
+            const auto color = image.pixelColor(point);
+            return color.blue() > color.red() + 60 && color.blue() > color.green() + 60;
+        };
         open();
         const bool read_hold = mode == "members-read-close" || mode == "members-read-covered" || mode == "members-read-switch";
         const bool write_hold = mode == "members-close" || mode == "members-covered" || mode == "members-switch";
@@ -1286,6 +1297,124 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
                 click(candidate_ids[0]);
                 require(selected() == original_count, "Range draft restoration failed");
             }
+        }
+        if (video_mode) {
+            const int index = candidate_ids.indexOf(add_id);
+            require(index >= 0 && index < members->photoCount(), "Real video candidate missing");
+            if (mode == "members-video-close" || mode == "members-video-switch" || mode == "members-video-quit") {
+                require(wait([&] { return exists("members-held"); }), "Actual member media read was not held");
+                require(selected() == original_count && members->videoDurationText(index).isEmpty(),
+                    "Pending media fabricated duration or changed draft");
+                capture("video-pending", form);
+                if (mode == "members-video-quit") {
+                    const QPointer<QThreadPool> pool(qApp->findChild<QThreadPool*>("profileStoryVideoQueue"));
+                    require(pool && pool->activeThreadCount() > 0, "No owned media work remained before quit");
+                    const int active_before = pool->activeThreadCount();
+                    QObject::connect(qApp, &QCoreApplication::aboutToQuit, qApp, [folder, pool, active_before] {
+                        QFile witness(folder.filePath("video-quit-drained.json"));
+                        if (witness.open(QIODevice::WriteOnly)) {
+                            witness.write(QJsonDocument(QJsonObject{{"active_before", active_before},
+                                {"active_after", pool ? pool->activeThreadCount() : -1},
+                                {"released", QFile::exists(folder.filePath("members-released"))}}).toJson());
+                        }
+                    });
+                    signal("video-quit-armed");
+                } else {
+                    QPointer<QDialog> replacement;
+                    if (mode == "members-video-switch") {
+                        actions.switch_account();
+                        replacement = actions.open_profile();
+                        require(replacement && replacement != page, "Video account replacement missing");
+                    } else {
+                        page->reject();
+                    }
+                    signal("members-release");
+                    require(wait([&] { return exists("members-released"); }), "Retired video read did not finish");
+                    settle(400);
+                    require(!form || !form->isVisible(), "Late video reply reopened its retired member editor");
+                    if (replacement) {
+                        auto* target = dynamic_cast<ProfileStoryAlbumsController*>(
+                            replacement->findChild<QObject*>("projectStoryAlbumsController"));
+                        require(target && wait([&] { return target->snapshot().ok; })
+                            && target->snapshot().owner_user_id == "u_bob", "Late video reply crossed account");
+                        capture("video-switched", replacement);
+                        replacement->reject();
+                    } else {
+                        capture("video-closed", actions.host);
+                    }
+                }
+                std::cout << "[ok] actual native Story albums " << mode.toStdString() << '\n';
+                return;
+            }
+            if (mode == "members-video-failure") {
+                require(wait([&] { return exists("video-invalid-returned"); }), "Invalid-media fixture was not returned");
+                auto* source = form->findChild<QObject*>("projectStoryAlbumMembersController");
+                require(source, "Actual member source missing after invalid video");
+                require(wait([&] {
+                    auto* pool = qApp->findChild<QThreadPool*>("profileStoryVideoQueue");
+                    return pool && pool->activeThreadCount() == 0;
+                }), "Invalid video worker did not finish within original wait");
+                settle();
+                require(members->videoDurationText(index).isEmpty() && selected() == original_count
+                    && save_members->isEnabled() && member_error->isHidden(),
+                    "Invalid preview fabricated metadata, revoked draft or replaced editor errors");
+                capture("video-unavailable", form);
+                form->reject();
+                open();
+                require(wait(ready), "Video failure reopen did not reload real metadata");
+            }
+            if (mode == "members-video-gesture") {
+                require(wait([&] { return exists("members-held"); }), "Video gesture read was not held");
+                const auto from = members->photoRect(index).center();
+                const auto to = members->photoRect(index - 1).center();
+                members->setFocus();
+                const bool focus_before_activation = members->hasFocus();
+                // Injected mouse events do not perform native window activation.
+                QApplication::setActiveWindow(members->window());
+                members->setFocus(Qt::MouseFocusReason);
+                require(wait([&] { return members->hasFocus(); }),
+                    "Video gesture focus precondition was not established");
+                require(index > 0 && !members->selected(index) && !members->selected(index - 1),
+                    "Video range fixture did not supply two unselected neighbours");
+                QMouseEvent press(QEvent::MouseButtonPress, QPointF(from), QPointF(members->mapToGlobal(from)),
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent move(QEvent::MouseMove, QPointF(to), QPointF(members->mapToGlobal(to)),
+                    Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(members, &press);
+                QApplication::sendEvent(members, &move);
+                require(selected() == original_count + 2, "Video range preview did not select both neighbours");
+                const auto geometry_before = members->geometry();
+                QJsonObject publication_state{{"focus_before_activation", focus_before_activation},
+                    {"focus_before_publication", members->hasFocus()},
+                    {"selected_before", selected()}, {"video_selected_before", members->selected(index)},
+                    {"neighbour_selected_before", members->selected(index - 1)}};
+                signal("members-release");
+                require(wait([&] { return video_ready(members, index); }), "Actual video frame/time did not arrive during gesture");
+                publication_state.insert("focus_after_publication", members->hasFocus());
+                publication_state.insert("selected_after", selected());
+                publication_state.insert("video_selected_after", members->selected(index));
+                publication_state.insert("neighbour_selected_after", members->selected(index - 1));
+                publication_state.insert("geometry_unchanged", members->geometry() == geometry_before);
+                QFile publication_witness(folder.filePath("video-publication-state.json"));
+                require(publication_witness.open(QIODevice::WriteOnly), "Video publication witness missing");
+                publication_witness.write(QJsonDocument(publication_state).toJson());
+                publication_witness.close();
+                require(selected() == original_count + 2 && members->selected(index) && members->selected(index - 1)
+                    && members->hasFocus() && members->geometry() == geometry_before,
+                    "Video publication reset draft range, focus or geometry");
+                capture("video-range-preview", form);
+                QMouseEvent release(QEvent::MouseButtonRelease, QPointF(to), QPointF(members->mapToGlobal(to)),
+                    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(members, &release);
+                // Restore the original draft so the shared Save assertions remain exact.
+                click(candidate_ids[index]);
+                click(candidate_ids[index - 1]);
+                require(selected() == original_count, "Video range commit/restoration failed");
+            }
+            require(wait([&] { return video_ready(members, index); }), "Actual MP4 poster/time was not decoded");
+            require(selected() == original_count && members->selecting() && members->videoBadgeRect(index).isEmpty(),
+                "Decoded media changed selection or exposed a badge in selection mode");
+            capture("video-decoded", form);
         }
         if (read_hold || write_hold) {
             if (write_hold) {
@@ -1415,6 +1544,43 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
                         && grid->photoCount() == static_cast<int>(expected.size());
                 }), "Confirmed member update did not refresh the selected album's exact ordered grid source");
                 capture("members");
+            }
+            if (mode == "members-video") {
+                const auto has_video = [&] {
+                    const auto rows = controller->stories_snapshot();
+                    const auto found = std::find_if(rows.begin(), rows.end(),
+                        [&](const auto& row) { return row.id == add_id.toStdString(); });
+                    return found != rows.end() && video_ready(grid, static_cast<int>(found - rows.begin()))
+                        && !grid->videoBadgeRect(static_cast<int>(found - rows.begin())).isEmpty();
+                };
+                require(wait(has_video), "Real Profile video poster/badge missing after member Save");
+                scroll->ensureWidgetVisible(grid);
+                capture("video-profile", page);
+                activate(initial.albums.front().id);
+                require(wait([&] { return controller->selected_album() == initial.albums.front().id && has_video(); }),
+                    "Selected album did not decode its real video poster/badge");
+                capture("video-album", page);
+                auto* archive_entry = dynamic_cast<NativeSettingsRow*>(page->findChild<QWidget*>("profileStoryArchive"));
+                require(archive_entry && archive_entry->isVisible(), "Real video Archive entry missing");
+                scroll->ensureWidgetVisible(archive_entry);
+                settle();
+                archive_entry->click();
+                QPointer<QDialog> archive(actions.active());
+                require(archive && archive != page && archive->objectName() == "storyArchiveModal",
+                    "Real video Archive route missing");
+                auto* archive_source = dynamic_cast<ProfileStoriesController*>(
+                    archive->findChild<QObject*>("projectProfileStoriesController"));
+                auto* archive_grid = dynamic_cast<NativeStoriesPhotoGrid*>(
+                    archive->findChild<QWidget*>("profileModalStoriesGrid"));
+                require(archive_source && archive_grid && wait([&] {
+                    const auto rows = archive_source->stories_snapshot();
+                    const auto found = std::find_if(rows.begin(), rows.end(),
+                        [&](const auto& row) { return row.id == add_id.toStdString(); });
+                    return found != rows.end() && video_ready(archive_grid, static_cast<int>(found - rows.begin()))
+                        && !archive_grid->videoBadgeRect(static_cast<int>(found - rows.begin())).isEmpty();
+                }), "Real Archive video poster/badge missing");
+                capture("video-archive", archive);
+                archive->reject();
             }
             capture("members-final", page);
             page->reject();

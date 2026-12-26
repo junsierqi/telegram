@@ -2,6 +2,7 @@
 
 #include "app_desktop/desktop_profile_header.h"
 #include "app_desktop/profile/profile_story_media.h"
+#include "app_desktop/profile/profile_story_video_thumbnails.h"
 
 #include <QApplication>
 #include <QDialog>
@@ -23,6 +24,7 @@ ProfileStoryAlbumMembersController::ProfileStoryAlbumMembersController(QDialog* 
       selected_(initial_.begin(), initial_.end()), context_valid_(std::move(context_valid)),
       interaction_valid_(std::move(interaction_valid)), submit_(std::move(submit)) {
     setObjectName("projectStoryAlbumMembersController");
+    video_thumbnails_ = new ProfileStoryVideoThumbnails(this, provider_, [this] { return valid(); });
     grid_->setSelectionInteractionEnabled(true);
     grid_->setSelection({}, true, false);
     grid_->photoActivated = [this](int index) {
@@ -66,7 +68,10 @@ ProfileStoryAlbumMembersController::ProfileStoryAlbumMembersController(QDialog* 
             dialog_->reject();
         }
     };
-    connect(dialog, &QDialog::finished, this, [this] { closed_ = true; });
+    connect(dialog, &QDialog::finished, this, [this] {
+        closed_ = true;
+        video_thumbnails_->cancel();
+    });
     connect(more, &QPushButton::clicked, this, [this] {
         if (valid() && interaction_valid_()) {
             load();
@@ -78,6 +83,10 @@ ProfileStoryAlbumMembersController::ProfileStoryAlbumMembersController(QDialog* 
 
 bool ProfileStoryAlbumMembersController::valid() const {
     return !closed_ && dialog_ && grid_ && context_valid_();
+}
+
+bool ProfileStoryAlbumMembersController::pending() const {
+    return pending_ || submitting_ || (video_thumbnails_ && video_thumbnails_->pending());
 }
 
 void ProfileStoryAlbumMembersController::refresh() {
@@ -175,6 +184,23 @@ void ProfileStoryAlbumMembersController::load() {
                 }
                 owner->grid_->setDecorations(std::move(hidden));
                 owner->render();
+                owner->video_durations_.assign(owner->stories_.size(), std::nullopt);
+                owner->video_thumbnails_->sync(owner->actor_, owner->stories_,
+                    [owner](const std::string& id, const QImage& image, qint64 seconds) {
+                        if (!owner || !owner->valid()) {
+                            return;
+                        }
+                        const auto found = std::find_if(owner->stories_.begin(), owner->stories_.end(),
+                            [&](const auto& story) { return story.id == id; });
+                        if (found == owner->stories_.end()) {
+                            return;
+                        }
+                        const auto index = static_cast<std::size_t>(found - owner->stories_.begin());
+                        owner->photos_[index] = image;
+                        owner->video_durations_[index] = seconds;
+                        owner->grid_->setPhoto(static_cast<int>(index), image);
+                        owner->grid_->setVideoDurations(owner->video_durations_);
+                    });
                 owner->dialog_->resize(364, std::clamp(48 + owner->grid_->heightForWidth(364) + 66, 220, 700));
             }, Qt::QueuedConnection);
     }).detach();

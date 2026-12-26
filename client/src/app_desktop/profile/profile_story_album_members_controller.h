@@ -9,6 +9,7 @@
 
 namespace telegram_like::client::app_desktop {
 class NativeStoriesPhotoGrid;
+class ProfileStoryVideoThumbnails;
 
 class ProfileStoryAlbumMembersController final : public QObject {
 public:
@@ -18,7 +19,7 @@ public:
         std::vector<std::string> initial, std::function<bool()> context_valid,
         std::function<bool()> interaction_valid, ProfileStoryAlbumsController::SaveMembers submit);
     void refresh();
-    [[nodiscard]] bool pending() const { return pending_ || submitting_; }
+    [[nodiscard]] bool pending() const;
 
 private:
     [[nodiscard]] bool valid() const;
@@ -30,6 +31,7 @@ private:
 
     QPointer<QDialog> dialog_;
     QPointer<NativeStoriesPhotoGrid> grid_;
+    QPointer<ProfileStoryVideoThumbnails> video_thumbnails_;
     QPointer<QLabel> empty_;
     QPointer<QLabel> error_;
     QPointer<QPushButton> more_;
@@ -41,6 +43,7 @@ private:
     std::optional<std::set<std::string>> range_base_;
     std::vector<backend::StoryItem> stories_;
     std::vector<QImage> photos_;
+    std::vector<std::optional<qint64>> video_durations_;
     std::set<std::string> cursors_;
     std::string next_before_;
     std::function<bool()> context_valid_;

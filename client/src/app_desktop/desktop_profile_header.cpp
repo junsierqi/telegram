@@ -67,6 +67,13 @@ void NativeStoriesPhotoGrid::setPhotos(std::vector<QImage> photos,std::vector<bo
     cancelRange();selection_->clear();photos_=std::move(photos);video_durations_.assign(photos_.size(),std::nullopt);hidden_.assign(photos_.size(),false);pinned_.assign(photos_.size(),false);openable_=openable.size()==photos_.size()?std::move(openable):std::vector<bool>(photos_.size(),false);pressed_=-1;focused_=std::min(focused_,photoCount()-1);setCursor(Qt::ArrowCursor);setAccessibleDescription(QString::number(photoCount())+" stories");refreshHeight();updateGeometry();update();
 }
 void NativeStoriesPhotoGrid::setSelectionInteractionEnabled(bool enabled){if(!enabled)cancelRange();selection_interaction_=enabled;setFocusPolicy(enabled?Qt::StrongFocus:Qt::NoFocus);}
+void NativeStoriesPhotoGrid::setPhoto(int index, QImage photo) {
+    if (index < 0 || index >= photoCount() || photo.isNull()) {
+        return;
+    }
+    photos_[index] = std::move(photo);
+    update(photoRect(index));
+}
 int NativeStoriesPhotoGrid::photoAt(QPoint point)const{for(int i=0;i<photoCount();++i)if(photoRect(i).contains(point))return i;return -1;}
 int NativeStoriesPhotoGrid::openableAt(QPoint point)const{
     if(!photoActivated)return -1;

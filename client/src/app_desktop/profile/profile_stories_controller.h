@@ -23,6 +23,7 @@ namespace telegram_like::client::app_desktop {
 
 class NativeStoriesPhotoGrid;
 class NativeStorySelectionBar;
+class ProfileStoryVideoThumbnails;
 enum class NativeStoryGridRangePhase;
 
 // Production own-Story projections. Preview metadata remains in the preview provider.
@@ -67,6 +68,7 @@ private:
     QPointer<QLabel> status_;
     QPointer<QPushButton> more_;
     QPointer<QScrollArea> scroll_;
+    QPointer<ProfileStoryVideoThumbnails> video_thumbnails_;
     std::shared_ptr<backend::ChatBackend> provider_;
     std::string actor_;
     std::function<bool()> context_valid_;
@@ -75,6 +77,7 @@ private:
     std::uint64_t source_generation_ = 0;
     std::vector<backend::StoryItem> stories_;
     std::vector<QImage> photos_;
+    std::vector<std::optional<qint64>> video_durations_;
     std::string next_before_;
     int pin_limit_ = 0;
     std::set<std::string> selected_ids_;

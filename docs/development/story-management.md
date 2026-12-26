@@ -304,8 +304,10 @@ load/media/write errors retain selection; malformed, duplicate, foreign-owner or
 cyclic pages do not become partial selectable authority. PNG previews share the
 existing bounded decoder (8 MiB, 8192-pixel dimensions, 240 by 350 scaled result).
 Placeholders are created on the GUI thread and decoding runs off it. Video IDs
-can be selected with the existing placeholder; decoded posters/duration remain
-separate work.
+remain selectable while a shared UI-owned queue progressively decodes their real
+MP4 bytes through `story_media(id, false)`. The existing media probe supplies the
+actual frame and duration; unavailable media retains an unknown-duration
+placeholder. No service schema or viewed marker changes are needed.
 
 The existing API checks now exercise real TCP permissions, all-own paging,
 ordered updates, full titles, no-op/save rollback, unchanged read/media state,
@@ -321,6 +323,20 @@ Compilation, native matrix, original raw frame inspection, shared preview
 regression, affected workflows, final overall regression and exact-head hosted
 platform acceptance are tracked separately in the idea-to-code ledger. This
 section does not claim those pending results or whole-stage completion. Member
-drag/sharing, decoded video posters, full independent viewer, complete pages/DPI,
+drag/sharing, full independent viewer, complete pages/DPI,
 system integration/install and both whole stages remain open; mobile and Wallet
 remain later work.
+
+Video preview work uses two application-owned workers and a sixty-four-result
+cache per current source. Only loaded metadata is scheduled; this cache limit
+does not bound the existing loaded grid's image storage. A completed preview
+replaces one grid image and updates duration without resetting selection, range
+gestures, focus, order, decorations or pending writes. The existing formatter and
+selection-mode badge suppression are retained. Failures do not replace page or
+save errors and are retried by reload/reopen rather than cached as successes.
+Owner/source cancellation prevents late publication and queued retired reads.
+Closing a page never joins the decoder; application quit clears only this queue
+and drains active work while Qt remains alive, processing non-user events needed
+by media teardown. The native album driver adds actual frame/time, gesture,
+invalid-media recovery, close/account and pending-work quit cases; their results
+and exact source/platform boundaries are recorded separately in the ledger.

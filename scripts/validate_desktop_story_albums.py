@@ -40,7 +40,8 @@ MEMBER_CASES = ("members-basic", "members-empty", "members-noop", "members-cance
                 "members-media-failure", "members-foreign", "members-duplicate", "members-cycle",
                 "members-rollback", "members-conflict", "members-drop", "members-close",
                 "members-covered", "members-switch", "members-read-close", "members-read-covered",
-                "members-read-switch")
+                "members-read-switch", "members-video-failure", "members-video-gesture",
+                "members-video-close", "members-video-switch", "members-video-quit")
 CASES = ("tabs", "empty", "reorder", "cancel", "rollback", "conflict", "drop", "load-failure",
          "refresh", "close", "covered", "switch") + CRUD_CASES + MEMBER_CASES
 
@@ -387,18 +388,23 @@ def run_members_case(args: argparse.Namespace, evidence: Path, kind: str, theme:
         original_dispatch = app.dispatch
         original_save = app.state.save_runtime_state
         writes, pages, faults, held, dropped, conflicts = [], [], [], [], [], []
+        video_reads = []
         stopped = threading.Event()
         read_hold = mode in ("members-read-close", "members-read-covered", "members-read-switch")
         write_hold = mode in ("members-close", "members-covered", "members-switch")
+        video_mode = mode.startswith("members-video")
+        video_hold = mode in ("members-video-gesture", "members-video-close", "members-video-switch", "members-video-quit")
 
         def dispatch(message: dict, **kwargs) -> dict:
             payload = message.get("payload", {})
             own = message.get("actor_user_id") == "u_alice"
             listing = own and message.get("type") == T.STORY_LIST_REQUEST.value and payload.get("section") == "album_candidates"
             writing = own and message.get("type") == T.STORY_ALBUM_MUTATE_REQUEST.value
-            holding = not held and ((listing and read_hold) or (writing and write_hold))
+            video_read = (own and pages and message.get("type") == T.STORY_MEDIA_REQUEST.value
+                          and payload.get("story_id") == add_id and video_mode)
+            holding = not held and ((listing and read_hold) or (writing and write_hold) or (video_read and video_hold))
             if holding:
-                held.append("read" if listing else "write")
+                held.append("video" if video_read else "read" if listing else "write")
                 (evidence / "members-held").write_text("ready", encoding="utf-8")
                 deadline = time.monotonic() + 3
                 while not (evidence / "members-release").is_file():
@@ -425,6 +431,18 @@ def run_members_case(args: argparse.Namespace, evidence: Path, kind: str, theme:
                     message=ServiceError(ErrorCode.UNKNOWN, "Owned candidate thumbnail failure"))
             else:
                 response = original_dispatch(message, **kwargs)
+            if video_read:
+                original = base64.b64decode(response["payload"]["content_b64"])
+                assert original == (ROOT / "scripts/fixtures/story-blue.mp4").read_bytes()
+                assert payload.get("mark_viewed") is False and response["payload"]["mime_type"] == "video/mp4"
+                corrupt = mode == "members-video-failure" and not faults
+                video_reads.append(dict(actor=message["actor_user_id"], request=deepcopy(payload),
+                    mime_type=response["payload"]["mime_type"], bytes=len(original),
+                    sha256=hashlib.sha256(original).hexdigest(), named_invalid_media_fixture=corrupt))
+                if corrupt:
+                    response["payload"]["content_b64"] = base64.b64encode(b"Owned unprobeable video fixture").decode("ascii")
+                    faults.append("video-decode")
+                    (evidence / "video-invalid-returned").write_text("ready", encoding="utf-8")
             if listing and not faults:
                 if mode == "members-foreign":
                     response["payload"]["stories"][0]["owner_user_id"] = "u_bob"
@@ -467,7 +485,7 @@ def run_members_case(args: argparse.Namespace, evidence: Path, kind: str, theme:
                 if mode != "members-empty":
                     own = [request(alice, T.STORY_PUBLISH_REQUEST, options, "story_updated")["story_id"] for _ in range(2)]
                     count = 100 if mode == "members-limit" else 52 if mode in ("members-paging", "members-cycle") else 2
-                    own.extend(seed_archive(app, alice, count, video=mode == "members-video"))
+                    own.extend(seed_archive(app, alice, count, video=video_mode))
                 candidates = candidate_rows(alice)
                 candidate_ids = [row["story_id"] for row in candidates]
                 initial_ids = []
@@ -476,7 +494,7 @@ def run_members_case(args: argparse.Namespace, evidence: Path, kind: str, theme:
                 if candidates:
                     initial_ids = candidate_ids[2:] if mode == "members-limit" else [candidate_ids[-1], candidate_ids[0]]
                     add_id = next(identifier for identifier in candidate_ids if identifier not in initial_ids)
-                    if mode == "members-video":
+                    if video_mode:
                         add_id = next(row["story_id"] for row in candidates if row["mime_type"] == "video/mp4")
                         initial_ids = [identifier for identifier in initial_ids if identifier != add_id]
                     if mode == "members-limit":
@@ -514,6 +532,16 @@ def run_members_case(args: argparse.Namespace, evidence: Path, kind: str, theme:
                 "--port", str(endpoint[1]), "--user", "alice", "--password", "alice_pw", "--device", "album-members-native",
                 "--cache-file", "", "--smoke-save-dir", str(evidence)]
             started = time.monotonic()
+            quit_release = None
+            if mode == "members-video-quit":
+                def release_at_quit() -> None:
+                    while not stopped.wait(.005):
+                        if (evidence / "video-quit-armed").is_file():
+                            if not stopped.wait(.1):
+                                (evidence / "members-release").write_text("ready", encoding="utf-8")
+                            return
+                quit_release = threading.Thread(target=release_at_quit)
+                quit_release.start()
             try:
                 with patch.object(app, "dispatch", side_effect=dispatch), patch.object(app.state, "save_runtime_state", side_effect=save):
                     result = subprocess.run(command, cwd=ROOT, env=environment, capture_output=True,
@@ -529,11 +557,14 @@ def run_members_case(args: argparse.Namespace, evidence: Path, kind: str, theme:
                 raise
             finally:
                 stopped.set()
+                if quit_release:
+                    quit_release.join()
                 if "output" in locals():
                     (evidence / "original-native.log").write_text(output, encoding="utf-8")
                     (evidence / "original-native-status.json").write_text(json.dumps(status, indent=2) + "\n")
                 (evidence / "service-observations.json").write_text(json.dumps(dict(
-                    writes=writes, pages=pages, faults=faults, held=held, dropped=dropped, conflicts=conflicts), indent=2) + "\n")
+                    writes=writes, pages=pages, faults=faults, held=held, dropped=dropped,
+                    conflicts=conflicts, video_reads=video_reads), indent=2) + "\n")
             print(output, end="", flush=True)
             assert result.returncode == 0 and "[ok] actual native Story albums " + mode in output
             qt = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", output)
@@ -543,12 +574,18 @@ def run_members_case(args: argparse.Namespace, evidence: Path, kind: str, theme:
                        and row["payload"]["operation"] == "update"
                        and row["payload"]["album_id"] == initial["albums"][0]["album_id"]
                        and row["payload"]["title"] == "L" * 48 for row in writes)
-            read_only = read_hold or mode in ("members-noop", "members-cancel", "members-empty")
+            read_only = read_hold or mode in ("members-noop", "members-cancel", "members-empty",
+                                            "members-video-close", "members-video-switch", "members-video-quit")
             expected_writes = 0 if read_only else 2 if mode in ("members-paging", "members-cycle", "members-rollback") else 1
             assert len(writes) == expected_writes
             assert len(dropped) == int(mode == "members-drop")
             assert len(conflicts) == int(mode == "members-conflict")
-            assert len(held) == int(read_hold or write_hold)
+            assert len(held) == int(read_hold or write_hold or video_hold)
+            if video_mode:
+                assert video_reads and len(faults) == int(mode == "members-video-failure")
+            if mode == "members-video-quit":
+                drain = json.loads((evidence / "video-quit-drained.json").read_text())
+                assert drain["active_before"] > 0 and drain["active_after"] == 0 and drain["released"]
             with Peer(endpoint) as alice:
                 alice.login("alice")
                 final = albums(alice)
@@ -580,7 +617,7 @@ def run_members_case(args: argparse.Namespace, evidence: Path, kind: str, theme:
             platform=args.platform, font_directory=environment.get("QT_QPA_FONTDIR"),
             images_personally_viewed=False, durable_reload=True, native_members_case=True,
             named_response_fixture=mode in ("members-foreign", "members-duplicate", "members-cycle"),
-            boundary="Actual own member UI/Core/TCP/durable update and catalogue; explicit named clock/media/save/drop/hold/malformed-response fixtures. Video uses existing placeholder. Original images require separate inspection; drag/sharing/posters/full viewer/system/install/whole stages remain open.")
+            boundary="Actual own member UI/Core/TCP/durable update and catalogue; video cases use actual decoded MP4 frame/time with named invalid/held media fixtures. Other clock/save/drop/hold/malformed-response controls are explicit. Original images require separate inspection; drag/sharing/full viewer/system/install/whole stages remain open.")
         (evidence / "verification.json").write_text(json.dumps(proof, indent=2) + "\n")
         return proof
 

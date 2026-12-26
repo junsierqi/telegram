@@ -151,6 +151,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_stories_controller.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_story_media.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_story_media.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_story_video_thumbnails.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_story_video_thumbnails.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_story_album_members_controller.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_story_album_members_controller.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_story_collections_controller.cpp"
