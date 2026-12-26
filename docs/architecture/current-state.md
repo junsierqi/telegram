@@ -704,3 +704,17 @@ pending. Original5f Windows failure and current4f feedback are retained.
 Details: `docs/development/native-audio-ownership.md`. Complete desktop/Python
 stages, remaining Story/archive/forward/channel UI, system integration and
 installation delivery remain open. Android/iOS and Wallet keep their later order.
+
+### TASK-463 / REQ-170: real own Recent Stories source
+
+Own-profile Recent now has a dedicated Qt controller backed by the existing
+authenticated active/media APIs and shared Qt-free Story order helpers. It
+fetches every active page, renders three actual image/video previews and opens
+the existing player directly. Refresh/error/retry and account/page lifetime
+guards are implemented. No production Python protocol or Core interface was
+changed. Development TCP JSON/SQLite/public CLI, physical PostgreSQL and native
+results are recorded in the ledger. Final actual/full candidate builds, raw
+frame review, original regressions, overall sweep and exact-head hosted
+platform evidence have separate acceptance records.
+This does not accept the full viewer or either of the first two whole stages.
+Android/iOS remain stage three; Wallet remains stage four and is not implemented.

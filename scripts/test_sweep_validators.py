@@ -418,6 +418,23 @@ class ValidatorSweepTest(unittest.TestCase):
         self.args.qt_bin = None
         self.assertIn("SKIP_NO_QT", self.plan(name).skip)
 
+    def test_story_recent_api_and_native_routes(self) -> None:
+        api = self.plan("validate_story_recent.py")
+        self.assertFalse(api.skip)
+        self.assertNotIn("--binary", api.command)
+        self.assertIn("--evidence-dir", api.command)
+        name = "validate_desktop_story_recent.py"
+        self.assertIn("SKIP_NO_BINARY", self.plan(name).skip)
+        binary = self.binary("app_desktop")
+        for platform in ("win32", "linux", "darwin"):
+            plan = self.plan(name, platform=platform)
+            self.assertFalse(plan.skip)
+            self.assertEqual(plan.command[plan.command.index("--binary") + 1], str(binary))
+            self.assertIn("--qt-bin", plan.command)
+            self.assertEqual(plan.command[plan.command.index("--case") + 1], "photo")
+        self.args.qt_bin = None
+        self.assertIn("SKIP_NO_QT", self.plan(name).skip)
+
     def test_story_management_native_never_falls_back_to_api_only(self) -> None:
         name = "validate_desktop_story_management.py"
         self.assertIn("SKIP_NO_BINARY", self.plan(name).skip)

@@ -6234,3 +6234,21 @@ pending. Original5f Windows failure and current4f feedback are retained.
 Details: `docs/development/native-audio-ownership.md`. Complete desktop/Python
 stages, remaining Story/archive/forward/channel UI, system integration and
 installation delivery remain open. Android/iOS and Wallet keep their later order.
+
+### TASK-463 / REQ-170: real own Recent Stories
+
+Connect the own-profile Recent row through its Qt adapter, existing Qt-free
+Story ordering, authenticated Python active/media APIs and durable storage.
+Keep all active records including those hidden from Profile; follow 50-item
+pages, ignore profile pin order, show three newest actual previews and enter
+the existing player directly. Verify errors/Retry, actual 15-second refresh,
+close/cover/account replacement and real image/video navigation.
+
+Accept development TCP JSON/SQLite, public CLI replacement, owned physical
+PostgreSQL and normal Qt 6.11.3 builds separately from final actual/full candidate
+runtime, raw frame review, original regressions, overall sweep and later
+exact-head Windows/Linux/macOS CI. The ledger holds the observed status of
+each check. Preserve original failed development checks separately. Full reference viewer/UI,
+system integration and installation still require their own acceptance.
+Neither desktop stage one nor Python stage two is complete. Mobile stage
+three and Wallet stage four remain deferred.

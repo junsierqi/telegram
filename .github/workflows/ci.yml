@@ -319,6 +319,12 @@ jobs:
           set -o pipefail
           python scripts/validate_desktop_story_archive.py --binary build-linux/client/src/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --platform offscreen --evidence-dir artifacts/platform-story-management/archive-native 2>&1 | tee platform-story-archive-native.log
 
+      - name: Verify real Story recent through native UI
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          python scripts/validate_desktop_story_recent.py --binary build-linux/client/src/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --platform offscreen --evidence-dir artifacts/platform-story-management/recent-native 2>&1 | tee platform-story-recent-native.log
+
       - name: Verify compiled and loaded Qt with native GUI
         env:
           QT_QPA_PLATFORM: offscreen
@@ -545,6 +551,12 @@ jobs:
         run: |
           set -o pipefail
           python scripts/validate_desktop_story_archive.py --binary build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --platform offscreen --evidence-dir artifacts/platform-story-management/archive-native 2>&1 | tee platform-story-archive-native.log
+
+      - name: Verify real Story recent through native UI
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          python scripts/validate_desktop_story_recent.py --binary build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --platform offscreen --evidence-dir artifacts/platform-story-management/recent-native 2>&1 | tee platform-story-recent-native.log
 
       - name: Verify compiled and loaded Qt with native GUI
         env:
@@ -778,6 +790,12 @@ jobs:
         shell: cmd
         run: |
           python scripts\validate_desktop_story_archive.py --binary build\client\src\Release\app_desktop.exe --qt-bin "%QT_ROOT_DIR%\bin" --expected-qt-version 6.11.3 --platform offscreen --evidence-dir artifacts\windows-story-management\archive-native || exit /b 1
+
+      - name: Verify real Story recent through native UI
+        if: success() || failure()
+        shell: cmd
+        run: |
+          python scripts\validate_desktop_story_recent.py --binary build\client\src\Release\app_desktop.exe --qt-bin "%QT_ROOT_DIR%\bin" --expected-qt-version 6.11.3 --platform offscreen --evidence-dir artifacts\windows-story-management\recent-native || exit /b 1
 
       - name: Retain Windows Story management evidence
         if: always()
@@ -1026,6 +1044,7 @@ jobs:
           python scripts/validate_story_management.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-management 2>&1 | tee artifacts/postgres/story-management.log
           python scripts/validate_story_pinning.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-pins 2>&1 | tee artifacts/postgres/story-pins.log
           python scripts/validate_story_archive.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-archive 2>&1 | tee artifacts/postgres/story-archive.log
+          python scripts/validate_story_recent.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-recent 2>&1 | tee artifacts/postgres/story-recent.log
 
       - name: Verify isolated PostgreSQL backup and restore
         if: success() || failure()

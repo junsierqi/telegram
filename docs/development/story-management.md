@@ -149,3 +149,34 @@ PostgreSQL. The existing native management validator includes pin/unpin and
 named save/reply-loss fixtures in both themes and persistence modes. Retain raw
 frames and inspect them separately. These checks cover this bounded feature;
 remaining Story, full-page UI, OS, installation and stage acceptance continue.
+
+## TASK-463: own Recent Stories source
+
+The own-profile Recent row now reads the authenticated active collection, follows
+all natural 50-row pages, and opens the existing Story player directly. It uses
+the Qt-free ordering/first-selection helpers. Profile pins do not change the
+active order; active items hidden from Profile remain in Recent. The newest
+three real PNG/video previews, 15-second refresh, explicit error/Retry and
+closed/covered/retired-account guards belong to the Qt adapter. Python retains
+account authority and persistence; existing API fields are unchanged.
+
+The source reference is Telegram Desktop 7.4.4 `makeRecentButton` in
+`info/stories/info_stories_inner_widget.cpp` (403-467). Own Stories are already
+read in the service, matching that reference row's zero unread count. This does
+not introduce an own unread state.
+
+`validate_story_recent.py` checks actual TCP JSON/SQLite and optional owned
+PostgreSQL, 52 active records, visibility/order, unchanged read/view state, real
+video bytes and public CLI process replacement. `validate_desktop_story_recent.py`
+has ten native cases across JSON/SQLite and both themes: photo, video,
+pagination, empty, load-failure, preview-failure, refresh, close, covered and
+account switch. CI runs the full native matrix on Windows, Linux and each macOS
+architecture, retains original frames/logs, and runs the owned PostgreSQL API.
+The sweep runs a named bounded photo case and reports missing binaries/Qt
+explicitly. The ledger records development results separately from final normal
+actual/full candidate builds, affected regressions, personally reviewed raw
+frames, the current overall sweep and exact-head hosted acceptance.
+
+The complete independent reference viewer, its chrome/actions, sharing,
+channels, albums, full-page geometry, system integration and installation are
+separate unfinished work. Desktop stage one and Python stage two remain open.

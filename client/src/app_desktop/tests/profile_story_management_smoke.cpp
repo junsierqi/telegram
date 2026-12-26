@@ -4,6 +4,7 @@
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/profile/profile_stories_controller.h"
+#include "app_desktop/profile/profile_story_collections_controller.h"
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -26,6 +27,7 @@
 #include <QScrollBar>
 #include <QTimer>
 
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -655,5 +657,252 @@ void verify_story_archive(const ProfileStoriesSmokeActions& actions) {
     profile_scroll->ensureWidgetVisible(profile->findChild<QWidget*>("profileModalStories"));
     capture(profile, "parent-after");
     std::cout << "[ok] actual native Story archive " << mode.toStdString() << '\n';
+}
+void verify_story_recent(const ProfileStoriesSmokeActions& actions) {
+    const QDir folder(actions.evidence);
+    QFile input(folder.filePath("profile-stories-input.json"));
+    require(input.open(QIODevice::ReadOnly), "Owned recent input missing");
+    const auto mode = QJsonDocument::fromJson(input.readAll()).object().value("case").toString().mid(7);
+    require(QStringList{"photo", "video", "pagination", "empty", "load-failure", "preview-failure",
+        "refresh", "close", "covered", "switch"}.contains(mode), "Unknown native recent scenario");
+    require(actions.host && actions.open_profile && actions.active, "Actual recent native hooks missing");
+    const auto signal = [&](const QString& name) {
+        QFile file(folder.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Owned recent signal failed");
+    };
+    const auto exists = [&](const QString& name) { return QFile::exists(folder.filePath(name)); };
+    const auto capture = [&](QWidget* widget, const QString& name) {
+        settle(50);
+        require(widget && widget->grab().save(folder.filePath("recent-" + name + ".png")),
+            "Actual recent raw frame missing");
+    };
+    QPointer<QDialog> profile(actions.open_profile());
+    require(profile, "Actual recent My Profile missing");
+    const QPointer<ProfileStoryCollectionsController> controller(dynamic_cast<ProfileStoryCollectionsController*>(
+        profile->findChild<QObject*>("projectStoryCollectionsController")));
+    const QPointer<NativeSettingsRow> row(dynamic_cast<NativeSettingsRow*>(
+        profile->findChild<QWidget*>("profileStoryRecent")));
+    const QPointer<NativeStoryRecentThumbnails> strip(dynamic_cast<NativeStoryRecentThumbnails*>(
+        profile->findChild<QWidget*>("profileStoryRecentThumbnails")));
+    auto* status = profile->findChild<QLabel*>("profileStoryCollectionsStatus");
+    auto* retry = profile->findChild<QPushButton*>("profileStoryCollectionsRetry");
+    auto* scroll = profile->findChild<QScrollArea*>("profileModalScroll");
+    require(controller && row && strip && status && retry && scroll, "Actual recent projection missing");
+    bool periodic_refresh = false;
+    for (auto* timer : controller->findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (timer->interval() == 15000) {
+            periodic_refresh = true;
+            if (mode != "refresh") {
+                timer->stop();
+            }
+        }
+    }
+    require(periodic_refresh, "Recent15s refresh policy missing");
+    const auto save_source = [&](const QString& name, const std::vector<backend::StoryItem>& source) {
+        QJsonArray rows;
+        for (const auto& item : source) {
+            rows.push_back(QJsonObject{{"story_id", QString::fromStdString(item.id)},
+                {"owner_user_id", QString::fromStdString(item.owner_user_id)},
+                {"publication_order", qint64(item.publication_order)}, {"read", item.read},
+                {"viewed", item.viewed}, {"on_profile", item.on_profile}});
+        }
+        QFile file(folder.filePath("recent-source-" + name + ".json"));
+        require(file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(rows).toJson()) > 0,
+            "Actual recent source proof missing");
+    };
+    if (mode == "load-failure") {
+        require(wait([&] { return !controller->pending() && status->isVisible()
+                && status->text().contains("Recent stories"); }), "Recent load failure lost explicit error");
+        require(row->isHidden() && controller->recent_snapshot().empty(), "Unconfirmed recent data became success");
+        scroll->ensureWidgetVisible(retry);
+        capture(profile, "error");
+        require(retry->isVisible() && retry->isEnabled(), "Recent initial retry unavailable");
+        retry->click();
+    }
+    if (mode == "empty") {
+        require(wait([&] { return !controller->pending(); }), "Recent empty query did not finish");
+        require(controller->recent_snapshot().empty() && row->isHidden() && strip->count() == 0
+            && !status->isVisible(), "Actual empty recent state was fabricated or exposed foreign/expired data");
+        save_source("after", controller->recent_snapshot());
+        capture(profile, "empty");
+        profile->reject();
+        std::cout << "[ok] actual native Story recent " << mode.toStdString() << '\n';
+        return;
+    }
+    const auto count = mode == "pagination" ? 52 : 3;
+    require(wait([&] { return !controller->pending() && row->isVisible()
+        && controller->recent_snapshot().size() == std::size_t(count) && strip->count() == 3; }),
+        "Real complete recent source/newest-three row missing");
+    const auto before = controller->recent_snapshot();
+    for (std::size_t index = 0; index < before.size(); ++index) {
+        require(before[index].owner_user_id == "u_alice" && before[index].read && before[index].viewed,
+            "Recent source lost own actor/read authority");
+        if (index) {
+            require(before[index - 1].publication_order < before[index].publication_order,
+                "Recent source was truncated, duplicated or ordered by profile pins");
+        }
+    }
+    save_source("before", before);
+    scroll->ensureWidgetVisible(row);
+    settle(50);
+    require(row->visibleRegion().boundingRect().height() > 16, "Recent row outside real viewport");
+    capture(profile, "before");
+    if (mode == "preview-failure") {
+        signal("recent-preview-ready");
+        require(wait([&] { return exists("recent-preview-published"); }), "Recent preview fixture publication missing");
+        controller->refresh();
+        require(wait([&] { return !controller->pending() && controller->recent_snapshot().size() == 4
+                && status->isVisible() && status->text().contains("previews"); }),
+            "Recent preview failure hid real source or omitted retry error");
+        require(row->isVisible() && strip->count() == 3, "Recent partial media failure removed valid data");
+        scroll->ensureWidgetVisible(retry);
+        capture(profile, "error");
+        retry->click();
+        require(wait([&] { return !controller->pending() && !status->isVisible(); }), "Recent preview retry did not recover");
+    } else if (mode == "close" || mode == "covered" || mode == "switch") {
+        signal("recent-refresh-ready");
+        controller->refresh();
+        require(wait([&] { return exists("recent-read-held"); }), "Real recent read was not held");
+        QPointer<QDialog> cover;
+        QPointer<QDialog> replacement;
+        QPointer<ProfileStoryCollectionsController> replacement_source;
+        if (mode == "close") {
+            profile->reject();
+        } else if (mode == "covered") {
+            cover = actions.cover();
+            require(cover && actions.active() == cover, "Recent unrelated cover missing");
+        } else {
+            actions.switch_account();
+            QFile witness(folder.filePath("management-account-switch.json"));
+            require(witness.open(QIODevice::ReadOnly), "Recent actual account witness missing");
+            const auto account = QJsonDocument::fromJson(witness.readAll()).object();
+            require(account.value("target_actor").toString() == "u_bob", "Recent target account incorrect");
+            for (const auto* field : {"provider_changed", "session_changed", "generation_changed", "source_retained",
+                     "source_store_preserved", "independent_store", "canonical_target", "source_request_pending"}) {
+                require(account.value(QLatin1String(field)).toBool(), "Recent account/session/store isolation failed");
+            }
+            replacement = actions.open_profile();
+            replacement_source = replacement ? dynamic_cast<ProfileStoryCollectionsController*>(
+                replacement->findChild<QObject*>("projectStoryCollectionsController")) : nullptr;
+            require(replacement && replacement_source && wait([&] {
+                return replacement_source->recent_snapshot().size() == 2;
+            }), "Recent switch did not load Bob's independent source");
+        }
+        signal("recent-read-release");
+        require(wait([&] { return exists("recent-read-released"); }), "Recent held reply release missing");
+        if (mode == "close" || mode == "switch") {
+            settle(500);
+            require(!profile || !profile->isVisible(), "Retired recent source reopened");
+            require(!controller || controller->recent_snapshot().empty(), "Closed recent source stayed available");
+            if (replacement_source) {
+                const auto source = replacement_source->recent_snapshot();
+                require(source.size() == 2 && std::all_of(source.begin(), source.end(), [](const auto& item) {
+                    return item.owner_user_id == "u_bob";
+                }), "Late Alice read replaced Bob's source");
+                save_source("after", source);
+                capture(replacement, "after-switch");
+                replacement->reject();
+            }
+            std::cout << "[ok] actual native Story recent " << mode.toStdString() << '\n';
+            return;
+        }
+        require(wait([&] { return !controller->pending(); }), "Covered recent read did not settle");
+        require(actions.active() == cover, "Recent read dismissed an unrelated covering sheet");
+        capture(cover, "cover");
+        cover->reject();
+    } else {
+        if (mode == "video") {
+            const auto poster_ready = [&] {
+                const auto image = strip->grab().toImage();
+                int pixels = 0;
+                for (int y = 0; y < image.height(); ++y) {
+                    for (int x = 0; x < image.width(); ++x) {
+                        const auto color = image.pixelColor(x, y);
+                        pixels += color.blue() > 230 && color.red() < 30 && color.green() < 30;
+                    }
+                }
+                return pixels > 12;
+            };
+            require(wait(poster_ready), "Real recent MP4 poster never reached the thumbnail strip");
+            capture(profile, "video-row");
+        }
+        row->click();
+        QPointer<QDialog> player_page(actions.active());
+        require(player_page && player_page->objectName() == "projectStoryPhoto", "Recent entry retained generic list");
+        const QPointer<NativeStoriesPhotoViewer> viewer(dynamic_cast<NativeStoriesPhotoViewer*>(
+            player_page->findChild<QWidget*>("projectStoryViewer")));
+        require(viewer && wait([&] { return viewer->currentPhoto().id == QString::fromStdString(before.front().id); }),
+            "Recent direct player did not select first authoritative unread/all-read story");
+        require(viewer->counterText() == QString::fromUtf8(" • 1/%1").arg(count), "Recent player source was incomplete");
+        if (mode == "video") {
+            StoryActivationRecorder activation;
+            QElapsedTimer clock;
+            clock.start();
+            const auto await_frame = [&](const std::function<bool()>& predicate) {
+                while (!predicate() && clock.elapsed() < 8000) {
+                    settle(5);
+                }
+                return predicate();
+            };
+            require(await_frame([&] { return viewer && viewer->currentPhoto().video
+                && viewer->currentPhoto().video->cached; }), "Recent real MP4 bytes were not loaded");
+            activation.begin_settle();
+            require(await_frame([&] { return activation.settled(); }), "Recent owned activation did not settle");
+            QApplication::setActiveWindow(actions.host->window());
+            require(await_frame([&] { return viewer && !viewer->currentMediaFrame().isNull(); }), "Recent MP4 did not decode");
+            require(viewer->playbackRunning(), "Recent active video did not run");
+            QApplication::setActiveWindow(nullptr);
+            require(!viewer->playbackRunning(), "Recent inactive video did not pause");
+            QApplication::setActiveWindow(actions.host->window());
+            require(viewer->playbackRunning(), "Recent reactivated video did not resume");
+            activation.save(folder.filePath("recent-media-activation.json"));
+            viewer->setPaused(true);
+            capture(viewer, "viewer-video");
+            viewer->step(1);
+            require(wait([&] { return viewer->currentIndex() == 1 && viewer->imageReady(); }),
+                "Recent source failed video-to-PNG navigation");
+        } else {
+            require(wait([&] { return viewer->imageReady(); }), "Recent real PNG did not decode");
+            viewer->setPaused(true);
+        }
+        capture(viewer, "viewer-photo");
+        if (mode == "pagination") {
+            for (int index = 1; index < 52; ++index) {
+                viewer->step(1);
+                require(wait([&] { return viewer && viewer->currentIndex() == index && viewer->imageReady(); }),
+                    "Recent complete source navigation failed");
+                viewer->setPaused(true);
+            }
+            require(wait([&] { return viewer->currentPhoto().id == QString::fromStdString(before.back().id)
+                && viewer->imageReady(); }), "Recent tail after first50 was unreachable");
+            require(viewer->counterText() == QString::fromUtf8(" • 52/52"), "Recent complete pagination counter incorrect");
+            capture(viewer, "tail");
+        } else if (mode == "refresh") {
+            const auto old_first = before.front().id;
+            signal("recent-refresh-ready");
+            require(wait([&] { return exists("recent-source-changed"); }), "Actual recent source mutation fixture missing");
+            QElapsedTimer clock;
+            clock.start();
+            const auto refreshed = [&] {
+                const auto source = controller->recent_snapshot();
+                return source.size() == 3 && source.front().id != old_first && viewer
+                    && viewer->currentPhoto().id != QString::fromStdString(old_first) && viewer->imageReady();
+            };
+            while (!refreshed() && clock.elapsed() < 18000) {
+                settle(5);
+            }
+            require(refreshed(), "Recent actual15s refresh kept removed source or stale player selection");
+            capture(viewer, "refreshed");
+        }
+        viewer->close();
+        require(wait([&] { return profile && profile->isVisible() && actions.active() == profile; }),
+            "Recent player close lost its origin profile");
+    }
+    save_source("after", controller->recent_snapshot());
+    scroll->ensureWidgetVisible(row);
+    capture(profile, "after");
+    profile->reject();
+    require(!controller || controller->recent_snapshot().empty(), "Finished recent profile retained usable source");
+    std::cout << "[ok] actual native Story recent " << mode.toStdString() << '\n';
 }
 } // namespace telegram_like::client::app_desktop

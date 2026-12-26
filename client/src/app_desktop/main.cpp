@@ -25,6 +25,7 @@
 #include "app_desktop/desktop_profile_header.h"
 #include "app_desktop/profile/personal_channel_card.h"
 #include "app_desktop/profile/profile_stories_controller.h"
+#include "app_desktop/profile/profile_story_collections_controller.h"
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/desktop_media_playback.h"
 #include "app_desktop/calls/call_membership_controller.h"
@@ -24599,28 +24600,33 @@ protected:
         if (!page || !uses_project_backend()) {
             return;
         }
-        const auto current = account_dialog_context(page);
-        const auto actor = store_.current_user_id();
-        const QPointer<NativeSettingsRow> archive = dynamic_cast<NativeSettingsRow*>(
-            page->findChild<QWidget*>("profileStoryArchive"));
-        const QPointer<NativeSettingsRow> recent = dynamic_cast<NativeSettingsRow*>(
-            page->findChild<QWidget*>("profileStoryRecent"));
-        run_project_invite_task(page, [actor](auto& api) {
-            return std::pair{api.list_stories(actor, "archive"), api.list_stories(actor, "active")};
-        }, [archive, recent, current](const auto& result) {
-            if (!current()) {
-                return;
+        auto* controller = dynamic_cast<desktop_ui::ProfileStoryCollectionsController*>(
+            page->findChild<QObject*>("projectStoryCollectionsController"));
+        if (!controller) {
+            const auto current = account_dialog_context(page);
+            controller = new desktop_ui::ProfileStoryCollectionsController(
+                page, client_, store_.current_user_id(), current);
+            const auto guarded = QPointer<desktop_ui::ProfileStoryCollectionsController>(controller);
+            controller->open_story = [this, parent = QPointer<QDialog>(page), current, guarded]
+                (const backend::StoryItem& item) {
+                if (!parent || !guarded || !current() || !modal_host_ || modal_host_->activeDialog() != parent) {
+                    return;
+                }
+                show_project_story_photo(item, [guarded] {
+                    if (guarded) {
+                        guarded->refresh();
+                    }
+                }, [guarded] {
+                    return guarded ? guarded->recent_snapshot() : std::vector<backend::StoryItem>{};
+                });
+            };
+            if (auto* retry = page->findChild<QPushButton*>("profileStoryCollectionsRetry")) {
+                style_native_box_button(retry);
             }
-            if (archive) {
-                archive->setVisible(result.first.ok && !result.first.stories.empty());
-                archive->setToolTip(result.first.ok ? QString() : qstr(result.first.error_message));
-            }
-            if (recent) {
-                recent->setVisible(result.second.ok && !result.second.stories.empty());
-                recent->setToolTip(result.second.ok ? QString() : qstr(result.second.error_message));
-            }
-        }, false);
+        }
+        controller->refresh();
     }
+
 
     void show_profile_reference_dialog() {
         request_project_birthday();
@@ -24679,7 +24685,10 @@ protected:
         auto* recent=new NativeSettingsRow("Recent Stories",{},line_icon("story_recent",32,native_settings_body_ink()));recent->setObjectName("profileStoryRecent");recent->setProperty("nativeSettingsIcon","story_recent");recent->setProperty("nativeSettingsIconTone","body");recent->setFixedHeight(38);recent->setProperty("nativeSettingsTextFontSize",13);recent->setProperty("nativeSettingsTextLeft",79);recent->setProperty("nativeSettingsTextTop",10);recent->setProperty("nativeSettingsIconSize",32);recent->setProperty("nativeSettingsIconLeft",20);recent->setTrailingChevron(false);recent->setStyleSheet("QPushButton {background:transparent;border:none;padding:0;min-height:0;}");recent->hide();contentLayout->addWidget(recent);auto* strip=new desktop_ui::NativeStoryRecentThumbnails(recent);strip->setObjectName("profileStoryRecentThumbnails");
         QObject::connect(recent,&QPushButton::clicked,dlg,[this,page=QPointer<QDialog>(dlg),valid,provider,actor,scope]{if(!page||!valid())return;
             if (uses_project_backend()) {
-                show_project_story_collection({}, false, "active");
+                if (auto* controller = dynamic_cast<desktop_ui::ProfileStoryCollectionsController*>(
+                        page->findChild<QObject*>("projectStoryCollectionsController"))) {
+                    controller->open_recent();
+                }
                 return;
             }
             const auto value=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(!value||!value->current||value->current->ids.empty())return;const auto& current=*value->current;open_own_story_viewer(page,qstr(current.first_unread_id.empty()?current.ids.front():current.first_unread_id),OwnStoryCollection::Recent);});
@@ -52832,7 +52841,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         controller = archive_controller;
                     }
                 }
-                const bool pending = controller && controller->management_pending();
+                const auto* collections = profile->data()
+                    ? dynamic_cast<desktop_ui::ProfileStoryCollectionsController*>(
+                        profile->data()->findChild<QObject*>("projectStoryCollectionsController")) : nullptr;
+                const bool recent_read = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("recent-read-held"));
+                const bool pending = recent_read ? collections && collections->pending()
+                    : controller && controller->management_pending();
                 if (!pending || !active_account_connection_ || !source_runtime || !source_runtime->session()->valid()) {
                     throw std::runtime_error("Owned pending Story source account missing");
                 }
