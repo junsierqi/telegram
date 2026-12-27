@@ -1,0 +1,330 @@
+#include "app_desktop/sharing/story_album_sharing_controller.h"
+
+#include "backend/story_album_link.h"
+
+#include <QPointer>
+#include <QString>
+#include <algorithm>
+#include <set>
+
+namespace telegram_like::client::app_desktop {
+namespace {
+
+using Recipient = StoryAlbumSharingController::Recipient;
+
+backend::AckResult check_targets(backend::ChatBackend& provider,
+    const std::vector<Recipient>& recipients, const std::string& text,
+    const backend::MessageSendOptions& options, const backend::TextFormatting& formatting,
+    std::vector<Recipient>* allowed = nullptr) {
+    for (std::size_t offset = 0; offset < recipients.size(); offset += 100) {
+        std::vector<backend::TextSendTarget> batch;
+        const auto end = (std::min)(offset + 100, recipients.size());
+        for (auto index = offset; index < end; ++index) {
+            batch.push_back(recipients[index].target);
+        }
+        const auto result = provider.preflight_text_send(batch, text, options, formatting);
+        if (!result.ok) {
+            return {false, result.error_code, result.error_message};
+        }
+        if (result.checks.size() != batch.size()) {
+            return {false, "bad_response", "The send permissions could not be confirmed."};
+        }
+        for (std::size_t index = 0; index < batch.size(); ++index) {
+            const auto& check = result.checks[index];
+            if (check.target != batch[index]) {
+                return {false, "bad_response", "The send permissions refer to another chat."};
+            }
+            if (allowed) {
+                if (check.allowed) {
+                    allowed->push_back(recipients[offset + index]);
+                }
+            } else if (!check.allowed) {
+                return {false, check.error_code, recipients[offset + index].name + ": " + check.error_message};
+            }
+        }
+    }
+    return {true, {}, {}};
+}
+
+std::vector<Recipient> collect_recipients(const backend::SyncResult& sync,
+    const backend::ContactListResult& contacts, const std::string& actor,
+    const std::vector<std::string>& blocked) {
+    std::vector<Recipient> result;
+    std::set<std::string> users;
+    std::set<std::string> conversations;
+    const auto add_user = [&](const std::string& user, const std::string& name) {
+        if (std::find(blocked.begin(), blocked.end(), user) == blocked.end() && users.insert(user).second) {
+            result.push_back({"u:" + user, {{}, user}, user, user == actor ? "Saved Messages" : name, user == actor});
+        }
+    };
+    for (const auto& peer : sync.conversations) {
+        if (peer.conversation_id.empty() || peer.peer_kind == "service"
+            || !conversations.insert(peer.conversation_id).second) {
+            continue;
+        }
+        const bool direct = peer.peer_kind == "user" || peer.peer_kind == "saved";
+        std::string user;
+        if (direct) {
+            for (const auto& participant : peer.participant_user_ids) {
+                if (participant != actor) {
+                    user = participant;
+                    break;
+                }
+            }
+            if (user.empty()) {
+                user = actor;
+            }
+            if (std::find(blocked.begin(), blocked.end(), user) != blocked.end() || !users.insert(user).second) {
+                continue;
+            }
+        }
+        auto name = user == actor ? std::string("Saved Messages") : peer.title;
+        if (!user.empty()) {
+            const auto contact = std::find_if(contacts.contacts.begin(), contacts.contacts.end(),
+                [&](const auto& value) { return value.user_id == user; });
+            if (contact != contacts.contacts.end()) {
+                name = contact->display_name;
+            }
+        }
+        result.push_back({"c:" + peer.conversation_id, {peer.conversation_id, {}}, user, name, user == actor});
+    }
+    add_user(actor, "Saved Messages");
+    for (const auto& contact : contacts.contacts) {
+        add_user(contact.user_id, contact.display_name);
+    }
+    std::stable_partition(result.begin(), result.end(), [](const auto& value) { return value.saved; });
+    return result;
+}
+
+} // namespace
+
+StoryAlbumSharingController::StoryAlbumSharingController(QObject* parent,
+    std::shared_ptr<backend::ChatBackend> provider, std::string owner, std::string album,
+    std::function<bool()> context_valid)
+    : QObject(parent), provider_(std::move(provider)), actor_(provider_->user_id()),
+      session_(provider_->session_id()), owner_(std::move(owner)), album_(std::move(album)),
+      context_valid_(std::move(context_valid)), requests_(this), cancelled_(std::make_shared<std::atomic<bool>>(false)) {
+    setObjectName("projectStoryAlbumSharingController");
+}
+
+StoryAlbumSharingController::~StoryAlbumSharingController() {
+    requests_.invalidate();
+    cancelled_->store(true);
+}
+
+bool StoryAlbumSharingController::valid() const {
+    return !cancelled_->load() && context_valid_() && provider_->user_id() == actor_
+        && provider_->session_id() == session_;
+}
+
+void StoryAlbumSharingController::cancel() {
+    cancelled_->store(true);
+    requests_.next_generation();
+}
+
+void StoryAlbumSharingController::set_busy(bool value) {
+    busy_ = value;
+    if (busy_changed) {
+        busy_changed(value);
+    }
+}
+
+void StoryAlbumSharingController::load() {
+    if (busy_ || search_pending_ || !valid()) {
+        return;
+    }
+    set_busy(true);
+    const auto token = requests_.capture();
+    requests_.run([this, token, provider = provider_, owner = owner_, album = album_, actor = actor_] {
+        const auto link = provider->story_album_link(owner, album);
+        backend::AckResult status{link.ok, link.error_code, link.error_message};
+        std::vector<Recipient> recipients;
+        std::vector<std::string> blocked;
+        if (link.ok && link.owner_user_id == owner && link.album.id == album
+            && backend::story_album_id_from_public_link(link.url) == album) {
+            const auto contacts = provider->list_contacts();
+            const auto blocked_users = provider->list_blocked_users();
+            const auto sync = provider->conversation_sync();
+            if (!contacts.ok || !blocked_users.ok || !sync.ok) {
+                status = {false, "recipient_load_failed", "The recipient list could not be loaded. Retry to reload."};
+            } else {
+                for (const auto& user : blocked_users.users) {
+                    blocked.push_back(user.user_id);
+                }
+                const auto all = collect_recipients(sync, contacts, actor, blocked);
+                backend::MessageSendOptions options;
+                options.clear_draft = false;
+                status = check_targets(*provider, all, link.url, options, {}, &recipients);
+            }
+        } else if (link.ok) {
+            status = {false, "bad_response", "The server returned a different Story album."};
+        }
+        async::QtRequestContext::post(token, [this, status, link, recipients = std::move(recipients),
+                                               blocked = std::move(blocked)]() mutable {
+            if (!valid()) {
+                return;
+            }
+            url_ = status.ok ? link.url : std::string{};
+            recipients_ = status.ok ? std::move(recipients) : std::vector<Recipient>{};
+            blocked_ = std::move(blocked);
+            set_busy(false);
+            const QPointer<StoryAlbumSharingController> guard(this);
+            if (loaded) {
+                loaded(recipients_, status.ok ? std::string{} : status.error_message.empty()
+                    ? "This Story album is not available. Retry to reload." : status.error_message);
+            }
+            if (guard && valid() && !query_.empty()) {
+                begin_search();
+            }
+        });
+    });
+}
+
+void StoryAlbumSharingController::search(std::string query) {
+    query_ = std::move(query);
+    ++query_revision_;
+    if (!busy_ && !search_pending_ && valid() && !url_.empty()) {
+        begin_search();
+    }
+}
+
+void StoryAlbumSharingController::begin_search() {
+    if (!valid()) {
+        return;
+    }
+    if (query_.empty()) {
+        if (loaded) {
+            loaded(recipients_, {});
+        }
+        return;
+    }
+    search_pending_ = true;
+    const auto token = requests_.capture();
+    requests_.run([this, token, provider = provider_, query = query_, revision = query_revision_,
+                     existing = recipients_, blocked = blocked_, url = url_] {
+        const auto result = provider->search_users(query, 100);
+        std::vector<Recipient> matches;
+        std::set<std::string> seen;
+        const auto needle = QString::fromStdString(query);
+        for (const auto& value : existing) {
+            if (QString::fromStdString(value.name).contains(needle, Qt::CaseInsensitive)) {
+                matches.push_back(value);
+                if (!value.user_id.empty()) {
+                    seen.insert(value.user_id);
+                }
+            }
+        }
+        if (result.ok) {
+            for (const auto& user : result.results) {
+                if (!seen.insert(user.user_id).second
+                    || std::find(blocked.begin(), blocked.end(), user.user_id) != blocked.end()) {
+                    continue;
+                }
+                const auto found = std::find_if(existing.begin(), existing.end(),
+                    [&](const auto& value) { return value.user_id == user.user_id; });
+                matches.push_back(found != existing.end() ? *found
+                    : Recipient{"u:" + user.user_id, {{}, user.user_id}, user.user_id, user.display_name, false});
+            }
+        }
+        backend::MessageSendOptions options;
+        options.clear_draft = false;
+        std::vector<Recipient> allowed;
+        const auto status = result.ok ? check_targets(*provider, matches, url, options, {}, &allowed)
+            : backend::AckResult{false, result.error_code, result.error_message};
+        async::QtRequestContext::post(token, [this, revision, allowed = std::move(allowed), status]() mutable {
+            if (!valid()) {
+                return;
+            }
+            search_pending_ = false;
+            if (revision != query_revision_) {
+                if (!busy_) {
+                    begin_search();
+                }
+                return;
+            }
+            if (loaded) {
+                loaded(status.ok ? std::move(allowed) : std::vector<Recipient>{},
+                    status.ok ? std::string{} : "Search could not be completed. Try again.");
+            }
+        });
+    });
+}
+
+void StoryAlbumSharingController::prepare(std::vector<Recipient> recipients, std::string comment,
+    backend::TextFormatting formatting, backend::MessageSendOptions options,
+    std::function<void(Prepared)> complete) {
+    if (!valid() || busy_ || recipients.empty() || url_.empty()) {
+        return;
+    }
+    if (std::any_of(formatting.spans.begin(), formatting.spans.end(), [](const auto& span) {
+            return span.offset < 0 || span.offset > 4096;
+        }) || std::any_of(formatting.blocks.begin(), formatting.blocks.end(), [](const auto& block) {
+            return block.position < 0 || block.position > 4096;
+        })) {
+        Prepared error;
+        error.error_code = "invalid_input_payload";
+        error.error_message = "The comment formatting could not be prepared.";
+        if (complete) {
+            complete(std::move(error));
+        }
+        return;
+    }
+    set_busy(true);
+    const auto token = requests_.capture();
+    requests_.run([this, token, provider = provider_, owner = owner_, album = album_, url = url_,
+                     revision = query_revision_,
+                     recipients = std::move(recipients), comment = std::move(comment), formatting = std::move(formatting),
+                     options, complete = std::move(complete)]() mutable {
+        Prepared result;
+        result.options = options;
+        result.options.clear_draft = false;
+        result.text = url + (comment.empty() ? std::string{} : "\n" + comment);
+        const auto shift = static_cast<int>(url.size() + (comment.empty() ? 0 : 1));
+        for (auto& span : formatting.spans) {
+            span.offset += shift;
+        }
+        for (auto& block : formatting.blocks) {
+            block.position += shift;
+        }
+        result.formatting = std::move(formatting);
+        const auto link = provider->story_album_link(owner, album);
+        backend::AckResult status{link.ok, link.error_code, link.error_message};
+        if (link.ok && (link.url != url || link.owner_user_id != owner || link.album.id != album)) {
+            status = {false, "story_album_link_changed", "This album link changed. Reopen Share to reload it. Your comment is kept."};
+        }
+        if (status.ok) {
+            const auto blocked = provider->list_blocked_users();
+            if (!blocked.ok) {
+                status = {false, blocked.error_code, "The blocked users could not be checked. Try again."};
+            } else {
+                for (const auto& recipient : recipients) {
+                    if (!recipient.user_id.empty() && std::any_of(blocked.users.begin(), blocked.users.end(),
+                            [&](const auto& user) { return user.user_id == recipient.user_id; })) {
+                        status = {false, "recipient_blocked", recipient.name + ": Unblock this user before sharing."};
+                        break;
+                    }
+                }
+            }
+        }
+        if (status.ok) {
+            status = check_targets(*provider, recipients, result.text, result.options, result.formatting);
+        }
+        static_cast<backend::AckResult&>(result) = status;
+        result.recipients = std::move(recipients);
+        async::QtRequestContext::post(token, [this, revision, result = std::move(result), complete = std::move(complete)]() mutable {
+            if (!valid()) {
+                return;
+            }
+            set_busy(false);
+            const QPointer<StoryAlbumSharingController> guard(this);
+            if (complete) {
+                complete(std::move(result));
+            }
+            if (guard && valid() && !busy_ && !search_pending_ && revision != query_revision_) {
+                begin_search();
+            }
+        });
+    });
+}
+
+} // namespace telegram_like::client::app_desktop

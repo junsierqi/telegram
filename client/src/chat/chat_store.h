@@ -305,6 +305,12 @@ public:
                                                                  const std::string& local_message_id) const;
     [[nodiscard]] std::optional<PendingTextSend> retry_pending_text_send(const std::string& conversation_id,
                                                                        const std::string& local_message_id);
+    // Independent fanout is admitted before any RPC. Targets must already exist;
+    // callers persist all originals, or roll back this batch before dispatch.
+    [[nodiscard]] std::vector<PendingTextSend> add_pending_text_send_batch(
+        const std::vector<std::string>& conversation_ids, const std::string& text,
+        const backend::MessageSendOptions& options, const backend::TextFormatting& formatting = {});
+    [[nodiscard]] bool rollback_pending_text_send_batch(const std::vector<PendingTextSend>& intents);
     [[nodiscard]] std::string add_pending_attachment_message(const std::string& conversation_id,
                                                              const std::string& caption,
                                                              const std::string& filename,

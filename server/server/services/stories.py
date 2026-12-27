@@ -24,8 +24,10 @@ from .story_management_receipts import StoryManagementReceiptChange, StoryManage
 _MAX_STORY_ORDER = (1 << 53) - 1
 _MAX_PROFILE_PINS = 3
 _ALBUM_LINK_PREFIX = "telegram-like://user/"
+_ALBUM_PUBLIC_NAME = r"[a-z0-9_][a-z0-9_.-]{2,31}"
+_ALBUM_NAME_PATTERN = re.compile(_ALBUM_PUBLIC_NAME, re.ASCII)
 _ALBUM_LINK_PATTERN = re.compile(
-    r"telegram-like://user/([a-z0-9_][a-z0-9_.-]{2,31})/a/(album_[0-9a-f]{32})", re.ASCII,
+    r"telegram-like://user/(" + _ALBUM_PUBLIC_NAME + r")/a/(album_[0-9a-f]{32})", re.ASCII,
 )
 
 
@@ -284,8 +286,11 @@ class StoriesService:
         owner = owner or viewer
         own = owner == viewer
         now = self._now()
-        with self._state.stories_lock, self._state.account_settings_lock:
+        with self._state.stories_lock, self._state.account_settings_lock, self._state.persistence_guard():
             stored = self._state.account_features.get(owner, {}).get("story_albums", {})
+            user = self._state.users.get(owner)
+            can_share = bool(user and user.public_user_id
+                             and _ALBUM_NAME_PATTERN.fullmatch(user.public_username.casefold()))
             result = []
             for identifier, album in stored.get("albums", {}).items():
                 stories = []
@@ -296,7 +301,7 @@ class StoriesService:
                 if own or stories:
                     result.append({"album_id": identifier, "title": album["title"], "stories": stories})
             return {"owner_user_id": owner, "revision": stored.get("revision", 0) if own else 0,
-                    "can_edit": own, "can_reorder": own, "albums": result,
+                    "can_edit": own, "can_reorder": own, "can_share": can_share, "albums": result,
                     "has_own_stories": own and any(
                         story.owner_user_id == viewer for story in self._state.stories.values()
                     )}

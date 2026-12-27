@@ -409,4 +409,86 @@ identity/crowded-name setup and altered compiled-client replies are named
 fixtures; they do not establish phone/email verification or production malformed
 responses. This domain checkpoint does not accept the native Share picker,
 desktop outbox, recipient viewer, platform delivery or either complete stage.
-Native sender/receiver integration continues as the next part of the feature.
+Native sender/receiver acceptance is recorded separately from this domain checkpoint.
+
+## Native album sharing
+
+`message_text_preflight_request` accepts one to one hundred distinct `targets`,
+the complete `text`, `formatting`, and the existing flat text-send options.
+Each target contains exactly one nonempty `conversation_id` or `target_user_id`.
+The authenticated response returns ordered `checks` with both target fields,
+`allowed`, `error_code` and `error_message`. The portable client rejects a missing,
+reordered, duplicate or wrongly typed check without exposing partial success.
+The protocol batch size does not impose a limit on native recipient selection.
+
+Python applies the same recipient deletion, membership, block, message-privacy,
+channel role, group text and slow-mode policies as delivery. A contact without a
+chat and Saved Messages can be checked without creating a conversation. These
+checks neither persist state nor consume send quota, modify drafts or create
+message receipts. A passing check does not reserve a permission: ordinary
+delivery still authorizes the eventual send. Album metadata adds optional
+`can_share` independently of `can_edit`; old replies without it remain readable
+and do not imply permission to expose Share.
+
+The native sender uses the existing Share widgets, chip editor, avatar cache,
+rich input and date/time picker. Its focused controller reads actual contacts,
+dialogs and blocked users, coalesces search requests, and checks all selected
+targets again before admission. A changed canonical album URL leaves the comment
+available with an error. Each target receives a URL-first message; the ASCII URL
+and optional newline shift comment spans and blocks in UTF-16 units. All sends
+use `clear_draft=false` and their original independent operation IDs.
+
+The shared store admits a whole batch before the first message RPC. An enabled
+account cache must save every original operation first. Its rollback validates
+and removes only those undispatched local rows, preserves existing messages and
+drafts, and never rewinds operation ID counters. After admission, the existing
+account runtime owns settlement and retries even when the source presentation
+closes. Explicitly disabled cache retains the established in-memory policy.
+
+`validate_story_album_sharing.py` covers real API/TCP policy and durability with
+optional compiled Core and physical PostgreSQL. Altered replies and Premium
+prerequisites are named fixtures. `validate_desktop_story_album_sharing.py`
+provides named native scenarios with original process status, server observations
+and raw captures. Adding a scenario or building the executable does not accept
+that scenario: actual successful execution and separate personal inspection are
+required. The native driver distinguishes ordinary sends, rich comments, silent
+sends, scheduled acknowledgments, Saved Messages reminders, policy changes,
+covered or retired requests, account switches and local-cache replacement faults.
+Scheduled acknowledgments do not establish later scheduled delivery.
+
+The recovery scenario drops one committed reply on the owned TCP server. It
+starts another native process through the saved-account entry, restores the
+original protected operation and clicks the real Retry action twice. Original
+request IDs, payload, receipt and server message ID must remain identical, with
+one local and server message. Physical service-state reload is checked separately;
+this native scenario does not replace the service process. The API driver retains
+its own CLI replacement and PostgreSQL checks.
+
+Native workflow evidence must observe the effective cache policy. The existing
+workflow harness disables caches by default; an explicitly owned cache test uses
+a base inside its evidence directory and the established recovery-cache gate.
+The sharing observer records the actual authenticated actor, scope, selected
+conversation and effective cache path. Ordinary conversation activation loads
+the independent composer before Share opens. Early UI-only captures without
+that observation do not establish durable admission.
+
+Saved-account recovery for this workflow uses the same explicit owned-cache
+guard and stores its account registry inside the evidence directory. It is
+enabled only for an absolute cache base within that directory. The default
+cache-disabled profile workflow keeps its existing policy.
+
+The receiver opens from the exact clicked message URL or its targeted context
+action and uses the existing Story grid and ordered playback source. Timeline
+measurement, painting and hit testing share document layout; hidden spoilers
+reveal before navigation. Operating-system activation of copied custom URLs is
+a separate desktop integration requirement and is not accepted by these
+in-application message tests.
+
+Receiver scenarios also exercise the exact-URI context action, a resolve reply
+covered by an unrelated dialog, actual owner deletion followed by grid reload,
+and refusal of the old URL. A removed linked album keeps its requested identity
+instead of falling back to another collection. Photo playback waits for the
+original media to become Ready and for the loading indicator to stop or fade;
+video playback requires a decoded frame and advancing playback position. These
+checks reuse the existing viewer and do not accept complete reference-viewer,
+platform, installation or whole-stage parity.

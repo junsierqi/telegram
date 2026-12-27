@@ -258,6 +258,8 @@ public:
     QRect contact_action_rect(const QStyleOptionViewItem& option, const QModelIndex& index, bool adding) const;
     QRect call_card_rect(const QStyleOptionViewItem& option, const QModelIndex& index) const;
     bool revealSpoiler(const QStyleOptionViewItem& option,const QModelIndex& index,QPoint point);
+    QRect text_body_rect(const QStyleOptionViewItem& option, const QModelIndex& index) const;
+    QString story_album_link_at(const QStyleOptionViewItem& option, const QModelIndex& index, QPoint point) const;
     void clearRevealedSpoilers() { revealed_spoilers_.clear(); }
     QRect photoRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QString photo_member_at(const QStyleOptionViewItem& option, const QModelIndex& index, QPoint point) const;
@@ -329,6 +331,7 @@ public:
     void setComposeStashAvailable(bool available,bool enabled=true);
     void setCustomWallpaper(const QImage& image,bool tiled=false);
     bool focusMessage(const QString& id);
+    QString story_album_link_at(QPoint point) const;
     void setEmptyStateText(const QString& text);
     void setBusinessIntro(backend::BusinessIntroFields intro);
     void set_document_availability(QSet<QString> attachments) { model_->set_document_availability(std::move(attachments)); }
@@ -367,6 +370,7 @@ signals:
     void messageActivated(const QString& message_id);
     void pinActorProfileRequested(const QString& message_id);
     void conferenceInvitationRequested(const QString& message_id);
+    void storyAlbumLinkRequested(const QString& message_id, const QString& url);
     void messageReactionRequested(const QString& message_id,const QString& token);
     void messageSelectionChanged();
     void voicePlaybackRequested(const QString& message_id,qreal progress);
@@ -403,6 +407,8 @@ private:
     void pruneReplyReturns();
     QString pressed_pin_message_, pressed_pin_link_;
     QPoint pressed_pin_position_;
+    QString pressed_album_message_, pressed_album_link_;
+    QPoint pressed_album_position_;
     QStringList reply_returns_;
     QWidget* jump_down_=nullptr;
     QWidget* compose_stash_=nullptr;

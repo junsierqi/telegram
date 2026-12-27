@@ -724,6 +724,23 @@ struct AckResult {
     std::optional<ConversationPreferencesState> preferences_state;
 };
 
+struct TextSendTarget {
+    std::string conversation_id;
+    std::string target_user_id;
+    bool operator==(const TextSendTarget&) const = default;
+};
+
+struct TextSendCheck {
+    TextSendTarget target;
+    bool allowed = false;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct TextSendPreflight : AckResult {
+    std::vector<TextSendCheck> checks;
+};
+
 struct PhotoAlbumUploadPart {
     std::string filename;
     std::string content;
@@ -1035,6 +1052,7 @@ struct StoryAlbums : AckResult {
     std::vector<StoryAlbum> albums;
     bool can_reorder = false;
     bool has_own_stories = false;
+    bool can_share = false;
 };
 
 struct StoryAlbumLink : AckResult {

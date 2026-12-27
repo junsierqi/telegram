@@ -159,6 +159,10 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_story_collections_controller.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_story_albums_controller.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_story_albums_controller.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/sharing/story_album_sharing_controller.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/sharing/story_album_sharing_controller.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/story_album_sharing_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/story_album_sharing_smoke.h"
 )
 if(WIN32)
     add_executable(app_desktop_preview WIN32 "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/preview_launcher.cpp")

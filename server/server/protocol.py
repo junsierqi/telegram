@@ -453,6 +453,8 @@ class MessageType(StrEnum):
     CONVERSATION_UPDATED = "conversation_updated"
     MESSAGE_SEND = "message_send"
     MESSAGE_SEND_FORMATTED = "message_send_formatted"
+    MESSAGE_TEXT_PREFLIGHT_REQUEST = "message_text_preflight_request"
+    MESSAGE_TEXT_PREFLIGHT_RESPONSE = "message_text_preflight_response"
     SCHEDULED_MESSAGES_LIST_REQUEST = "scheduled_messages_list_request"
     SCHEDULED_MESSAGES_RESPONSE = "scheduled_messages_response"
     SCHEDULED_MESSAGE_RESCHEDULE_REQUEST = "scheduled_message_reschedule_request"
@@ -1171,6 +1173,18 @@ class MessageSendRequestPayload:
     request_id: str = ""
     schedule_repeat_period: int = 0
     clear_draft: bool = True
+
+
+@dataclass(slots=True)
+class MessageTextPreflightRequestPayload:
+    targets: list[dict[str, str]]
+    text: str
+    reply_to_message_id: str = ""
+    silent: bool = False
+    scheduled_at_ms: int = 0
+    formatting: dict[str, Any] | None = None
+    schedule_repeat_period: int = 0
+    clear_draft: bool = False
 
 
 @dataclass(slots=True)
@@ -4412,6 +4426,15 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return DeviceTrustUpdateRequestPayload(
             device_id=payload["device_id"],
             trusted=bool(payload["trusted"]),
+        )
+    if message_type == MessageType.MESSAGE_TEXT_PREFLIGHT_REQUEST:
+        return MessageTextPreflightRequestPayload(
+            targets=payload.get("targets", []), text=payload.get("text", ""),
+            reply_to_message_id=payload.get("reply_to_message_id", ""),
+            silent=payload.get("silent", False), scheduled_at_ms=payload.get("scheduled_at_ms", 0),
+            formatting=payload.get("formatting"),
+            schedule_repeat_period=payload.get("schedule_repeat_period", 0),
+            clear_draft=payload.get("clear_draft", False),
         )
     if message_type in (MessageType.MESSAGE_SEND, MessageType.MESSAGE_SEND_FORMATTED):
         clear_draft = payload.get("clear_draft", True)

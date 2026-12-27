@@ -81,7 +81,7 @@ def main() -> int:
     print("[scenario] message context menu")
     body = re.search(r"messageContextMenuRequested(?P<body>.*?)menu\.exec\(globalPos\);", m, re.DOTALL)
     require(body is not None, "message context menu body missing")
-    require('populate_message_context_menu(&menu,message_id)' in body.group("body"),
+    require(re.search(r"populate_message_context_menu\(\s*&menu\s*,\s*message_id\s*(?:,|\))", body.group("body")) is not None,
             "message context event must use shared controller")
     context=m.split('    void populate_message_context_menu(',1)[1].split('    QAction* add_peer_menu_action',1)[0]
     require('menu->setObjectName("messageContextMenu")' in context,

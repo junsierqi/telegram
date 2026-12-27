@@ -1,4 +1,5 @@
 #include "transport/control_plane_client.h"
+#include "backend/story_album_link.h"
 
 #include <algorithm>
 #include <fstream>
@@ -118,14 +119,76 @@ void verify_album_links(ControlPlaneClient& alice, const std::string& photo,
     }
     std::cout << "[ok] actual Qt-free album link/resolve/filtered media/idempotent text/retained draft\n";
 }
+void verify_share_preflight(ControlPlaneClient& alice, const std::string& photo,
+    const std::string& denied_user, const std::string& host, unsigned short port, const std::string& mode) {
+    const auto albums = alice.story_albums("u_alice");
+    if (mode == "share-capability-malformed") {
+        require(!albums.ok && albums.error_code == "bad_response", "Malformed Share capability was accepted");
+        return;
+    }
+    if (mode == "share-capability-compatible") {
+        require(albums.ok && !albums.can_share, "Missing legacy capability enabled real sharing");
+        return;
+    }
+    require(albums.ok && albums.can_share, "Actual public-owner Share capability missing");
+    ControlPlaneClient bob;
+    require(bob.connect(host, port) && bob.login("bob", "bob_pw", "share-preflight-bob").ok,
+        "Actual share policy recipient could not sign in");
+    const auto foreign = bob.story_albums("u_alice");
+    require(foreign.ok && foreign.can_share && !foreign.can_edit && !foreign.can_reorder,
+        "Sharing was incorrectly tied to foreign management rights");
+    backend::StoryOptions options;
+    options.audience = "public";
+    const auto story = alice.publish_story(options, photo);
+    require(story.ok, "Actual preflight source publication failed");
+    backend::StoryAlbumMutation mutation;
+    mutation.title = "Shared policy source";
+    mutation.story_ids = {story.story.id};
+    const auto created = alice.story_albums("u_alice", mutation);
+    require(created.ok && created.albums.size() == 1, "Actual preflight album creation failed");
+    const auto link = alice.story_album_link("u_alice", created.albums.front().id);
+    require(link.ok && backend::story_album_id_from_public_link(link.url) == created.albums.front().id
+        && backend::story_album_id_from_public_link(link.url + "?extra=1").empty(),
+        "Shared canonical URL utility changed the real domain binding");
+    const auto text = link.url + "\n\xF0\x9F\x9A\x80 Bold\nQuote";
+    const auto prefix = static_cast<int>(link.url.size()) + 1;
+    backend::TextFormatting formatting;
+    formatting.spans.push_back({prefix + 3, 4, "**"});
+    formatting.blocks.push_back({prefix + 8, 5, ">", 3});
+    backend::MessageSendOptions send;
+    send.clear_draft = false;
+    const std::vector<backend::TextSendTarget> targets{
+        {"conv_alice_bob", {}}, {{}, "u_alice"}, {{}, denied_user},
+    };
+    const auto checks = alice.preflight_text_send(targets, text, send, formatting);
+    if (mode == "share-preflight-malformed") {
+        require(!checks.ok && checks.error_code == "bad_response" && checks.checks.empty(),
+            "Malformed preflight returned success or partial target data");
+        return;
+    }
+    require(checks.ok && checks.checks.size() == targets.size(), "Actual typed preflight failed");
+    for (std::size_t index = 0; index < targets.size(); ++index) {
+        require(checks.checks[index].target == targets[index], "Preflight changed original recipient binding");
+    }
+    require(checks.checks[0].allowed && checks.checks[1].allowed && !checks.checks[2].allowed
+        && checks.checks[2].error_code == "messages_restricted", "Real private-message policy was bypassed");
+    require(alice.preflight_text_send({targets[0], targets[0]}, text, send).error_code == "invalid_input_payload"
+        && alice.preflight_text_send({}, text, send).error_code == "invalid_input_payload",
+        "Malformed local target list was sent or accepted");
+    std::cout << "[ok] actual typed Share capability/foreign rights/targets/private policy/UTF16 preflight\n";
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 4 || argc == 5, "Expected owned host/port/photo and optional metadata mode");
-        const std::string mode = argc == 5 ? argv[4] : "full";
+        require(argc == 4 || argc == 5 || argc == 6, "Expected owned host/port/photo and optional mode/target");
+        const std::string mode = argc >= 5 ? argv[4] : "full";
+        const bool sharing = mode.starts_with("share-");
+        require(sharing ? argc == 6 : argc <= 5, "Owned share mode requires a real target identifier");
         require(mode == "full" || mode == "metadata-compatible" || mode == "metadata-malformed"
-            || mode == "links" || mode == "links-malformed" || mode == "links-resolve-malformed",
+            || mode == "links" || mode == "links-malformed" || mode == "links-resolve-malformed"
+            || mode == "share-preflight" || mode == "share-preflight-malformed"
+            || mode == "share-capability-malformed" || mode == "share-capability-compatible",
             "Unknown owned metadata fixture mode");
         const int port = std::stoi(argv[2]);
         require(port > 0 && port < 65536, "Invalid owned service port");
@@ -135,6 +198,10 @@ int main(int argc, char** argv) {
         ControlPlaneClient alice;
         require(alice.connect(argv[1], static_cast<unsigned short>(port))
             && alice.login("alice", "alice_pw", "story-albums-sdk").ok, "Actual Core album login failed");
+        if (sharing) {
+            verify_share_preflight(alice, photo, argv[5], argv[1], static_cast<unsigned short>(port), mode);
+            return 0;
+        }
         if (mode.starts_with("links")) {
             verify_album_links(alice, photo, argv[1], static_cast<unsigned short>(port), mode);
             return 0;

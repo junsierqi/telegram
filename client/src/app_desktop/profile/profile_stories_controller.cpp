@@ -29,8 +29,9 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
 
 ProfileStoriesController::ProfileStoriesController(QDialog* page,
     std::shared_ptr<backend::ChatBackend> provider, std::string actor,
-    std::function<bool()> context_valid, Collection collection)
+    std::function<bool()> context_valid, Collection collection, std::string owner)
     : QObject(page), page_(page), provider_(std::move(provider)), actor_(std::move(actor)),
+      owner_(owner.empty() ? actor_ : std::move(owner)),
       context_valid_(std::move(context_valid)), collection_(collection) {
     setObjectName("projectProfileStoriesController");
     section_ = page->findChild<QWidget*>("profileModalStories");
@@ -57,7 +58,7 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
     layout->insertWidget(layout->count() - 1, more_, 0, Qt::AlignHCenter);
     connect(more_, &QPushButton::clicked, this, [this] { load(retry_append_); });
     auto* cover = page->findChild<QWidget*>("profileModalHero");
-    if (!cover && collection_ == Collection::Archive) {
+    if (!cover) {
         if (auto* title = page->findChild<QWidget*>("nativeSettingsHeaderTitle")) {
             cover = title->parentWidget();
         }
@@ -84,7 +85,7 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
             }
         };
     }
-    grid_->setSelectionInteractionEnabled(true);
+    grid_->setSelectionInteractionEnabled(owner_ == actor_);
     grid_->contextMenuRequested = [this](int index, QPoint position) { show_menu(index, position); };
     grid_->selectionCancelled = [this] {
         if (can_manage()) {
@@ -149,7 +150,7 @@ void ProfileStoriesController::select_album(std::string album_id) {
     range_base_.reset();
     grid_->setPhotos({});
     grid_->hide();
-    grid_->setSelectionInteractionEnabled(album_id_.empty());
+    grid_->setSelectionInteractionEnabled(owner_ == actor_ && album_id_.empty());
     status_->setText("Loading...");
     status_->show();
     more_->hide();
@@ -170,12 +171,13 @@ std::vector<backend::StoryItem> ProfileStoriesController::stories_snapshot() con
 }
 
 bool ProfileStoriesController::belongs_to_collection(const backend::StoryItem& item) const {
-    return item.owner_user_id == actor_
-        && (!album_id_.empty() || collection_ == Collection::Archive || item.on_profile);
+    return item.owner_user_id == owner_
+        && (owner_ == actor_ ? !album_id_.empty() || collection_ == Collection::Archive || item.on_profile
+                            : collection_ == Collection::Profile && item.on_profile);
 }
 
 bool ProfileStoriesController::can_manage() const {
-    return page_ && grid_ && selection_bar_ && context_valid_() && page_->isVisible()
+    return owner_ == actor_ && page_ && grid_ && selection_bar_ && context_valid_() && page_->isVisible()
         && album_id_.empty() && !pending_ && !management_pending_ && static_cast<bool>(manage_stories);
 }
 
@@ -409,7 +411,8 @@ void ProfileStoriesController::update_geometry() {
 }
 
 void ProfileStoriesController::load(bool append) {
-    if (!grid_ || pending_ || management_pending_ || !context_valid_() || (append && next_before_.empty())) {
+    if (!grid_ || pending_ || management_pending_ || !context_valid_() || (append && next_before_.empty())
+        || (owner_ != actor_ && collection_ == Collection::Archive)) {
         return;
     }
     pending_ = true;
@@ -430,22 +433,25 @@ void ProfileStoriesController::load(bool append) {
     const auto photo_fallback = story_placeholder(false);
     const auto video_fallback = story_placeholder(true);
     const auto owner = QPointer<ProfileStoriesController>(this);
-    std::thread([owner, provider = provider_, actor = actor_, cursor, append,
+    std::thread([owner, provider = provider_, actor = actor_, requested_owner = owner_, cursor, append,
                  photo_fallback, video_fallback, loaded_count, archive, previous_pin_limit, album_id, generation] {
         const auto section = archive ? "archive" : "profile";
         backend::StoryListResult result;
         if (album_id.empty()) {
-            result = provider->list_stories(actor, section, cursor);
+            result = provider->list_stories(requested_owner, section, cursor);
         } else {
-            const auto albums = provider->story_albums(actor);
+            const auto albums = provider->story_albums(requested_owner);
             result.error_code = albums.error_code;
             result.error_message = albums.error_message;
-            if (albums.ok && albums.owner_user_id == actor && albums.can_edit) {
+            if (albums.ok && albums.owner_user_id == requested_owner
+                && (requested_owner != actor || albums.can_edit)) {
                 const auto album = std::find_if(albums.albums.begin(), albums.albums.end(),
                     [&](const auto& value) { return value.id == album_id; });
                 if (album != albums.albums.end()) {
                     result.ok = true;
                     result.stories = album->stories;
+                } else {
+                    result.error_code = "story_album_not_found";
                 }
             }
         }
@@ -456,7 +462,7 @@ void ProfileStoriesController::load(bool append) {
                 result.ok = false;
                 break;
             }
-            auto next = provider->list_stories(actor, section, result.next_before);
+            auto next = provider->list_stories(requested_owner, section, result.next_before);
             if (!next.ok) {
                 result.ok = false;
                 break;
@@ -512,6 +518,15 @@ void ProfileStoriesController::load(bool append) {
                     && ids.insert(story.id).second;
             }
             if (!valid) {
+                if (owner->owner_ != owner->actor_ || result.error_code == "story_album_not_found") {
+                    owner->video_thumbnails_->cancel();
+                    owner->stories_.clear();
+                    owner->photos_.clear();
+                    owner->video_durations_.clear();
+                    owner->next_before_.clear();
+                    owner->grid_->setPhotos({});
+                    owner->grid_->hide();
+                }
                 owner->status_->setText("Stories could not be loaded.");
                 owner->status_->show();
                 owner->more_->setText("Retry");
@@ -557,7 +572,7 @@ void ProfileStoriesController::load(bool append) {
             owner->grid_->setDecorations(std::move(hidden), std::move(pinned));
             owner->set_selection(std::move(selected));
             owner->video_durations_.assign(owner->stories_.size(), std::nullopt);
-            owner->video_thumbnails_->sync(owner->actor_ + ":" + owner->album_id_, owner->stories_,
+            owner->video_thumbnails_->sync(owner->actor_ + ":" + owner->owner_ + ":" + owner->album_id_, owner->stories_,
                 [owner](const std::string& id, const QImage& image, qint64 seconds) {
                     if (!owner || !owner->grid_ || !owner->context_valid_()) {
                         return;
@@ -575,8 +590,10 @@ void ProfileStoriesController::load(bool append) {
                 });
             owner->grid_->setVisible(!owner->photos_.empty());
             owner->section_->setProperty("nativeStoriesCountKnown", true);
-            const auto empty_text = owner->album_id_.empty()
-                ? "Your stories will be here." : "Add some of your stories to this album.";
+            const auto empty_text = owner->owner_ != owner->actor_
+                ? "No stories to show."
+                : owner->album_id_.empty() ? "Your stories will be here."
+                                         : "Add some of your stories to this album.";
             owner->status_->setText(owner->stories_.empty()
                 ? empty_text
                 : failed_media ? "Some previews could not be loaded."

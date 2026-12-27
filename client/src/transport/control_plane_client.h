@@ -173,6 +173,9 @@ public:
     [[nodiscard]] MessageResult send_text_once(const std::string& conversation_id, const std::string& text,
         const std::string& request_id, const backend::MessageSendOptions& options = {},
         const backend::TextFormatting& formatting = {}) override;
+    [[nodiscard]] backend::TextSendPreflight preflight_text_send(
+        const std::vector<backend::TextSendTarget>& targets, const std::string& text,
+        const backend::MessageSendOptions& options = {}, const backend::TextFormatting& formatting = {}) override;
     [[nodiscard]] MessageResult send_contact_card(const std::string& conversation_id, const std::string& target_user_id) override;
     [[nodiscard]] MessageResult send_formatted_message(const std::string& conversation_id, const std::string& reply_to,
         const std::string& text, const backend::TextFormatting& formatting, bool silent, long long scheduled_at_ms) override;

@@ -1,6 +1,7 @@
 #include "transport/control_plane_client.h"
 #include "transport/business_bot_codec.h"
 #include "backend/text_send_operation.h"
+#include "backend/story_album_link.h"
 #include "backend/contact_selection.h"
 #include "media/media_group.h"
 #include "chat/pinned_messages.h"
@@ -512,6 +513,9 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
 }
 
 }  // namespace
+
+static std::optional<JsonObject> parse_domain_response(
+    const std::optional<std::string>& response, std::string_view expected_type, AckResult& result);
 
 ControlPlaneClient::ControlPlaneClient()
     : mutation_requests_(std::make_unique<MutationRequestCache>()) {
@@ -1213,6 +1217,93 @@ MessageResult ControlPlaneClient::send_text_once(const std::string& conversation
     return send_text(conversation_id, options.reply_to_message_id, text, options.silent, options.scheduled_at_ms,
                      formatting.empty() ? nullptr : &formatting, request_id, options.schedule_repeat_period,
                      options.clear_draft);
+}
+
+backend::TextSendPreflight ControlPlaneClient::preflight_text_send(
+    const std::vector<backend::TextSendTarget>& targets, const std::string& text,
+    const backend::MessageSendOptions& options, const backend::TextFormatting& formatting) {
+    backend::TextSendPreflight result;
+    const auto rejected = [](const std::string& code) {
+        backend::TextSendPreflight error;
+        error.error_code = code;
+        return error;
+    };
+    if (targets.empty() || targets.size() > 100 || text.empty()
+        || !backend::valid_message_send_options(options) || options.media_clear_draft.has_value()) {
+        return rejected("invalid_input_payload");
+    }
+    const auto valid_id = [](const std::string& value) {
+        return value.size() <= 128 && value.find('\0') == std::string::npos;
+    };
+    std::set<std::pair<std::string, std::string>> unique;
+    std::string request = "{\"targets\":[";
+    for (const auto& target : targets) {
+        if (!valid_id(target.conversation_id) || !valid_id(target.target_user_id)
+            || target.conversation_id.empty() == target.target_user_id.empty()
+            || !unique.emplace(target.conversation_id, target.target_user_id).second) {
+            return rejected("invalid_input_payload");
+        }
+        if (unique.size() > 1) {
+            request += ',';
+        }
+        request += "{\"conversation_id\":" + quote(target.conversation_id)
+            + ",\"target_user_id\":" + quote(target.target_user_id) + '}';
+    }
+    std::ostringstream encoded;
+    write_text_formatting(encoded, formatting, [](auto& out, const auto& value) { out << quote(value); });
+    request += "],\"text\":" + quote(text) + ",\"formatting\":" + encoded.str()
+        + ",\"reply_to_message_id\":" + quote(options.reply_to_message_id)
+        + ",\"silent\":" + (options.silent ? "true" : "false")
+        + ",\"scheduled_at_ms\":" + std::to_string(options.scheduled_at_ms)
+        + ",\"schedule_repeat_period\":" + std::to_string(options.schedule_repeat_period)
+        + ",\"clear_draft\":" + (options.clear_draft ? "true" : "false") + '}';
+    const auto actor = user_id_;
+    const auto session = session_id_;
+    if (actor.empty() || session.empty()) {
+        return rejected("invalid_session");
+    }
+    const auto payload = parse_domain_response(send_and_wait("message_text_preflight_request", request),
+        "message_text_preflight_response", result);
+    if (!payload) {
+        return result;
+    }
+    if (user_id_ != actor || session_id_ != session) {
+        return rejected("invalid_session");
+    }
+    const auto* value = find_member(*payload, "checks");
+    const auto* rows = value ? value->as_array() : nullptr;
+    if (!rows || rows->size() != targets.size()) {
+        return rejected("bad_response");
+    }
+    for (std::size_t index = 0; index < rows->size(); ++index) {
+        const auto* row = (*rows)[index].as_object();
+        if (!row) {
+            return rejected("bad_response");
+        }
+        for (const auto* key : {"conversation_id", "target_user_id", "error_code", "error_message"}) {
+            const auto* field = find_member(*row, key);
+            if (!field || !field->as_string()) {
+                return rejected("bad_response");
+            }
+        }
+        const auto* allowed_value = find_member(*row, "allowed");
+        const auto* allowed = allowed_value ? std::get_if<bool>(&allowed_value->storage) : nullptr;
+        backend::TextSendCheck check;
+        check.target = {extract_string(*row, "conversation_id"), extract_string(*row, "target_user_id")};
+        check.error_code = extract_string(*row, "error_code");
+        check.error_message = extract_string(*row, "error_message");
+        if (!allowed || check.target != targets[index] || check.error_code.size() > 128
+            || check.error_code.find('\0') != std::string::npos || check.error_message.size() > 4096
+            || (*allowed ? !check.error_code.empty() || !check.error_message.empty()
+                         : check.error_code.empty() || check.error_message.empty())) {
+            return rejected("bad_response");
+        }
+        check.allowed = *allowed;
+        result.checks.push_back(std::move(check));
+    }
+    result.error_code.clear();
+    result.ok = true;
+    return result;
 }
 
 AckResult ControlPlaneClient::check_send_support(
@@ -2016,9 +2107,6 @@ MessageResult ControlPlaneClient::send_attachment_once(
         frozen_options, frozen_formatting, frozen_attributes ? &*frozen_attributes : nullptr,
         std::move(progress), chunk_size, frozen_key);
 }
-
-static std::optional<JsonObject> parse_domain_response(
-    const std::optional<std::string>& response, std::string_view expected_type, AckResult& result);
 
 std::optional<std::string> ControlPlaneClient::upload_content(
     const ChunkedUploadRequest& request, const std::string& content,
@@ -4882,16 +4970,19 @@ backend::StoryAlbums ControlPlaneClient::request_story_albums(const std::string&
     const auto* editable = find_member(*payload, "can_edit");
     const auto* reorderable = find_member(*payload, "can_reorder");
     const auto* own_stories = find_member(*payload, "has_own_stories");
+    const auto* shareable = find_member(*payload, "can_share");
     result.error_code = "bad_response";
     if (!revision || !editable || !std::holds_alternative<bool>(editable->storage)
         || (reorderable && !std::holds_alternative<bool>(reorderable->storage))
-        || (own_stories && !std::holds_alternative<bool>(own_stories->storage))) {
+        || (own_stories && !std::holds_alternative<bool>(own_stories->storage))
+        || (shareable && !std::holds_alternative<bool>(shareable->storage))) {
         return result;
     }
     result.revision = *revision;
     result.can_edit = extract_bool(*payload, "can_edit");
     result.can_reorder = extract_bool(*payload, "can_reorder");
     result.has_own_stories = extract_bool(*payload, "has_own_stories");
+    result.can_share = extract_bool(*payload, "can_share");
     const auto* albums = find_member(*payload, "albums");
     if (result.owner_user_id.empty() || (!owner.empty() && result.owner_user_id != owner)
         || !albums || !albums->is_array() || albums->as_array()->size() > 100) return result;
@@ -4919,32 +5010,6 @@ backend::StoryAlbums ControlPlaneClient::request_story_albums(const std::string&
     result.error_code.clear();
     result.ok = true;
     return result;
-}
-
-static std::string album_id_from_public_link(const std::string& url) {
-    constexpr std::string_view prefix = "telegram-like://user/";
-    if (!url.starts_with(prefix)) {
-        return {};
-    }
-    const auto separator = url.find("/a/", prefix.size());
-    if (separator == std::string::npos) {
-        return {};
-    }
-    const auto username = std::string_view(url).substr(prefix.size(), separator - prefix.size());
-    const auto id = std::string_view(url).substr(separator + 3);
-    const auto lower = [](char value) { return value >= 'a' && value <= 'z'; };
-    const auto digit = [](char value) { return value >= '0' && value <= '9'; };
-    if (username.size() < 3 || username.size() > 32
-        || !(lower(username.front()) || digit(username.front()) || username.front() == '_')
-        || !std::all_of(username.begin(), username.end(), [&](char value) {
-            return lower(value) || digit(value) || value == '_' || value == '.' || value == '-';
-        }) || id.size() != 38 || !id.starts_with("album_")
-        || !std::all_of(id.begin() + 6, id.end(), [&](char value) {
-            return digit(value) || (value >= 'a' && value <= 'f');
-        })) {
-        return {};
-    }
-    return std::string(id);
 }
 
 backend::StoryAlbumLink ControlPlaneClient::story_album_link(
@@ -4975,7 +5040,7 @@ backend::StoryAlbumLink ControlPlaneClient::request_story_album_link(const std::
     result.url = extract_string(*payload, "url");
     result.owner_user_id = extract_string(*payload, "owner_user_id");
     result.owner_name = extract_string(*payload, "owner_name");
-    const auto linked_id = album_id_from_public_link(result.url);
+    const auto linked_id = backend::story_album_id_from_public_link(result.url);
     // The existing profile API allows 64 Unicode scalars in each name part.
     constexpr auto max_owner_name_bytes = 2U * 64U * 4U + 1U;
     const auto* value = find_member(*payload, "album");

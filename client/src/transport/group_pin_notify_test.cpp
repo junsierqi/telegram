@@ -15,7 +15,7 @@ namespace backend = telegram_like::client::backend;
 namespace transport = telegram_like::client::transport;
 using backend::ChatBackend;
 
-void require(bool condition, const char* reason) {
+void require(bool condition, const std::string& reason) {
     if (!condition) {
         throw std::runtime_error(reason);
     }
@@ -53,10 +53,10 @@ void units() {
     std::cout << "[ok] optional group notify and strict portable action codec\n";
 }
 
-void verify_store(const backend::SyncResult& source, int path = 0) {
+void verify_store(const backend::SyncResult& source, const std::string& actor, int path = 0) {
     telegram_like::client::chat::ChatStore store;
     store.set_account_scope("actual-group-store");
-    store.set_current_user("u_alice");
+    store.set_current_user(actor);
     if (path == 1) {
         store.apply_history_page(source);
     } else if (path == 2) {
@@ -68,7 +68,7 @@ void verify_store(const backend::SyncResult& source, int path = 0) {
     require(store.save_to_stream(encoded), "Actual SDK Store cache failed");
     telegram_like::client::chat::ChatStore restored;
     restored.set_account_scope("actual-group-store");
-    restored.set_current_user("u_alice");
+    restored.set_current_user(actor);
     require(restored.load_from_stream(encoded), "Actual SDK Store cache reload failed");
     for (const auto& peer : source.conversations) {
         for (const auto& message : peer.messages) {
@@ -95,7 +95,7 @@ struct Pushes {
 backend::SyncedConversation conversation(transport::ControlPlaneClient& api, const std::string& id) {
     const auto result = api.conversation_sync();
     require(result.ok, "Actual group SDK sync failed");
-    verify_store(result);
+    verify_store(result, api.user_id());
     for (const auto& peer : result.conversations) {
         if (peer.conversation_id == id) {
             return peer;
@@ -166,8 +166,10 @@ void service(int argc, char** argv) {
             "Typed silent service action lost fields");
     require(action_count(conversation(mirror, id)) == 1, "Own alternate authorization lost group action");
     require(conversation(bob, id).unread_count == 1, "Actual group service action unread count incorrect");
-    require(provider.set_message_pin(id, sent.message_id, false).ok
-            && provider.set_message_pin_notify(id, sent.message_id, true).ok, "Actual notify-all pin failed");
+    const auto unpinned = provider.set_message_pin(id, sent.message_id, false);
+    require(unpinned.ok, "Actual legacy group unpin failed: " + unpinned.error_code);
+    const auto notified = provider.set_message_pin_notify(id, sent.message_id, true);
+    require(notified.ok, "Actual notify-all pin failed: " + notified.error_code);
     const auto loud = conversation(alice, id);
     require(action_count(loud) == 2 && loud.messages.back().pin_action
             && loud.messages.back().pin_action->notify_members && !loud.messages.back().silent,
@@ -181,7 +183,7 @@ void service(int argc, char** argv) {
             && page.conversations.front().messages.front().pin_action
             && page.conversations.front().messages.front().pin_action->notify_members,
             "Typed pin action history page failed");
-    verify_store(page, 1);
+    verify_store(page, alice.user_id(), 1);
     const std::vector<backend::SyncCursor> cursors{{id, action.message_id, quiet.version, 0}};
     auto delta = alice.conversation_sync_since(cursors);
     if (mode.starts_with("delta-")) {
@@ -189,7 +191,7 @@ void service(int argc, char** argv) {
         delta = alice.conversation_sync_since(cursors);
     }
     require(delta.ok, "Typed pin action delta failed");
-    verify_store(delta, 2);
+    verify_store(delta, alice.user_id(), 2);
     bool found = false;
     for (const auto& peer : delta.conversations) {
         if (peer.conversation_id != id) {

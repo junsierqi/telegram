@@ -26,7 +26,7 @@ class NativeStorySelectionBar;
 class ProfileStoryVideoThumbnails;
 enum class NativeStoryGridRangePhase;
 
-// Production own-Story projections. Preview metadata remains in the preview provider.
+// Authenticated Story projections. Preview metadata remains in the preview provider.
 class ProfileStoriesController final : public QObject {
 public:
     enum class Collection { Profile, Archive };
@@ -34,7 +34,8 @@ public:
     ProfileStoriesController(QDialog* page, std::shared_ptr<backend::ChatBackend> provider,
         std::string actor, std::function<bool()> context_valid);
     ProfileStoriesController(QDialog* page, std::shared_ptr<backend::ChatBackend> provider,
-        std::string actor, std::function<bool()> context_valid, Collection collection);
+        std::string actor, std::function<bool()> context_valid, Collection collection,
+        std::string owner = {});
     void refresh();
     void select_album(std::string album_id);
     [[nodiscard]] const std::string& selected_album() const { return album_id_; }
@@ -71,6 +72,7 @@ private:
     QPointer<ProfileStoryVideoThumbnails> video_thumbnails_;
     std::shared_ptr<backend::ChatBackend> provider_;
     std::string actor_;
+    std::string owner_;
     std::function<bool()> context_valid_;
     Collection collection_ = Collection::Profile;
     std::string album_id_;

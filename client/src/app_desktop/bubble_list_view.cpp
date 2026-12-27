@@ -2,6 +2,7 @@
 #include "app_desktop/native_photo_group.h"
 #include "app_desktop/history/pin_service_text.h"
 #include "presentation/message_media_summary.h"
+#include "backend/story_album_link.h"
 
 #include "contacts/vcard.h"
 #include "app_desktop/design_tokens.h"
@@ -89,6 +90,52 @@ static bool selectable_timeline_message(const QModelIndex& index);
 
 namespace {
 
+struct AlbumLinkRange {
+    int offset;
+    int length;
+    QString url;
+};
+
+std::vector<AlbumLinkRange> story_album_links(const QString& text, const backend::TextFormatting& formatting) {
+    std::vector<AlbumLinkRange> result;
+    const auto prefix = QStringLiteral("telegram-like://user/");
+    int from = 0;
+    while ((from = text.indexOf(prefix, from)) >= 0) {
+        int end = from;
+        while (end < text.size() && !text[end].isSpace() && !QStringLiteral("<>\"'()[]{}").contains(text[end])) {
+            ++end;
+        }
+        int trimmed = end;
+        while (trimmed > from && QStringLiteral(".,!?:;").contains(text[trimmed - 1])) {
+            --trimmed;
+        }
+        const auto url = text.mid(from, trimmed - from);
+        if ((from == 0 || (!text[from - 1].isLetterOrNumber() && text[from - 1] != '_'))
+            && !backend::story_album_id_from_public_link(url.toStdString()).empty()) {
+            result.push_back({from, trimmed - from, url});
+        }
+        from = (std::max)(from + 1, end);
+    }
+    for (const auto& span : formatting.spans) {
+        if (span.offset < 0 || span.length <= 0 || span.offset > text.size() - span.length) {
+            continue;
+        }
+        for (const auto& tag : QString::fromStdString(span.tags).split(QChar(92))) {
+            if (!tag.contains("://")) {
+                continue;
+            }
+            // An explicit destination takes precedence over URL-shaped display text.
+            result.erase(std::remove_if(result.begin(), result.end(), [&](const auto& range) {
+                return range.offset < span.offset + span.length && span.offset < range.offset + range.length;
+            }), result.end());
+            if (!backend::story_album_id_from_public_link(tag.toStdString()).empty()) {
+                result.push_back({span.offset, span.length, tag});
+            }
+        }
+    }
+    return result;
+}
+
 bool is_conference_invitation(const QModelIndex& index) {
     if (!index.isValid() || index.data(BubbleMessageModel::DeletedRole).toBool()
             || index.data(BubbleMessageModel::TextFormattingRole).isValid()
@@ -109,6 +156,17 @@ void prepare_formatted_body(QTextDocument& document,const QString& text,const ba
     document.setDefaultTextOption(options);
     document.setPlainText(text);
     QTextCursor cursor(&document);
+    const auto album_links = story_album_links(text, formatting);
+    for (const auto& link : album_links) {
+        cursor.setPosition(link.offset);
+        cursor.setPosition(link.offset + link.length, QTextCursor::KeepAnchor);
+        QTextCharFormat style;
+        style.setAnchor(true);
+        style.setAnchorHref(link.url);
+        style.setForeground(accent);
+        style.setFontUnderline(false);
+        cursor.mergeCharFormat(style);
+    }
     for (const auto& span : formatting.spans) {
         if (span.offset<0 || span.offset>=text.size() || span.length<1 || span.length>text.size()-span.offset) continue;
         const auto tags=QString::fromStdString(span.tags);
@@ -121,7 +179,11 @@ void prepare_formatted_body(QTextDocument& document,const QString& text,const ba
         }
         cursor.setPosition(span.offset);
         cursor.setPosition(span.offset+span.length,QTextCursor::KeepAnchor);
-        cursor.setCharFormat(style);
+        if (album_links.empty()) {
+            cursor.setCharFormat(style);
+        } else {
+            cursor.mergeCharFormat(style);
+        }
     }
     for (const auto& block : formatting.blocks) {
         if (block.position<0 || block.position>text.size()) continue;
@@ -1738,6 +1800,67 @@ QRect BubbleDelegate::contactCardRect(const QStyleOptionViewItem& original,const
     return QRect(x+kBubblePaddingX,y,layout.bubbleSize.width()-2*kBubblePaddingX,layout.textHeight);
 }
 
+QRect BubbleDelegate::text_body_rect(const QStyleOptionViewItem& original, const QModelIndex& index) const {
+    if (!index.isValid() || index.data(BubbleMessageModel::DeletedRole).toBool()
+        || index.data(BubbleMessageModel::UnreadBarRole).toBool() || index.data(BubbleMessageModel::DateChipRole).toBool()
+        || index.data(BubbleMessageModel::PinServiceRole).toBool() || index.data(BubbleMessageModel::CallMessageRole).toBool()
+        || index.data(BubbleMessageModel::PollMessageRole).toBool() || index.data(BubbleMessageModel::ChecklistMessageRole).toBool()
+        || !index.data(BubbleMessageModel::ContactBodyRole).toMap().isEmpty()) {
+        return {};
+    }
+    auto option = original;
+    option.rect.setTop(option.rect.top() + topPadding(original, index));
+    const auto layout = measure(index, option.rect.width());
+    if (layout.textHeight <= 0 || layout.systemHeight > 0) {
+        return {};
+    }
+    const bool outgoing = index.data(BubbleMessageModel::OutgoingRole).toBool();
+    const bool avatar = !index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty();
+    int x = outgoing ? option.rect.right() - kSideMargin - layout.bubbleSize.width()
+        : option.rect.left() + kSideMargin + (avatar ? kAvatarSize + kAvatarBubbleGap - 1 : 0);
+    const int right = x + layout.bubbleSize.width() - 1;
+    x += qRound(selection_progress_ * std::clamp(qreal(option.rect.right() - right - 11 - 30), -30., 0.));
+    const int inset = native_media(index) && layout.senderHeight + layout.forwardedHeight + layout.replyHeight == 0
+        ? 0 : kBubblePaddingY;
+    const int y = option.rect.top() + message_top_padding(index) + inset + layout.senderHeight
+        + layout.forwardedHeight + layout.replyHeight + layout.pinnedHeight + layout.thumbnailHeight
+        + layout.fileCardHeight + layout.systemHeight + layout.pollCardHeight;
+    return QRect(x + kBubblePaddingX, y, layout.bubbleSize.width() - 2 * kBubblePaddingX, layout.textHeight);
+}
+
+QString BubbleDelegate::story_album_link_at(const QStyleOptionViewItem& option,
+    const QModelIndex& index, QPoint point) const {
+    if (selection_progress_ > 0) {
+        return {};
+    }
+    const auto body = text_body_rect(option, index);
+    if (!body.contains(point)) {
+        return {};
+    }
+    const auto text = strip_message_markers(index.data(BubbleMessageModel::TextRole).toString(),
+        index.data(BubbleMessageModel::SampleMetadataRole).toBool());
+    const auto formatting = index.data(BubbleMessageModel::TextFormattingRole).value<backend::TextFormatting>();
+    const auto links = story_album_links(text, formatting);
+    if (links.empty()) {
+        return {};
+    }
+    QTextDocument document;
+    prepare_formatted_body(document, text, formatting, base_font(13), body.width(), Qt::gray, false);
+    const int offset = document.documentLayout()->hitTest(point - body.topLeft(), Qt::ExactHit);
+    if (!revealed_spoilers_.contains(index.data(BubbleMessageModel::MessageIdRole).toString())
+        && std::any_of(formatting.spans.begin(), formatting.spans.end(), [offset](const auto& span) {
+            return span.is_spoiler() && offset >= span.offset && offset - span.offset < span.length;
+        })) {
+        return {};
+    }
+    for (const auto& link : links) {
+        if (offset >= link.offset && offset - link.offset < link.length) {
+            return link.url;
+        }
+    }
+    return {};
+}
+
 bool BubbleDelegate::revealSpoiler(const QStyleOptionViewItem& original,const QModelIndex& index,QPoint point) {
     const auto value=index.data(BubbleMessageModel::TextFormattingRole);
     if (!value.isValid()) return false;
@@ -1745,17 +1868,7 @@ bool BubbleDelegate::revealSpoiler(const QStyleOptionViewItem& original,const QM
     if (revealed_spoilers_.contains(id)) return false;
     const auto formatting=value.value<backend::TextFormatting>();
     if (!formatting.has_spoilers()) return false;
-    auto option=original;
-    option.rect.setTop(option.rect.top()+topPadding(original,index));
-    const auto layout=measure(index,option.rect.width());
-    const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool();
-    const bool avatar=!index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty();
-    const int x=outgoing ? option.rect.right()-kSideMargin-layout.bubbleSize.width()
-                         : option.rect.left()+kSideMargin+(avatar ? kAvatarSize+kAvatarBubbleGap-1 : 0);
-    const int y=option.rect.top()+message_top_padding(index)+kBubblePaddingY+layout.senderHeight
-        +layout.forwardedHeight+layout.replyHeight+layout.pinnedHeight+layout.thumbnailHeight
-        +layout.fileCardHeight+layout.systemHeight+layout.pollCardHeight;
-    const QRect body(x+kBubblePaddingX,y,layout.bubbleSize.width()-2*kBubblePaddingX,layout.textHeight);
+    const auto body = text_body_rect(original, index);
     if (!body.contains(point)) return false;
     QTextDocument document;
     prepare_formatted_body(document,index.data(BubbleMessageModel::TextRole).toString(),formatting,base_font(13),body.width(),Qt::gray,false);
@@ -1976,7 +2089,8 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     QRect textRect = fm.boundingRect(QRect(0, 0, contentMax, 1),
                                      Qt::TextWordWrap, shownText);
     const auto formatting=index.data(BubbleMessageModel::TextFormattingRole);
-    if(formatting.isValid() && !shownText.isEmpty()) {
+    const bool album_link = !story_album_links(shownText, formatting.value<backend::TextFormatting>()).empty();
+    if((formatting.isValid() || album_link) && !shownText.isEmpty()) {
         QTextDocument document;
         prepare_formatted_body(document,shownText,formatting.value<backend::TextFormatting>(),base_font(13),contentMax,Qt::gray,false);
         textRect=QRect(0,0,contentMax,static_cast<int>(std::ceil(document.size().height())));
@@ -2049,7 +2163,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         m.forwardedHeight = forwarded_height;
     }
 
-    if(native_document(index)&&m.textHeight>0&&reactions.isEmpty()) {
+    if(native_document(index)&&m.textHeight>0&&reactions.isEmpty() && !album_link) {
         // Element::skipBlockWidth/Height: dateSpace12 - delta.x2,
         // dateFont.height - delta.y5. Keep a fitting caption date inline.
         auto captionText=shownText;captionText.replace(QLatin1Char('\n'),QChar::LineSeparator);
@@ -2616,7 +2730,8 @@ void BubbleDelegate::paint(QPainter* painter,
         painter->setFont(base_font(13));
         QRect r(content.left(), y, content.width(), layout.textHeight);
         const auto formatting=index.data(BubbleMessageModel::TextFormattingRole);
-        if(formatting.isValid() && !shownText.isEmpty()) {
+        if((formatting.isValid() || !story_album_links(shownText, formatting.value<backend::TextFormatting>()).empty())
+            && !shownText.isEmpty()) {
             QTextDocument document;
             prepare_formatted_body(document,shownText,formatting.value<backend::TextFormatting>(),base_font(13),
                 r.width(),accentText,revealed_spoilers_.contains(index.data(BubbleMessageModel::MessageIdRole).toString()));
@@ -2956,6 +3071,8 @@ QStringList BubbleListView::selectedMessageIds() const { QStringList result; for
 void BubbleListView::clearMessageSelection(bool animated) { const bool changed=!selected_ids_.isEmpty(); selected_ids_.clear(); selection_pressed_id_.clear(); selection_anchor_.clear(); selection_click_ms_=0; if(animated && changed) animateMessageSelection(); else if(!animated) { selection_animation_->stop(); selection_levels_.clear(); selection_from_.clear(); selection_to_.clear(); selection_progress_=0.; delegate_->setMessageSelection({}, {},0.); viewport()->update(); if(changed) emit messageSelectionChanged(); } }
 
 void BubbleListView::setStore(const DesktopChatStore* store,const std::string& user) {
+    pressed_album_message_.clear();
+    pressed_album_link_.clear();
     reaction_pressed_id_.clear(); reaction_pressed_token_.clear();
     pressed_pin_message_.clear();
     pressed_pin_link_.clear();
@@ -3037,6 +3154,8 @@ void BubbleListView::setBusinessIntro(backend::BusinessIntroFields intro) {
 }
 
 void BubbleListView::refresh() {
+    pressed_album_message_.clear();
+    pressed_album_link_.clear();
     reaction_pressed_id_.clear(); reaction_pressed_token_.clear();
     // setStore() re-snapshots the model and preserves the current anchor.
     // This method refreshes painting and follows the latest row when appropriate.
@@ -3277,6 +3396,8 @@ void BubbleListView::showEvent(QShowEvent* event) {
 }
 
 void BubbleListView::hideEvent(QHideEvent* event) {
+    pressed_album_message_.clear();
+    pressed_album_link_.clear();
     QListView::hideEvent(event);
     emit readingPositionChanged();
 }
@@ -3369,6 +3490,17 @@ QString BubbleListView::message_id_at_position(QPoint point) const {
     return caption.isEmpty() ? model_->messageIdAt(index.row()) : caption;
 }
 
+QString BubbleListView::story_album_link_at(QPoint point) const {
+    if (!selected_ids_.isEmpty() || scheduled_mode_) {
+        return {};
+    }
+    const auto index = indexAt(point);
+    QStyleOptionViewItem option;
+    initViewItemOption(&option);
+    option.rect = visualRect(index);
+    return delegate_->story_album_link_at(option, index, point);
+}
+
 void BubbleListView::contextMenuEvent(QContextMenuEvent* event) {
     const auto idx = indexAt(event->pos());
     if (!idx.isValid()) return;
@@ -3379,6 +3511,12 @@ void BubbleListView::contextMenuEvent(QContextMenuEvent* event) {
 }
 
 void BubbleListView::mouseDoubleClickEvent(QMouseEvent* event) {
+    pressed_album_message_.clear();
+    pressed_album_link_.clear();
+    if (event->button() == Qt::LeftButton && !story_album_link_at(event->pos()).isEmpty()) {
+        event->accept();
+        return;
+    }
     if (indexAt(event->pos()).data(BubbleMessageModel::PinServiceRole).toBool()) {
         event->accept();
         return;
@@ -3409,7 +3547,8 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
         QStyleOptionViewItem option;
         initViewItemOption(&option);
         option.rect = visualRect(idx);
-        overAction = !delegate_->pin_service_link(option, idx, event->pos()).isEmpty();
+        overAction = !delegate_->pin_service_link(option, idx, event->pos()).isEmpty()
+            || (!scheduled_mode_ && !delegate_->story_album_link_at(option, idx, event->pos()).isEmpty());
         overAction = overAction || delegate_->conference_link_rect(option, idx).contains(event->pos());
         for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) overAction=true;
         const auto card = delegate_->attachmentCardRect(option, idx);
@@ -3432,6 +3571,18 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
 void BubbleListView::mousePressEvent(QMouseEvent* event) {
     pressed_pin_message_.clear();
     pressed_pin_link_.clear();
+    pressed_album_message_.clear();
+    pressed_album_link_.clear();
+    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier) {
+        const auto link = story_album_link_at(event->pos());
+        if (!link.isEmpty()) {
+            pressed_album_message_ = model_->messageIdAt(indexAt(event->pos()).row());
+            pressed_album_link_ = link;
+            pressed_album_position_ = event->pos();
+            event->accept();
+            return;
+        }
+    }
     if (event->button() == Qt::LeftButton && selected_ids_.isEmpty() && !scheduled_mode_) {
         const auto index = indexAt(event->pos());
         QStyleOptionViewItem option;
@@ -3472,6 +3623,18 @@ void BubbleListView::mousePressEvent(QMouseEvent* event) {
 }
 
 void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
+    const auto album_message = std::exchange(pressed_album_message_, {});
+    const auto album_link = std::exchange(pressed_album_link_, {});
+    if (event->button() == Qt::LeftButton && !album_message.isEmpty()) {
+        const auto index = indexAt(event->pos());
+        if (index.isValid() && model_->messageIdAt(index.row()) == album_message
+            && (event->pos() - pressed_album_position_).manhattanLength() < QApplication::startDragDistance()
+            && story_album_link_at(event->pos()) == album_link) {
+            emit storyAlbumLinkRequested(album_message, album_link);
+        }
+        event->accept();
+        return;
+    }
     const auto pin_message = std::exchange(pressed_pin_message_, {});
     const auto pin_link = std::exchange(pressed_pin_link_, {});
     if (event->button() == Qt::LeftButton && !pin_message.isEmpty()) {

@@ -29,7 +29,8 @@ public:
 
     ProfileStoryAlbumsController(QDialog* page, ProfileStoriesController* grid,
         std::shared_ptr<backend::ChatBackend> provider, std::string actor,
-        std::function<bool()> context_valid, std::function<bool()> interaction_valid);
+        std::function<bool()> context_valid, std::function<bool()> interaction_valid,
+        std::string owner = {}, bool preserve_album_selection = false);
     void refresh();
     [[nodiscard]] backend::StoryAlbums snapshot() const;
     [[nodiscard]] bool pending() const { return pending_; }
@@ -38,6 +39,7 @@ public:
     std::function<void(QString, bool, SaveName)> show_name;
     std::function<void(QString, std::vector<std::string>, SaveMembers)> show_members;
     std::function<void(QString, DeleteAlbum)> confirm_delete;
+    std::function<void(std::string)> share_album;
 
 private:
     [[nodiscard]] bool valid() const;
@@ -58,6 +60,7 @@ private:
     QPointer<QPushButton> retry_;
     std::shared_ptr<backend::ChatBackend> provider_;
     std::string actor_;
+    std::string owner_;
     std::function<bool()> context_valid_;
     std::function<bool()> interaction_valid_;
     backend::StoryAlbums snapshot_;
@@ -68,5 +71,6 @@ private:
     bool refresh_requested_ = false;
     bool resetting_ = false;
     bool closed_ = false;
+    bool preserve_album_selection_ = false;
 };
 } // namespace telegram_like::client::app_desktop

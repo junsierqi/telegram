@@ -1,5 +1,6 @@
 #include "app_desktop/tests/profile_stories_smoke.h"
 #include "app_desktop/tests/profile_story_management_smoke.h"
+#include "app_desktop/tests/story_album_sharing_smoke.h"
 
 #include "app_desktop/desktop_profile_header.h"
 #include "app_desktop/profile/profile_stories_controller.h"
@@ -54,6 +55,10 @@ void verify_profile_stories(const ProfileStoriesSmokeActions& actions) {
     QFile input(folder.filePath("profile-stories-input.json"));
     require(input.open(QIODevice::ReadOnly), "Owned profile fixture input missing");
     const auto scenario = QJsonDocument::fromJson(input.readAll()).object().value("case").toString();
+    if (scenario.startsWith("share-")) {
+        verify_story_album_sharing(actions);
+        return;
+    }
     if (scenario.startsWith("album-")) {
         verify_story_albums(actions);
         return;

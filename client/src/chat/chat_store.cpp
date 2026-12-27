@@ -31,6 +31,7 @@
 #include <iomanip>
 #include <limits>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <type_traits>
@@ -1612,6 +1613,66 @@ std::optional<PendingTextSend> ChatStore::retry_pending_text_send(const std::str
         return {};
     }
     return mark_send_retry(conversation_id, local_message_id) ? intent : std::nullopt;
+}
+
+std::vector<PendingTextSend> ChatStore::add_pending_text_send_batch(
+    const std::vector<std::string>& conversation_ids, const std::string& text,
+    const backend::MessageSendOptions& options, const backend::TextFormatting& formatting) {
+    if (conversation_ids.empty() || account_data().current_user_id.empty() || text.empty()
+        || options.clear_draft || options.media_clear_draft.has_value()
+        || !backend::valid_message_send_options(options)) {
+        return {};
+    }
+    std::set<std::string> unique;
+    for (const auto& id : conversation_ids) {
+        if (id.empty() || !unique.insert(id).second
+            || std::none_of(account_data().conversations.begin(), account_data().conversations.end(),
+                [&](const auto& peer) { return peer.conversation_id == id; })) {
+            return {};
+        }
+    }
+    std::vector<PendingTextSend> result;
+    for (const auto& id : conversation_ids) {
+        const auto local = add_pending_text_send(id, text, options, formatting);
+        const auto intent = pending_text_send(id, local);
+        if (!intent) {
+            if (!result.empty()) {
+                (void)rollback_pending_text_send_batch(result);
+            }
+            return {};
+        }
+        result.push_back(*intent);
+    }
+    return result;
+}
+
+bool ChatStore::rollback_pending_text_send_batch(const std::vector<PendingTextSend>& intents) {
+    if (intents.empty()) {
+        return false;
+    }
+    std::set<std::string> targets;
+    for (const auto& intent : intents) {
+        const auto current = pending_text_send(intent.conversation_id, intent.local_message_id);
+        const auto* row = find_message(account_data().conversations, intent.conversation_id, intent.local_message_id);
+        const auto* draft = local_draft(intent.conversation_id);
+        if (!targets.insert(intent.conversation_id).second || !current || !row || row->delivery_state != "pending"
+            || current->sender_user_id != account_data().current_user_id || current->options.clear_draft
+            || current->sender_user_id != intent.sender_user_id || current->request_id != intent.request_id
+            || current->text != intent.text || current->options != intent.options
+            || !equal_formatting(current->formatting, intent.formatting)
+            || (draft && draft->submitted_request_id == intent.request_id)
+            || !unconfirmed_photo_album_forwards(*current).empty()
+            || !unconfirmed_message_forwards(*current).empty()) {
+            return false;
+        }
+    }
+    for (const auto& intent : intents) {
+        auto& peer = ensure_conversation(intent.conversation_id);
+        std::erase_if(peer.messages, [&](const auto& row) { return row.message_id == intent.local_message_id; });
+    }
+    // Local rows never replaced a server last-message ID or incremented unread.
+    // Keep counter gaps so a later operation cannot reuse a rolled-back identity.
+    return true;
 }
 
 bool ChatStore::mark_send_retry(const std::string& conversation_id, const std::string& local_message_id) {

@@ -1,5 +1,7 @@
 #include "chat/mark_all_read.h"
 #include "async/qt_request_context.h"
+#include "app_desktop/sharing/story_album_sharing_controller.h"
+#include "backend/story_album_link.h"
 #include "presentation/message_media_summary.h"
 #include "stories/story_state.h"
 
@@ -2063,9 +2065,14 @@ private:
 class NativeMemberChip final : public QAbstractButton {
 public:
     const QPixmap& avatar()const{return avatar_;}
+    void set_avatar(QPixmap image) { avatar_ = std::move(image); update(); }
     NativeMemberChip(QString id,QString label,QPixmap avatar,QWidget* parent):QAbstractButton(parent),label_(std::move(label)),avatar_(std::move(avatar)),appear_(this),hover_(this),disappear_(this) {
         setObjectName("groupMemberChip"); setProperty("peerUserId",id); setAccessibleName(QStringLiteral("Remove %1").arg(label_)); setFocusPolicy(Qt::StrongFocus); setMouseTracking(true);
-        QFont f("Open Sans"); f.setPixelSize(13); setFont(f); setFixedSize(std::min(128,32+6+fontMetrics().horizontalAdvance(label_)+12),32);
+        QFont f("Open Sans");
+        f.setPixelSize(13);
+        setFont(f);
+        const auto label_width = qCeil(QFontMetricsF(font()).horizontalAdvance(label_));
+        setFixedSize(std::min(128, 32 + 6 + label_width + 12), 32);
         effect_=new NativeMemberVisibilityEffect(this); setGraphicsEffect(effect_); effect_->setFactor(0.);
         appear_.setObjectName("memberChipAppear"); appear_.setDuration(150); appear_.setStartValue(0.); appear_.setEndValue(1.);
         QEasingCurve entry; entry.setCustomType([](qreal progress) { constexpr qreal bump=1.0625; const qreal peak=bump-std::sqrt(bump*(bump-1.)), k=1/(2*peak-1); return bump-k*(progress-peak)*(progress-peak); }); appear_.setEasingCurve(entry);
@@ -2135,6 +2142,11 @@ public:
         field_=new QLineEdit(canvas_); field_->setObjectName("groupMemberSearch"); field_->setPlaceholderText("Search"); field_->setFixedHeight(32); field_->setTextMargins(2,0,0,0); field_->setStyleSheet("border:none;background:transparent;padding:0;font-size:13px;"); field_->setClearButtonEnabled(true); field_->installEventFilter(this);
     }
     QLineEdit* searchField() const { return field_; }
+    void refresh_avatar(const QString& key, const QString& name) {
+        if (auto* chip = chips_.value(key)) {
+            chip->set_avatar(avatar_(key, name));
+        }
+    }
     void bind(QListWidget* list) { list_=list; connect(list,&QListWidget::itemSelectionChanged,this,[this] { refreshChips(); }); }
 protected:
     bool eventFilter(QObject* object,QEvent* event) override {
@@ -4452,6 +4464,7 @@ struct NativePeerQrState {QString link,about,username,title;std::string target;b
 
 class NativeShareRecipient final : public QAbstractButton {
 public:
+    void set_avatar(QPixmap image) { photo_ = std::move(image); update(); }
     NativeShareRecipient(QString name,QPixmap photo,QWidget* parent):QAbstractButton(parent),name_(std::move(name)),photo_(std::move(photo)),motion_(this) { setCheckable(true); setFocusPolicy(Qt::StrongFocus); setCursor(Qt::PointingHandCursor); setFixedHeight(108); setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); setAccessibleName(name_); motion_.setDuration(150); connect(&motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); update(); }); connect(this,&QAbstractButton::toggled,this,[this] { sync(); }); }
     std::function<void(int)> navigate;
 protected:
@@ -11093,6 +11106,10 @@ public:
         QObject::connect(forward_, &QPushButton::clicked, [this] { forward_message(); });
         QObject::connect(react_, &QPushButton::clicked, [this] { react_to_message(); });
         QObject::connect(messages_,&desktop_ui::BubbleListView::messageReactionRequested,this,[this](const QString& message,const QString& token) { react_to_message(message,token); });
+        connect(messages_, &desktop_ui::BubbleListView::storyAlbumLinkRequested, this,
+            [this](const QString& message, const QString& url) {
+                open_project_story_album_link(message, str(url));
+            });
         QObject::connect(messages_, &desktop_ui::BubbleListView::conferenceInvitationRequested, this,
                          [this](const QString& message_id) {
             const auto* conversation = store_.selected_conversation();
@@ -11144,7 +11161,8 @@ public:
                 message_action_id_->setText(message_id);
                 if(scheduled_history_active()) { show_scheduled_message_menu(message_id,globalPos); return; }
                 NativeMessageMenu menu(this);
-                populate_message_context_menu(&menu,message_id);
+                populate_message_context_menu(&menu, message_id,
+                    messages_->story_album_link_at(messages_->viewport()->mapFromGlobal(globalPos)));
                 menu.exec(globalPos);
             });
         connect(messages_, &desktop_ui::BubbleListView::pinActorProfileRequested, this,
@@ -15437,7 +15455,7 @@ private:
         return true;
     }
 
-    void populate_message_context_menu(QMenu* menu,const QString& messageId) {
+    void populate_message_context_menu(QMenu* menu, const QString& messageId, QString clicked_album_link = {}) {
         menu->setObjectName("messageContextMenu"); configure_telegram_menu(menu);
         if (populate_text_outbox_menu(menu, messageId)) return;
         const auto* peer=store_.selected_conversation(); if(!peer || !client_) return;
@@ -15472,6 +15490,11 @@ private:
             return;
         }
         if (has_project_direct_chat_service()) {
+            if (!clicked_album_link.isEmpty()) {
+                add("Open Story Album", "link", [this, messageId, clicked_album_link] {
+                    open_project_story_album_link(messageId, str(clicked_album_link));
+                });
+            }
             static const QRegularExpression invite_link(
                 R"(\btelegram-like://join/iv1_[A-Za-z0-9_-]{32}(?![A-Za-z0-9_/-]))");
             const auto invitation = invite_link.match(qstr(message->text));
@@ -16272,6 +16295,465 @@ private:
 
     }
 
+    struct NativeShareView {
+        QDialog* dialog;
+        QVBoxLayout* root;
+        QListWidget* selected;
+        NativeMemberSearch* search_wrap;
+        NativeSettingsScrollArea* scroll;
+        QWidget* grid_widget;
+        QGridLayout* grid;
+        NativeContactNoteEditor* comment;
+        NativeSlideWrap* comment_wrap;
+        QLabel* error;
+        NativeBoxButton* cancel;
+        NativeBoxButton* send;
+    };
+
+    NativeShareView make_native_share_view(const QString& prefix,
+        std::function<QPixmap(QString, QString)> avatar) {
+        NativeShareView view{};
+        view.dialog = new QDialog(this);
+        view.dialog->setObjectName(prefix + "Modal");
+        view.dialog->setWindowTitle("Share to");
+        view.dialog->setAttribute(Qt::WA_DeleteOnClose);
+        view.dialog->resize(364, 560);
+        view.dialog->setFixedWidth(364);
+        view.root = new QVBoxLayout(view.dialog);
+        view.root->setContentsMargins(0, 0, 0, 0);
+        view.root->setSpacing(0);
+        auto* title = new NativeSettingsTitle("Share to");
+        title->setContentsMargins(22, 0, 22, 0);
+        title->setFixedHeight(56);
+        title->setStyleSheet("font-size:16px;font-weight:600;background:transparent;");
+        view.root->addWidget(title);
+        view.selected = new QListWidget(view.dialog);
+        view.selected->setObjectName(prefix + "Selection");
+        view.selected->setSelectionMode(QAbstractItemView::MultiSelection);
+        view.selected->hide();
+        view.search_wrap = new NativeMemberSearch(std::move(avatar), view.dialog);
+        view.search_wrap->searchField()->setObjectName(prefix + "Search");
+        view.search_wrap->bind(view.selected);
+        view.root->addWidget(view.search_wrap);
+        view.scroll = new NativeSettingsScrollArea();
+        view.scroll->setFrameShape(QFrame::NoFrame);
+        view.scroll->setWidgetResizable(true);
+        view.scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        view.scroll->setMaximumHeight(492);
+        view.grid_widget = new QWidget();
+        view.grid = new QGridLayout(view.grid_widget);
+        view.grid->setContentsMargins(0, 12, 0, 0);
+        view.grid->setSpacing(0);
+        view.grid->setAlignment(Qt::AlignTop);
+        for (int column = 0; column != 4; ++column) {
+            view.grid->setColumnStretch(column, 1);
+        }
+        view.scroll->setWidget(view.grid_widget);
+        view.root->addWidget(view.scroll, 1);
+        view.comment = new NativeContactNoteEditor();
+        view.comment->setObjectName(prefix + "Comment");
+        view.comment->setSharePlaceholder("Add a comment...");
+        view.comment->document()->setDocumentMargin(0);
+        view.comment->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        view.comment->setFixedHeight(36);
+        view.comment->setFrameShape(QFrame::NoFrame);
+        view.comment->setStyleSheet("QTextEdit {background:transparent;border:0;padding:8px 8px 6px 8px;font-size:13px;}");
+        view.comment->setProperty("nativeFixedEnterSubmit", false);
+        auto* inset = new QWidget(view.dialog);
+        auto* inset_layout = new QVBoxLayout(inset);
+        inset_layout->setContentsMargins(5, 5, 5, 5);
+        inset_layout->setSpacing(0);
+        inset_layout->addWidget(view.comment);
+        view.comment_wrap = new NativeSlideWrap(inset);
+        view.comment_wrap->setObjectName(prefix + "CommentWrap");
+        view.comment_wrap->setShown(false, false);
+        view.root->addWidget(view.comment_wrap);
+        connect(view.comment, &NativeTaggedTextEdit::textChanged, view.dialog,
+            [comment = view.comment, wrap = view.comment_wrap] {
+                comment->setFixedHeight(std::clamp(qCeil(comment->renderedTextHeight()) + 14, 36, 72));
+                wrap->refreshContentHeight();
+            });
+        view.error = new QLabel();
+        view.error->setObjectName(prefix + "Error");
+        view.error->setTextFormat(Qt::PlainText);
+        view.error->setWordWrap(true);
+        view.error->setContentsMargins(22, 0, 22, 0);
+        view.error->setStyleSheet("background:transparent;color:#d14e4e;font-size:13px;");
+        view.error->hide();
+        view.root->addWidget(view.error);
+        auto* footer = new QHBoxLayout();
+        footer->setContentsMargins(12, 8, 12, 8);
+        footer->addStretch();
+        view.cancel = new NativeBoxButton("Cancel");
+        view.cancel->setObjectName(prefix + "Cancel");
+        view.send = new NativeBoxButton("Copy Link");
+        view.send->setObjectName(prefix + "Send");
+        for (auto* button : {view.cancel, view.send}) {
+            button->setProperty("nativeCallFooter", true);
+            style_native_box_button(button);
+            button->setAutoDefault(false);
+            button->setFixedHeight(34);
+            footer->addWidget(button);
+        }
+        view.root->addLayout(footer);
+        return view;
+    }
+
+    void show_project_story_album_share(QDialog* parent, std::function<bool()> parent_valid,
+        std::string owner, std::string album) {
+        if (!parent || !parent_valid() || !uses_project_text_outbox()) {
+            return;
+        }
+        using Sharing = desktop_ui::StoryAlbumSharingController;
+        struct State {
+            QHash<QString, Sharing::Recipient> recipients;
+            QHash<QString, QListWidgetItem*> rows;
+            QHash<QString, QPointer<NativeShareRecipient>> buttons;
+            bool admitting = false;
+        };
+        const auto state = std::make_shared<State>();
+        const auto provider = client_;
+        const auto actor = store_.current_user_id();
+        const auto session = provider->session_id();
+        const auto scope = store_.account_scope();
+        const auto generation = session_generation_;
+        auto* images = new desktop_ui::UserAvatarImages(this);
+        images->set_context(provider, actor, scope, generation);
+        const auto avatar = [this, state, images, provider, actor, scope, generation]
+            (const QString& key, const QString& name, int size) {
+            const auto recipient = state->recipients.value(key);
+            if (recipient.saved) {
+                return native_saved_messages_avatar(size, devicePixelRatioF());
+            }
+            const auto photo = images->lookup(qstr(recipient.user_id), provider, actor, scope, generation);
+            return photo && !photo->isNull() ? QPixmap::fromImage(*photo)
+                : avatar_pixmap_for(recipient.user_id.empty() ? str(key) : recipient.user_id, name, size);
+        };
+        const auto view = make_native_share_view("storyAlbumShare",
+            [avatar](const QString& key, const QString& name) { return avatar(key, name, 32); });
+        images->setParent(view.dialog);
+        const auto current = account_dialog_context(view.dialog);
+        const auto valid = [parent = QPointer<QDialog>(parent), parent_valid, current, provider, actor, session] {
+            return parent && parent->isVisible() && parent_valid() && current()
+                && provider->user_id() == actor && provider->session_id() == session;
+        };
+        const auto interaction = [this, dialog = QPointer<QDialog>(view.dialog), valid] {
+            return dialog && valid() && dialog->isVisible() && modal_host_
+                && modal_host_->activeDialog() == dialog;
+        };
+        auto* controller = new Sharing(view.dialog, provider, owner, album, valid);
+        const auto pending = std::make_shared<std::atomic<bool>>(false);
+        connect(view.dialog, &QDialog::finished, controller, [controller, pending] {
+            pending->store(true);
+            controller->cancel();
+        });
+        configure_rich_input(view.comment, false, valid);
+        view.comment->setQuoteObjectsEnabled(true);
+        view.comment->setHardLimit(4096);
+        const auto error = [view](const QString& message) {
+            view.error->setText(message);
+            view.error->setVisible(!message.isEmpty());
+        };
+        const auto refresh = [this, view, state, controller] {
+            const bool chosen = !view.selected->selectedItems().empty();
+            const bool loaded = !controller->url().empty();
+            view.send->setText(loaded ? chosen ? "Send" : "Copy Link" : "Retry");
+            style_native_box_button(view.send);
+            view.send->setEnabled(!controller->busy() && !state->admitting);
+            view.comment_wrap->setShown(chosen);
+            view.comment->setEnabled(!controller->busy() && !state->admitting);
+            view.search_wrap->setEnabled(!controller->busy() && !state->admitting);
+            view.grid_widget->setEnabled(!controller->busy() && !state->admitting);
+            for (auto it = state->buttons.begin(); it != state->buttons.end(); ++it) {
+                if (it.value()) {
+                    const QSignalBlocker block(it.value());
+                    it.value()->setChecked(state->rows.value(it.key())->isSelected());
+                }
+            }
+        };
+        const auto repaint_avatars = [view, state, avatar] {
+            for (auto it = state->buttons.begin(); it != state->buttons.end(); ++it) {
+                if (it.value() && it.value()->isVisible()) {
+                    it.value()->set_avatar(avatar(it.key(), qstr(state->recipients.value(it.key()).name), 56));
+                }
+            }
+            for (auto* row : view.selected->selectedItems()) {
+                view.search_wrap->refresh_avatar(row->data(Qt::UserRole).toString(), row->text());
+            }
+        };
+        const auto avatar_targets = [view, state, images] {
+            QSet<QString> targets;
+            const auto add = [&](const QString& key) {
+                const auto value = state->recipients.value(key);
+                if (!value.saved && !value.user_id.empty() && targets.size() < 64) {
+                    targets.insert(qstr(value.user_id));
+                }
+            };
+            for (auto* widget : view.search_wrap->findChildren<QWidget*>()) {
+                auto* chip = dynamic_cast<NativeMemberChip*>(widget);
+                if (chip && chip->isVisible() && view.search_wrap->viewport()->rect().intersects(
+                        QRect(chip->mapTo(view.search_wrap->viewport(), QPoint{}), chip->size()))) {
+                    add(chip->property("peerUserId").toString());
+                }
+            }
+            for (auto it = state->buttons.begin(); it != state->buttons.end(); ++it) {
+                if (it.value() && it.value()->isVisible() && view.scroll->viewport()->rect().intersects(
+                        QRect(it.value()->mapTo(view.scroll->viewport(), QPoint{}), it.value()->size()))) {
+                    add(it.key());
+                }
+            }
+            images->set_targets(std::move(targets));
+        };
+        connect(images, &desktop_ui::UserAvatarImages::images_changed, view.dialog, repaint_avatars);
+        connect(view.scroll->verticalScrollBar(), &QScrollBar::valueChanged, view.dialog,
+            [avatar_targets](int) { avatar_targets(); });
+        connect(view.search_wrap->verticalScrollBar(), &QScrollBar::valueChanged, view.dialog,
+            [avatar_targets](int) { avatar_targets(); });
+        connect(view.selected, &QListWidget::itemSelectionChanged, view.dialog,
+            [refresh, avatar_targets] { refresh(); avatar_targets(); });
+        controller->busy_changed = [refresh](bool) { refresh(); };
+        controller->loaded = [view, state, avatar, refresh, error, avatar_targets]
+            (std::vector<Sharing::Recipient> values, std::string message) {
+            error(qstr(message));
+            while (auto* item = view.grid->takeAt(0)) {
+                delete item;
+            }
+            for (const auto& button : state->buttons) {
+                if (button) {
+                    button->hide();
+                }
+            }
+            std::set<std::string> seen;
+            auto visible = std::make_shared<QVector<QPointer<NativeShareRecipient>>>();
+            for (const auto& value : values) {
+                if (!seen.insert(value.key).second) {
+                    continue;
+                }
+                const auto key = qstr(value.key);
+                state->recipients.insert(key, value);
+                auto* row = state->rows.value(key);
+                if (!row) {
+                    row = new QListWidgetItem(qstr(value.name), view.selected);
+                    row->setData(Qt::UserRole, key);
+                    state->rows.insert(key, row);
+                    auto* button = new NativeShareRecipient(qstr(value.name), avatar(key, qstr(value.name), 56), view.grid_widget);
+                    button->setObjectName("storyAlbumShareRecipient_" + key);
+                    state->buttons.insert(key, button);
+                    connect(button, &QAbstractButton::toggled, view.dialog, [row](bool checked) {
+                        row->setSelected(checked);
+                    });
+                }
+                auto* button = state->buttons.value(key).data();
+                const int index = visible->size();
+                button->navigate = [visible, index](int step) {
+                    const int next = index + step;
+                    if (next >= 0 && next < visible->size() && (*visible)[next]) {
+                        (*visible)[next]->setFocus();
+                    }
+                };
+                visible->push_back(button);
+                view.grid->addWidget(button, index / 4, index % 4);
+                button->show();
+            }
+            refresh();
+            QTimer::singleShot(0, view.dialog, avatar_targets);
+        };
+        auto* search_delay = new QTimer(view.dialog);
+        search_delay->setSingleShot(true);
+        search_delay->setInterval(180);
+        connect(view.search_wrap->searchField(), &QLineEdit::textChanged, view.dialog,
+            [search_delay](const QString&) { search_delay->start(); });
+        connect(search_delay, &QTimer::timeout, controller, [view, controller] {
+            controller->search(str(view.search_wrap->searchField()->text().trimmed()));
+        });
+        const auto submit = [this, view, controller, state, valid, interaction, error, refresh, provider,
+                             actor, session, scope, pending](bool silent = false, qint64 when = 0) {
+            if (!interaction() || controller->busy() || state->admitting) {
+                return;
+            }
+            error({});
+            if (controller->url().empty()) {
+                controller->load();
+                return;
+            }
+            std::vector<Sharing::Recipient> recipients;
+            for (auto* row : view.selected->selectedItems()) {
+                recipients.push_back(state->recipients.value(row->data(Qt::UserRole).toString()));
+            }
+            if (recipients.empty()) {
+                const auto expected = controller->url();
+                if (expected.empty()) {
+                    return;
+                }
+                state->admitting = true;
+                refresh();
+                run_project_widget_task(view.dialog, valid,
+                    [expected](auto& api) { return api.resolve_story_album_link(expected); },
+                    [this, view, expected, error, state, refresh, interaction](const auto& result) {
+                        state->admitting = false;
+                        refresh();
+                        if (!interaction()) {
+                            return;
+                        }
+                        if (!result.ok || result.url != expected) {
+                            error("This album link is no longer available. Reopen Share to reload it.");
+                            return;
+                        }
+                        QApplication::clipboard()->setText(qstr(expected));
+                        show_native_toast("Link copied", view.dialog);
+                    });
+                return;
+            }
+            backend::MessageSendOptions options;
+            options.silent = silent;
+            options.scheduled_at_ms = when;
+            options.clear_draft = false;
+            const auto rich = view.comment->appliedRichState();
+            controller->prepare(std::move(recipients), str(rich.text), project_text_formatting(rich), options,
+                [this, view, state, valid, interaction, error, refresh, provider, actor, session, scope, pending]
+                    (Sharing::Prepared prepared) {
+                    if (!interaction()) {
+                        return;
+                    }
+                    if (!prepared.ok) {
+                        error(prepared.error_message.empty() ? "These messages could not be prepared." : qstr(prepared.error_message));
+                        return;
+                    }
+                    state->admitting = true;
+                    refresh();
+                    run_project_widget_task(view.dialog, valid,
+                        [prepared, pending, actor, session](auto& api) {
+                            std::vector<backend::ConversationActionResult> result;
+                            for (const auto& recipient : prepared.recipients) {
+                                if (pending->load() || api.user_id() != actor || api.session_id() != session) {
+                                    return std::vector<backend::ConversationActionResult>{};
+                                }
+                                if (recipient.target.conversation_id.empty()) {
+                                    result.push_back(api.open_direct_conversation(recipient.target.target_user_id));
+                                    if (!result.back().ok) {
+                                        break;
+                                    }
+                                } else {
+                                    backend::ConversationActionResult existing;
+                                    existing.ok = true;
+                                    existing.conversation.conversation_id = recipient.target.conversation_id;
+                                    result.push_back(std::move(existing));
+                                }
+                            }
+                            return result;
+                        }, [this, view, state, interaction, error, refresh, provider, scope, prepared]
+                            (const std::vector<backend::ConversationActionResult>& opened) {
+                            state->admitting = false;
+                            refresh();
+                            if (!interaction()) {
+                                return;
+                            }
+                            std::vector<std::string> targets;
+                            backend::SyncResult sync;
+                            sync.ok = true;
+                            for (std::size_t index = 0; index < opened.size(); ++index) {
+                                const auto& value = opened[index];
+                                if (!value.ok || value.conversation.conversation_id.empty()) {
+                                    error(value.error_message.empty() ? "A selected chat could not be opened." : qstr(value.error_message));
+                                    return;
+                                }
+                                targets.push_back(value.conversation.conversation_id);
+                                if (prepared.recipients[index].target.conversation_id.empty()) {
+                                    sync.conversations.push_back(value.conversation);
+                                }
+                            }
+                            if (targets.size() != prepared.recipients.size()) {
+                                error("The recipient list changed. Try again.");
+                                return;
+                            }
+                            store_.apply_incremental_sync(sync);
+                            const auto intents = store_.add_pending_text_send_batch(targets, prepared.text,
+                                prepared.options, prepared.formatting);
+                            if (intents.size() != targets.size()) {
+                                error("These messages could not be added. Your comment is kept.");
+                                return;
+                            }
+                            if (!active_cache_file_.empty() && !save_cache()) {
+                                const bool rolled_back = store_.rollback_pending_text_send_batch(intents);
+                                error(rolled_back ? "Could not save these messages. Your comment is kept."
+                                    : "Local recovery could not be confirmed. Check the pending messages before retrying.");
+                                render_store();
+                                return;
+                            }
+                            render_store();
+                            const auto retained = QPointer<DesktopWindow>(account_domain());
+                            // Admission persisted every original operation. Settlement belongs
+                            // to the captured account even after this dialog or window closes.
+                            std::thread([retained, provider, scope, intents] {
+                                for (const auto& intent : intents) {
+                                    const auto result = provider->send_text_once(intent.conversation_id, intent.text,
+                                        intent.request_id, intent.options, intent.formatting);
+                                    QMetaObject::invokeMethod(qApp, [retained, provider, scope, intent, result] {
+                                        if (retained) {
+                                            retained->settle_retained_text_send(provider, scope, intent, result);
+                                        }
+                                    }, Qt::QueuedConnection);
+                                }
+                            }).detach();
+                            view.dialog->accept();
+                        });
+                });
+        };
+        connect(view.send, &QPushButton::clicked, view.dialog, [submit] { submit(); });
+        view.comment->setSubmitHandler([submit] { submit(); });
+        connect(view.cancel, &QPushButton::clicked, view.dialog, &QDialog::reject);
+        view.send->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(view.send, &QWidget::customContextMenuRequested, view.dialog,
+            [this, view, state, interaction, valid, submit](QPoint point) {
+                if (!interaction() || view.selected->selectedItems().empty()) {
+                    return;
+                }
+                const auto chosen = view.selected->selectedItems();
+                const bool reminder = chosen.size() == 1
+                    && state->recipients.value(chosen.front()->data(Qt::UserRole).toString()).saved;
+                auto* menu = new QMenu(view.send);
+                menu->setObjectName("storyAlbumShareMenu");
+                menu->setAttribute(Qt::WA_DeleteOnClose);
+                configure_telegram_menu(menu);
+                if (!reminder) {
+                    add_peer_menu_action(menu, "Send Silently", "notify_sound_disable", [submit] { submit(true); });
+                }
+                add_peer_menu_action(menu, reminder ? "Set a reminder" : "Schedule message", "send_schedule",
+                    [this, view, valid, interaction, reminder, submit] {
+                        if (!interaction()) {
+                            return;
+                        }
+                        auto* picker = make_native_date_time_dialog("storyAlbumShareScheduleModal",
+                            reminder ? "Remind me on..." : "Schedule message", reminder ? "Remind" : "Schedule",
+                            QDateTime::currentMSecsSinceEpoch() + 86400000);
+                        picker->contextValid = valid;
+                        picker->commit = [view, valid, submit](qint64 when) {
+                            if (!valid()) {
+                                return false;
+                            }
+                            QTimer::singleShot(0, view.dialog, [submit, when] { submit(false, when); });
+                            return true;
+                        };
+                        present_dialog(picker);
+                    });
+                menu->popup(view.send->mapToGlobal(point));
+            });
+        auto* lifetime = new QTimer(view.dialog);
+        lifetime->setInterval(250);
+        connect(lifetime, &QTimer::timeout, view.dialog, [view, valid, avatar_targets] {
+            if (!valid()) {
+                view.dialog->reject();
+            } else {
+                avatar_targets();
+            }
+        });
+        lifetime->start();
+        refresh();
+        present_dialog(view.dialog);
+        controller->load();
+        view.search_wrap->searchField()->setFocus();
+    }
+
     void show_invite_share_dialog(const std::shared_ptr<NativeInvitePageContext>& state,const desktop_ui::PreviewInviteLink& link,std::function<bool()> linkCurrent={},QString copiedText={}) {
         if(!state->valid() || link.revoked)return;
         if(!desktop_ui::is_preview_backend(*state->provider)){show_native_toast("Sharing isn't available for this account yet.",state->page);return;}
@@ -16280,17 +16762,27 @@ private:
         struct MediaPower{bool allowed=false,until_online=false;int price=0;};
         const auto mediaPower=[state,storyShare](const std::string& id)->std::optional<MediaPower>{if(storyShare){const auto cap=state->storyShare->capabilities(id);if(!cap)return std::nullopt;return MediaPower{cap->can_send_photos&&cap->can_send_videos,cap->can_schedule_until_online,cap->message_price};}const auto cap=desktop_ui::preview_qr_share_capabilities(*state->provider,id);if(!cap)return std::nullopt;return MediaPower{cap->can_send_photos,cap->can_schedule_until_online,cap->message_price};};
         const auto actor=store_.current_user_id();
-        auto* dialog=new QDialog(this); dialog->setObjectName("inviteShareModal"); dialog->setWindowTitle("Share to"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,560); dialog->setFixedWidth(364);
-        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* title=new NativeSettingsTitle("Share to"); title->setContentsMargins(22,0,22,0); title->setFixedHeight(56); title->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(title);
-        auto* selected=new QListWidget(dialog); selected->setObjectName("inviteShareSelection"); selected->setSelectionMode(QAbstractItemView::MultiSelection); selected->hide(); auto* searchWrap=new NativeMemberSearch([this](const QString& peer,const QString& name) { const auto peers=store_.conversations();const auto found=std::find_if(peers.begin(),peers.end(),[&](const auto& value){return qstr(value.conversation_id)==peer;});if(found!=peers.end()&&is_saved_messages_peer(*found))return native_saved_messages_avatar(32,devicePixelRatioF());return avatar_pixmap_for(found==peers.end()?str(peer):peer_avatar_seed(*found),name,32); },dialog); auto* search=searchWrap->searchField(); search->setObjectName("inviteShareSearch"); searchWrap->bind(selected); root->addWidget(searchWrap);
-        auto* scroll=new NativeSettingsScrollArea(); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); auto* gridWidget=new QWidget(); auto* grid=new QGridLayout(gridWidget); grid->setContentsMargins(0,12,0,0); grid->setSpacing(0); grid->setAlignment(Qt::AlignTop); for(int i=0;i<4;++i) grid->setColumnStretch(i,1); scroll->setWidget(gridWidget); root->addWidget(scroll,1);
+        const auto view = make_native_share_view("inviteShare", [this](const QString& peer,const QString& name) { const auto peers=store_.conversations();const auto found=std::find_if(peers.begin(),peers.end(),[&](const auto& value){return qstr(value.conversation_id)==peer;});if(found!=peers.end()&&is_saved_messages_peer(*found))return native_saved_messages_avatar(32,devicePixelRatioF());return avatar_pixmap_for(found==peers.end()?str(peer):peer_avatar_seed(*found),name,32); });
+        auto* dialog = view.dialog;
+        auto* root = view.root;
+        auto* selected = view.selected;
+        auto* searchWrap = view.search_wrap;
+        auto* search = searchWrap->searchField();
+        auto* scroll = view.scroll;
+        auto* gridWidget = view.grid_widget;
+        auto* grid = view.grid;
         auto buttons=std::make_shared<QVector<QPointer<NativeShareRecipient>>>(); auto ids=std::make_shared<QStringList>(); auto peers=store_.conversations(); std::stable_partition(peers.begin(),peers.end(),[this](const auto& peer) { return is_saved_messages_peer(peer); });
         const auto allowed=[this,state,mediaShare,mediaPower](const desktop_ui::DesktopConversation& peer) { if(peer.peer_kind=="service" || !desktop_ui::preview_peer_details(*state->provider,peer.conversation_id).can_send.value_or(false)) return false; const auto blocked=desktop_ui::preview_blocked_users(*state->provider); const auto user=peer_user_id_for(peer); if(std::any_of(blocked.begin(),blocked.end(),[&](const auto& entry) { return qstr(entry.user_id)==user; }))return false;if(mediaShare){const auto cap=mediaPower(peer.conversation_id);return cap&&cap->allowed;}return true; };
         for(const auto& peer:peers) { if(peer.peer_kind=="service") continue; const auto name=peer_display_title(peer); const auto id=qstr(peer.conversation_id); auto* row=new QListWidgetItem(name,selected); row->setData(Qt::UserRole,id); auto* button=new NativeShareRecipient(name,is_saved_messages_peer(peer) ? native_saved_messages_avatar(56,devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(peer),name,56),gridWidget); button->setObjectName("inviteShareRecipient_"+id); button->setEnabled(allowed(peer)); if(!button->isEnabled()) { button->setToolTip("You can't send messages to this chat."); button->setAccessibleDescription(button->toolTip()); } const int index=buttons->size(); button->navigate=[buttons,index](int step) { int next=index+step; while(next>=0 && next<buttons->size()) { const auto candidate=(*buttons)[next]; if(candidate && candidate->isVisible() && candidate->isEnabled()) { candidate->setFocus(); return; } next+=step>0 ? 1 : -1; } }; buttons->push_back(button); ids->push_back(id); grid->addWidget(button,index/4,index%4); QObject::connect(button,&QAbstractButton::toggled,dialog,[row](bool on) { row->setSelected(on); }); }
         auto* empty=new QLabel("No chats found"); empty->setObjectName("inviteShareEmpty"); empty->setAlignment(Qt::AlignCenter); empty->hide(); root->insertWidget(root->indexOf(scroll),empty);
         const auto filter=[buttons,ids,grid,empty,search,selected] { while(auto* item=grid->takeAt(0)) delete item; int visible=0; for(int i=0;i<buttons->size();++i) { auto button=(*buttons)[i]; if(!button) continue; const bool match=selected->item(i)->text().contains(search->text().trimmed(),Qt::CaseInsensitive) || (*ids)[i].contains(search->text().trimmed(),Qt::CaseInsensitive); button->setVisible(match); if(match) { grid->addWidget(button,visible/4,visible%4); ++visible; } } empty->setVisible(!visible); }; QObject::connect(search,&QLineEdit::textChanged,dialog,[filter](const QString&) { filter(); });
-        auto* comment=new NativeContactNoteEditor(); comment->setObjectName("inviteShareComment"); comment->setSharePlaceholder("Add a comment...");comment->document()->setDocumentMargin(0);comment->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); comment->setHardLimit(storyShare?4096:imageShare?-1:std::max(1,4096-int(qstr(link.url).size())-1)); comment->setFixedHeight(36); comment->setFrameShape(QFrame::NoFrame); comment->setStyleSheet("QTextEdit {background:transparent;border:0;padding:8px 8px 6px 8px;font-size:13px;}"); comment->setProperty("nativeFixedEnterSubmit",false); auto* commentInset=new QWidget(dialog);auto* commentInsetLayout=new QVBoxLayout(commentInset);commentInsetLayout->setContentsMargins(5,5,5,5);commentInsetLayout->setSpacing(0);commentInsetLayout->addWidget(comment);auto* commentWrap=new NativeSlideWrap(commentInset); commentWrap->setObjectName("inviteShareCommentWrap"); commentWrap->setShown(false,false); root->addWidget(commentWrap); QObject::connect(comment,&NativeTaggedTextEdit::textChanged,dialog,[comment,commentWrap] { comment->setFixedHeight(std::clamp(qCeil(comment->renderedTextHeight())+14,36,72)); commentWrap->refreshContentHeight(); });
-        auto* error=new QLabel(); error->setObjectName("inviteShareError"); error->setWordWrap(true); error->setContentsMargins(22,0,22,0); error->setStyleSheet("background:transparent;color:#d14e4e;font-size:13px;"); error->hide(); root->addWidget(error); auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setObjectName("inviteShareCancel"); auto* send=new NativeBoxButton("Copy Link"); send->setObjectName("inviteShareSend"); for(auto* button:{cancel,send}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setAutoDefault(false); button->setFixedHeight(34); footer->addWidget(button); } root->addLayout(footer);send->setVisible(copyLink);
+        auto* comment = view.comment;
+        auto* commentWrap = view.comment_wrap;
+        comment->setHardLimit(storyShare ? 4096 : imageShare ? -1 : std::max(1, 4096 - int(qstr(link.url).size()) - 1));
+        auto* error = view.error;
+        auto* cancel = view.cancel;
+        auto* send = view.send;
+        send->setVisible(copyLink);
         const auto refreshSend=[this,state,buttons,ids,selected,send,comment,commentWrap,mediaShare,storyShare,copyLink,mediaPower,allowed]{
             const bool any=!selected->selectedItems().isEmpty();
             for(int i=0;i<buttons->size();++i)if(auto button=(*buttons)[i]){const QSignalBlocker blocker(button);button->setChecked(selected->item(i)->isSelected());if(mediaShare){const auto peers=store_.conversations();const auto found=std::find_if(peers.begin(),peers.end(),[&](const auto& peer){return qstr(peer.conversation_id)==(*ids)[i];});const bool can=found!=peers.end()&&allowed(*found);button->setEnabled(can);button->setToolTip(can?QString():storyShare?QStringLiteral("You can't send stories to this chat."):QStringLiteral("You can't send photos to this chat."));}}
@@ -19012,7 +19504,8 @@ private:
 
     bool saved_accounts_enabled() const {
         return !args_.ui_preview && !args_.gui_smoke &&
-               (!args_.ui_workflow_smoke || args_.ui_account_recovery_smoke || (args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke) || args_.ui_account_runtime_smoke) &&
+               (!args_.ui_workflow_smoke || args_.ui_account_recovery_smoke || (args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke)
+                   || (args_.ui_profile_stories_smoke && owned_recovery_cache_enabled()) || args_.ui_account_runtime_smoke) &&
                desktop_ui::local_passcode_supported();
     }
 
@@ -19457,7 +19950,8 @@ private:
         if (!is_account_domain()) {
             return account_domain()->account_registry();
         }
-        const auto directory = (args_.ui_account_recovery_smoke || (args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke) || args_.ui_account_runtime_smoke)
+        const auto directory = (args_.ui_account_recovery_smoke || (args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke)
+            || (args_.ui_profile_stories_smoke && owned_recovery_cache_enabled()) || args_.ui_account_runtime_smoke)
             ? qstr(args_.smoke_save_dir)
             : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         return desktop_ui::AccountRegistry(QDir(directory).filePath("accounts.dat"));
@@ -24596,14 +25090,17 @@ protected:
     }
 
 
-    void setup_own_profile_stories(QDialog* page){
+    void setup_profile_stories(QDialog* page, std::string owner = {}) {
         if (uses_project_backend()) {
+            if (owner.empty()) {
+                owner = store_.current_user_id();
+            }
             const auto current = own_photo_context(page);
             const bool archive = page->property("nativeStoryArchive").toBool();
             auto* controller = new desktop_ui::ProfileStoriesController(
                 page, client_, store_.current_user_id(), current, archive
                     ? desktop_ui::ProfileStoriesController::Collection::Archive
-                    : desktop_ui::ProfileStoriesController::Collection::Profile);
+                    : desktop_ui::ProfileStoriesController::Collection::Profile, owner);
             const auto guarded = QPointer<desktop_ui::ProfileStoriesController>(controller);
             controller->configure_menu = [this](QMenu* menu) { configure_telegram_menu(menu); };
             controller->add_menu_action = [this](QMenu* menu, const QString& text, const QString& icon,
@@ -24613,17 +25110,24 @@ protected:
                     item->setProperty("nativeMenuAttention", true);
                 }
             };
-            controller->manage_stories = [this, page = QPointer<QDialog>(page), guarded, current]
-                (backend::StoryManageOperation operation, std::vector<std::string> ids, std::function<void(bool)> complete) {
-                manage_project_profile_stories(page, guarded, current, operation, std::move(ids), std::move(complete));
-            };
+            if (owner == store_.current_user_id()) {
+                controller->manage_stories = [this, page = QPointer<QDialog>(page), guarded, current]
+                    (backend::StoryManageOperation operation, std::vector<std::string> ids, std::function<void(bool)> complete) {
+                    manage_project_profile_stories(page, guarded, current, operation, std::move(ids), std::move(complete));
+                };
+            }
             if (!archive) {
                 auto* albums = new desktop_ui::ProfileStoryAlbumsController(page, controller, client_,
                     store_.current_user_id(), current, [this, parent = QPointer<QDialog>(page), current] {
                         return parent && current() && modal_host_ && modal_host_->activeDialog() == parent;
-                    });
+                    }, owner, page->property("projectStoryAlbumReceiver").toBool());
                 albums->configure_menu = [this](QMenu* menu) { configure_telegram_menu(menu); };
                 albums->add_menu_action = controller->add_menu_action;
+                albums->share_album = [this, parent = QPointer<QDialog>(page), current, owner](std::string id) {
+                    if (parent && current()) {
+                        show_project_story_album_share(parent, current, owner, std::move(id));
+                    }
+                };
                 const QPointer<desktop_ui::ProfileStoryAlbumsController> album_owner(albums);
                 albums->show_name = [this, parent = QPointer<QDialog>(page), album_owner, current]
                     (QString title, bool creating, desktop_ui::ProfileStoryAlbumsController::SaveName save) {
@@ -24647,7 +25151,8 @@ protected:
                     style_native_box_button(retry);
                 }
             }
-            controller->open_story = [this, guarded, archive](const backend::StoryItem& item) {
+            controller->open_story = [this, guarded, archive,
+                public_owner_name = page->property("projectStoryOwnerName").toString()](const backend::StoryItem& item) {
                 if (!guarded) {
                     return;
                 }
@@ -24670,7 +25175,8 @@ protected:
                         }
                     }
                 }, std::move(source), album_id.empty() ? desktop_ui::StoryPlaybackController::Order::Publication
-                                                       : desktop_ui::StoryPlaybackController::Order::Supplied);
+                                                       : desktop_ui::StoryPlaybackController::Order::Supplied,
+                    public_owner_name);
             };
             if (auto* more = page->findChild<QPushButton*>("profileStoriesMore")) {
                 style_native_box_button(more);
@@ -24961,7 +25467,7 @@ protected:
                 refresh_project_story_collection_entries(parent);
             });
         }
-        setup_own_profile_stories(page);refresh_own_story_archive_palette(page);present_dialog(page);
+        setup_profile_stories(page);refresh_own_story_archive_palette(page);present_dialog(page);
     }
 
     void refresh_project_story_collection_entries(QDialog* page) {
@@ -25067,7 +25573,7 @@ protected:
         stories->setProperty("nativeStoriesCountKnown",false);
         auto* storiesGrid=new desktop_ui::NativeStoriesPhotoGrid(stories);storiesGrid->setObjectName("profileModalStoriesGrid");storiesGrid->hide();storiesLayout->insertWidget(0,storiesGrid);
         auto* albumEmpty=new QWidget(stories);albumEmpty->setObjectName("storyAlbumEmpty");auto* albumEmptyLayout=new QVBoxLayout(albumEmpty);albumEmptyLayout->setContentsMargins(10,24,10,24);albumEmptyLayout->setSpacing(0);auto* albumEmptyTitle=new QLabel("Organize Your Stories",albumEmpty);albumEmptyTitle->setTextFormat(Qt::PlainText);albumEmptyTitle->setMaximumHeight(24);albumEmptyTitle->setObjectName("storyAlbumEmptyTitle");albumEmptyTitle->setAlignment(Qt::AlignCenter);albumEmptyLayout->addWidget(albumEmptyTitle);albumEmptyLayout->addSpacing(8);auto* albumEmptyText=new QLabel("Add some of your stories to this album.",albumEmpty);albumEmptyText->setObjectName("storyAlbumEmptyText");albumEmptyText->setWordWrap(true);albumEmptyText->setAlignment(Qt::AlignCenter);albumEmptyLayout->addWidget(albumEmptyText);albumEmptyLayout->addSpacing(24);auto* albumEmptyAdd=new NativeRoundButton("Add Stories",8,3,true,albumEmpty);albumEmptyAdd->setObjectName("storyAlbumEmptyAdd");albumEmptyAdd->setProperty("nativeRoundLeadingIcon","story_album_add");albumEmptyAdd->setProperty("nativeRoundLeadingSize",24);albumEmptyAdd->setProperty("nativeRoundLeadingInset",1);albumEmptyAdd->setProperty("nativeRoundLeadingSpace",25);albumEmptyAdd->setProperty("nativeRoundLeadingTop",3);albumEmptyAdd->setFixedHeight(34);style_story_album_button(albumEmptyAdd);albumEmptyLayout->addWidget(albumEmptyAdd,0,Qt::AlignHCenter);albumEmpty->hide();storiesLayout->insertWidget(0,albumEmpty);const auto albumState=own_story_album_context(dlg);QObject::connect(albumEmptyAdd,&QPushButton::clicked,dlg,[this,albumState]{if(albumState->page&&albumState->valid())show_story_album_editor(albumState,albumState->page->property("nativeStoryAlbumId").toInt());});
-        setup_own_profile_stories(dlg);
+        setup_profile_stories(dlg);
         dlg->setStyleSheet(QStringLiteral(
             "QDialog#profileModal { background:#ffffff; border-radius:8px; }"
             "QWidget#profileModalHero { background:#f1f1f1; }"
@@ -40350,10 +40856,106 @@ protected:
         }).detach();
     }
 
+    void open_project_story_album_link(const QString& message_id, const std::string& url) {
+        if (!uses_project_backend() || story_album_link_pending_
+            || backend::story_album_id_from_public_link(url).empty() || scheduled_history_active()) {
+            return;
+        }
+        const auto* peer = store_.selected_conversation();
+        if (!peer || std::none_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                return qstr(message.message_id) == message_id && !message.deleted;
+            })) {
+            return;
+        }
+        story_album_link_pending_ = true;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto session = provider->session_id();
+        const auto scope = store_.account_scope();
+        const auto conversation = peer->conversation_id;
+        const auto previous = QPointer<QDialog>(modal_host_ ? modal_host_->activeDialog() : nullptr);
+        std::thread([window = QPointer<DesktopWindow>(this), provider, generation, actor, session, scope,
+                     conversation, previous, message_id, url] {
+            const auto result = provider->resolve_story_album_link(url);
+            QMetaObject::invokeMethod(qApp, [window, provider, generation, actor, session, scope,
+                                           conversation, previous, message_id, result] {
+                if (!window) {
+                    return;
+                }
+                window->story_album_link_pending_ = false;
+                if (window->shutting_down_ || window->presentation_closed_ || !window->isVisible()
+                    || window->client_ != provider || window->session_generation_ != generation
+                    || window->store_.current_user_id() != actor || window->store_.account_scope() != scope
+                    || provider->session_id() != session || window->store_.selected_conversation_id() != conversation
+                    || (window->modal_host_ ? window->modal_host_->activeDialog() : nullptr) != previous) {
+                    return;
+                }
+                const auto* current = window->store_.selected_conversation();
+                if (!current || std::none_of(current->messages.begin(), current->messages.end(), [&](const auto& message) {
+                        return qstr(message.message_id) == message_id && !message.deleted;
+                    })) {
+                    return;
+                }
+                if (!result.ok) {
+                    window->show_native_toast(result.error_message.empty() ? "This Story album is no longer available."
+                        : qstr(result.error_message));
+                    return;
+                }
+                window->show_project_story_album_receiver(result);
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void show_project_story_album_receiver(const backend::StoryAlbumLink& link) {
+        if (!link.ok || backend::story_album_id_from_public_link(link.url) != link.album.id) {
+            return;
+        }
+        const bool own = link.owner_user_id == store_.current_user_id();
+        const auto sheet = native_settings_sheet(own ? "My Profile" : "Stories", "projectStoryAlbumReceiver", 550);
+        auto* page = sheet.dialog;
+        page->setProperty("projectStoryAlbumReceiver", true);
+        page->setProperty("projectStoryOwnerName", qstr(link.owner_name));
+        page->setProperty("projectStoryOwnerId", qstr(link.owner_user_id));
+        page->setProperty("projectStoryAlbumId", qstr(link.album.id));
+        if (auto* scroll = page->findChild<QScrollArea*>()) {
+            scroll->setObjectName("profileModalScroll");
+        }
+        auto* tabs = new desktop_ui::NativeStoryAlbumTabs();
+        tabs->setObjectName("profileStoryAlbums");
+        sheet.body->addWidget(tabs);
+        auto* section = new QWidget();
+        section->setObjectName("profileModalStories");
+        auto* layout = new QVBoxLayout(section);
+        layout->setContentsMargins(12, 12, 12, 12);
+        layout->setSpacing(0);
+        auto* grid = new desktop_ui::NativeStoriesPhotoGrid(section);
+        grid->setObjectName("profileModalStoriesGrid");
+        grid->hide();
+        layout->addWidget(grid);
+        auto* status = new QLabel("Loading...", section);
+        status->setObjectName("profileModalStoriesEmpty");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        status->setAlignment(Qt::AlignCenter);
+        status->setStyleSheet(QString("font-size:14px;color:%1;").arg(desktop_ui::design::active_theme().text_muted));
+        layout->addWidget(status);
+        layout->addStretch();
+        sheet.body->addWidget(section);
+        sheet.body->addStretch();
+        setup_profile_stories(page, link.owner_user_id);
+        if (auto* controller = dynamic_cast<desktop_ui::ProfileStoriesController*>(
+                page->findChild<QObject*>("projectProfileStoriesController"))) {
+            controller->select_album(link.album.id);
+        }
+        present_dialog(page);
+    }
+
     void show_project_story_photo(const backend::StoryItem& item, std::function<void()> refreshed,
                                   desktop_ui::StoryPlaybackController::Source source = {},
                                   desktop_ui::StoryPlaybackController::Order order =
-                                      desktop_ui::StoryPlaybackController::Order::Publication) {
+                                      desktop_ui::StoryPlaybackController::Order::Publication,
+                                  QString public_owner_name = {}) {
         auto items = source ? source() : std::vector<backend::StoryItem>{item};
         if (items.empty()) {
             return;
@@ -40370,7 +40972,8 @@ protected:
                 && store_.current_user_id() == actor && store_.account_scope() == scope;
         };
         const auto owner_name = own ? QStringLiteral("My Story")
-            : sender_names_.value(qstr(item.owner_user_id), QStringLiteral("Story"));
+            : sender_names_.value(qstr(item.owner_user_id), public_owner_name.isEmpty()
+                ? QStringLiteral("Story") : public_owner_name);
         const auto avatar_name = own ? display_name_->text() : owner_name;
         const QPointer<desktop_ui::StoryPlaybackController> playback = new desktop_ui::StoryPlaybackController(
             page, provider, actor, std::move(items), item.id,
@@ -53178,10 +53781,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void run_profile_stories_workflow_smoke() {
         try {
-            connect_for_direct_workflow_smoke();
+            QFile input(QDir(qstr(args_.smoke_save_dir)).filePath("profile-stories-input.json"));
+            QJsonObject settings;
+            if (input.open(QIODevice::ReadOnly)) {
+                settings = QJsonDocument::fromJson(input.readAll()).object();
+            }
+            if (settings.value("case").toString() == "share-recovery"
+                && settings.value("phase").toString() == "restore") {
+                start_saved_account_or_login();
+            } else {
+                connect_for_direct_workflow_smoke();
+            }
             desktop_ui::ProfileStoriesSmokeActions actions;
             actions.evidence = qstr(args_.smoke_save_dir);
             actions.host = this;
+            actions.messages = messages_;
+            actions.open_source_chat = [this] {
+                for (int row = 0; row < conversations_->count(); ++row) {
+                    auto* item = conversations_->item(row);
+                    if (item->data(Qt::UserRole).toString() == "conv_alice_bob") {
+                        conversations_->setCurrentRow(row);
+                        conversations_->itemActivated(item);
+                        return;
+                    }
+                }
+                throw std::runtime_error("Owned sharing source chat is absent from the actual list.");
+            };
+            actions.store = [this]() -> const telegram_like::client::chat::ChatStore& { return store_; };
+            actions.cache_path = [this] { return qstr(active_cache_file_); };
+            actions.composer_text = [this] { return composer_->text(); };
+            actions.open_message_menu = [this](const std::string& peer, const std::string& local) {
+                store_.set_selected_conversation(peer);
+                conversation_->setText(qstr(peer));
+                render_store();
+                auto* menu = new QMenu(this);
+                populate_message_context_menu(menu, qstr(local));
+                menu->popup(mapToGlobal(QPoint(440, 220)));
+                return menu;
+            };
             const auto profile = std::make_shared<QPointer<QDialog>>();
             actions.open_profile = [this, profile]() -> QDialog* {
                 show_profile_reference_dialog();
@@ -53225,7 +53862,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     ? dynamic_cast<desktop_ui::ProfileStoryAlbumMembersController*>(
                         member_page->findChild<QObject*>("projectStoryAlbumMembersController")) : nullptr;
                 const bool member_request = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("members-held"));
-                const bool pending = member_request ? members && members->pending()
+                const auto* share_page = first_top_level("storyAlbumShareModal");
+                const auto* sharing = share_page ? dynamic_cast<desktop_ui::StoryAlbumSharingController*>(
+                    share_page->findChild<QObject*>("projectStoryAlbumSharingController")) : nullptr;
+                const bool share_read = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("sharing-preflight-held"));
+                const bool share_send = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("sharing-send-held"));
+                const bool retained_share = share_send && source_runtime && std::any_of(
+                    source_runtime->session()->store().conversations().begin(),
+                    source_runtime->session()->store().conversations().end(), [&](const auto& peer) {
+                        return std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+                            return message.text.starts_with("telegram-like://user/")
+                                && source_runtime->session()->store().pending_text_send(peer.conversation_id, message.message_id).has_value();
+                        });
+                    });
+                const bool pending = share_send ? retained_share : share_read ? sharing && sharing->busy()
+                    : member_request ? members && members->pending()
                     : album_read ? albums && albums->pending()
                     : recent_read ? collections && collections->pending()
                     : controller && controller->management_pending();
@@ -78934,7 +79585,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     bool owned_recovery_cache_enabled() const {
-        if ((!args_.ui_account_recovery_smoke && !(args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke) && !args_.ui_archive_windows_smoke && !args_.ui_account_runtime_smoke) ||
+        if ((!args_.ui_account_recovery_smoke && !(args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke || args_.ui_profile_stories_smoke) && !args_.ui_archive_windows_smoke && !args_.ui_account_runtime_smoke) ||
             args_.cache_file.empty() ||
             !QDir::isAbsolutePath(qstr(args_.cache_file)) || !QDir::isAbsolutePath(qstr(args_.smoke_save_dir))) {
             return false;
@@ -79169,6 +79820,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     QPointer<NativeWalletPanel> wallet_panel_;
+    bool story_album_link_pending_ = false;
     desktop_ui::UserAvatarImages* user_avatar_images_ = nullptr;
     bool contact_avatar_refresh_queued_ = false;
     QHash<QString,QString> preview_wallet_currencies_;

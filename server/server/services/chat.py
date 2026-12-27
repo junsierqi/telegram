@@ -60,6 +60,7 @@ from ..protocol import (
     MessagesDeletedPayload,
     MessageDeleteBatchResponsePayload,
     MessageDeliverPayload,
+    MessageTextPreflightRequestPayload,
     MessageDescriptor,
     MessageEditedPayload,
     MessagePinUpdatedPayload,
@@ -1099,6 +1100,72 @@ class ChatService:
             clear_draft=clear_draft,
             request_id=request_id,
         )
+
+    def preflight_text(self, actor: str, request: MessageTextPreflightRequestPayload) -> dict:
+        """Check original text targets without opening chats or allocating send state."""
+        invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        if (not isinstance(request.targets, list) or not 1 <= len(request.targets) <= 100
+                or not isinstance(request.text, str) or not request.text.strip()
+                or not isinstance(request.reply_to_message_id, str)
+                or len(request.reply_to_message_id) > 128 or "\0" in request.reply_to_message_id
+                or type(request.silent) is not bool
+                or type(request.scheduled_at_ms) is not int
+                or not 0 <= request.scheduled_at_ms <= 253_402_300_799_999):
+            raise invalid
+        validate_clear_draft(request.clear_draft)
+        period = validate_schedule_repeat_period(request.schedule_repeat_period)
+        if period and not request.scheduled_at_ms:
+            raise invalid
+        # Even a plain comment uses the existing UTF-16 text/range limits.
+        message_formatting(request.text, {} if request.formatting is None else request.formatting)
+        targets = []
+        unique = set()
+        for target in request.targets:
+            if not isinstance(target, dict) or set(target) - {"conversation_id", "target_user_id"}:
+                raise invalid
+            key = (target.get("conversation_id", ""), target.get("target_user_id", ""))
+            if (any(not isinstance(value, str) or len(value) > 128 or "\0" in value for value in key)
+                    or bool(key[0]) == bool(key[1]) or key in unique):
+                raise invalid
+            unique.add(key)
+            targets.append(key)
+        checks = []
+        # This established guard orders policy domains before persistence. None
+        # of the checks below stores a receipt, message, draft or slow-mode state.
+        with self.message_mutation():
+            now = self._now_ms()
+            for conversation_id, target_user_id in targets:
+                row = {"conversation_id": conversation_id, "target_user_id": target_user_id,
+                       "allowed": True, "error_code": "", "error_message": ""}
+                try:
+                    if conversation_id:
+                        conversation = self.require_message_delivery(conversation_id, actor)
+                    else:
+                        if target_user_id not in self._state.users:
+                            raise ServiceError(ErrorCode.UNKNOWN_USER)
+                        conversation = self._direct_conversation(actor, target_user_id)
+                        if conversation is not None:
+                            self.require_message_delivery(conversation.conversation_id, actor)
+                        else:
+                            conversation = ConversationRecord(
+                                conversation_id="", peer_kind="user",
+                                participant_user_ids=[actor] if actor == target_user_id else [actor, target_user_id],
+                            )
+                            self._require_private_delivery(conversation, actor)
+                    self._require_schedule_repeat(actor, period)
+                    if request.reply_to_message_id:
+                        reply = self._find_visible_message(conversation, request.reply_to_message_id, actor)
+                        if reply.get("deleted"):
+                            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+                    self.message_privacy.require_delivery(conversation, actor)
+                    self._require_group_send(
+                        conversation, {"sender_user_id": actor, "text": request.text}, now,
+                        enforce_interval=request.scheduled_at_ms <= now,
+                    )
+                except ServiceError as error:
+                    row.update(allowed=False, error_code=error.code.value, error_message=error.human_message)
+                checks.append(row)
+        return {"checks": checks}
 
     def _send_text(
         self,
@@ -3284,16 +3351,20 @@ class ChatService:
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not create the conversation. Try again.") from None
             return self._descriptor(record)
 
+    def _direct_conversation(self, actor: str, target: str) -> ConversationRecord | None:
+        # Caller holds the membership guard; share checks never reopen a hidden chat.
+        peers = {actor, target}
+        return min((conversation for conversation in self._state.conversations.values()
+                    if conversation.effective_peer_kind == "user"
+                    and set(conversation.participant_user_ids) == peers),
+                   key=lambda conversation: conversation.conversation_id, default=None)
+
     def open_direct(self, actor: str, target: str) -> tuple[ConversationDescriptor, list[tuple[str, ConversationDescriptor]]]:
         if not isinstance(target, str) or target not in self._state.users:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
         participants = [actor] if actor == target else [actor, target]
-        peers = set(participants)
         with self._membership_lock:
-            existing = min((conversation for conversation in self._state.conversations.values()
-                            if conversation.effective_peer_kind == "user"
-                            and set(conversation.participant_user_ids) == peers),
-                           key=lambda conversation: conversation.conversation_id, default=None)
+            existing = self._direct_conversation(actor, target)
             if existing is not None:
                 key = (actor, existing.conversation_id)
                 view = self._state.history_views.get(key)
@@ -5559,14 +5630,17 @@ class ChatService:
 
     def require_message_delivery(self, conversation_id: str, user_id: str) -> ConversationRecord:
         conversation = self.require_post_management(conversation_id, user_id)
+        self._require_private_delivery(conversation, user_id)
+        return conversation
+
+    def _require_private_delivery(self, conversation: ConversationRecord, user_id: str) -> None:
         if conversation.effective_peer_kind == "channel" or len(conversation.participant_user_ids) != 2:
-            return conversation
+            return
         recipient = next((peer for peer in conversation.participant_user_ids if peer != user_id), "")
         if conversation.effective_peer_kind == "user" and recipient == TOMBSTONE_USER_ID:
             raise ServiceError(ErrorCode.UNKNOWN_USER, "This account was deleted.")
         if any(entry.target_user_id == user_id for entry in self._state.blocked_users.get(recipient, ())):
             raise ServiceError(ErrorCode.BLOCKED_BY_RECIPIENT)
-        return conversation
 
     def require_post_management(self, conversation_id: str, user_id: str) -> ConversationRecord:
         conversation = self._require_participant(conversation_id, user_id)

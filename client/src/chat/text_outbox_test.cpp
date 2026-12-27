@@ -67,6 +67,69 @@ backend::MessageResult acknowledgement(const Intent& intent) {
     return result;
 }
 
+void independent_batch_checks() {
+    auto store = owned_store();
+    store.ensure_local_conversation(peer, "Owned direct", {"u_alice", "u_bob"});
+    store.ensure_local_conversation("owned-saved", "Saved", {"u_alice"});
+    backend::MessageSendOptions options;
+    options.clear_draft = false;
+    const auto control = store.add_pending_text_send(peer, "Delivered control", options);
+    const auto control_intent = store.pending_text_send(peer, control);
+    require(control_intent.has_value(), "Batch control intent missing");
+    store.resolve_pending_message(peer, control, acknowledgement(*control_intent));
+    const auto previous_last = store.conversation_view().front().last_message_id;
+    const auto previous_unread = store.conversation_view().front().unread_count;
+    const auto previous = store.add_pending_text_send(peer, "Existing independent operation", options);
+    backend::ConversationDraft draft;
+    draft.conversation_id = peer;
+    draft.text = "Independent composer draft";
+    const auto revision = store.stage_local_draft(draft);
+    auto fork = store.fork_view();
+    const auto* account = &store.conversation_view();
+    const auto before = snapshot(store);
+    require(store.add_pending_text_send_batch({peer, "missing"}, "Original", options).empty()
+        && store.add_pending_text_send_batch({peer, peer}, "Original", options).empty()
+        && store.add_pending_text_send_batch({peer}, "Original", {}).empty()
+        && snapshot(store) == before, "Invalid batch partly changed existing account");
+    backend::TextFormatting formatting;
+    formatting.spans.push_back({0, 8, "**"});
+    const auto batch = store.add_pending_text_send_batch({peer, "owned-saved"}, "Original rich comment", options, formatting);
+    require(batch.size() == 2 && batch[0].request_id != batch[1].request_id
+        && batch[0].options == options && batch[0].formatting.spans.size() == 1
+        && store.local_draft(peer)->revision == revision && store.local_draft(peer)->draft.text == draft.text
+        && store.conversation_view().front().last_message_id == previous_last
+        && store.conversation_view().front().unread_count == previous_unread,
+        "Independent batch changed drafts, server IDs or unread state");
+    auto altered = batch;
+    altered.back().text += " changed";
+    require(!store.rollback_pending_text_send_batch(altered)
+        && store.pending_text_send(peer, batch[0].local_message_id).has_value()
+        && store.pending_text_send("owned-saved", batch[1].local_message_id).has_value(),
+        "Invalid rollback partly removed original operations");
+    auto restored = owned_store();
+    std::istringstream input(snapshot(store));
+    require(restored.load_from_stream(input), "Independent batch cache failed");
+    for (const auto& intent : batch) {
+        const auto original = restored.pending_text_send(intent.conversation_id, intent.local_message_id);
+        require(original && original->request_id == intent.request_id && original->text == intent.text
+            && original->options == intent.options && original->formatting.spans.size() == 1,
+            "Batch reload changed immutable message identity/options/comment");
+    }
+    require(store.rollback_pending_text_send_batch(batch) && &store.conversation_view() == account
+        && &fork.conversation_view() == account && message_count(store, batch[0].local_message_id) == 0
+        && message_count(fork, batch[1].local_message_id) == 0 && message_count(store, previous) == 1
+        && store.local_draft(peer)->draft.text == draft.text
+        && store.conversation_view().front().last_message_id == previous_last,
+        "Pre-network rollback replaced shared account data or removed unrelated state");
+    const auto next = store.add_pending_text_send(peer, "Next original", options);
+    require(next != batch[0].local_message_id && next != batch[1].local_message_id,
+        "Rollback reused an original local identity");
+    store.fail_pending_message(peer, next, "Owned failure");
+    require(!store.rollback_pending_text_send_batch({*store.pending_text_send(peer, next)}),
+        "Unsubmitted rollback removed a failed retryable operation");
+    std::cout << "independent batch admission/rollback/shared views/drafts/cache/original IDs passed\n";
+}
+
 void media_outbox_checks() {
     auto store = owned_store();
     backend::MessageSendOptions options{"msg_1", true, 4102444800000LL};
@@ -413,6 +476,7 @@ void process_flow(const std::string& host, unsigned short port, const std::strin
 
 int main(int argc, char** argv) {
     try {
+        independent_batch_checks();
         media_outbox_checks();
         cache_load_atomicity();
         unit_checks();

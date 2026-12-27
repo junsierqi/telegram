@@ -75,9 +75,12 @@ std::optional<std::string> confirmed_mutation(const backend::StoryAlbums& result
 
 ProfileStoryAlbumsController::ProfileStoryAlbumsController(QDialog* page, ProfileStoriesController* grid,
     std::shared_ptr<backend::ChatBackend> provider, std::string actor,
-    std::function<bool()> context_valid, std::function<bool()> interaction_valid)
+    std::function<bool()> context_valid, std::function<bool()> interaction_valid, std::string owner,
+    bool preserve_album_selection)
     : QObject(page), page_(page), grid_(grid), provider_(std::move(provider)), actor_(std::move(actor)),
-      context_valid_(std::move(context_valid)), interaction_valid_(std::move(interaction_valid)) {
+      owner_(owner.empty() ? actor_ : std::move(owner)),
+      context_valid_(std::move(context_valid)), interaction_valid_(std::move(interaction_valid)),
+      preserve_album_selection_(preserve_album_selection) {
     setObjectName("projectStoryAlbumsController");
     tabs_ = dynamic_cast<NativeStoryAlbumTabs*>(page->findChild<QWidget*>("profileStoryAlbums"));
     if (!tabs_ || !grid_) {
@@ -266,6 +269,13 @@ void ProfileStoryAlbumsController::show_menu(const QString& id, QPoint position)
             connect(item, &QAction::triggered, this, std::move(action));
         }
     };
+    if (!reordering && snapshot_.can_share && share_album) {
+        add("Share", "share", [owner, current, id] {
+            if (current() && owner->snapshot_.can_share && owner->share_album) {
+                owner->share_album(id.toStdString());
+            }
+        });
+    }
     if (!reordering && snapshot_.can_edit) {
         add("Add Stories", "story_save", [owner, current, id] {
             if (current() && owner->snapshot_.can_edit) {
@@ -468,6 +478,13 @@ void ProfileStoryAlbumsController::load(std::optional<std::vector<std::string>> 
     if (!valid() || pending_) {
         return;
     }
+    if ((order || mutation) && (owner_ != actor_ || !snapshot_.can_edit
+        || (order && !snapshot_.can_reorder))) {
+        if (complete) {
+            complete("These Story albums cannot be changed by this account.");
+        }
+        return;
+    }
     const QPointer<ProfileStoryAlbumsController> owner(this);
     if (write_uncertain_ && (order || mutation)) {
         error_ = "The last album change is not confirmed. Reload before trying again.";
@@ -483,7 +500,7 @@ void ProfileStoryAlbumsController::load(std::optional<std::vector<std::string>> 
     pending_ = true;
     render();
     const auto original = mutation ? album_ids(snapshot_) : std::vector<std::string>{};
-    std::thread([owner, provider = provider_, actor = actor_, revision = snapshot_.revision,
+    std::thread([owner, provider = provider_, actor = owner_, revision = snapshot_.revision,
                  order, mutation, original, complete = std::move(complete)]() mutable {
         auto result = mutation ? provider->story_albums(actor, *mutation)
             : order ? provider->reorder_story_albums(actor, revision, *order) : provider->story_albums(actor);
@@ -507,13 +524,20 @@ void ProfileStoryAlbumsController::load(std::optional<std::vector<std::string>> 
                     result.error_message = "Story album changes could not be confirmed. Reload before trying again.";
                 }
             }
-            if (!result.ok || result.owner_user_id != owner->actor_ || !result.can_edit) {
+            if (!result.ok || result.owner_user_id != owner->owner_
+                || (owner->owner_ == owner->actor_ && !result.can_edit)
+                || (owner->owner_ != owner->actor_ && (result.can_edit || result.can_reorder))) {
                 if (write) {
                     owner->write_uncertain_ = true;
                 }
                 owner->error_ = result.error_message.empty()
                     ? QStringLiteral("Story albums could not be confirmed. Retry to reload.")
                     : QString::fromStdString(result.error_message);
+                if (owner->owner_ != owner->actor_) {
+                    owner->snapshot_ = {};
+                    owner->cancel_draft();
+                    owner->grid_->refresh();
+                }
             } else {
                 owner->write_uncertain_ = false;
                 const bool changed = owner->snapshot_.ok && owner->snapshot_.revision != result.revision;
@@ -529,7 +553,12 @@ void ProfileStoryAlbumsController::load(std::optional<std::vector<std::string>> 
                     if (!selected.empty()) {
                         if (std::none_of(owner->snapshot_.albums.begin(), owner->snapshot_.albums.end(),
                                 [&](const auto& album) { return album.id == selected; })) {
-                            owner->grid_->select_album({});
+                            if (owner->owner_ == owner->actor_ && !owner->preserve_album_selection_) {
+                                owner->grid_->select_album({});
+                            } else {
+                                // A revoked foreign album must not open another collection.
+                                owner->grid_->refresh();
+                            }
                         } else {
                             owner->grid_->refresh();
                         }

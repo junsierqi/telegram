@@ -189,6 +189,13 @@ public:
         result.error_message = "Reliable text sending is unavailable with this provider.";
         return result;
     }
+    virtual TextSendPreflight preflight_text_send(const std::vector<TextSendTarget>&, const std::string&,
+        const MessageSendOptions& = {}, const TextFormatting& = {}) {
+        TextSendPreflight result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Checking these message recipients is unavailable with this provider.";
+        return result;
+    }
     virtual MessageResult send_contact_card(const std::string&, const std::string&) {
         MessageResult result;
         result.error_code = "unsupported_provider";
