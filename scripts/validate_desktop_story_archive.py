@@ -32,7 +32,7 @@ from server.server.protocol import ErrorCode, MessageType as T, ServiceError
 from server.server.services.story_management_receipts import FEATURE_KEY
 
 CASES = ("post", "archive", "delete", "pin", "rollback", "drop", "capability-failure",
-         "pagination", "media", "close", "covered", "switch", "empty")
+         "pagination", "media", "first-frame-handoff", "close", "covered", "switch", "empty")
 
 
 def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mode: str) -> dict:
@@ -111,7 +111,8 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
             with Peer(endpoint) as alice, Peer(endpoint) as bob:
                 alice.login("alice")
                 bob.login("bob")
-                own = seed_archive(app, alice, 52 if mode == "pagination" else 3, video=mode == "media")
+                own = seed_archive(app, alice, 52 if mode == "pagination" else 3,
+                                   video=mode in {"media", "first-frame-handoff"})
                 foreign = [publish(bob, audience="only_me") for _ in range(2)]
             boundaries = deepcopy((app.state.story_source_orders, app.state.story_read_boundaries))
             (evidence / "profile-stories-input.json").write_text(json.dumps({"case": "archive-" + mode}), encoding="utf-8")
@@ -158,7 +159,7 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
             assert (app.state.story_source_orders, app.state.story_read_boundaries) == boundaries
         restored = ServerApplication(**storage, attachment_dir=str(media))
         selected = set(own if mode == "empty" else own[-2:] if mode not in {"archive", "pin"} else own[1:2])
-        read_only = mode in {"pagination", "media", "capability-failure"}
+        read_only = mode in {"pagination", "media", "first-frame-handoff", "capability-failure"}
         delete = mode not in {"post", "archive", "pin"} and not read_only
         expected = [value for value in reversed(own) if not delete or value not in selected]
         assert set(restored.state.stories) == set(foreign) | set(expected)
@@ -185,17 +186,24 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
         assert len(capability_failures) == int(mode == "capability-failure")
         if mode == "pagination":
             assert any(row["before"] for row in reads if row["section"] == "archive")
-        if mode == "media":
+        if mode in {"media", "first-frame-handoff"}:
             video_reads = [row for row in media_reads if row["type"] == "story_media_request"]
             expected_video = hashlib.sha256((ROOT / "scripts/fixtures/story-blue.mp4").read_bytes()).hexdigest()
             assert video_reads and all(row["actor"] == "u_alice" and row["story_id"] == own[-1]
                 and row["response_type"] == "story_media_response" and row["mime_type"] == "video/mp4"
                 and row["sha256"] == expected_video and not row["mark_viewed"] for row in video_reads)
-            assert (evidence / "archive-media-activation.json").is_file()
+            if mode == "media":
+                assert (evidence / "archive-media-activation.json").is_file()
+            else:
+                handoff = json.loads((evidence / "archive-first-frame-handoff.json").read_text())
+                assert handoff["completed"] and handoff["frame_saved"] and not handoff["error"]
+                assert handoff["first_start_ms"] == 0 and handoff["presented_ms"] >= handoff["duration_ms"] / 2
+                assert handoff["observation_limit_ms"] == 8000
+                assert handoff["blocked_until_ms"] - handoff["blocked_from_ms"] >= 1500
         frames = [dict(name=path.name, bytes=path.stat().st_size,
                        sha256=hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted(evidence.glob("*.png"))]
         required = {"archive-before.png", "archive-parent-before.png", "archive-parent-after.png"}
-        if mode not in {"pagination", "media"}:
+        if mode not in {"pagination", "media", "first-frame-handoff"}:
             required.add("archive-menu-1.png")
         assert required.issubset({row["name"] for row in frames})
         proof = dict(passed=True, case=mode, storage=kind, theme=theme, status=status, frames=frames,

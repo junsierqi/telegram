@@ -5162,6 +5162,7 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
     std::atomic_bool closed=false;
     QMutex mutex;
     bool paused=false,framePosted=false;
+    bool firstFrameDelivered = false;
     std::optional<qint64> pendingSeek;
     std::optional<bool> postedWaiting;
     std::function<void()> wake;
@@ -5192,7 +5193,18 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
         QMetaObject::invokeMethod(qApp,[state] {
             QImage image; qint64 start=0,span=0;
             { QMutexLocker lock(&state->mutex); image=std::move(state->pendingFrame); start=state->frameStart; span=state->frameSpan; state->framePosted=false; }
-            if(!state->closed && state->context && state->callbacks.frame) state->callbacks.frame(std::move(image),start,span);
+            if (!state->closed && state->context && state->callbacks.frame) {
+                state->callbacks.frame(std::move(image), start, span);
+                if (!state->closed && state->context) {
+                    QMutexLocker lock(&state->mutex);
+                    if (!state->firstFrameDelivered) {
+                        state->firstFrameDelivered = true;
+                        if (state->wake) {
+                            state->wake();
+                        }
+                    }
+                }
+            }
         },Qt::QueuedConnection);
     }
     void run() {
@@ -5241,7 +5253,13 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
             if(audio&&requestedVolume!=appliedVolume){audio->setVolume(float(requestedVolume));appliedVolume=requestedVolume;}
             if(player.mediaStatus()==QMediaPlayer::NoMedia || player.mediaStatus()==QMediaPlayer::LoadingMedia) return;
             bool pause=false; std::optional<qint64> seek; qreal rate=1.;
-            { QMutexLocker lock(&mutex); pause=paused; seek=std::exchange(pendingSeek,{}); rate=playbackRate; }
+            {
+                QMutexLocker lock(&mutex);
+                // Preroll while paused so a short clip cannot finish before GUI handoff.
+                pause = paused || (callbacks.frame && !firstFrameDelivered);
+                seek = std::exchange(pendingSeek, {});
+                rate = playbackRate;
+            }
             if(rate!=appliedRate) {
                 player.setPlaybackRate(rate); appliedRate=rate;
                 const auto accepted=player.playbackRate(); const auto state=shared_from_this();

@@ -29,12 +29,15 @@
 #include <QScrollBar>
 #include <QTimer>
 #include <QTextEdit>
+#include <QThread>
 #include <QThreadPool>
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 
 namespace telegram_like::client::app_desktop {
@@ -388,7 +391,7 @@ void verify_story_archive(const ProfileStoriesSmokeActions& actions) {
     require(input.open(QIODevice::ReadOnly), "Owned archive input missing");
     const auto mode = QJsonDocument::fromJson(input.readAll()).object().value("case").toString().mid(8);
     require(QStringList{"post", "archive", "delete", "pin", "rollback", "drop", "capability-failure",
-        "pagination", "media", "close", "covered", "switch", "empty"}.contains(mode), "Unknown archive case");
+        "pagination", "media", "first-frame-handoff", "close", "covered", "switch", "empty"}.contains(mode), "Unknown archive case");
     const auto signal = [&](const QString& name) {
         QFile file(folder.filePath(name));
         require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Archive fixture signal failed");
@@ -447,6 +450,80 @@ void verify_story_archive(const ProfileStoriesSmokeActions& actions) {
         controller->refresh();
         require(wait([&] { return more->isEnabled() && grid->photoCount() == 52; }),
             "Archive refresh lost loaded pages");
+    } else if (mode == "first-frame-handoff") {
+        QElapsedTimer observation;
+        observation.start();
+        const auto await_observation = [&](const std::function<bool()>& predicate) {
+            while (!predicate() && observation.elapsed() < 8000) {
+                settle(5);
+            }
+            return predicate();
+        };
+        grid->photoActivated(0);
+        QPointer<NativeStoriesPhotoViewer> viewer;
+        require(await_observation([&] {
+            for (auto* widget : actions.host->findChildren<QWidget*>()) {
+                auto* candidate = dynamic_cast<NativeStoriesPhotoViewer*>(widget);
+                if (candidate && candidate->isVisible() && candidate->currentPhoto().video
+                    && candidate->currentPhoto().video->cached) {
+                    viewer = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }), "Handoff probe did not obtain actual cached Archive video");
+        const auto asset = viewer->currentPhoto().video->cached;
+        viewer->close();
+        QObject delivery_context;
+        const auto gate = std::make_shared<std::atomic_bool>(false);
+        QImage first_frame;
+        qint64 first_start_ms = -1, first_span_ms = -1, first_delivery_ms = -1, eof_ms = -1;
+        qint64 position_ms = -1, duration_ms = -1;
+        int frame_count = 0;
+        QString error;
+        NativeCachedVideoPlayer::Callbacks callbacks;
+        callbacks.frame = [&](QImage image, qint64 start, qint64 span) {
+            if (!frame_count++) {
+                first_frame = std::move(image);
+                first_start_ms = start;
+                first_span_ms = span;
+                first_delivery_ms = observation.elapsed();
+            }
+        };
+        callbacks.position = [&](qint64 value) { position_ms = value; };
+        callbacks.duration = [&](qint64 value) { duration_ms = value; };
+        callbacks.finished = [&] { eof_ms = observation.elapsed(); };
+        callbacks.error = [&](QString value) { error = std::move(value); };
+        NativeCachedVideoPlayer player(asset->content, asset->filename, &delivery_context,
+            std::move(callbacks), false, false, gate, false, 0.);
+        const auto blocked_from_ms = observation.elapsed();
+        gate->store(true, std::memory_order_release);
+        // Owned fixture: let the real decoder run without a GUI delivery turn.
+        QThread::msleep(1500);
+        const auto blocked_until_ms = observation.elapsed();
+        const bool completed = await_observation([&] {
+            return (!first_frame.isNull() && eof_ms >= 0) || !error.isEmpty();
+        });
+        const bool frame_saved = !first_frame.isNull()
+            && first_frame.save(folder.filePath("archive-first-frame.png"));
+        const auto presented_ms = eof_ms >= 0 && first_delivery_ms >= 0 ? eof_ms - first_delivery_ms : -1;
+        QFile witness(folder.filePath("archive-first-frame-handoff.json"));
+        require(witness.open(QIODevice::WriteOnly), "Handoff diagnostic could not be retained");
+        witness.write(QJsonDocument(QJsonObject{
+            {"completed", completed}, {"frames", frame_count}, {"frame_saved", frame_saved},
+            {"first_start_ms", first_start_ms}, {"first_span_ms", first_span_ms},
+            {"first_delivery_ms", first_delivery_ms}, {"eof_ms", eof_ms},
+            {"presented_ms", presented_ms}, {"position_ms", position_ms}, {"duration_ms", duration_ms},
+            {"blocked_from_ms", blocked_from_ms}, {"blocked_until_ms", blocked_until_ms},
+            {"observation_ms", observation.elapsed()}, {"observation_limit_ms", 8000},
+            {"error", error}, {"source", "actual authenticated immutable Archive MP4"},
+            {"fixture", "owned GUI delivery stall; real decoder and existing atomic start gate"}
+        }).toJson());
+        witness.close();
+        require(completed && error.isEmpty() && frame_saved, "Actual handoff probe did not decode and finish");
+        require(duration_ms >= 950 && duration_ms <= 1050, "Handoff probe changed the real short-video duration");
+        require(first_start_ms == 0 && presented_ms >= duration_ms / 2,
+            "Short video consumed its first frame before GUI handoff");
     } else if (mode == "media") {
         StoryActivationRecorder activation;
         activation.record("before-open");
@@ -659,7 +736,8 @@ void verify_story_archive(const ProfileStoriesSmokeActions& actions) {
     capture(page, "after");
     page->reject();
     require(wait([&] { return profile && profile->isVisible(); }), "Archive back lost My Profile");
-    const bool keeps_profile = mode == "pin" || mode == "media" || mode == "capability-failure";
+    const bool keeps_profile = mode == "pin" || mode == "media" || mode == "first-frame-handoff"
+        || mode == "capability-failure";
     const int expected_profile = mode == "pagination" ? 26 : mode == "post" ? 2 : keeps_profile ? 1 : 0;
     auto* parent_grid = dynamic_cast<NativeStoriesPhotoGrid*>(profile->findChild<QWidget*>("profileModalStoriesGrid"));
     require(parent_grid && wait([&] {

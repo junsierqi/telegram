@@ -340,3 +340,22 @@ and drains active work while Qt remains alive, processing non-user events needed
 by media teardown. The native album driver adds actual frame/time, gesture,
 invalid-media recovery, close/account and pending-work quit cases; their results
 and exact source/platform boundaries are recorded separately in the ledger.
+
+The Archive driver also has an explicit `first-frame-handoff` diagnostic. It uses
+the same authenticated, cached one-second MP4 and existing real player/start gate,
+then stalls only its owned test app's GUI delivery for 1.5 seconds. It records the
+first frame timestamp/span, GUI delivery and EOF times, position/duration/error
+and original frame before asserting that initial playback was not consumed before
+handoff. The original eight-second observation and sixty-second process limits
+remain; all original Archive cases are retained. A failing baseline is a named
+fixture counterexample, not a repaired player or a proven platform cause. The
+initial diagnostic work does not change production playback behavior.
+
+The cached video player prepares its initial frame while effectively paused when
+a frame receiver exists. After the first real frame callback returns with a live
+receiver and player, it acknowledges delivery and applies the latest requested
+pause state through the existing worker command path. This reserves playback time
+for a short clip when GUI delivery is delayed. Cold paused starts, seeks and
+metadata-only consumers keep their existing request semantics; closing during
+delivery cannot resume a retired player. Platform acceptance remains separate
+from the controlled handoff regression.
