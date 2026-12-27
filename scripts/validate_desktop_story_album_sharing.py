@@ -214,7 +214,9 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                     elif mode == "cache-failure":
                         if not wait_file("sharing-ready"):
                             return
-                        state = json.loads((evidence / "sharing-client-state.json").read_text())
+                        state = json.loads(
+                            (evidence / "sharing-client-state.json").read_text(encoding="utf-8")
+                        )
                         target = Path(state["cache_path"])
                         before = target.read_bytes()
                         with cache_replacement_fault(target, evidence):
@@ -284,14 +286,16 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
             assert qt and qt.groups() == (args.expected_qt_version, args.expected_qt_version)
             recovery = None
             if mode == "recovery":
-                first = json.loads((evidence / "sharing-recovery-first.json").read_text())
+                first = json.loads(
+                    (evidence / "sharing-recovery-first.json").read_text(encoding="utf-8")
+                )
                 durable = ServerApplication(**storage, attachment_dir=str(media))
                 original_receipt = durable.state.message_send_receipts[("u_alice", first["request_id"])]
                 assert dropped == [[original_receipt.message_id]]
                 assert len(observations) and len([row for row in observations if row["type"] in (
                     T.MESSAGE_SEND.value, T.MESSAGE_SEND_FORMATTED.value)]) == 1
                 input_path = evidence / "profile-stories-input.json"
-                restore_settings = json.loads(input_path.read_text())
+                restore_settings = json.loads(input_path.read_text(encoding="utf-8"))
                 restore_settings["phase"] = "restore"
                 input_path.write_text(json.dumps(restore_settings), encoding="utf-8")
                 restore_started = time.monotonic()
@@ -314,7 +318,9 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                 assert restored.returncode == 0, evidence / "original-native-restore.log"
                 restore_qt = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", restore_output)
                 assert restore_qt and restore_qt.groups() == (args.expected_qt_version, args.expected_qt_version)
-                recovered = json.loads((evidence / "sharing-recovery-restore.json").read_text())
+                recovered = json.loads(
+                    (evidence / "sharing-recovery-restore.json").read_text(encoding="utf-8")
+                )
                 assert first["client_pid"] != recovered["client_pid"]
                 assert recovered["request_id"] == first["request_id"] and recovered["message_id"] == original_receipt.message_id
                 assert recovered["actual_retry"] and recovered["double_retry_clicked"] and recovered["one_local_message"]
@@ -324,7 +330,9 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                 recovery = dict(first=first, restored=recovered, restore_status=restore_status,
                     committed_reply_dropped=dropped[0], native_process_restarted=True,
                     service_state_physically_reloaded=True, service_process_restarted=False)
-            client_state = json.loads((evidence / "sharing-client-state.json").read_text())
+            client_state = json.loads(
+                (evidence / "sharing-client-state.json").read_text(encoding="utf-8")
+            )
             assert client_state["actor"] == ("u_bob" if mode.startswith("receiver") else "u_alice")
             assert client_state["selected_conversation"] == "conv_alice_bob"
             assert client_state["cache_enabled"] is (args.cache_mode == "enabled")
@@ -375,7 +383,9 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                 if mode == "recovery":
                     assert sends[0]["payload"] == sends[1]["payload"]
                     assert sends[0]["response"]["payload"]["message_id"] == sends[1]["response"]["payload"]["message_id"]
-                comment = json.loads((evidence / "sharing-comment-state.json").read_text())
+                comment = json.loads(
+                    (evidence / "sharing-comment-state.json").read_text(encoding="utf-8")
+                )
                 expected_comment = "\U0001f680 Bold\nQuote"
                 assert comment["text"] in ((expected_comment, expected_comment + "\n") if mode == "rich"
                                            else (expected_comment,))
@@ -406,7 +416,9 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                 if args.cache_mode == "enabled":
                     assert re.fullmatch(re.escape(cache.name) + r"\.[0-9a-f]{64}\.json", actual_cache.name)
                 if mode in PROTECTED_CASES - {"cache-failure", "recovery"}:
-                    originals = json.loads((evidence / "sharing-original-operations.json").read_text())
+                    originals = json.loads(
+                        (evidence / "sharing-original-operations.json").read_text(encoding="utf-8")
+                    )
                     assert {row["request_id"] for row in originals} == {row["payload"]["request_id"] for row in sends}
             images = sorted(evidence.glob("*.png"))
             assert images

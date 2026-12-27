@@ -1885,11 +1885,14 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
                 "Existing empty album invented own Story availability");
             const auto id = initial.albums.front().id;
             menu(QString::fromStdString(id), "Edit Name", [&](QMenu* popup) {
-                require(popup->actions().size() == 3 && popup->actions()[0]->text() == "Add Stories"
-                    && popup->actions()[1]->text() == "Edit Name" && popup->actions()[2]->text() == "Delete Album",
-                    "One album lost member/name/delete actions or exposed reorder permission");
+                require(popup->actions().size() == 4 && popup->actions()[0]->text() == "Share"
+                    && popup->actions()[1]->text() == "Add Stories" && popup->actions()[2]->text() == "Edit Name"
+                    && popup->actions()[3]->text() == "Delete Album",
+                    "One album lost share/member/name/delete actions or exposed reorder permission");
+                capture("crud-no-own-menu", popup);
             });
             auto form = sheet("projectStoryAlbumNameModal");
+            capture_sheet("crud-no-own-name", form);
             save(form, "Kept");
             require(closed(form) && settled_revision(initial.revision + 1), "Existing empty album could not be renamed");
             confirm_delete(id, false);
