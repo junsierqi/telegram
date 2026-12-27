@@ -2,6 +2,7 @@
 #include "transport/business_bot_codec.h"
 #include "backend/text_send_operation.h"
 #include "backend/story_album_link.h"
+#include "backend/business_chat_link.h"
 #include "backend/contact_selection.h"
 #include "media/media_group.h"
 #include "chat/pinned_messages.h"
@@ -6031,6 +6032,53 @@ backend::BusinessAutomation ControlPlaneClient::business_automation(const std::s
     return result;
 }
 
+namespace {
+
+bool valid_business_response_context(const std::string& response,
+    const std::string& actor, const std::string& session) {
+    JsonValue root;
+    return JsonParser(response).parse(root) && root.is_object()
+        && string_or_empty(*root.as_object(), "actor_user_id") == actor
+        && string_or_empty(*root.as_object(), "session_id") == session;
+}
+
+bool read_business_text(const JsonObject& object, const char* key, std::string& result,
+    std::size_t maximum, bool required = false) {
+    const auto* field = find_member(object, key);
+    if (!field) {
+        return !required;
+    }
+    const auto* text = field->as_string();
+    if (!text || text->size() > maximum || text->find('\0') != std::string::npos) {
+        return false;
+    }
+    result = *text;
+    return !required || !result.empty();
+}
+
+bool valid_business_formatting(const JsonObject& object, const backend::TextFormatting& parsed) {
+    const auto* value = find_member(object, "formatting");
+    if (!value) {
+        return true;
+    }
+    const auto* format = value->as_object();
+    if (!format) {
+        return false;
+    }
+    for (const auto* key : {"spans", "blocks"}) {
+        if (const auto* field = find_member(*format, key)) {
+            const auto* entries = field->as_array();
+            const auto count = std::string_view(key) == "spans" ? parsed.spans.size() : parsed.blocks.size();
+            if (!entries || entries->size() > 256 || entries->size() != count) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 backend::BusinessLinks ControlPlaneClient::business_links(const std::optional<backend::BusinessLinkMutation>& update) {
     std::string payload = "{}";
     if (update) {
@@ -6043,46 +6091,114 @@ backend::BusinessLinks ControlPlaneClient::business_links(const std::optional<ba
             + ",\"id\":" + quote(link.id) + ",\"title\":" + quote(link.title) + ",\"text\":" + quote(link.text)
             + ",\"formatting\":" + formatting.str() + '}';
     }
+    const auto actor = user_id_;
+    const auto session = session_id_;
+    const auto rejected = [](const char* code) {
+        backend::BusinessLinks result;
+        result.error_code = code;
+        return result;
+    };
+    if (actor.empty() || session.empty()) {
+        return rejected("invalid_session");
+    }
     backend::BusinessLinks result;
-    const auto body = parse_domain_response(send_and_wait(update ? "business_link_mutate_request" : "business_links_get_request",
-        payload), "business_links_response", result);
-    if (!body) return result;
+    const auto response = send_and_wait(update ? "business_link_mutate_request" : "business_links_get_request", payload);
+    const auto body = parse_domain_response(response, "business_links_response", result);
+    if (!body) {
+        return result;
+    }
+    if (user_id_ != actor || session_id_ != session) {
+        return rejected("invalid_session");
+    }
+    if (!valid_business_response_context(*response, actor, session)) {
+        return rejected("bad_response");
+    }
     const auto* links = find_member(*body, "links");
     const auto* personal = find_member(*body, "personal_links");
-    if (!links || !links->is_array() || !personal || !personal->is_array()) return result;
+    if (!links || !links->is_array() || links->as_array()->size() > 1000
+        || !personal || !personal->is_array() || personal->as_array()->size() > 1000) {
+        return rejected("bad_response");
+    }
+    std::set<std::string> ids;
     for (const auto& value : *links->as_array()) {
         const auto* row = value.as_object();
-        if (!row) return result;
         backend::BusinessLink item;
-        item.id = extract_string(*row, "id");
-        item.url = extract_string(*row, "url");
-        item.title = extract_string(*row, "title");
-        item.text = extract_string(*row, "text");
-        item.clicks = int(std::clamp(extract_number(*row, "clicks"), 0LL, 2147483647LL));
+        if (!row || !read_business_text(*row, "id", item.id, 32, true)
+            || !read_business_text(*row, "url", item.url, 128, true)
+            || backend::business_chat_link_id(item.url) != item.id || !ids.insert(item.id).second
+            || !read_business_text(*row, "title", item.title, 256)
+            || !read_business_text(*row, "text", item.text, 16384)) {
+            return rejected("bad_response");
+        }
+        const auto clicks = find_member(*row, "clicks")
+            ? read_nonnegative_integer(*row, "clicks", 2147483647LL) : std::optional<long long>(0);
         item.formatting = read_text_formatting(*row);
-        if (item.id.empty() || item.url.empty()) return result;
+        if (!clicks || !valid_business_formatting(*row, item.formatting)) {
+            return rejected("bad_response");
+        }
+        item.clicks = static_cast<int>(*clicks);
         result.links.push_back(std::move(item));
     }
     for (const auto& value : *personal->as_array()) {
-        if (const auto* url = value.as_string()) result.personal_links.push_back(*url);
+        const auto* url = value.as_string();
+        if (!url || url->empty() || url->size() > 4096 || url->find('\0') != std::string::npos) {
+            return rejected("bad_response");
+        }
+        result.personal_links.push_back(*url);
     }
-    result.revision = extract_number(*body, "revision");
-    result.premium = extract_bool(*body, "premium");
-    result.limit = int(std::clamp(extract_number(*body, "limit"), 0LL, 1000LL));
-    result.message_limit = int(std::clamp(extract_number(*body, "message_limit"), 0LL, 65536LL));
+    const auto revision = find_member(*body, "revision")
+        ? read_nonnegative_integer(*body, "revision") : std::optional<long long>(0);
+    const auto limit = find_member(*body, "limit")
+        ? read_nonnegative_integer(*body, "limit", 1000) : std::optional<long long>(0);
+    const auto message_limit = find_member(*body, "message_limit")
+        ? read_nonnegative_integer(*body, "message_limit", 65536) : std::optional<long long>(0);
+    if (!revision || !limit || !message_limit) {
+        return rejected("bad_response");
+    }
+    if (const auto* premium = find_member(*body, "premium")) {
+        const auto* flag = std::get_if<bool>(&premium->storage);
+        if (!flag) {
+            return rejected("bad_response");
+        }
+        result.premium = *flag;
+    }
+    result.revision = *revision;
+    result.limit = static_cast<int>(*limit);
+    result.message_limit = static_cast<int>(*message_limit);
     result.ok = true;
     return result;
 }
 
 backend::BusinessLinkResolution ControlPlaneClient::resolve_business_link(const std::string& id) {
+    const auto rejected = [](const char* code) {
+        backend::BusinessLinkResolution result;
+        result.error_code = code;
+        return result;
+    };
+    const auto actor = user_id_;
+    const auto session = session_id_;
+    if (actor.empty() || session.empty()) {
+        return rejected("invalid_session");
+    }
     backend::BusinessLinkResolution result;
-    const auto body = parse_domain_response(send_and_wait("business_link_resolve_request", "{\"id\":" + quote(id) + '}'),
-        "business_link_resolve_response", result);
-    if (!body) return result;
-    result.target_user_id = extract_string(*body, "target_user_id");
-    result.text = extract_string(*body, "text");
+    const auto response = send_and_wait("business_link_resolve_request", "{\"id\":" + quote(id) + '}');
+    const auto body = parse_domain_response(response, "business_link_resolve_response", result);
+    if (!body) {
+        return result;
+    }
+    if (user_id_ != actor || session_id_ != session) {
+        return rejected("invalid_session");
+    }
+    if (!valid_business_response_context(*response, actor, session)
+        || !read_business_text(*body, "target_user_id", result.target_user_id, 128, true)
+        || !read_business_text(*body, "text", result.text, 16384)) {
+        return rejected("bad_response");
+    }
     result.formatting = read_text_formatting(*body);
-    result.ok = !result.target_user_id.empty();
+    if (!valid_business_formatting(*body, result.formatting)) {
+        return rejected("bad_response");
+    }
+    result.ok = true;
     return result;
 }
 

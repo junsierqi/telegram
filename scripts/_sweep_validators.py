@@ -37,6 +37,7 @@ REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
     "validate_desktop_story_album_sharing.py": "app_desktop",
+    "validate_desktop_business_link_sharing.py": "app_desktop",
     "validate_desktop_story_management.py": "app_desktop",
     "validate_desktop_story_archive.py": "app_desktop",
     "validate_desktop_story_recent.py": "app_desktop",
@@ -150,6 +151,7 @@ BINARY_ARGUMENTS = {
 OPTIONAL_BINARY_ARGUMENTS = {
     "validate_story_album_links.py": "story_albums_test",
     "validate_story_album_sharing.py": "story_albums_test",
+    "validate_business_link_sharing.py": "business_links_test",
     "validate_story_pinning.py": "story_management_test",
     "validate_story_album_reorder.py": "story_albums_test",
     "validate_story_management.py": "story_management_test",
@@ -174,6 +176,7 @@ EXTRA_ARGUMENTS = {
     "validate_desktop_story_recent.py": ["--case", "photo", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_story_albums.py": ["--case", "tabs", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_story_album_sharing.py": ["--case", "send", "--storage", "sqlite", "--theme", "light"],
+    "validate_desktop_business_link_sharing.py": ["--case", "send", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_business_bot_media_deletion_events.py": [
         "--media-kind",
         "photo"
@@ -230,7 +233,9 @@ EXECUTABLE_ARGUMENTS = {
 EVIDENCE_ARGUMENTS = {
     "validate_story_album_links.py": "--evidence-dir",
     "validate_story_album_sharing.py": "--evidence-dir",
+    "validate_business_link_sharing.py": "--evidence-dir",
     "validate_desktop_story_album_sharing.py": "--evidence-dir",
+    "validate_desktop_business_link_sharing.py": "--evidence-dir",
     "validate_story_pinning.py": "--evidence-dir",
     "validate_story_management.py": "--evidence-dir",
     "validate_desktop_story_management.py": "--evidence-dir",
@@ -356,6 +361,7 @@ EVIDENCE_ARGUMENTS = {
 
 REQUIRED_QT = {
     "validate_desktop_story_album_sharing.py",
+    "validate_desktop_business_link_sharing.py",
     "validate_desktop_story_archive.py",
     "validate_desktop_story_recent.py",
     "validate_desktop_story_albums.py",
@@ -414,6 +420,7 @@ REQUIRED_QT = {
 
 QT_ARGUMENTS = {
     "validate_desktop_story_album_sharing.py",
+    "validate_desktop_business_link_sharing.py",
     "validate_desktop_story_archive.py",
     "validate_desktop_story_recent.py",
     "validate_desktop_story_albums.py",

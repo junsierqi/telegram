@@ -12,6 +12,7 @@
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/tests/conversation_calls_smoke.h"
 #include "app_desktop/tests/contact_stories_smoke.h"
+#include "app_desktop/tests/business_link_sharing_smoke.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/native_photo_group.h"
 #include "app_desktop/desktop_animation_policy.h"
@@ -556,6 +557,7 @@ struct Args {
     bool ui_contact_selection_smoke = false;
     bool ui_saved_groups_smoke = false;
     bool ui_profile_stories_smoke = false;
+    bool ui_business_link_sharing_smoke = false;
     bool ui_channel_creation_smoke = false;
     bool ui_template_voice_smoke = false;
     bool ui_template_video_note_smoke = false;
@@ -3986,6 +3988,10 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-template-voice-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_template_voice_smoke = true;
+        } else if (arg == "--ui-business-link-sharing-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_profile_stories_smoke = true;
+            out.ui_business_link_sharing_smoke = true;
         } else if (arg == "--ui-profile-stories-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_profile_stories_smoke = true;
@@ -16401,10 +16407,20 @@ private:
 
     void show_project_story_album_share(QDialog* parent, std::function<bool()> parent_valid,
         std::string owner, std::string album) {
+        show_project_link_share(parent, std::move(parent_valid),
+            desktop_ui::LinkSharingController::Domain::StoryAlbum, std::move(owner), std::move(album));
+    }
+
+    void show_project_link_share(QDialog* parent, std::function<bool()> parent_valid,
+        desktop_ui::LinkSharingController::Domain domain, std::string owner, std::string source_id) {
         if (!parent || !parent_valid() || !uses_project_text_outbox()) {
             return;
         }
-        using Sharing = desktop_ui::StoryAlbumSharingController;
+        using Sharing = desktop_ui::LinkSharingController;
+        const auto prefix = domain == Sharing::Domain::StoryAlbum
+            ? QString("storyAlbumShare") : QString("businessLinkShare");
+        const auto copied_text = domain == Sharing::Domain::StoryAlbum
+            ? QString("Link copied") : desktop_ui::nativeBusinessLabel("lng_chat_link_copied");
         struct State {
             QHash<QString, Sharing::Recipient> recipients;
             QHash<QString, QListWidgetItem*> rows;
@@ -16429,19 +16445,22 @@ private:
             return photo && !photo->isNull() ? QPixmap::fromImage(*photo)
                 : avatar_pixmap_for(recipient.user_id.empty() ? str(key) : recipient.user_id, name, size);
         };
-        const auto view = make_native_share_view("storyAlbumShare",
+        const auto view = make_native_share_view(prefix,
             [avatar](const QString& key, const QString& name) { return avatar(key, name, 32); });
         images->setParent(view.dialog);
         const auto current = account_dialog_context(view.dialog);
-        const auto valid = [parent = QPointer<QDialog>(parent), parent_valid, current, provider, actor, session] {
-            return parent && parent->isVisible() && parent_valid() && current()
+        const auto valid = [parent = QPointer<QDialog>(parent), parent_valid, current, provider, actor, session, domain] {
+            return parent && (domain != Sharing::Domain::StoryAlbum || parent->isVisible())
+                && parent_valid() && current()
                 && provider->user_id() == actor && provider->session_id() == session;
         };
         const auto interaction = [this, dialog = QPointer<QDialog>(view.dialog), valid] {
             return dialog && valid() && dialog->isVisible() && modal_host_
                 && modal_host_->activeDialog() == dialog;
         };
-        auto* controller = new Sharing(view.dialog, provider, owner, album, valid);
+        Sharing* controller = domain == Sharing::Domain::StoryAlbum
+            ? static_cast<Sharing*>(new desktop_ui::StoryAlbumSharingController(view.dialog, provider, owner, source_id, valid))
+            : new Sharing(view.dialog, provider, domain, owner, source_id, valid);
         const auto pending = std::make_shared<std::atomic<bool>>(false);
         connect(view.dialog, &QDialog::finished, controller, [controller, pending] {
             pending->store(true);
@@ -16512,7 +16531,7 @@ private:
         connect(view.selected, &QListWidget::itemSelectionChanged, view.dialog,
             [refresh, avatar_targets] { refresh(); avatar_targets(); });
         controller->busy_changed = [refresh](bool) { refresh(); };
-        controller->loaded = [view, state, avatar, refresh, error, avatar_targets]
+        controller->loaded = [view, state, avatar, refresh, error, avatar_targets, prefix]
             (std::vector<Sharing::Recipient> values, std::string message) {
             error(qstr(message));
             while (auto* item = view.grid->takeAt(0)) {
@@ -16537,7 +16556,7 @@ private:
                     row->setData(Qt::UserRole, key);
                     state->rows.insert(key, row);
                     auto* button = new NativeShareRecipient(qstr(value.name), avatar(key, qstr(value.name), 56), view.grid_widget);
-                    button->setObjectName("storyAlbumShareRecipient_" + key);
+                    button->setObjectName(prefix + "Recipient_" + key);
                     state->buttons.insert(key, button);
                     connect(button, &QAbstractButton::toggled, view.dialog, [row](bool checked) {
                         row->setSelected(checked);
@@ -16567,7 +16586,7 @@ private:
             controller->search(str(view.search_wrap->searchField()->text().trimmed()));
         });
         const auto submit = [this, view, controller, state, valid, interaction, error, refresh, provider,
-                             actor, session, scope, pending](bool silent = false, qint64 when = 0) {
+                             actor, session, scope, pending, copied_text](bool silent = false, qint64 when = 0) {
             if (!interaction() || controller->busy() || state->admitting) {
                 return;
             }
@@ -16587,20 +16606,21 @@ private:
                 }
                 state->admitting = true;
                 refresh();
-                run_project_widget_task(view.dialog, valid,
-                    [expected](auto& api) { return api.resolve_story_album_link(expected); },
-                    [this, view, expected, error, state, refresh, interaction](const auto& result) {
+                controller->confirm_copy(
+                    [this, view, expected, error, state, refresh, interaction, copied_text](const backend::AckResult& result) {
                         state->admitting = false;
                         refresh();
                         if (!interaction()) {
                             return;
                         }
-                        if (!result.ok || result.url != expected) {
-                            error("This album link is no longer available. Reopen Share to reload it.");
+                        if (!result.ok) {
+                            error(result.error_message.empty()
+                                ? "This link is no longer available. Reopen Share to reload it."
+                                : qstr(result.error_message));
                             return;
                         }
                         QApplication::clipboard()->setText(qstr(expected));
-                        show_native_toast("Link copied", view.dialog);
+                        show_native_toast(copied_text, view.dialog);
                     });
                 return;
             }
@@ -16704,7 +16724,7 @@ private:
         connect(view.cancel, &QPushButton::clicked, view.dialog, &QDialog::reject);
         view.send->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(view.send, &QWidget::customContextMenuRequested, view.dialog,
-            [this, view, state, interaction, valid, submit](QPoint point) {
+            [this, view, state, interaction, valid, submit, prefix](QPoint point) {
                 if (!interaction() || view.selected->selectedItems().empty()) {
                     return;
                 }
@@ -16712,18 +16732,18 @@ private:
                 const bool reminder = chosen.size() == 1
                     && state->recipients.value(chosen.front()->data(Qt::UserRole).toString()).saved;
                 auto* menu = new QMenu(view.send);
-                menu->setObjectName("storyAlbumShareMenu");
+                menu->setObjectName(prefix + "Menu");
                 menu->setAttribute(Qt::WA_DeleteOnClose);
                 configure_telegram_menu(menu);
                 if (!reminder) {
                     add_peer_menu_action(menu, "Send Silently", "notify_sound_disable", [submit] { submit(true); });
                 }
                 add_peer_menu_action(menu, reminder ? "Set a reminder" : "Schedule message", "send_schedule",
-                    [this, view, valid, interaction, reminder, submit] {
+                    [this, view, valid, interaction, reminder, submit, prefix] {
                         if (!interaction()) {
                             return;
                         }
-                        auto* picker = make_native_date_time_dialog("storyAlbumShareScheduleModal",
+                        auto* picker = make_native_date_time_dialog(prefix + "ScheduleModal",
                             reminder ? "Remind me on..." : "Schedule message", reminder ? "Remind" : "Schedule",
                             QDateTime::currentMSecsSinceEpoch() + 86400000);
                         picker->contextValid = valid;
@@ -37143,7 +37163,29 @@ protected:
         const auto stillCurrent=[this,state,id,url=link->url] { const auto current=current_business_chat_link(state,id); return current && current->url==url; };
         const auto add=[&](const QString& text,const QString& icon,std::function<void()> action) { auto* result=menu->addAction(line_icon(icon,24,native_settings_body_ink()),text); QObject::connect(result,&QAction::triggered,state->page,[state,stillCurrent,action] { if(state->valid() && stillCurrent()) action(); }); return result; };
         add("Copy Link","copy",[this,state,link] { QApplication::clipboard()->setText(qstr(link->url)); show_native_toast(desktop_ui::nativeBusinessLabel("lng_chat_link_copied"),state->page); });
-        add("Share Link","share",[this,state,link,stillCurrent] { auto owner=std::make_shared<NativeInvitePageContext>(); owner->page=state->page; owner->provider=state->provider; owner->valid=state->valid; desktop_ui::PreviewInviteLink share; share.id=link->id; share.url=link->url; show_invite_share_dialog(owner,share,stillCurrent,desktop_ui::nativeBusinessLabel("lng_chat_link_copied")); });
+        auto* share_action = menu->addAction(line_icon("share", 24, native_settings_body_ink()), "Share Link");
+        QObject::connect(share_action, &QAction::triggered, state->page, [this, state, link, stillCurrent] {
+            if (!state->valid()) {
+                return;
+            }
+            if (!desktop_ui::is_preview_backend(*state->provider)) {
+                // The controller reloads the owned source off the UI thread.
+                show_project_link_share(state->page, account_dialog_context(state->page),
+                    desktop_ui::LinkSharingController::Domain::BusinessChatLink, state->actor, link->id);
+                return;
+            }
+            if (!stillCurrent()) {
+                return;
+            }
+            auto owner = std::make_shared<NativeInvitePageContext>();
+            owner->page = state->page;
+            owner->provider = state->provider;
+            owner->valid = state->valid;
+            desktop_ui::PreviewInviteLink share;
+            share.id = link->id;
+            share.url = link->url;
+            show_invite_share_dialog(owner, share, stillCurrent, desktop_ui::nativeBusinessLabel("lng_chat_link_copied"));
+        });
         add("QR Code","qrcode",[this,state,link,stillCurrent] { auto qr=std::make_shared<NativePeerQrState>(); qr->link=qstr(link->url); qr->title=desktop_ui::nativeBusinessLabel("lng_chat_link_qr_title"); qr->about=desktop_ui::nativeBusinessLabel("lng_chat_link_qr_about"); show_native_peer_qr_dialog(qr,[state,stillCurrent] { return state->valid() && stillCurrent(); },"businessChatLinkQrModal"); });
         add("Edit","edit",[this,state,id] { const auto current=current_business_chat_link(state,id); if(current) { state->snapshot=load_business_links(*state); show_business_chat_link_editor(state,current); } });
         add("Delete","delete",[this,state,id] {
@@ -53781,7 +53823,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void run_profile_stories_workflow_smoke() {
         try {
-            QFile input(QDir(qstr(args_.smoke_save_dir)).filePath("profile-stories-input.json"));
+            QFile input(QDir(qstr(args_.smoke_save_dir)).filePath(args_.ui_business_link_sharing_smoke
+                ? "business-sharing-input.json" : "profile-stories-input.json"));
             QJsonObject settings;
             if (input.open(QIODevice::ReadOnly)) {
                 settings = QJsonDocument::fromJson(input.readAll()).object();
@@ -53821,6 +53864,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             };
             const auto profile = std::make_shared<QPointer<QDialog>>();
             actions.open_profile = [this, profile]() -> QDialog* {
+                if (args_.ui_business_link_sharing_smoke) {
+                    *profile = show_native_business_links();
+                    return profile->data();
+                }
                 show_profile_reference_dialog();
                 *profile = qobject_cast<QDialog*>(first_top_level("profileModal"));
                 return profile->data();
@@ -53862,16 +53909,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     ? dynamic_cast<desktop_ui::ProfileStoryAlbumMembersController*>(
                         member_page->findChild<QObject*>("projectStoryAlbumMembersController")) : nullptr;
                 const bool member_request = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("members-held"));
-                const auto* share_page = first_top_level("storyAlbumShareModal");
-                const auto* sharing = share_page ? dynamic_cast<desktop_ui::StoryAlbumSharingController*>(
-                    share_page->findChild<QObject*>("projectStoryAlbumSharingController")) : nullptr;
+                const auto* share_page = first_top_level(args_.ui_business_link_sharing_smoke
+                    ? "businessLinkShareModal" : "storyAlbumShareModal");
+                const auto* sharing = share_page ? dynamic_cast<desktop_ui::LinkSharingController*>(
+                    share_page->findChild<QObject*>(args_.ui_business_link_sharing_smoke
+                        ? "projectBusinessLinkSharingController" : "projectStoryAlbumSharingController")) : nullptr;
                 const bool share_read = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("sharing-preflight-held"));
                 const bool share_send = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("sharing-send-held"));
                 const bool retained_share = share_send && source_runtime && std::any_of(
                     source_runtime->session()->store().conversations().begin(),
                     source_runtime->session()->store().conversations().end(), [&](const auto& peer) {
                         return std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
-                            return message.text.starts_with("telegram-like://user/")
+                            return (message.text.starts_with("telegram-like://user/")
+                                    || message.text.starts_with("telegram-like://business/"))
                                 && source_runtime->session()->store().pending_text_send(peer.conversation_id, message.message_id).has_value();
                         });
                     });
@@ -53944,7 +53994,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     throw std::runtime_error("Owned Story account switch witness could not be saved");
                 }
             };
-            desktop_ui::verify_profile_stories(actions);
+            if (args_.ui_business_link_sharing_smoke) {
+                desktop_ui::verify_business_link_sharing(actions);
+            } else {
+                desktop_ui::verify_profile_stories(actions);
+            }
             qApp->exit(0);
         } catch (const std::exception& error) {
             std::cerr << "Desktop profile Stories workflow failed: " << error.what() << '\n';
