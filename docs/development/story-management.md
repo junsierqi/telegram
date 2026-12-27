@@ -359,3 +359,54 @@ for a short clip when GUI delivery is delayed. Cold paused starts, seeks and
 metadata-only consumers keep their existing request semantics; closing during
 delivery cannot resume a retired player. Platform acceptance remains separate
 from the controlled handoff regression.
+
+## Public-name album link boundary
+
+The authenticated `story_album_link_request` accepts `owner_user_id` and
+`album_id`; `story_album_resolve_request` accepts an exact canonical `url`.
+Both return `story_album_link_response` with `url`, safe `owner_user_id`, public
+`owner_name` and one existing `album` descriptor. Links use this service's
+`telegram-like://user/USERNAME/a/ALBUM_ID` form, with a lowercase public username
+and the existing `album_` plus thirty-two hexadecimal digits. No new link table
+or public catalogue is stored.
+
+Both operations read the current public identity and existing filtered album
+projection under the established domain locks and persistence guard. They do
+not record views, advance read boundaries, change revisions, save state or emit
+management events. A public username is required independently of edit rights.
+An owner can retrieve an empty album; a foreign reader receives only currently
+visible on-profile members in their existing order. Empty foreign projections,
+private members, either-direction blocks, removed usernames and deleted albums
+do not become accessible through a link. Exact resolution does not use capped
+prefix search or fall back to private email, hidden phone identifiers or an old
+login name after public username removal.
+
+Canonical names also preserve the existing public login-name fallback: three to
+thirty-two ASCII characters, an initial letter/digit/underscore, and later
+letters/digits/underscore/dot/hyphen, lowercased in a link. Numeric and underscore
+initials and legacy punctuation are exercised through real Auth registration,
+login, publication, album lookup, durable reload and compiled Core. The narrower
+explicit profile-username policy is unchanged; email/phone login identities do
+not become public aliases through this compatibility rule.
+
+The public owner name retains the existing first/last name-parts contract of up
+to sixty-four Unicode scalars per part. The typed response therefore permits the
+full 513 UTF-8 bytes, including the separator. Actual profile updates, durable
+reload and both typed link operations exercise that boundary; malformed name
+types and over-bound replies remain explicit rejection fixtures.
+
+The Qt-free backend exposes `StoryAlbumLink` and typed get/resolve methods. The
+new response parser binds the requested URL or owner/album, checks canonical
+identifiers and bounded unique members, and rejects malformed metadata, foreign
+hidden members or private metrics without returning partial success. Existing
+album CRUD, reorder and owner-binding methods remain unchanged.
+
+`validate_story_album_links.py` exercises real TCP actors, PNG/MP4 reads, public
+identity changes, visibility, blocks, idempotent URL-first text delivery with
+`clear_draft=false`, JSON/SQLite reload and public CLI replacement. Physical
+PostgreSQL and compiled `story_albums_test` are explicit options. Historical
+identity/crowded-name setup and altered compiled-client replies are named
+fixtures; they do not establish phone/email verification or production malformed
+responses. This domain checkpoint does not accept the native Share picker,
+desktop outbox, recipient viewer, platform delivery or either complete stage.
+Native sender/receiver integration continues as the next part of the feature.

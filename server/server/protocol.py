@@ -890,6 +890,9 @@ class MessageType(StrEnum):
     STORY_ALBUM_MUTATE_REQUEST = "story_album_mutate_request"
     STORY_ALBUMS_REORDER_REQUEST = "story_albums_reorder_request"
     STORY_ALBUMS_RESPONSE = "story_albums_response"
+    STORY_ALBUM_LINK_REQUEST = "story_album_link_request"
+    STORY_ALBUM_RESOLVE_REQUEST = "story_album_resolve_request"
+    STORY_ALBUM_LINK_RESPONSE = "story_album_link_response"
     POLL_UPDATED = "poll_updated"
     # M103 group permissions + admin roles
     CONVERSATION_ROLE_UPDATE_REQUEST = "conversation_role_update_request"
@@ -3616,6 +3619,17 @@ class StoryAlbumRequestPayload:
 
 
 @dataclass(slots=True)
+class StoryAlbumLinkRequestPayload:
+    owner_user_id: str
+    album_id: str
+
+
+@dataclass(slots=True)
+class StoryAlbumResolveRequestPayload:
+    url: str
+
+
+@dataclass(slots=True)
 class StoryAlbumsReorderRequestPayload:
     owner_user_id: str
     revision: int
@@ -4810,6 +4824,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return StoryAlbumRequestPayload(payload.get("owner_user_id", ""), payload.get("album_id", ""),
                                         payload.get("operation", ""), payload.get("revision", -1),
                                         payload.get("title", ""), payload.get("story_ids", []))
+    if message_type == MessageType.STORY_ALBUM_LINK_REQUEST:
+        return StoryAlbumLinkRequestPayload(payload.get("owner_user_id", ""), payload.get("album_id", ""))
+    if message_type == MessageType.STORY_ALBUM_RESOLVE_REQUEST:
+        return StoryAlbumResolveRequestPayload(payload.get("url", ""))
     if message_type == MessageType.STORY_ALBUMS_REORDER_REQUEST:
         return StoryAlbumsReorderRequestPayload(
             payload.get("owner_user_id", ""), payload.get("revision", -1),

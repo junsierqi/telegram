@@ -4921,6 +4921,127 @@ backend::StoryAlbums ControlPlaneClient::request_story_albums(const std::string&
     return result;
 }
 
+static std::string album_id_from_public_link(const std::string& url) {
+    constexpr std::string_view prefix = "telegram-like://user/";
+    if (!url.starts_with(prefix)) {
+        return {};
+    }
+    const auto separator = url.find("/a/", prefix.size());
+    if (separator == std::string::npos) {
+        return {};
+    }
+    const auto username = std::string_view(url).substr(prefix.size(), separator - prefix.size());
+    const auto id = std::string_view(url).substr(separator + 3);
+    const auto lower = [](char value) { return value >= 'a' && value <= 'z'; };
+    const auto digit = [](char value) { return value >= '0' && value <= '9'; };
+    if (username.size() < 3 || username.size() > 32
+        || !(lower(username.front()) || digit(username.front()) || username.front() == '_')
+        || !std::all_of(username.begin(), username.end(), [&](char value) {
+            return lower(value) || digit(value) || value == '_' || value == '.' || value == '-';
+        }) || id.size() != 38 || !id.starts_with("album_")
+        || !std::all_of(id.begin() + 6, id.end(), [&](char value) {
+            return digit(value) || (value >= 'a' && value <= 'f');
+        })) {
+        return {};
+    }
+    return std::string(id);
+}
+
+backend::StoryAlbumLink ControlPlaneClient::story_album_link(
+    const std::string& owner, const std::string& album_id) {
+    return request_story_album_link("story_album_link_request",
+        "{\"owner_user_id\":" + quote(owner) + ",\"album_id\":" + quote(album_id) + '}',
+        owner.empty() ? user_id_ : owner, album_id, {});
+}
+
+backend::StoryAlbumLink ControlPlaneClient::resolve_story_album_link(const std::string& url) {
+    return request_story_album_link("story_album_resolve_request", "{\"url\":" + quote(url) + '}',
+        {}, {}, url);
+}
+
+backend::StoryAlbumLink ControlPlaneClient::request_story_album_link(const std::string& type,
+    const std::string& request, const std::string& owner, const std::string& album_id,
+    const std::string& url) {
+    backend::StoryAlbumLink result;
+    const auto payload = parse_domain_response(send_and_wait(type, request), "story_album_link_response", result);
+    if (!payload) {
+        return result;
+    }
+    const auto invalid = [] {
+        backend::StoryAlbumLink rejected;
+        rejected.error_code = "bad_response";
+        return rejected;
+    };
+    result.url = extract_string(*payload, "url");
+    result.owner_user_id = extract_string(*payload, "owner_user_id");
+    result.owner_name = extract_string(*payload, "owner_name");
+    const auto linked_id = album_id_from_public_link(result.url);
+    // The existing profile API allows 64 Unicode scalars in each name part.
+    constexpr auto max_owner_name_bytes = 2U * 64U * 4U + 1U;
+    const auto* value = find_member(*payload, "album");
+    const auto* album = value ? value->as_object() : nullptr;
+    if (linked_id.empty() || (!url.empty() && result.url != url)
+        || (!owner.empty() && result.owner_user_id != owner)
+        || (!album_id.empty() && linked_id != album_id)
+        || result.owner_user_id.empty() || result.owner_user_id.size() > 128
+        || result.owner_user_id.find('\0') != std::string::npos
+        || result.owner_name.empty() || result.owner_name.size() > max_owner_name_bytes || !album) {
+        return invalid();
+    }
+    result.album.id = extract_string(*album, "album_id");
+    result.album.title = extract_string(*album, "title");
+    const auto* stories = find_member(*album, "stories");
+    if (result.album.id != linked_id || result.album.title.empty() || result.album.title.size() > 256
+        || !stories || !stories->is_array() || stories->as_array()->size() > 100
+        || (result.owner_user_id != user_id_ && stories->as_array()->empty())) {
+        return invalid();
+    }
+    std::set<std::string> ids;
+    for (const auto& value : *stories->as_array()) {
+        const auto* row = value.as_object();
+        if (!row) {
+            return invalid();
+        }
+        for (const auto* key : {"on_profile", "viewed", "read", "liked", "pinned_to_top"}) {
+            const auto* flag = find_member(*row, key);
+            if (!flag || !std::holds_alternative<bool>(flag->storage)) {
+                return invalid();
+            }
+        }
+        for (const auto* key : {"caption", "audience", "mime_type"}) {
+            const auto* text = find_member(*row, key);
+            if (!text || !text->as_string()) {
+                return invalid();
+            }
+        }
+        for (const auto* key : {"view_count", "like_count"}) {
+            const auto* value = find_member(*row, key);
+            const auto* count = value ? std::get_if<double>(&value->storage) : nullptr;
+            if (!count || !std::isfinite(*count) || std::floor(*count) != *count
+                || *count < -1 || *count > 9007199254740991.
+                || (result.owner_user_id == user_id_ ? *count < 0 : *count != -1)) {
+                return invalid();
+            }
+        }
+        const auto created = read_nonnegative_integer(*row, "created_at_ms");
+        const auto expires = read_nonnegative_integer(*row, "expires_at_ms");
+        auto item = story_item(*row);
+        if (!created || !expires || *expires <= *created || item.id.size() != 38
+            || !item.id.starts_with("story_") || item.owner_user_id != result.owner_user_id
+            || !std::all_of(item.id.begin() + 6, item.id.end(), [](char value) {
+                return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+            }) || (result.owner_user_id != user_id_ && (!item.on_profile || !item.audience.empty()))
+            || !ids.insert(item.id).second
+            || (item.mime_type != "image/png" && item.mime_type != "video/mp4")) {
+            return invalid();
+        }
+        result.album.stories.push_back(std::move(item));
+    }
+    result.error_code.clear();
+    result.ok = true;
+    return result;
+}
+
 backend::StoryResult ControlPlaneClient::manage_story(const std::string& id, const std::string& operation) {
     const auto request = "{\"story_id\":" + quote(id) + ",\"operation\":" + quote(operation) + '}';
     backend::StoryResult result;

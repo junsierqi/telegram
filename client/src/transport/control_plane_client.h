@@ -410,6 +410,9 @@ public:
         const std::optional<backend::StoryAlbumMutation>& update = {}) override;
     [[nodiscard]] backend::StoryAlbums reorder_story_albums(const std::string& owner, long long revision,
         const std::vector<std::string>& album_ids) override;
+    [[nodiscard]] backend::StoryAlbumLink story_album_link(
+        const std::string& owner, const std::string& album_id) override;
+    [[nodiscard]] backend::StoryAlbumLink resolve_story_album_link(const std::string& url) override;
     [[nodiscard]] backend::MessageResult send_story_reply(const std::string& id, const std::string& text,
         const std::string& send_key, const backend::TextFormatting& formatting = {}) override;
     [[nodiscard]] backend::StoryResult manage_story(const std::string& id, const std::string& operation) override;
@@ -708,6 +711,9 @@ public:
 private:
     [[nodiscard]] backend::StoryAlbums request_story_albums(const std::string& type,
         const std::string& request, const std::string& owner);
+    [[nodiscard]] backend::StoryAlbumLink request_story_album_link(const std::string& type,
+        const std::string& request, const std::string& owner, const std::string& album_id,
+        const std::string& url);
     [[nodiscard]] backend::PhotoAlbumForwardResult forward_album_once(
         const std::string& source_conversation_id, const std::vector<std::string>& source_message_ids,
         const std::string& target_conversation_id, const std::string& request_id,

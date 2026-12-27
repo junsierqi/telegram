@@ -505,6 +505,8 @@ public:
     virtual StoryResult set_story_like(const std::string&, bool) { return {}; }
     virtual StoryResult story_details(const std::string&) { return {}; }
     virtual StoryAlbums story_albums(const std::string&, const std::optional<StoryAlbumMutation>& = {}) { return {}; }
+    virtual StoryAlbumLink story_album_link(const std::string&, const std::string&) { return {}; }
+    virtual StoryAlbumLink resolve_story_album_link(const std::string&) { return {}; }
     virtual StoryAlbums reorder_story_albums(const std::string&, long long, const std::vector<std::string>&) { return {}; }
     virtual MessageResult send_story_reply(const std::string&, const std::string&, const std::string&,
         const TextFormatting& = {}) { return {}; }

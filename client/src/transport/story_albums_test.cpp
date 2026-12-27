@@ -1,5 +1,6 @@
 #include "transport/control_plane_client.h"
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -16,13 +17,115 @@ void require(bool condition, const char* message) {
         throw std::runtime_error(message);
     }
 }
+
+std::string boundary_owner_name() {
+    std::string name;
+    for (int i = 0; i != 64; ++i) {
+        name += "\xF0\x9F\x9A\x80";
+    }
+    name += ' ';
+    for (int i = 0; i != 64; ++i) {
+        name += "\xF0\x9F\x8C\x9F";
+    }
+    return name;
+}
+
+void verify_album_links(ControlPlaneClient& alice, const std::string& photo,
+    const std::string& host, unsigned short port, const std::string& mode) {
+    backend::StoryOptions options;
+    options.audience = "public";
+    const auto visible = alice.publish_story(options, photo);
+    options.audience = "only_me";
+    const auto hidden = alice.publish_story(options, photo);
+    require(visible.ok && hidden.ok, "Actual link Story publication failed");
+    backend::StoryAlbumMutation mutation;
+    mutation.title = "Shared album";
+    mutation.story_ids = {hidden.story.id, visible.story.id};
+    const auto created = alice.story_albums("u_alice", mutation);
+    require(created.ok && created.albums.size() == 1, "Actual link album creation failed");
+    const auto& id = created.albums.front().id;
+    const auto link = alice.story_album_link("u_alice", id);
+    if (mode == "links-malformed") {
+        require(!link.ok && link.error_code == "bad_response" && link.url.empty()
+            && link.album.stories.empty(), "Malformed link response retained success or partial data");
+        return;
+    }
+    require(link.ok && link.owner_user_id == "u_alice" && link.owner_name == boundary_owner_name()
+        && link.url == "telegram-like://user/alice/a/" + id && link.album.id == id
+        && link.album.stories.size() == 2 && link.album.stories[0].id == hidden.story.id,
+        "Actual typed owner album link or supplied member order failed");
+    ControlPlaneClient bob;
+    require(bob.connect(host, port) && bob.login("bob", "bob_pw", "album-link-recipient").ok,
+        "Actual album link recipient login failed");
+    const auto resolved = bob.resolve_story_album_link(link.url);
+    if (mode == "links-resolve-malformed") {
+        require(!resolved.ok && resolved.error_code == "bad_response" && resolved.url.empty()
+            && resolved.album.stories.empty(), "Malformed resolve response retained success or partial data");
+        return;
+    }
+    require(resolved.ok && resolved.owner_user_id == "u_alice" && resolved.owner_name == boundary_owner_name()
+        && resolved.album.id == id
+        && resolved.album.stories.size() == 1 && resolved.album.stories.front().id == visible.story.id
+        && resolved.album.stories.front().audience.empty(), "Typed receiver exposed a private album member");
+    const auto media = bob.story_media(visible.story.id, false);
+    require(media.ok && media.contents == photo, "Actual linked album photo bytes changed");
+    mutation.revision = created.revision;
+    mutation.title = "Empty shared album";
+    mutation.story_ids.clear();
+    const auto with_empty = alice.story_albums("u_alice", mutation);
+    require(with_empty.ok && with_empty.albums.size() == 2, "Actual own empty link album setup failed");
+    const auto empty = alice.story_album_link("u_alice", with_empty.albums.back().id);
+    require(empty.ok && empty.album.stories.empty()
+        && bob.resolve_story_album_link(empty.url).error_code == "unknown_message",
+        "Typed empty album visibility crossed owner boundary");
+    require(!bob.resolve_story_album_link(link.url + "?view=1").ok,
+        "Noncanonical album URL bypassed exact resolver");
+    require(alice.save_draft("conv_alice_bob", "Independent composer draft").ok,
+        "Actual independent share draft setup failed");
+    backend::MessageSendOptions send;
+    send.clear_draft = false;
+    const auto text = link.url + "\nShared album comment";
+    const auto sent = alice.send_text_once("conv_alice_bob", text, "owned-sdk-album-link", send);
+    const auto replayed = alice.send_text_once("conv_alice_bob", text, "owned-sdk-album-link", send);
+    require(sent.ok && replayed.ok && !sent.message_id.empty() && sent.message_id == replayed.message_id,
+        "Actual typed album link text delivery was not idempotent");
+    const auto drafts = alice.list_drafts();
+    require(drafts.ok && std::any_of(drafts.drafts.begin(), drafts.drafts.end(), [](const auto& draft) {
+        return draft.conversation_id == "conv_alice_bob" && draft.text == "Independent composer draft";
+    }), "Link text send cleared independent composer draft");
+    for (const auto* username : {"1_legacy.a-b", "_legacy.a-b"}) {
+        ControlPlaneClient legacy;
+        require(legacy.connect(host, port)
+            && legacy.login(username, std::string(username) + "_pw",
+                "legacy-album-link-sdk-" + std::string(username)).ok,
+            "Actual established public-name account login failed");
+        backend::StoryOptions legacy_options;
+        legacy_options.audience = "public";
+        const auto story = legacy.publish_story(legacy_options, photo);
+        require(story.ok, "Actual legacy-name Story publication failed");
+        backend::StoryAlbumMutation legacy_album;
+        legacy_album.title = "Legacy public album";
+        legacy_album.story_ids = {story.story.id};
+        const auto created = legacy.story_albums(legacy.user_id(), legacy_album);
+        require(created.ok && created.albums.size() == 1, "Actual legacy-name album creation failed");
+        const auto link = legacy.story_album_link(legacy.user_id(), created.albums.front().id);
+        require(link.ok && link.url == "telegram-like://user/" + std::string(username)
+            + "/a/" + created.albums.front().id, "Typed link excluded an established public username");
+        const auto opened = bob.resolve_story_album_link(link.url);
+        require(opened.ok && opened.owner_user_id == legacy.user_id()
+            && opened.album.stories.size() == 1 && opened.album.stories.front().id == story.story.id,
+            "Typed legacy public-name album resolution lost owner or members");
+    }
+    std::cout << "[ok] actual Qt-free album link/resolve/filtered media/idempotent text/retained draft\n";
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc == 4 || argc == 5, "Expected owned host/port/photo and optional metadata mode");
         const std::string mode = argc == 5 ? argv[4] : "full";
-        require(mode == "full" || mode == "metadata-compatible" || mode == "metadata-malformed",
+        require(mode == "full" || mode == "metadata-compatible" || mode == "metadata-malformed"
+            || mode == "links" || mode == "links-malformed" || mode == "links-resolve-malformed",
             "Unknown owned metadata fixture mode");
         const int port = std::stoi(argv[2]);
         require(port > 0 && port < 65536, "Invalid owned service port");
@@ -32,6 +135,10 @@ int main(int argc, char** argv) {
         ControlPlaneClient alice;
         require(alice.connect(argv[1], static_cast<unsigned short>(port))
             && alice.login("alice", "alice_pw", "story-albums-sdk").ok, "Actual Core album login failed");
+        if (mode.starts_with("links")) {
+            verify_album_links(alice, photo, argv[1], static_cast<unsigned short>(port), mode);
+            return 0;
+        }
         backend::StoryOptions options;
         options.audience = "only_me";
         const auto first = alice.publish_story(options, photo);

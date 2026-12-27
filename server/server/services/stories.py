@@ -23,6 +23,10 @@ from .story_management_receipts import StoryManagementReceiptChange, StoryManage
 
 _MAX_STORY_ORDER = (1 << 53) - 1
 _MAX_PROFILE_PINS = 3
+_ALBUM_LINK_PREFIX = "telegram-like://user/"
+_ALBUM_LINK_PATTERN = re.compile(
+    r"telegram-like://user/([a-z0-9_][a-z0-9_.-]{2,31})/a/(album_[0-9a-f]{32})", re.ASCII,
+)
 
 
 class StoriesService:
@@ -296,6 +300,48 @@ class StoriesService:
                     "has_own_stories": own and any(
                         story.owner_user_id == viewer for story in self._state.stories.values()
                     )}
+
+    def album_link(self, viewer: str, owner: str, album_id: str) -> dict:
+        """Return a current public-name link without recording a view or creating data."""
+        if (not isinstance(owner, str) or len(owner) > 128
+                or not isinstance(album_id, str) or not re.fullmatch(r"album_[0-9a-f]{32}", album_id)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._state.stories_lock, self._state.account_settings_lock, self._state.persistence_guard():
+            return self._album_link(viewer, owner or viewer, album_id)
+
+    def resolve_album_link(self, viewer: str, url: str) -> dict:
+        """Resolve an exact current public username through the existing album visibility policy."""
+        if not isinstance(url, str) or len(url) > 128:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        match = _ALBUM_LINK_PATTERN.fullmatch(url)
+        missing = ServiceError(ErrorCode.UNKNOWN_MESSAGE, "This story album is no longer available.")
+        if match is None:
+            raise missing
+        username, album_id = match.groups()
+        with self._state.stories_lock, self._state.account_settings_lock, self._state.persistence_guard():
+            owner = next((user.user_id for user in self._state.users.values()
+                          if user.public_username.casefold() == username and user.public_user_id), None)
+            if owner is None:
+                raise missing
+            return self._album_link(viewer, owner, album_id)
+
+    def _album_link(self, viewer: str, owner: str, album_id: str) -> dict:
+        # Call with domain locks and persistence guard held so a username rename
+        # cannot publish an identity from a different snapshot than its album.
+        missing = ServiceError(ErrorCode.UNKNOWN_MESSAGE, "This story album is no longer available.")
+        user = self._state.users.get(owner)
+        if user is None or not user.public_user_id:
+            raise missing
+        username = user.public_username.casefold()
+        url = _ALBUM_LINK_PREFIX + username + "/a/" + album_id
+        if _ALBUM_LINK_PATTERN.fullmatch(url) is None:
+            raise missing
+        album = next((item for item in self.albums(viewer, owner)["albums"]
+                      if item["album_id"] == album_id), None)
+        if album is None:
+            raise missing
+        return {"url": url, "owner_user_id": user.public_user_id,
+                "owner_name": user.public_display_name, "album": album}
 
     def reorder_albums(self, actor: str, request: StoryAlbumsReorderRequestPayload) -> dict:
         ids = request.album_ids

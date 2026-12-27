@@ -1678,6 +1678,24 @@ class ServerApplication:
                     payload=self._account_settings_payload(session.user_id),
                 ).to_dict()
 
+        if message_type in (MessageType.STORY_ALBUM_LINK_REQUEST, MessageType.STORY_ALBUM_RESOLVE_REQUEST):
+            try:
+                if message_type == MessageType.STORY_ALBUM_LINK_REQUEST:
+                    result = self.stories_service.album_link(
+                        session.user_id, payload.owner_user_id, payload.album_id,
+                    )
+                else:
+                    result = self.stories_service.resolve_album_link(session.user_id, payload.url)
+                return make_response(
+                    MessageType.STORY_ALBUM_LINK_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type in (MessageType.STORY_ALBUMS_REQUEST, MessageType.STORY_ALBUM_MUTATE_REQUEST,
                             MessageType.STORY_ALBUMS_REORDER_REQUEST):
             try:

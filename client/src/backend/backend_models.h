@@ -1037,6 +1037,13 @@ struct StoryAlbums : AckResult {
     bool has_own_stories = false;
 };
 
+struct StoryAlbumLink : AckResult {
+    std::string url;
+    std::string owner_user_id;
+    std::string owner_name;
+    StoryAlbum album;
+};
+
 enum class StoryAlbumOperation { Create, Update, Delete };
 
 struct StoryAlbumMutation {
