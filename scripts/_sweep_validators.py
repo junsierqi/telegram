@@ -234,6 +234,7 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_sqlite_commit_policy.py": "--evidence-dir",
     "validate_sqlite_runtime.py": "--evidence-dir",
     "validate_story_album_links.py": "--evidence-dir",
     "validate_story_album_sharing.py": "--evidence-dir",

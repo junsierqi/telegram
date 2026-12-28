@@ -874,9 +874,30 @@ class InMemoryState:
         if self._db_file is None:
             raise RuntimeError("db_file is not configured")
         self._db_file.parent.mkdir(parents=True, exist_ok=True)
+        if sqlite3.sqlite_version_info < (3, 51, 3):
+            header = b""
+            if self._db_file.is_file():
+                with self._db_file.open("rb") as database:
+                    header = database.read(20)
+            wal = self._db_file.with_name(self._db_file.name + "-wal")
+            if ((header.startswith(b"SQLite format 3\x00") and 2 in header[18:20])
+                    or (wal.is_file() and wal.stat().st_size)):
+                raise sqlite3.DatabaseError("WAL state requires SQLite 3.51.3 or newer")
         conn = sqlite3.connect(str(self._db_file), factory=_ClosingConnection)
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            if conn.execute("PRAGMA synchronous").fetchone()[0] < 2:
+                conn.execute("PRAGMA synchronous = FULL")
+            if (sqlite3.sqlite_version_info >= (3, 51, 3) and hasattr(conn, "setconfig")
+                    and hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE")):
+                conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+                if conn.execute("PRAGMA journal_mode = WAL").fetchone()[0] != "wal":
+                    raise sqlite3.DatabaseError("Could not enable durable SQLite WAL state")
+                conn.execute("PRAGMA wal_autocheckpoint = 1000")
+            return conn
+        except BaseException:
+            conn.close()
+            raise
 
     def _ensure_sqlite_schema(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
