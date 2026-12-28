@@ -18,6 +18,7 @@ import wave
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from scripts._desktop_runtime import require_qt_core
 from scripts.validate_connection_resume import Peer, drop_first_reply, local_server
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
@@ -34,7 +35,8 @@ def main() -> int:
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
     parser.add_argument("--case", choices=("normal", "retry", "replay", "close", "retired", "nonpremium"), default="normal")
     args = parser.parse_args()
-    assert args.binary.is_file() and (args.qt_bin / "Qt6Core.dll").is_file()
+    assert args.binary.is_file()
+    require_qt_core(args.qt_bin)
     output = args.evidence_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     identifier = "local:30100000-0000-4000-8000-000000000101"

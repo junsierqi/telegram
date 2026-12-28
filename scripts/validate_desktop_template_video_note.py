@@ -16,6 +16,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from scripts._desktop_runtime import require_qt_core
 from scripts.validate_connection_resume import Peer, drop_first_reply, local_server
 from server.server.app import ServerApplication
 from server.server.protocol import ErrorCode, MessageType, ServiceError
@@ -34,7 +35,8 @@ def main() -> int:
     parser.add_argument("--fail-media-fetch", action="store_true")
     args = parser.parse_args()
     assert not args.fail_media_fetch or args.case == "normal"
-    assert args.binary.is_file() and (args.qt_bin / "Qt6Core.dll").is_file()
+    assert args.binary.is_file()
+    require_qt_core(args.qt_bin)
     output = args.evidence_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     identifier = "local:30200000-0000-4000-8000-000000000101"

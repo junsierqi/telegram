@@ -17,6 +17,7 @@ import time
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from scripts._desktop_runtime import require_qt_core
 from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_emoji_status import publish_status_documents
 from scripts.validate_emoji_status_effects import publish_effect_documents
@@ -36,7 +37,8 @@ def main() -> int:
     parser.add_argument("--collectibles", choices=("configured", "none"), default="none")
     parser.add_argument("--collectible-writes-only", action="store_true")
     args = parser.parse_args()
-    assert args.binary.is_file() and (args.qt_bin / "Qt6Core.dll").is_file()
+    assert args.binary.is_file()
+    require_qt_core(args.qt_bin)
     output = args.evidence_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     binary_hash = hashlib.sha256(args.binary.read_bytes()).hexdigest()
