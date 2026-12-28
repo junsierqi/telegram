@@ -1,5 +1,9 @@
 #include "desktop_local_passcode.h"
 
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+#include "desktop_cache_protection.h"
+#endif
+
 #include <QString>
 #include <utility>
 
@@ -134,6 +138,8 @@ QByteArray unlock_local_passcode(QByteArrayView record, QStringView passcode) {
 QByteArray create_local_cache_key() {
 #ifdef Q_OS_WIN
     return random_bytes(KeySize);
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    return create_platform_cache_key();
 #else
     return {};
 #endif
@@ -144,6 +150,8 @@ QByteArray protect_local_cache_key(QByteArrayView key) {
     if (key.size() != KeySize) return {};
     const auto sealed = protect_bytes(key, {}, true);
     return sealed ? CacheKeyMagic.toByteArray() + *sealed : QByteArray();
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    return store_platform_cache_key(key);
 #else
     Q_UNUSED(key);
     return {};
@@ -156,6 +164,8 @@ QByteArray restore_local_cache_key(QByteArrayView record) {
     auto key = protect_bytes(record.sliced(CacheKeyMagic.size()), {}, false);
     if (key && key->size() == KeySize) return std::move(*key);
     if (key) clear_local_passcode_key(*key);
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    return load_platform_cache_key(record);
 #else
     Q_UNUSED(record);
 #endif
@@ -167,6 +177,8 @@ QByteArray protect_local_cache(QByteArrayView data, QByteArrayView key) {
     if (key.size() != KeySize) return {};
     const auto protected_data = protect_bytes(data, key, true);
     return protected_data ? CacheMagic.toByteArray() + *protected_data : QByteArray();
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    return seal_platform_cache(data, key);
 #else
     Q_UNUSED(data);
     Q_UNUSED(key);
@@ -178,6 +190,8 @@ std::optional<QByteArray> open_local_cache(QByteArrayView data, QByteArrayView k
 #ifdef Q_OS_WIN
     if (key.size() == KeySize && data.startsWith(CacheMagic))
         return protect_bytes(data.sliced(CacheMagic.size()), key, false);
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    return open_platform_cache(data, key);
 #else
     Q_UNUSED(data);
     Q_UNUSED(key);

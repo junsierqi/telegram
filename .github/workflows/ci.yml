@@ -268,9 +268,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential cmake ninja-build ffmpeg libgl1-mesa-dev libssl-dev \
+            libsecret-1-dev gnome-keyring dbus libglib2.0-bin \
             fontconfig fonts-noto-cjk \
             zlib1g-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
             libxcb-keysyms1 libxcb-xinerama0 libxcb-xkb1 libxcb-render-util0
+
+      - name: Start owned native credential session
+        run: python scripts/desktop_keyring_session.py start --state-file "$RUNNER_TEMP/telegram-desktop-keyring/state.json" --environment-file "$GITHUB_ENV"
 
       - name: Verify Linux CJK font fallback
         run: |
@@ -315,6 +319,11 @@ jobs:
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke 2>&1 | tee platform-build.log
           cmake --build build-linux --parallel 2 2>&1 | tee platform-all-build.log
+
+      - name: Verify real device cache protection and account recovery
+        run: |
+          ./build-linux/client/src/desktop_cache_protection_test
+          ./build-linux/client/src/desktop_account_cache_test "$RUNNER_TEMP"
 
       - name: Verify native compression and service SDK
         env:
@@ -478,6 +487,10 @@ jobs:
           set -o pipefail
           python scripts/_sweep_validators.py --build-dir build-core --build-dir build-linux --qt-bin "$QT_ROOT_DIR/bin" --evidence-root artifacts/platform-sweep --result-json artifacts/platform-results.json 2>&1 | tee platform-validator-sweep.log
 
+      - name: Stop owned native credential session
+        if: always()
+        run: python scripts/desktop_keyring_session.py stop --state-file "$RUNNER_TEMP/telegram-desktop-keyring/state.json"
+
       - name: Retain Linux validator results
         if: always()
         uses: actions/upload-artifact@v4
@@ -603,6 +616,11 @@ jobs:
             app_chat telegram_like_client remote_session_smoke \
             app_desktop app_mobile 2>&1 | tee platform-build.log
           cmake --build build-macos --parallel 2 2>&1 | tee platform-all-build.log
+
+      - name: Verify real device cache protection and account recovery
+        run: |
+          ./build-macos/client/src/desktop_cache_protection_test
+          ./build-macos/client/src/desktop_account_cache_test "$RUNNER_TEMP"
 
       - name: Verify macOS binary architectures
         run: |
