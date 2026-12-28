@@ -12,6 +12,14 @@ Python remains authoritative for link ownership, Premium management, delivery pe
 
 The common native controller has only two supported domains: Story albums and Business chat links. Unsupported generic invitation, QR, photo and other Story sharing paths retain their existing guards. Closing the source or retiring the account invalidates pending preparation; owned Share and scheduling children use the captured dialog lifetime. After durable admission, settlement belongs to the captured account.
 
+## Receiving from the message timeline
+
+Business and Story links share the existing rendered text geometry and exact hit testing. A Business body click or context action uses the clicked canonical destination, including an explicit rich-text URL. It never chooses another URL elsewhere in the message. Hidden spoilers, message selection, scheduled history and dragging retain the existing interaction guards. The public Story queries and signals remain compatible.
+
+The receiver uses the existing Qt-free Core and Python resolution API, then the existing direct-chat API. Both asynchronous UI completions retain the source account, session, scope, provider, message, conversation, presentation and modal identity. A changed or deleted source and retired presentation cannot navigate or replace the current composer. Repeated activation is coalesced while this request remains pending. A visit already admitted by the authoritative service stays recorded when its UI is later retired.
+
+The preset remains a rich draft and is never sent automatically. Existing nonempty destination drafts are kept. Python continues to enforce both-direction blocking, missing links, visit counts, durable saving and rollback; owner list/copy/source preparation does not count a visit. No protocol or storage schema is added.
+
 ## Portable client contract
 
 `client_core` remains independent of Qt. Business replies bind to the requesting actor and session. The transport rejects noncanonical/mismatched URI IDs, duplicate rows, malformed present metadata and malformed formatting without returning partial lists. Omitted optional legacy metadata keeps established defaults. Existing public model fields, service protocol and errors remain unchanged.
@@ -36,4 +44,4 @@ The driver retains original process exits, logs, authoritative request observati
 
 ## Acceptance boundary
 
-This integration is a bounded first-two-stage feature. Dedicated native scenario expansion, current final source/build/index binding, visual inspection, original regressions and exact-head platform receipts remain required before its milestone is accepted. Full desktop/page parity, invitations and other sharing variants, exact Business timeline URI hit behavior, viewer details, system integration, installation and whole desktop/Python stage acceptance remain separate open work. Android/iOS and Wallet remain deferred in the agreed order.
+This integration is a bounded first-two-stage feature. Dedicated native scenario expansion, current final source/build/index binding, visual inspection, original regressions and exact-head platform receipts remain required before its milestone is accepted. Full desktop/page parity, invitations and other sharing variants, viewer details, system integration, installation and whole desktop/Python stage acceptance remain separate open work. Android/iOS and Wallet remain deferred in the agreed order.

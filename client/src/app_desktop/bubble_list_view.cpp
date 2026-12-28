@@ -3,6 +3,7 @@
 #include "app_desktop/history/pin_service_text.h"
 #include "presentation/message_media_summary.h"
 #include "backend/story_album_link.h"
+#include "backend/business_chat_link.h"
 
 #include "contacts/vcard.h"
 #include "app_desktop/design_tokens.h"
@@ -90,31 +91,34 @@ static bool selectable_timeline_message(const QModelIndex& index);
 
 namespace {
 
-struct AlbumLinkRange {
+struct ProjectLinkRange {
     int offset;
     int length;
     QString url;
 };
 
-std::vector<AlbumLinkRange> story_album_links(const QString& text, const backend::TextFormatting& formatting) {
-    std::vector<AlbumLinkRange> result;
-    const auto prefix = QStringLiteral("telegram-like://user/");
-    int from = 0;
-    while ((from = text.indexOf(prefix, from)) >= 0) {
-        int end = from;
-        while (end < text.size() && !text[end].isSpace() && !QStringLiteral("<>\"'()[]{}").contains(text[end])) {
-            ++end;
+std::vector<ProjectLinkRange> project_message_links(const QString& text, const backend::TextFormatting& formatting) {
+    std::vector<ProjectLinkRange> result;
+    for (const auto& prefix : {QStringLiteral("telegram-like://user/"),
+                              QStringLiteral("telegram-like://business/")}) {
+        int from = 0;
+        while ((from = text.indexOf(prefix, from)) >= 0) {
+            int end = from;
+            while (end < text.size() && !text[end].isSpace() && !QStringLiteral("<>\"'()[]{}").contains(text[end])) {
+                ++end;
+            }
+            int trimmed = end;
+            while (trimmed > from && QStringLiteral(".,!?:;").contains(text[trimmed - 1])) {
+                --trimmed;
+            }
+            const auto url = text.mid(from, trimmed - from);
+            if ((from == 0 || (!text[from - 1].isLetterOrNumber() && text[from - 1] != '_'))
+                && (!backend::story_album_id_from_public_link(url.toStdString()).empty()
+                    || !backend::business_chat_link_id(url.toStdString()).empty())) {
+                result.push_back({from, trimmed - from, url});
+            }
+            from = (std::max)(from + 1, end);
         }
-        int trimmed = end;
-        while (trimmed > from && QStringLiteral(".,!?:;").contains(text[trimmed - 1])) {
-            --trimmed;
-        }
-        const auto url = text.mid(from, trimmed - from);
-        if ((from == 0 || (!text[from - 1].isLetterOrNumber() && text[from - 1] != '_'))
-            && !backend::story_album_id_from_public_link(url.toStdString()).empty()) {
-            result.push_back({from, trimmed - from, url});
-        }
-        from = (std::max)(from + 1, end);
     }
     for (const auto& span : formatting.spans) {
         if (span.offset < 0 || span.length <= 0 || span.offset > text.size() - span.length) {
@@ -128,7 +132,8 @@ std::vector<AlbumLinkRange> story_album_links(const QString& text, const backend
             result.erase(std::remove_if(result.begin(), result.end(), [&](const auto& range) {
                 return range.offset < span.offset + span.length && span.offset < range.offset + range.length;
             }), result.end());
-            if (!backend::story_album_id_from_public_link(tag.toStdString()).empty()) {
+            if (!backend::story_album_id_from_public_link(tag.toStdString()).empty()
+                || !backend::business_chat_link_id(tag.toStdString()).empty()) {
                 result.push_back({span.offset, span.length, tag});
             }
         }
@@ -156,7 +161,7 @@ void prepare_formatted_body(QTextDocument& document,const QString& text,const ba
     document.setDefaultTextOption(options);
     document.setPlainText(text);
     QTextCursor cursor(&document);
-    const auto album_links = story_album_links(text, formatting);
+    const auto album_links = project_message_links(text, formatting);
     for (const auto& link : album_links) {
         cursor.setPosition(link.offset);
         cursor.setPosition(link.offset + link.length, QTextCursor::KeepAnchor);
@@ -1828,7 +1833,7 @@ QRect BubbleDelegate::text_body_rect(const QStyleOptionViewItem& original, const
     return QRect(x + kBubblePaddingX, y, layout.bubbleSize.width() - 2 * kBubblePaddingX, layout.textHeight);
 }
 
-QString BubbleDelegate::story_album_link_at(const QStyleOptionViewItem& option,
+QString BubbleDelegate::project_link_at(const QStyleOptionViewItem& option,
     const QModelIndex& index, QPoint point) const {
     if (selection_progress_ > 0) {
         return {};
@@ -1840,7 +1845,7 @@ QString BubbleDelegate::story_album_link_at(const QStyleOptionViewItem& option,
     const auto text = strip_message_markers(index.data(BubbleMessageModel::TextRole).toString(),
         index.data(BubbleMessageModel::SampleMetadataRole).toBool());
     const auto formatting = index.data(BubbleMessageModel::TextFormattingRole).value<backend::TextFormatting>();
-    const auto links = story_album_links(text, formatting);
+    const auto links = project_message_links(text, formatting);
     if (links.empty()) {
         return {};
     }
@@ -1859,6 +1864,12 @@ QString BubbleDelegate::story_album_link_at(const QStyleOptionViewItem& option,
         }
     }
     return {};
+}
+
+QString BubbleDelegate::story_album_link_at(const QStyleOptionViewItem& option,
+    const QModelIndex& index, QPoint point) const {
+    const auto url = project_link_at(option, index, point);
+    return backend::story_album_id_from_public_link(url.toStdString()).empty() ? QString() : url;
 }
 
 bool BubbleDelegate::revealSpoiler(const QStyleOptionViewItem& original,const QModelIndex& index,QPoint point) {
@@ -2089,7 +2100,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     QRect textRect = fm.boundingRect(QRect(0, 0, contentMax, 1),
                                      Qt::TextWordWrap, shownText);
     const auto formatting=index.data(BubbleMessageModel::TextFormattingRole);
-    const bool album_link = !story_album_links(shownText, formatting.value<backend::TextFormatting>()).empty();
+    const bool album_link = !project_message_links(shownText, formatting.value<backend::TextFormatting>()).empty();
     if((formatting.isValid() || album_link) && !shownText.isEmpty()) {
         QTextDocument document;
         prepare_formatted_body(document,shownText,formatting.value<backend::TextFormatting>(),base_font(13),contentMax,Qt::gray,false);
@@ -2730,7 +2741,7 @@ void BubbleDelegate::paint(QPainter* painter,
         painter->setFont(base_font(13));
         QRect r(content.left(), y, content.width(), layout.textHeight);
         const auto formatting=index.data(BubbleMessageModel::TextFormattingRole);
-        if((formatting.isValid() || !story_album_links(shownText, formatting.value<backend::TextFormatting>()).empty())
+        if((formatting.isValid() || !project_message_links(shownText, formatting.value<backend::TextFormatting>()).empty())
             && !shownText.isEmpty()) {
             QTextDocument document;
             prepare_formatted_body(document,shownText,formatting.value<backend::TextFormatting>(),base_font(13),
@@ -3490,7 +3501,7 @@ QString BubbleListView::message_id_at_position(QPoint point) const {
     return caption.isEmpty() ? model_->messageIdAt(index.row()) : caption;
 }
 
-QString BubbleListView::story_album_link_at(QPoint point) const {
+QString BubbleListView::project_link_at(QPoint point) const {
     if (!selected_ids_.isEmpty() || scheduled_mode_) {
         return {};
     }
@@ -3498,7 +3509,17 @@ QString BubbleListView::story_album_link_at(QPoint point) const {
     QStyleOptionViewItem option;
     initViewItemOption(&option);
     option.rect = visualRect(index);
-    return delegate_->story_album_link_at(option, index, point);
+    return delegate_->project_link_at(option, index, point);
+}
+
+QString BubbleListView::story_album_link_at(QPoint point) const {
+    const auto url = project_link_at(point);
+    return backend::story_album_id_from_public_link(url.toStdString()).empty() ? QString() : url;
+}
+
+QString BubbleListView::business_chat_link_at(QPoint point) const {
+    const auto url = project_link_at(point);
+    return backend::business_chat_link_id(url.toStdString()).empty() ? QString() : url;
 }
 
 void BubbleListView::contextMenuEvent(QContextMenuEvent* event) {
@@ -3513,7 +3534,7 @@ void BubbleListView::contextMenuEvent(QContextMenuEvent* event) {
 void BubbleListView::mouseDoubleClickEvent(QMouseEvent* event) {
     pressed_album_message_.clear();
     pressed_album_link_.clear();
-    if (event->button() == Qt::LeftButton && !story_album_link_at(event->pos()).isEmpty()) {
+    if (event->button() == Qt::LeftButton && !project_link_at(event->pos()).isEmpty()) {
         event->accept();
         return;
     }
@@ -3548,7 +3569,7 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
         initViewItemOption(&option);
         option.rect = visualRect(idx);
         overAction = !delegate_->pin_service_link(option, idx, event->pos()).isEmpty()
-            || (!scheduled_mode_ && !delegate_->story_album_link_at(option, idx, event->pos()).isEmpty());
+            || (!scheduled_mode_ && !delegate_->project_link_at(option, idx, event->pos()).isEmpty());
         overAction = overAction || delegate_->conference_link_rect(option, idx).contains(event->pos());
         for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) overAction=true;
         const auto card = delegate_->attachmentCardRect(option, idx);
@@ -3574,7 +3595,7 @@ void BubbleListView::mousePressEvent(QMouseEvent* event) {
     pressed_album_message_.clear();
     pressed_album_link_.clear();
     if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier) {
-        const auto link = story_album_link_at(event->pos());
+        const auto link = project_link_at(event->pos());
         if (!link.isEmpty()) {
             pressed_album_message_ = model_->messageIdAt(indexAt(event->pos()).row());
             pressed_album_link_ = link;
@@ -3629,8 +3650,12 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
         const auto index = indexAt(event->pos());
         if (index.isValid() && model_->messageIdAt(index.row()) == album_message
             && (event->pos() - pressed_album_position_).manhattanLength() < QApplication::startDragDistance()
-            && story_album_link_at(event->pos()) == album_link) {
-            emit storyAlbumLinkRequested(album_message, album_link);
+            && project_link_at(event->pos()) == album_link) {
+            if (!backend::business_chat_link_id(album_link.toStdString()).empty()) {
+                emit businessChatLinkRequested(album_message, album_link);
+            } else {
+                emit storyAlbumLinkRequested(album_message, album_link);
+            }
         }
         event->accept();
         return;

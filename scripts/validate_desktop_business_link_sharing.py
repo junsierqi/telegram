@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -23,11 +24,217 @@ from scripts.validate_story_management import request
 from server.server.app import ServerApplication
 from server.server.protocol import ErrorCode, MessageType as T, ServiceError
 
+RECEIVER_CASES = (
+    "receiver", "receiver-rich", "receiver-wrapped", "receiver-context", "receiver-spoiler", "receiver-draft",
+    "receiver-drag", "receiver-covered", "receiver-open-covered", "receiver-switch",
+    "receiver-close", "receiver-deleted", "receiver-blocked", "receiver-blocking",
+    "receiver-failure", "receiver-invalid", "receiver-selection", "receiver-scheduled",
+    "receiver-coalesced", "receiver-message-deleted", "receiver-message-edited",
+)
+
+
+def run_receiver_case(args: argparse.Namespace, evidence: Path, storage: str, theme: str, mode: str) -> dict:
+    evidence.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix="native-business-receiver-") as temporary:
+        path = Path(temporary)
+        storage_options = {"state_file" if storage == "json" else "db_file": str(path / storage)}
+        app = ServerApplication(**storage_options)
+        contact = app.auth_service.register(username="businessreceivertarget", password="businessreceivertarget_pw",
+            display_name="Owned Business Receiver", device_id="owned-business-receiver")["user_id"]
+        entitlement_fixture(app, "u_bob", True)
+        entitlement_fixture(app, contact, True)
+        preset = "\U0001f680Hello inquiry"
+        preset_formatting = {"spans": [{"offset": 2, "length": 5, "tags": "**"}], "blocks": []}
+        stopped = threading.Event()
+        observations = []
+        held = []
+
+        def wait_file(name: str, seconds: float = 3) -> None:
+            deadline = time.monotonic() + seconds
+            while not (evidence / name).is_file():
+                if stopped.wait(.005) or time.monotonic() > deadline:
+                    raise TimeoutError("Owned receiver signal missing: " + name)
+
+        with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as target:
+            alice.login("alice")
+            bob.login("bob")
+            target.login("businessreceivertarget")
+            first = create_link(bob)
+            desired = create_link(target)
+            current = request(target, T.BUSINESS_LINKS_GET_REQUEST, {}, "business_links_response")
+            desired = request(target, T.BUSINESS_LINK_MUTATE_REQUEST, {"operation": "update",
+                "revision": current["revision"], "id": desired["id"], "title": "Exact clicked inquiry",
+                "text": preset, "formatting": preset_formatting}, "business_links_response")["links"][0]
+            target_conversation = request(alice, T.CONVERSATION_OPEN_DIRECT_REQUEST,
+                {"target_user_id": contact}, "conversation_updated")["conversation_id"]
+            request(alice, T.FORMATTED_DRAFT_SAVE_REQUEST, {"conversation_id": "conv_alice_bob",
+                "text": "Independent Business composer", "formatting": {"spans": [], "blocks": []}}, "draft_save_response")
+            expected_draft = "Keep target Business draft" if mode == "receiver-draft" else preset
+            if mode == "receiver-draft":
+                request(alice, T.FORMATTED_DRAFT_SAVE_REQUEST, {"conversation_id": target_conversation,
+                    "text": expected_draft, "formatting": {"spans": [], "blocks": []}}, "draft_save_response")
+            body = first["url"] + "\n" + desired["url"]
+            formatting = {"spans": [], "blocks": []}
+            if mode == "receiver-rich":
+                body = first["url"] + "\nNamed inquiry"
+                formatting["spans"] = [{"offset": 0, "length": len(first["url"]), "tags": desired["url"]}]
+            elif mode == "receiver-spoiler":
+                formatting["spans"] = [{"offset": 0, "length": len(body), "tags": "||"}]
+            elif mode == "receiver-invalid":
+                body += "x"
+            seed = request(bob, T.MESSAGE_SEND_FORMATTED, {"conversation_id": "conv_alice_bob",
+                "request_id": "owned-business-receiver-seed", "text": body, "formatting": formatting,
+                "clear_draft": False}, "message_deliver")
+            if mode == "receiver-deleted":
+                current = request(target, T.BUSINESS_LINKS_GET_REQUEST, {}, "business_links_response")
+                request(target, T.BUSINESS_LINK_MUTATE_REQUEST, {"operation": "delete",
+                    "revision": current["revision"], "id": desired["id"]}, "business_links_response")
+            elif mode == "receiver-blocked":
+                request(target, T.BLOCK_USER_REQUEST, {"target_user_id": "u_alice"}, "block_user_ack")
+            elif mode == "receiver-blocking":
+                request(alice, T.BLOCK_USER_REQUEST, {"target_user_id": contact}, "block_user_ack")
+            original = app.dispatch
+
+            def dispatch(message: dict, **kwargs) -> dict:
+                kind = message.get("type")
+                resolving = kind == T.BUSINESS_LINK_RESOLVE_REQUEST.value
+                if mode == "receiver-failure" and resolving:
+                    with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned receiver durability failure")):
+                        result = original(message, **kwargs)
+                else:
+                    result = original(message, **kwargs)
+                if (kind == T.FORMATTED_DRAFT_SAVE_REQUEST.value
+                        and message.get("payload", {}).get("conversation_id") == target_conversation
+                        and message.get("payload", {}).get("text") == preset
+                        and result.get("type") == "draft_save_response"):
+                    (evidence / "business-receiver-preset-saved").write_text("ready", encoding="utf-8")
+                if kind in (T.BUSINESS_LINK_RESOLVE_REQUEST.value, T.CONVERSATION_OPEN_DIRECT_REQUEST.value,
+                            T.MESSAGE_SEND.value, T.MESSAGE_SEND_FORMATTED.value):
+                    observations.append({"type": kind, "actor": message.get("actor_user_id"),
+                        "payload": deepcopy(message.get("payload", {})), "response": deepcopy(result)})
+                hold_resolve = resolving and mode in ("receiver-covered", "receiver-switch", "receiver-close", "receiver-coalesced",
+                    "receiver-message-deleted", "receiver-message-edited")
+                hold_open = mode == "receiver-open-covered" and kind == T.CONVERSATION_OPEN_DIRECT_REQUEST.value
+                if (hold_resolve or hold_open) and not held:
+                    held.append(kind)
+                    (evidence / "business-receiver-held").write_text("ready", encoding="utf-8")
+                    wait_file("business-receiver-release")
+                    (evidence / "business-receiver-released").write_text("ready", encoding="utf-8")
+                return result
+
+            app.dispatch = dispatch
+            worker_errors = []
+
+            def retire_source() -> None:
+                if mode not in ("receiver-message-deleted", "receiver-message-edited"):
+                    return
+                try:
+                    wait_file("business-receiver-retire-source", 45)
+                    payload = {"conversation_id": "conv_alice_bob", "message_id": seed["message_id"]}
+                    if mode == "receiver-message-deleted":
+                        request(bob, T.MESSAGE_DELETE, payload, "message_deleted")
+                    else:
+                        request(bob, T.MESSAGE_EDIT, {**payload, "text": "Retired Business source"}, "message_edited")
+                except Exception as error:
+                    worker_errors.append(type(error).__name__ + ": " + str(error))
+
+            worker = threading.Thread(target=retire_source)
+            worker.start()
+            (evidence / "business-sharing-input.json").write_text(json.dumps({"case": "share-" + mode,
+                "url": desired["url"], "message_id": seed["message_id"], "target_conversation": target_conversation,
+                "active_draft": "Independent Business composer", "expected_draft": expected_draft,
+                "error_text": "could not be saved" if mode == "receiver-failure" else "no longer exists"}), encoding="utf-8")
+            settings = evidence / "Telegram-like"
+            settings.mkdir()
+            (settings / "app_desktop_workflow_test.ini").write_text(
+                "[appearance]\ntheme_name=" + ("Tinted" if theme == "dark" else "Classic") + "\n", encoding="utf-8")
+            env = {key: value for key, value in os.environ.items()
+                   if not key.upper().startswith(("QT_", "QML_", "TELEGRAM_"))}
+            env.update(XDG_CONFIG_HOME=str(evidence), QT_QPA_PLATFORM=args.platform, QT_SCALE_FACTOR=str(args.scale_factor),
+                QT_PLUGIN_PATH=str(args.qt_bin.parent / "plugins"),
+                QT_QPA_PLATFORM_PLUGIN_PATH=str(args.qt_bin.parent / "plugins/platforms"))
+            env["PATH"] = str(args.qt_bin) + os.pathsep + env.get("PATH", "")
+            if os.name == "nt" and args.platform == "offscreen":
+                env["QT_QPA_FONTDIR"] = str(Path(env.get("SystemRoot", "C:/Windows")) / "Fonts")
+            cache = evidence / "cache" / "owned-business-receiver"
+            cache.parent.mkdir()
+            command = [str(args.binary.resolve()), "--ui-business-link-sharing-smoke", "--host", endpoint[0],
+                "--port", str(endpoint[1]), "--user", "alice", "--password", "alice_pw", "--device", "native-business-receiver",
+                "--cache-file", str(cache), "--smoke-save-dir", str(evidence)]
+            started = time.monotonic()
+            status = {"exit": None, "timeout_seconds": 60, "command": command}
+            output = ""
+            try:
+                result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True,
+                    text=True, encoding="utf-8", errors="replace", timeout=60)
+                output = result.stdout + result.stderr
+                status.update(exit=result.returncode, seconds=time.monotonic() - started)
+            except subprocess.TimeoutExpired as failure:
+                status.update(timed_out=True, seconds=time.monotonic() - started)
+                output = "".join(value.decode("utf-8", errors="replace") if isinstance(value, bytes)
+                    else value or "" for value in (failure.stdout, failure.stderr))
+                raise
+            finally:
+                stopped.set()
+                worker.join(timeout=5)
+                (evidence / "original.log").write_text(output, encoding="utf-8")
+                (evidence / "original-status.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
+                (evidence / "observations.json").write_text(json.dumps(observations, indent=2), encoding="utf-8")
+            assert status["exit"] == 0 and "[ok] actual native Business receiver " + mode in output, output[-2200:]
+            assert not worker_errors and not worker.is_alive(), worker_errors
+            if args.expected_qt_version:
+                assert "[qt-version] compile=" + args.expected_qt_version + " runtime=" + args.expected_qt_version in output
+            resolutions = [row for row in observations if row["type"] == T.BUSINESS_LINK_RESOLVE_REQUEST.value]
+            opens = [row for row in observations if row["type"] == T.CONVERSATION_OPEN_DIRECT_REQUEST.value]
+            sends = [row for row in observations if row["type"] in (T.MESSAGE_SEND.value, T.MESSAGE_SEND_FORMATTED.value)]
+            negative = mode in ("receiver-invalid", "receiver-selection", "receiver-scheduled")
+            assert len(resolutions) == (0 if negative else 1), resolutions
+            assert all(row["actor"] == "u_alice" and row["payload"] == {"id": desired["id"]} for row in resolutions)
+            failed = mode in ("receiver-deleted", "receiver-blocked", "receiver-blocking", "receiver-failure")
+            before_open_retired = mode in ("receiver-covered", "receiver-close", "receiver-switch",
+                "receiver-message-deleted", "receiver-message-edited")
+            assert len(opens) == (0 if negative or failed or before_open_retired else 1), opens
+            assert all(row["payload"]["target_user_id"] == contact for row in opens)
+            assert not sends, "Business receiver sent a message automatically"
+            actual_first = app.business_links.list("u_bob")["links"][0]
+            assert actual_first["id"] == first["id"] and actual_first["clicks"] == 0
+            expected_visits = 0 if negative or failed else 1
+            actual_target = app.business_links.list(contact)["links"]
+            if mode == "receiver-deleted":
+                assert not actual_target
+            else:
+                assert actual_target[0]["id"] == desired["id"] and actual_target[0]["clicks"] == expected_visits
+            assert app.business_links.list("u_bob")["links"][0]["clicks"] == 0
+            drafts = request(alice, T.DRAFT_LIST_REQUEST, {}, "draft_list_response")["drafts"]
+            assert any(row["conversation_id"] == "conv_alice_bob" and row["text"] == "Independent Business composer" for row in drafts)
+            if mode == "receiver-draft":
+                assert any(row["conversation_id"] == target_conversation and row["text"] == expected_draft for row in drafts)
+            restored = ServerApplication(**storage_options)
+            assert restored.business_links.list(contact) == app.business_links.list(contact)
+            assert restored.business_links.list("u_bob") == app.business_links.list("u_bob")
+            if not (negative or failed or before_open_retired or mode == "receiver-open-covered"):
+                with local_server(restored) as restarted_endpoint, Peer(restarted_endpoint) as restarted_alice:
+                    restarted_alice.login("alice")
+                    durable_drafts = request(restarted_alice, T.DRAFT_LIST_REQUEST, {}, "draft_list_response")["drafts"]
+                    saved, = [row for row in durable_drafts if row["conversation_id"] == target_conversation]
+                    assert saved["text"] == expected_draft
+                    if mode != "receiver-draft":
+                        assert saved["formatting"] == preset_formatting
+            assert list(evidence.glob("business-receiver-*.png")), "Actual receiver originals missing"
+            return {"passed": True, "case": mode, "storage": storage, "theme": theme,
+                "resolutions": len(resolutions), "direct_opens": len(opens), "target_visits": expected_visits,
+                "original_exit": status["exit"], "durable_restart": True,
+                "presentation_close_fixture": mode == "receiver-close", "actual_wrapped_tail": mode == "receiver-wrapped",
+                "boundary": "Named actual native receiver path. Entitlement/save-failure/held-response controls are fixtures. The presentation-close fixture disables Qt last-window automatic quit only to observe the actual closeEvent and restores it afterward; application quit acceptance remains separate. Retired admitted visits remain authoritative; visual/platform/full-stage acceptance separate."}
+
+
 CASES = ("copy", "cancel", "send", "rich", "silent", "parent-close", "load-failure",
-         "sender-block", "link-deleted", "prepare-close", "prepare-covered", "prepare-switch", "cache-failure", "schedule", "reminder", "admission", "send-switch", "send-close", "recovery")
+         "sender-block", "link-deleted", "prepare-close", "prepare-covered", "prepare-switch", "cache-failure", "schedule", "reminder", "admission", "send-switch", "send-close", "recovery") + RECEIVER_CASES
 
 
 def run_case(args: argparse.Namespace, evidence: Path, storage: str, theme: str, mode: str) -> dict:
+    if mode in RECEIVER_CASES:
+        return run_receiver_case(args, evidence, storage, theme, mode)
     evidence.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="native-business-sharing-") as temporary:
         path = Path(temporary)

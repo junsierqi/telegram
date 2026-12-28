@@ -259,6 +259,7 @@ public:
     QRect call_card_rect(const QStyleOptionViewItem& option, const QModelIndex& index) const;
     bool revealSpoiler(const QStyleOptionViewItem& option,const QModelIndex& index,QPoint point);
     QRect text_body_rect(const QStyleOptionViewItem& option, const QModelIndex& index) const;
+    QString project_link_at(const QStyleOptionViewItem& option, const QModelIndex& index, QPoint point) const;
     QString story_album_link_at(const QStyleOptionViewItem& option, const QModelIndex& index, QPoint point) const;
     void clearRevealedSpoilers() { revealed_spoilers_.clear(); }
     QRect photoRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
@@ -331,7 +332,9 @@ public:
     void setComposeStashAvailable(bool available,bool enabled=true);
     void setCustomWallpaper(const QImage& image,bool tiled=false);
     bool focusMessage(const QString& id);
+    QString project_link_at(QPoint point) const;
     QString story_album_link_at(QPoint point) const;
+    QString business_chat_link_at(QPoint point) const;
     void setEmptyStateText(const QString& text);
     void setBusinessIntro(backend::BusinessIntroFields intro);
     void set_document_availability(QSet<QString> attachments) { model_->set_document_availability(std::move(attachments)); }
@@ -371,6 +374,7 @@ signals:
     void pinActorProfileRequested(const QString& message_id);
     void conferenceInvitationRequested(const QString& message_id);
     void storyAlbumLinkRequested(const QString& message_id, const QString& url);
+    void businessChatLinkRequested(const QString& message_id, const QString& url);
     void messageReactionRequested(const QString& message_id,const QString& token);
     void messageSelectionChanged();
     void voicePlaybackRequested(const QString& message_id,qreal progress);

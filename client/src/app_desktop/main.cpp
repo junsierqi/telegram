@@ -2,6 +2,7 @@
 #include "async/qt_request_context.h"
 #include "app_desktop/sharing/story_album_sharing_controller.h"
 #include "backend/story_album_link.h"
+#include "backend/business_chat_link.h"
 #include "presentation/message_media_summary.h"
 #include "stories/story_state.h"
 
@@ -11116,6 +11117,10 @@ public:
             [this](const QString& message, const QString& url) {
                 open_project_story_album_link(message, str(url));
             });
+        connect(messages_, &desktop_ui::BubbleListView::businessChatLinkRequested, this,
+            [this](const QString& message, const QString& url) {
+                open_project_business_link(message, str(url));
+            });
         QObject::connect(messages_, &desktop_ui::BubbleListView::conferenceInvitationRequested, this,
                          [this](const QString& message_id) {
             const auto* conversation = store_.selected_conversation();
@@ -11168,7 +11173,8 @@ public:
                 if(scheduled_history_active()) { show_scheduled_message_menu(message_id,globalPos); return; }
                 NativeMessageMenu menu(this);
                 populate_message_context_menu(&menu, message_id,
-                    messages_->story_album_link_at(messages_->viewport()->mapFromGlobal(globalPos)));
+                    messages_->story_album_link_at(messages_->viewport()->mapFromGlobal(globalPos)),
+                    messages_->business_chat_link_at(messages_->viewport()->mapFromGlobal(globalPos)));
                 menu.exec(globalPos);
             });
         connect(messages_, &desktop_ui::BubbleListView::pinActorProfileRequested, this,
@@ -15461,7 +15467,8 @@ private:
         return true;
     }
 
-    void populate_message_context_menu(QMenu* menu, const QString& messageId, QString clicked_album_link = {}) {
+    void populate_message_context_menu(QMenu* menu, const QString& messageId, QString clicked_album_link = {},
+                                       QString clicked_business_link = {}) {
         menu->setObjectName("messageContextMenu"); configure_telegram_menu(menu);
         if (populate_text_outbox_menu(menu, messageId)) return;
         const auto* peer=store_.selected_conversation(); if(!peer || !client_) return;
@@ -15507,11 +15514,11 @@ private:
             if (invitation.hasMatch()) add("Open Invite Link", "link", [this, link = invitation.captured(0)] {
                 show_project_invite_redeem(link);
             });
-            static const QRegularExpression businessLink(R"(\btelegram-like://business/([0-9a-f]{32})(?![0-9A-Za-z/]))");
-            const auto link = businessLink.match(qstr(message->text));
-            if (link.hasMatch()) add("Open Chat Link", "link", [this, id = str(link.captured(1))] {
-                open_project_business_link(id);
-            });
+            if (!backend::business_chat_link_id(str(clicked_business_link)).empty()) {
+                add("Open Chat Link", "link", [this, messageId, clicked_business_link] {
+                    open_project_business_link(messageId, str(clicked_business_link));
+                });
+            }
             if (!message->story_reply_to_id.empty()) add("View Replied Story", "story_recent",
                 [this, id = message->story_reply_to_id] { open_project_replied_story(id); });
             if (!message->forwarded_from_sender_user_id.empty() && message->forwarded_from_sender_user_id != user) {
@@ -37095,31 +37102,77 @@ protected:
         messages_->setBusinessIntro(business_intro_fields_);
     }
 
-    void open_project_business_link(const std::string& id) {
-        if (!has_project_direct_chat_service()) return;
-        const auto original = store_.selected_conversation_id();
+    void open_project_business_link(const QString& message_id, const std::string& url) {
+        const auto id = backend::business_chat_link_id(url);
+        if (!has_project_direct_chat_service() || id.empty() || !business_link_request_.expired()
+            || scheduled_history_active() || shutting_down_ || presentation_closed_ || !isVisible()) {
+            return;
+        }
+        const auto* peer = store_.selected_conversation();
+        if (!peer) {
+            return;
+        }
+        const auto source = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+            return qstr(message.message_id) == message_id && !message.deleted;
+        });
+        if (source == peer->messages.end()) {
+            return;
+        }
+        const auto request = std::make_shared<int>(0);
+        business_link_request_ = request;
         const auto provider = client_;
         const auto generation = session_generation_;
-        std::thread([owner = QPointer<DesktopWindow>(this), provider, generation, original, id] {
+        const auto actor = store_.current_user_id();
+        const auto session = provider->session_id();
+        const auto scope = store_.account_scope();
+        const auto conversation = peer->conversation_id;
+        const auto previous = QPointer<QDialog>(modal_host_ ? modal_host_->activeDialog() : nullptr);
+        const auto had_previous = !previous.isNull();
+        const auto original = project_contact_note_editor({source->text, source->formatting.spans,
+                                                           source->formatting.blocks});
+        const auto current = [window = QPointer<DesktopWindow>(this), provider, generation, actor, session,
+                              scope, conversation, previous, had_previous, message_id, original, request] {
+            if (!window || window->shutting_down_ || window->presentation_closed_ || !window->isVisible()
+                || window->business_link_request_.lock() != request
+                || window->client_ != provider || window->session_generation_ != generation
+                || window->store_.current_user_id() != actor || window->store_.account_scope() != scope
+                || provider->user_id() != actor || provider->session_id() != session
+                || window->store_.selected_conversation_id() != conversation || window->scheduled_history_active()
+                || (had_previous && !previous)
+                || (window->modal_host_ ? window->modal_host_->activeDialog() : nullptr) != previous) {
+                return false;
+            }
+            const auto* selected = window->store_.selected_conversation();
+            return selected && std::any_of(selected->messages.begin(), selected->messages.end(), [&](const auto& message) {
+                return qstr(message.message_id) == message_id && !message.deleted
+                    && project_contact_note_editor({message.text, message.formatting.spans,
+                                                    message.formatting.blocks}) == original;
+            });
+        };
+        std::thread([window = QPointer<DesktopWindow>(this), provider, actor, session, id, current] {
+            if (provider->user_id() != actor || provider->session_id() != session) {
+                return;
+            }
             const auto resolution = provider->resolve_business_link(id);
-            QMetaObject::invokeMethod(qApp, [owner, provider, generation, original, resolution] {
-                if (!owner || owner->shutting_down_ || owner->client_ != provider || owner->session_generation_ != generation
-                    || owner->store_.selected_conversation_id() != original) return;
+            QMetaObject::invokeMethod(qApp, [window, current, resolution] {
+                if (!current()) {
+                    return;
+                }
                 if (!resolution.ok) {
-                    owner->show_native_toast(resolution.error_message.empty() ? QStringLiteral("Couldn't open this chat link.")
+                    window->show_native_toast(resolution.error_message.empty() ? QStringLiteral("Couldn't open this chat link.")
                         : qstr(resolution.error_message));
                     return;
                 }
-                owner->request_project_direct_chat(resolution.target_user_id,
-                    [owner, original] { return owner && owner->store_.selected_conversation_id() == original; },
-                    [owner, resolution](const auto& result) {
-                        if (!owner || !owner->select_project_direct_chat(result)) return;
-                        if (resolution.text.empty()) return;
-                        if (!owner->composer_->text().isEmpty()) {
-                            owner->show_native_toast("The existing draft was kept.");
+                window->request_project_direct_chat(resolution.target_user_id, current,
+                    [window, current, resolution](const auto& result) {
+                        if (!current() || !window->select_project_direct_chat(result) || resolution.text.empty()) {
                             return;
                         }
-                        owner->composer_->setRichState(project_contact_note_editor({
+                        if (!window->composer_->text().isEmpty()) {
+                            window->show_native_toast("The existing draft was kept.");
+                            return;
+                        }
+                        window->composer_->setRichState(project_contact_note_editor({
                             resolution.text, resolution.formatting.spans, resolution.formatting.blocks,
                         }));
                     });
@@ -53925,11 +53978,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                 && source_runtime->session()->store().pending_text_send(peer.conversation_id, message.message_id).has_value();
                         });
                     });
-                const bool pending = share_send ? retained_share : share_read ? sharing && sharing->busy()
+                const bool pending = !business_link_request_.expired() || (share_send ? retained_share : share_read ? sharing && sharing->busy()
                     : member_request ? members && members->pending()
                     : album_read ? albums && albums->pending()
                     : recent_read ? collections && collections->pending()
-                    : controller && controller->management_pending();
+                    : controller && controller->management_pending());
                 if (!pending || !active_account_connection_ || !source_runtime || !source_runtime->session()->valid()) {
                     throw std::runtime_error("Owned pending Story source account missing");
                 }
@@ -63934,7 +63987,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             [&](const auto& message) { return message.message_id == shared.message_id; });
                 }), "the Desktop did not receive the other account's chat link");
                 QMenu chat_actions(this);
-                populate_message_context_menu(&chat_actions, qstr(shared.message_id));
+                const auto target_url = qstr(peer_links.links[0].url);
+                require(messages_->focusMessage(qstr(shared.message_id)), "the received Business row cannot be focused");
+                QPoint target(-1, -1);
+                for (int y = 0; y < messages_->viewport()->height() && target.x() < 0; y += 3) {
+                    for (int x = 0; x < messages_->viewport()->width(); x += 4) {
+                        if (messages_->business_chat_link_at(QPoint(x, y)) == target_url) {
+                            target = QPoint(x, y);
+                            break;
+                        }
+                    }
+                }
+                require(target.x() >= 0, "the actual received Business link has no rendered hit target");
+                populate_message_context_menu(&chat_actions, qstr(shared.message_id), {},
+                    messages_->business_chat_link_at(target));
                 QAction* open = nullptr;
                 for (auto* action : chat_actions.actions()) if (action->text() == "Open Chat Link") open = action;
                 require(open, "the received message did not offer Open Chat Link");
@@ -79875,6 +79941,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     QPointer<NativeWalletPanel> wallet_panel_;
     bool story_album_link_pending_ = false;
+    std::weak_ptr<int> business_link_request_;
     desktop_ui::UserAvatarImages* user_avatar_images_ = nullptr;
     bool contact_avatar_refresh_queued_ = false;
     QHash<QString,QString> preview_wallet_currencies_;

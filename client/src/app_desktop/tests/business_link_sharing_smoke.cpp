@@ -3,6 +3,7 @@
 #include "app_desktop/tests/profile_stories_smoke.h"
 #include "app_desktop/sharing/link_sharing_controller.h"
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_local_passcode.h"
 #include "chat/chat_store.h"
 
@@ -10,6 +11,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QSettings>
@@ -17,6 +19,8 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFontMetrics>
+#include <QScopeGuard>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -182,6 +186,255 @@ void verify_recovery(const ProfileStoriesSmokeActions& actions, const QDir& fold
     menu->deleteLater();
 }
 
+void verify_business_receiver(const ProfileStoriesSmokeActions& actions, const QJsonObject& settings,
+                              const QString& mode) {
+    const QDir folder(actions.evidence);
+    const auto quit_on_last_window = QApplication::quitOnLastWindowClosed();
+    const auto restore_quit_policy = qScopeGuard([quit_on_last_window] {
+        QApplication::setQuitOnLastWindowClosed(quit_on_last_window);
+    });
+    const bool wrapped = mode == "receiver-wrapped";
+    actions.host->resize(wrapped ? 680 : 800, 720);
+    actions.open_source_chat();
+    const auto source = actions.store().selected_conversation_id();
+    require(wait([&] { return actions.composer_text() == settings.value("active_draft").toString(); }),
+        "Business source independent draft did not load");
+    const auto draft = actions.composer_text();
+    const auto url = settings.value("url").toString();
+    auto* messages = dynamic_cast<BubbleListView*>(actions.messages);
+    require(messages, "Actual Business timeline missing");
+    QModelIndex row;
+    require(wait([&] {
+        for (int index = 0; index < messages->model()->rowCount(); ++index) {
+            const auto candidate = messages->model()->index(index, 0);
+            if (candidate.data(BubbleMessageModel::MessageIdRole).toString() == settings.value("message_id").toString()) {
+                row = candidate;
+                return true;
+            }
+        }
+        return false;
+    }), "Actual received Business message missing");
+    messages->scrollTo(row, QAbstractItemView::PositionAtCenter);
+    settle(100);
+    auto* delegate = dynamic_cast<BubbleDelegate*>(messages->itemDelegate());
+    require(delegate, "Actual Business delegate missing");
+    QStyleOptionViewItem option;
+    option.initFrom(messages);
+    option.rect = messages->visualRect(row);
+    const auto body = delegate->text_body_rect(option, row);
+    require(!body.isEmpty() && messages->viewport()->rect().intersects(body), "Business body outside viewport");
+    if (wrapped) {
+        require(body.height() >= 3 * QFontMetrics(messages->font()).lineSpacing(),
+            "Actual Business URLs did not wrap to multiple rendered lines");
+    }
+    const auto signal = [&](const QString& name) {
+        QFile file(folder.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5, "Business receiver signal failed");
+    };
+    const auto exists = [&](const QString& name) { return QFile::exists(folder.filePath(name)); };
+    const auto capture = [&](QWidget* widget, const QString& name) {
+        settle(100);
+        require(widget && widget->isVisible() && widget->grab().save(folder.filePath("business-receiver-" + name + ".png")),
+            "Actual Business receiver capture missing");
+    };
+    const auto mouse = [&](QEvent::Type type, QPoint point, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(point), QPointF(messages->viewport()->mapToGlobal(point)),
+            type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, buttons, Qt::NoModifier);
+        QApplication::sendEvent(messages->viewport(), &event);
+    };
+    const auto click = [&](QPoint point) {
+        mouse(QEvent::MouseButtonPress, point, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, point, Qt::NoButton);
+    };
+    capture(actions.host, "message");
+    if (mode == "receiver-spoiler") {
+        require(messages->project_link_at(body.topLeft() + QPoint(4, 8)).isEmpty(),
+            "Hidden Business spoiler exposed activation");
+        click(body.topLeft() + QPoint(4, 8));
+        settle(50);
+        require(actions.store().selected_conversation_id() == source, "Spoiler reveal navigated to Business chat");
+    }
+    QPoint target(-1, -1);
+    for (int y = body.top(); y < body.bottom() && (target.x() < 0 || wrapped); y += 3) {
+        for (int x = body.left(); x < body.right(); x += 4) {
+            if (messages->business_chat_link_at(QPoint(x, y)) == url) {
+                target = QPoint(x, y);
+                if (!wrapped) {
+                    break;
+                }
+            }
+        }
+    }
+    if (mode == "receiver-invalid") {
+        require(target.x() < 0, "Malformed Business suffix acquired canonical hit target");
+        const auto invalid = body.bottomLeft() + QPoint(4, -8);
+        require(body.contains(invalid) && messages->project_link_at(invalid).isEmpty(),
+            "Malformed Business text area exposed activation");
+        click(invalid);
+        settle(100);
+        require(actions.store().selected_conversation_id() == source && actions.composer_text() == draft,
+            "Malformed Business text click navigated or changed draft");
+        signal("business-receiver-negative");
+        std::cout << "[ok] actual native Business receiver " << mode.toStdString() << '\n';
+        return;
+    }
+    require(target.x() >= 0, "Actual second/wrapped/rich Business destination has no exact target");
+    require(messages->story_album_link_at(target).isEmpty(), "Business target leaked through public Story query");
+    const auto outside = QPoint(body.right() - 2, body.bottom() + 5);
+    require(messages->project_link_at(outside).isEmpty(), "Unrelated area acquired Business hit");
+    click(outside);
+    settle(50);
+    require(actions.store().selected_conversation_id() == source, "Unrelated area navigated Business link");
+    if (mode == "receiver-selection" || mode == "receiver-scheduled") {
+        if (mode == "receiver-selection") {
+            messages->selectMessage(row.data(BubbleMessageModel::MessageIdRole).toString());
+        } else {
+            messages->setScheduledMode(true);
+        }
+        require(messages->project_link_at(target).isEmpty(), "Selection/scheduled history exposed Business link");
+        click(target);
+        settle(150);
+        require(actions.store().selected_conversation_id() == source, "Selection/scheduled click navigated Business link");
+        signal("business-receiver-negative");
+        std::cout << "[ok] actual native Business receiver " << mode.toStdString() << '\n';
+        return;
+    }
+    if (mode == "receiver-drag") {
+        mouse(QEvent::MouseButtonPress, target, Qt::LeftButton);
+        mouse(QEvent::MouseMove, target + QPoint(30, 0), Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, target + QPoint(30, 0), Qt::NoButton);
+        settle(80);
+        require(actions.store().selected_conversation_id() == source, "Dragging Business URL navigated");
+    }
+    if (mode == "receiver-context") {
+        bool chosen = false;
+        QTimer inspect;
+        inspect.setInterval(5);
+        QObject::connect(&inspect, &QTimer::timeout, &inspect, [&] {
+            for (auto* widget : QApplication::topLevelWidgets()) {
+                auto* menu = dynamic_cast<QMenu*>(widget);
+                if (!menu || !menu->isVisible()) {
+                    continue;
+                }
+                for (auto* action : menu->actions()) {
+                    if (action->text() == "Open Chat Link" && action->isEnabled()) {
+                        require(menu->grab().save(folder.filePath("business-receiver-context.png")), "Business context capture failed");
+                        chosen = true;
+                        inspect.stop();
+                        menu->close();
+                        action->trigger();
+                        return;
+                    }
+                }
+            }
+        });
+        QTimer::singleShot(1500, &inspect, [] {
+            for (auto* widget : QApplication::topLevelWidgets()) {
+                if (auto* menu = dynamic_cast<QMenu*>(widget); menu && menu->isVisible()) {
+                    menu->close();
+                }
+            }
+        });
+        inspect.start();
+        QContextMenuEvent context(QContextMenuEvent::Mouse, target, messages->viewport()->mapToGlobal(target));
+        QApplication::sendEvent(messages->viewport(), &context);
+        inspect.stop();
+        require(chosen, "Actual second Business context action missing");
+    } else {
+        click(target);
+    }
+    const bool message_retired = mode == "receiver-message-deleted" || mode == "receiver-message-edited";
+    const bool retired = mode == "receiver-covered" || mode == "receiver-open-covered"
+        || mode == "receiver-close" || mode == "receiver-switch" || message_retired;
+    if (retired || mode == "receiver-coalesced") {
+        require(wait([&] { return exists("business-receiver-held"); }), "Real Business callback was not held");
+        QPointer<QDialog> cover;
+        if (mode == "receiver-coalesced") {
+            click(target);
+            click(target);
+            mouse(QEvent::MouseButtonDblClick, target, Qt::LeftButton);
+            mouse(QEvent::MouseButtonRelease, target, Qt::NoButton);
+        } else if (message_retired) {
+            signal("business-receiver-retire-source");
+            require(wait([&] {
+                const auto* peer = actions.store().selected_conversation();
+                return peer && std::none_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                    return QString::fromStdString(message.message_id) == settings.value("message_id").toString()
+                        && !message.deleted && message.text != "Retired Business source";
+                });
+            }), "Actual source message did not retire through service update");
+        } else if (mode == "receiver-switch") {
+            actions.switch_account();
+            require(actions.store().current_user_id() != "u_alice", "Real Business account did not switch");
+        } else if (mode == "receiver-close") {
+            // Keep the test event loop alive while observing a real presentation close.
+            QApplication::setQuitOnLastWindowClosed(false);
+            actions.host->close();
+            require(wait([&] { return !actions.host->isVisible(); }),
+                "Business presentation did not actually close before callback release");
+        } else {
+            cover = actions.cover();
+            require(cover && actions.active() == cover, "Real Business cover missing");
+        }
+        signal("business-receiver-release");
+        require(wait([&] { return exists("business-receiver-released"); }), "Business held response not released");
+        if (retired) {
+            settle(500);
+            if (cover) {
+                require(actions.active() == cover && actions.store().selected_conversation_id() == source
+                    && actions.composer_text() == draft, "Retired Business callback changed covered page/draft");
+                capture(cover, "retired");
+            } else if (mode == "receiver-switch") {
+                require(actions.store().current_user_id() != "u_alice", "Late Business callback changed current account");
+                capture(actions.host, "switched");
+            } else if (message_retired) {
+                require(actions.store().selected_conversation_id() == source && actions.composer_text() == draft,
+                    "Retired source message callback navigated or replaced draft");
+                capture(actions.host, "retired-source");
+            } else {
+                require(!actions.host->isVisible(), "Late Business callback reopened closed presentation");
+            }
+            std::cout << "[ok] actual native Business receiver " << mode.toStdString() << '\n';
+            return;
+        }
+    }
+    if (mode == "receiver-deleted" || mode == "receiver-blocked" || mode == "receiver-blocking"
+        || mode == "receiver-failure") {
+        require(wait([&] {
+            for (auto* label : actions.host->findChildren<QLabel*>()) {
+                if (label->isVisible() && label->text().contains(settings.value("error_text").toString())) {
+                    return true;
+                }
+            }
+            return false;
+        }), "Authoritative Business error was not presented");
+        require(actions.store().selected_conversation_id() == source && actions.composer_text() == draft,
+            "Failed Business resolution navigated or changed original draft");
+        capture(actions.host, "error");
+    } else {
+        require(wait([&] { return actions.store().selected_conversation_id() == settings.value("target_conversation").toString().toStdString()
+            && actions.composer_text() == settings.value("expected_draft").toString(); }),
+            "Exact clicked Business destination/preset or independent draft was not opened");
+        auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+        require(composer, "Real Business destination composer missing");
+        if (mode != "receiver-draft") {
+            const auto rich = composer->appliedRichState();
+            require(rich.spans.size() == 1 && rich.spans.front().offset == 2
+                && rich.spans.front().length == 5 && rich.spans.front().tags == "**",
+                "Business preset lost original nonBMP rich offsets");
+            require(wait([&] { return exists("business-receiver-preset-saved"); }),
+                "Business preset did not reach authoritative durable draft storage");
+        }
+        capture(actions.host, "target");
+    }
+    QFile witness(folder.filePath("business-receiver-state.json"));
+    require(witness.open(QIODevice::WriteOnly), "Business receiver witness missing");
+    witness.write(QJsonDocument(QJsonObject{{"actor", QString::fromStdString(actions.store().current_user_id())},
+        {"conversation", QString::fromStdString(actions.store().selected_conversation_id())},
+        {"composer", actions.composer_text()}, {"url", url}}).toJson());
+    std::cout << "[ok] actual native Business receiver " << mode.toStdString() << '\n';
+}
+
 } // namespace
 
 void verify_business_link_sharing(const ProfileStoriesSmokeActions& actions) {
@@ -204,6 +457,10 @@ void verify_business_link_sharing(const ProfileStoriesSmokeActions& actions) {
     require(actions.open_profile && actions.store && actions.open_source_chat && actions.composer_text,
         "Business actual account/view callbacks missing");
     require(wait([&] { return actions.store().current_user_id() == "u_alice"; }), "Actual Business actor missing");
+    if (mode.startsWith("receiver")) {
+        verify_business_receiver(actions, settings, mode);
+        return;
+    }
     actions.open_source_chat();
     require(wait([&] { return actions.composer_text() == settings.value("active_draft").toString(); }),
         "Business original independent composer did not load");
