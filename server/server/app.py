@@ -76,6 +76,7 @@ from .protocol import (
     ChannelProfileUpdateRequestPayload,
     ChannelTransferOwnerRequestPayload,
     InviteLinkCreateRequestPayload,
+    InviteLinkSourceRequestPayload,
     InviteLinkPrimaryRequestPayload,
     InviteLinkRedeemRequestPayload,
     InviteLinkRevokePayload,
@@ -3679,14 +3680,21 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type in (MessageType.INVITE_LINK_PRIMARY_REQUEST,
+        if message_type in (MessageType.INVITE_LINK_SOURCE_REQUEST,
+                            MessageType.INVITE_LINK_PRIMARY_REQUEST,
                             MessageType.INVITE_LINK_CREATE_REQUEST, MessageType.INVITE_LINK_LIST_REQUEST,
                             MessageType.INVITE_LINK_REVOKE_REQUEST, MessageType.INVITE_LINK_REDEEM_REQUEST,
                             MessageType.JOIN_REQUEST_LIST_REQUEST, MessageType.JOIN_REQUEST_RESOLVE_REQUEST):
             actor = session.user_id
             descriptor = None
             try:
-                if message_type == MessageType.INVITE_LINK_PRIMARY_REQUEST:
+                if message_type == MessageType.INVITE_LINK_SOURCE_REQUEST:
+                    assert isinstance(payload, InviteLinkSourceRequestPayload)
+                    response_type = MessageType.INVITE_LINK_SOURCE_RESPONSE
+                    result = self.chat_service.invite_link_source(
+                        payload.conversation_id, actor, payload.invite_id, payload.token,
+                    )
+                elif message_type == MessageType.INVITE_LINK_PRIMARY_REQUEST:
                     assert isinstance(payload, InviteLinkPrimaryRequestPayload)
                     response_type = MessageType.INVITE_LINK_PRIMARY_RESPONSE
                     result = self.chat_service.ensure_primary_invite_link(payload.conversation_id, actor)

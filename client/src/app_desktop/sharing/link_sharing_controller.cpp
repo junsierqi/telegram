@@ -2,6 +2,7 @@
 
 #include "backend/story_album_link.h"
 #include "backend/business_chat_link.h"
+#include "backend/invitation_link.h"
 
 #include <QPointer>
 #include <QString>
@@ -17,8 +18,10 @@ struct SourceLink : backend::AckResult {
     std::string url;
 };
 
-SourceLink read_source(backend::ChatBackend& provider, LinkSharingController::Domain domain,
-    const std::string& owner, const std::string& id) {
+SourceLink read_source(backend::ChatBackend& provider, const LinkSharingController::Source& source) {
+    const auto domain = source.domain;
+    const auto& owner = source.owner;
+    const auto& id = source.id;
     SourceLink result;
     if (domain == LinkSharingController::Domain::StoryAlbum) {
         const auto link = provider.story_album_link(owner, id);
@@ -32,6 +35,20 @@ SourceLink read_source(backend::ChatBackend& provider, LinkSharingController::Do
     }
     if (provider.user_id() != owner) {
         static_cast<backend::AckResult&>(result) = {false, "account_changed", "The account changed. Reopen Share."};
+        return result;
+    }
+    if (domain == LinkSharingController::Domain::InvitationLink) {
+        const auto link = provider.conversation_invite_source(source.conversation_id, id, source.token);
+        static_cast<backend::AckResult&>(result) = {link.ok, link.error_code, link.error_message};
+        if (link.ok && (link.conversation_id != source.conversation_id || link.invite.invite_id != id
+                || link.token != source.token || backend::invitation_token_from_link(link.url) != source.token)) {
+            static_cast<backend::AckResult&>(result) = {false, "bad_response", "The server returned a different invitation."};
+        }
+        result.url = result.ok ? link.url : std::string{};
+        return result;
+    }
+    if (domain != LinkSharingController::Domain::BusinessChatLink) {
+        static_cast<backend::AckResult&>(result) = {false, "unsupported", "This source cannot be shared."};
         return result;
     }
     // Resolving a Business link records a visit. Source checks must remain reads.
@@ -142,11 +159,18 @@ std::vector<Recipient> collect_recipients(const backend::SyncResult& sync,
 LinkSharingController::LinkSharingController(QObject* parent,
     std::shared_ptr<backend::ChatBackend> provider, Domain domain, std::string owner, std::string source_id,
     std::function<bool()> context_valid)
-    : QObject(parent), provider_(std::move(provider)), domain_(domain), actor_(provider_->user_id()),
-      session_(provider_->session_id()), owner_(std::move(owner)), source_id_(std::move(source_id)),
-      context_valid_(std::move(context_valid)), requests_(this), cancelled_(std::make_shared<std::atomic<bool>>(false)) {
-    setObjectName(domain_ == Domain::StoryAlbum
-        ? "projectStoryAlbumSharingController" : "projectBusinessLinkSharingController");
+    : LinkSharingController(parent, std::move(provider),
+        Source{domain, std::move(owner), std::move(source_id), {}, {}}, std::move(context_valid)) {
+}
+
+LinkSharingController::LinkSharingController(QObject* parent,
+    std::shared_ptr<backend::ChatBackend> provider, Source source, std::function<bool()> context_valid)
+    : QObject(parent), provider_(std::move(provider)), source_(std::move(source)), actor_(provider_->user_id()),
+      session_(provider_->session_id()), context_valid_(std::move(context_valid)), requests_(this),
+      cancelled_(std::make_shared<std::atomic<bool>>(false)) {
+    setObjectName(source_.domain == Domain::StoryAlbum ? "projectStoryAlbumSharingController"
+        : source_.domain == Domain::BusinessChatLink ? "projectBusinessLinkSharingController"
+        : "projectInvitationLinkSharingController");
 }
 
 LinkSharingController::~LinkSharingController() {
@@ -177,8 +201,8 @@ void LinkSharingController::load() {
     }
     set_busy(true);
     const auto token = requests_.capture();
-    requests_.run([this, token, provider = provider_, domain = domain_, owner = owner_, source_id = source_id_, actor = actor_] {
-        const auto link = read_source(*provider, domain, owner, source_id);
+    requests_.run([this, token, provider = provider_, source = source_, actor = actor_] {
+        const auto link = read_source(*provider, source);
         backend::AckResult status{link.ok, link.error_code, link.error_message};
         std::vector<Recipient> recipients;
         std::vector<std::string> blocked;
@@ -211,9 +235,11 @@ void LinkSharingController::load() {
             if (loaded) {
                 auto message = status.error_message;
                 if (!status.ok && message.empty()) {
-                    message = domain_ == Domain::StoryAlbum
+                    message = source_.domain == Domain::StoryAlbum
                         ? "This Story album is not available. Retry to reload."
-                        : "This chat link is not available. Retry to reload.";
+                        : source_.domain == Domain::BusinessChatLink
+                            ? "This chat link is not available. Retry to reload."
+                            : "This invitation is not available. Retry to reload.";
                 }
                 loaded(recipients_, status.ok ? std::string{} : message);
             }
@@ -230,15 +256,14 @@ void LinkSharingController::confirm_copy(std::function<void(backend::AckResult)>
     }
     set_busy(true);
     const auto token = requests_.capture();
-    requests_.run([this, token, provider = provider_, domain = domain_, owner = owner_,
-                     source_id = source_id_, expected = url_, complete = std::move(complete)]() mutable {
+    requests_.run([this, token, provider = provider_, source = source_, expected = url_, complete = std::move(complete)]() mutable {
         backend::AckResult status;
-        if (domain == Domain::StoryAlbum) {
+        if (source.domain == Domain::StoryAlbum) {
             const auto resolved = provider->resolve_story_album_link(expected);
             status = {resolved.ok && resolved.url == expected, resolved.error_code, resolved.error_message};
         } else {
-            const auto source = read_source(*provider, domain, owner, source_id);
-            status = {source.ok && source.url == expected, source.error_code, source.error_message};
+            const auto link = read_source(*provider, source);
+            status = {link.ok && link.url == expected, link.error_code, link.error_message};
         }
         if (!status.ok && status.error_message.empty()) {
             status.error_message = "This link is no longer available. Reopen Share to reload it.";
@@ -346,7 +371,7 @@ void LinkSharingController::prepare(std::vector<Recipient> recipients, std::stri
     }
     set_busy(true);
     const auto token = requests_.capture();
-    requests_.run([this, token, provider = provider_, domain = domain_, owner = owner_, source_id = source_id_, url = url_,
+    requests_.run([this, token, provider = provider_, source = source_, url = url_,
                      revision = query_revision_,
                      recipients = std::move(recipients), comment = std::move(comment), formatting = std::move(formatting),
                      options, complete = std::move(complete)]() mutable {
@@ -362,13 +387,16 @@ void LinkSharingController::prepare(std::vector<Recipient> recipients, std::stri
             block.position += shift;
         }
         result.formatting = std::move(formatting);
-        const auto link = read_source(*provider, domain, owner, source_id);
+        const auto link = read_source(*provider, source);
         backend::AckResult status{link.ok, link.error_code, link.error_message};
         if (link.ok && link.url != url) {
-            status = {false, domain == Domain::StoryAlbum ? "story_album_link_changed" : "business_link_changed",
-                domain == Domain::StoryAlbum
+            status = {false, source.domain == Domain::StoryAlbum ? "story_album_link_changed"
+                    : source.domain == Domain::BusinessChatLink ? "business_link_changed" : "invitation_link_changed",
+                source.domain == Domain::StoryAlbum
                     ? "This album link changed. Reopen Share to reload it. Your comment is kept."
-                    : "This chat link changed. Reopen Share to reload it. Your comment is kept."};
+                    : source.domain == Domain::BusinessChatLink
+                        ? "This chat link changed. Reopen Share to reload it. Your comment is kept."
+                        : "This invitation changed. Reopen Share to reload it. Your comment is kept."};
         }
         if (status.ok) {
             const auto blocked = provider->list_blocked_users();

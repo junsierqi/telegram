@@ -50,6 +50,7 @@ from ..protocol import (
     GroupPolicyPayload,
     GroupMemberTagsRequestPayload,
     InviteLinkCreateResponsePayload,
+    InviteLinkSourceResponsePayload,
     InviteLinkPrimaryResponsePayload,
     InviteLinkDescriptor,
     InviteLinkListResponsePayload,
@@ -3900,6 +3901,34 @@ class ChatService:
         else:
             raise ServiceError(ErrorCode.UNKNOWN, "Could not generate an invitation. Try again.")
         return invite_id, token
+
+    def invite_link_source(
+        self, conversation_id: str, actor: str, invite_id: str, token: str,
+    ) -> InviteLinkSourceResponsePayload:
+        if (not isinstance(conversation_id, str) or not 0 < len(conversation_id) <= 1024
+                or "\0" in conversation_id):
+            raise ServiceError(ErrorCode.INVALID_INVITE_POLICY)
+        with self._membership_lock:
+            conversation = self._require_invite_manager(conversation_id, actor)
+            if (not isinstance(token, str) or not INVITE_TOKEN_PATTERN.fullmatch(token)
+                    or not isinstance(invite_id, str)
+                    or hashlib.sha256(token.encode("ascii")).hexdigest() != invite_id):
+                raise ServiceError(ErrorCode.INVITE_INVALID_OR_EXPIRED)
+            link = conversation.invite_links.get(invite_id)
+            if (link is None or type(link.approval_required) is not bool
+                    or type(link.expires_at_ms) is not int or not 0 <= link.expires_at_ms <= 2**63 - 1
+                    or not isinstance(link.permanent_token, str)):
+                raise ServiceError(ErrorCode.INVITE_INVALID_OR_EXPIRED)
+            link = self._require_active_invite(conversation, invite_id)
+            permanent = bool(link.permanent_token)
+            if permanent and (link.permanent_token != token or link.approval_required
+                              or link.expires_at_ms != 0):
+                raise ServiceError(ErrorCode.INVITE_INVALID_OR_EXPIRED)
+            # The caller supplies the issued code. This read never issues or redeems one.
+            return InviteLinkSourceResponsePayload(
+                conversation_id, invite_id, token, "telegram-like://join/" + token,
+                link.approval_required, link.expires_at_ms, permanent,
+            )
 
     def ensure_primary_invite_link(
         self, conversation_id: str, actor: str,

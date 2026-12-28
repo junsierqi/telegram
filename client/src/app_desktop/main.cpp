@@ -3,6 +3,7 @@
 #include "app_desktop/sharing/story_album_sharing_controller.h"
 #include "backend/story_album_link.h"
 #include "backend/business_chat_link.h"
+#include "backend/invitation_link.h"
 #include "presentation/message_media_summary.h"
 #include "stories/story_state.h"
 
@@ -14,6 +15,7 @@
 #include "app_desktop/tests/conversation_calls_smoke.h"
 #include "app_desktop/tests/contact_stories_smoke.h"
 #include "app_desktop/tests/business_link_sharing_smoke.h"
+#include "app_desktop/tests/invitation_link_sharing_smoke.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/native_photo_group.h"
 #include "app_desktop/desktop_animation_policy.h"
@@ -559,6 +561,7 @@ struct Args {
     bool ui_saved_groups_smoke = false;
     bool ui_profile_stories_smoke = false;
     bool ui_business_link_sharing_smoke = false;
+    bool ui_invitation_link_sharing_smoke = false;
     bool ui_channel_creation_smoke = false;
     bool ui_template_voice_smoke = false;
     bool ui_template_video_note_smoke = false;
@@ -3989,6 +3992,10 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-template-voice-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_template_voice_smoke = true;
+        } else if (arg == "--ui-invitation-link-sharing-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_profile_stories_smoke = true;
+            out.ui_invitation_link_sharing_smoke = true;
         } else if (arg == "--ui-business-link-sharing-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_profile_stories_smoke = true;
@@ -16420,14 +16427,21 @@ private:
 
     void show_project_link_share(QDialog* parent, std::function<bool()> parent_valid,
         desktop_ui::LinkSharingController::Domain domain, std::string owner, std::string source_id) {
+        show_project_link_share(parent, std::move(parent_valid),
+            desktop_ui::LinkSharingController::Source{domain, std::move(owner), std::move(source_id), {}, {}});
+    }
+
+    void show_project_link_share(QDialog* parent, std::function<bool()> parent_valid,
+        desktop_ui::LinkSharingController::Source source) {
         if (!parent || !parent_valid() || !uses_project_text_outbox()) {
             return;
         }
         using Sharing = desktop_ui::LinkSharingController;
-        const auto prefix = domain == Sharing::Domain::StoryAlbum
-            ? QString("storyAlbumShare") : QString("businessLinkShare");
-        const auto copied_text = domain == Sharing::Domain::StoryAlbum
-            ? QString("Link copied") : desktop_ui::nativeBusinessLabel("lng_chat_link_copied");
+        const auto domain = source.domain;
+        const auto prefix = domain == Sharing::Domain::StoryAlbum ? QString("storyAlbumShare")
+            : domain == Sharing::Domain::BusinessChatLink ? QString("businessLinkShare") : QString("invitationLinkShare");
+        const auto copied_text = domain == Sharing::Domain::BusinessChatLink
+            ? desktop_ui::nativeBusinessLabel("lng_chat_link_copied") : QString("Link copied");
         struct State {
             QHash<QString, Sharing::Recipient> recipients;
             QHash<QString, QListWidgetItem*> rows;
@@ -16466,8 +16480,9 @@ private:
                 && modal_host_->activeDialog() == dialog;
         };
         Sharing* controller = domain == Sharing::Domain::StoryAlbum
-            ? static_cast<Sharing*>(new desktop_ui::StoryAlbumSharingController(view.dialog, provider, owner, source_id, valid))
-            : new Sharing(view.dialog, provider, domain, owner, source_id, valid);
+            ? static_cast<Sharing*>(new desktop_ui::StoryAlbumSharingController(
+                view.dialog, provider, source.owner, source.id, valid))
+            : new Sharing(view.dialog, provider, std::move(source), valid);
         const auto pending = std::make_shared<std::atomic<bool>>(false);
         connect(view.dialog, &QDialog::finished, controller, [controller, pending] {
             pending->store(true);
@@ -25937,6 +25952,7 @@ protected:
         if (!conversation || !can_manage_project_invites(*conversation) || !client_->is_connected()) return;
         const auto sheet = native_settings_sheet("Invitations", "projectInviteManagerModal", 520);
         auto* page = sheet.dialog;
+        sheet.body->setSizeConstraint(QLayout::SetMinimumSize);
         page->setProperty("projectInviteManagedPeer", qstr(id));
         if(conversation->peer_kind=="group") {
             auto* edit = native_settings_row(sheet.body, "Edit Group Info");
@@ -25959,6 +25975,7 @@ protected:
         }
         auto* controls = new QWidget(page);
         auto* layout = new QVBoxLayout(controls);
+        layout->setSizeConstraint(QLayout::SetMinimumSize);
         auto* approval = new QCheckBox("Require approval");
         approval->setObjectName("projectInviteRequireApproval");
         auto* expiry = new QComboBox();
@@ -25976,6 +25993,17 @@ protected:
         token->hide();
         auto* copy = new NativeBoxButton("Copy Invite Code", page);
         copy->hide();
+        auto* share = new NativeBoxButton("Share Link", page);
+        share->setObjectName("projectInviteShare");
+        share->hide();
+        auto* issued_actions = new QWidget(controls);
+        issued_actions->setObjectName("projectInviteSourceActions");
+        auto* issued_layout = new QHBoxLayout(issued_actions);
+        issued_layout->setContentsMargins(0, 0, 0, 0);
+        issued_layout->setSpacing(8);
+        issued_layout->addWidget(copy, 1);
+        issued_layout->addWidget(share, 1);
+        issued_actions->hide();
         auto* codes = new QListWidget();
         codes->setObjectName("projectInviteCodes");
         codes->setAccessibleName("Created invitations");
@@ -25992,9 +26020,17 @@ protected:
         decline->setObjectName("projectInviteDecline");
         auto* refresh = new NativeBoxButton("Refresh", page);
         refresh->setObjectName("projectInviteRefresh");
-        for (auto* button : {create, copy, revoke, accept, decline, refresh}) style_native_box_button(button);
+        for (auto* button : {create, copy, share, revoke, accept, decline, refresh}) {
+            style_native_box_button(button);
+            button->setFixedHeight(36);
+        }
+        for (auto* button : {copy, share}) {
+            button->setMinimumWidth(0);
+            button->setMaximumWidth(QWIDGETSIZE_MAX);
+            button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        }
         for (auto* widget : {static_cast<QWidget*>(approval), static_cast<QWidget*>(expiry), static_cast<QWidget*>(create),
-             static_cast<QWidget*>(token), static_cast<QWidget*>(copy), static_cast<QWidget*>(codes), static_cast<QWidget*>(revoke),
+             static_cast<QWidget*>(token), static_cast<QWidget*>(issued_actions), static_cast<QWidget*>(codes), static_cast<QWidget*>(revoke),
              static_cast<QWidget*>(requests), static_cast<QWidget*>(accept), static_cast<QWidget*>(decline), static_cast<QWidget*>(refresh)}) {
             layout->addWidget(widget);
         }
@@ -26038,14 +26074,29 @@ protected:
         };
         connect(refresh, &QPushButton::clicked, page, list);
         connect(copy, &QPushButton::clicked, page, [token] { QApplication::clipboard()->setText(token->text()); });
-        connect(create, &QPushButton::clicked, page, [this, page, id, controls, approval, expiry, token, copy, status, list] {
+        const auto source_current = account_dialog_context(page);
+        connect(share, &QPushButton::clicked, page, [this, page, id, token, source_current] {
+            const auto code = token->text();
+            const auto invite = token->property("inviteId").toString();
+            if (!source_current() || !backend::valid_invitation_token(str(code)) || invite.isEmpty()) {
+                return;
+            }
+            const auto valid = [source_current, token = QPointer<QLineEdit>(token), code, invite] {
+                return source_current() && token && token->text() == code
+                    && token->property("inviteId").toString() == invite;
+            };
+            show_project_link_share(page, valid, desktop_ui::LinkSharingController::Source{
+                desktop_ui::LinkSharingController::Domain::InvitationLink,
+                store_.current_user_id(), str(invite), id, str(code)});
+        });
+        connect(create, &QPushButton::clicked, page, [this, page, id, controls, approval, expiry, token, copy, share, issued_actions, status, list] {
             controls->setEnabled(false);
             const bool needs_approval = approval->isChecked();
             const auto seconds = expiry->currentData().toLongLong();
             const auto expires = seconds ? QDateTime::currentMSecsSinceEpoch() + seconds * 1000 : 0;
             run_project_invite_task(page, [id, needs_approval, expires](auto& backend) {
                 return backend.create_conversation_invite(id, needs_approval, expires);
-            }, [controls, token, copy, status, list](const auto& result) {
+            }, [controls, token, copy, share, issued_actions, status, list](const auto& result) {
                 controls->setEnabled(true);
                 if (!result.ok) {
                     status->setText(result.error_message.empty() ? "Could not create the invitation." : qstr(result.error_message));
@@ -26055,11 +26106,13 @@ protected:
                 token->setProperty("inviteId", qstr(result.invite.invite_id));
                 token->show();
                 copy->show();
-                status->setText("Copy the code before closing this page.");
+                share->show();
+                issued_actions->show();
+                status->setText("Copy or share the link before closing this page.");
                 list();
             });
         });
-        connect(revoke, &QPushButton::clicked, page, [this, page, id, controls, codes, token, copy, status, list] {
+        connect(revoke, &QPushButton::clicked, page, [this, page, id, controls, codes, token, copy, share, issued_actions, status, list] {
             if (!codes->currentItem()) return;
             const auto invite = str(codes->currentItem()->data(Qt::UserRole).toString());
             const auto pageGuard = QPointer<QDialog>(page);
@@ -26069,14 +26122,14 @@ protected:
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No, "Revoke", "Cancel", true);
             confirm->setObjectName("projectInviteRevokeConfirmation");
             confirm->setAttribute(Qt::WA_DeleteOnClose);
-            confirm->setConfirmationHandler([this, pageGuard, confirm, provider, generation, id, invite, controls, token, copy, status, list] {
+            confirm->setConfirmationHandler([this, pageGuard, confirm, provider, generation, id, invite, controls, token, copy, share, issued_actions, status, list] {
                 if (!pageGuard || provider != client_ || generation != session_generation_) {
                     confirm->reject();
                     return;
                 }
                 controls->setEnabled(false);
                 run_project_invite_task(pageGuard, [id, invite](auto& backend) { return backend.revoke_conversation_invite(id, invite); },
-                    [controls, token, copy, status, list, invite](const auto& result) {
+                    [controls, token, copy, share, issued_actions, status, list, invite](const auto& result) {
                         controls->setEnabled(true);
                         if (!result.ok) {
                             status->setText(result.error_message.empty() ? "Could not revoke the invitation." : qstr(result.error_message));
@@ -26086,6 +26139,8 @@ protected:
                             token->clear();
                             token->hide();
                             copy->hide();
+                            share->hide();
+                            issued_actions->hide();
                         }
                         status->setText("Invitation revoked.");
                         list();
@@ -26121,6 +26176,7 @@ protected:
         if (!client_ || !client_->is_connected() || args_.backend_provider != "project"
             || desktop_ui::is_preview_backend(*client_)) return;
         const auto sheet = native_settings_sheet("Join by Invite Code", "projectInviteRedeemModal", 520);
+        sheet.body->setSizeConstraint(QLayout::SetMinimumSize);
         auto* page = sheet.dialog;
         auto* token = new QLineEdit();
         token->setObjectName("projectInviteCodeInput");
@@ -26134,6 +26190,7 @@ protected:
         auto* join = new NativeBoxButton("Join", page);
         join->setObjectName("projectInviteJoin");
         style_native_box_button(join);
+        join->setFixedHeight(36);
         sheet.body->addWidget(token);
         sheet.body->addWidget(status);
         sheet.body->addWidget(join);
@@ -27028,7 +27085,11 @@ protected:
             bool pending = false;
         };
         const auto primary = std::make_shared<PrimaryInviteState>();
-        const auto request_invite = [this, dlg, invite, status, private_type, primary, created_channel,
+        auto* share_primary = new QPushButton("Share Link", dlg);
+        share_primary->setObjectName("projectPrimaryInviteShare");
+        style_native_box_button(share_primary);
+        share_primary->hide();
+        const auto request_invite = [this, dlg, invite, status, private_type, primary, share_primary, created_channel,
                 provider, generation, actor, scope](bool copy) {
             if (primary->pending || created_channel.empty() || local_desktop_locked_ || !logged_in_ || shutting_down_
                     || provider != client_ || generation != session_generation_
@@ -27037,6 +27098,7 @@ protected:
             }
             primary->pending = true;
             primary->error.clear();
+            share_primary->setEnabled(false);
             invite->setEnabled(false);
             invite->setProperty("projectInviteRequestPending", true);
             invite->setText("Preparing invite link...");
@@ -27045,7 +27107,7 @@ protected:
             }
             run_project_invite_task(dlg, [created_channel](auto& api) {
                 return api.ensure_primary_conversation_invite(created_channel);
-            }, [this, dlg, invite, status, private_type, primary, copy](const auto& result) {
+            }, [this, dlg, invite, status, private_type, primary, share_primary, copy](const auto& result) {
                 primary->pending = false;
                 if (local_desktop_locked_ || !logged_in_ || shutting_down_) {
                     dlg->reject();
@@ -27055,6 +27117,7 @@ protected:
                 invite->setEnabled(true);
                 if (!result.ok) {
                     primary->url.clear();
+                    share_primary->hide();
                     primary->error = result.error_message.empty()
                         ? "Primary invitations are unavailable." : qstr(result.error_message);
                     invite->setProperty("projectInviteUrl", QString());
@@ -27070,6 +27133,8 @@ protected:
                 primary->url = "telegram-like://join/" + qstr(result.token);
                 invite->setProperty("projectInviteUrl", primary->url);
                 invite->setProperty("projectPrimaryInviteId", qstr(result.invite.invite_id));
+                share_primary->setEnabled(true);
+                share_primary->setVisible(private_type->isChecked());
                 invite->setAccessibleName(primary->url);
                 invite->setToolTip(primary->url);
                 invite->setText(invite->fontMetrics().elidedText(primary->url, Qt::ElideMiddle, invite->width()));
@@ -27120,7 +27185,29 @@ protected:
         auto* footer=new QWidget(dlg); footer->setFixedHeight(54); root->addWidget(footer); auto* row=new QHBoxLayout(footer); row->setContentsMargins(24,10,24,10); row->setSpacing(0); auto* back=new QPushButton(already_created ? "Skip" : "Back"); back->setObjectName(already_created ? "channelSetupSkip" : "ghost"); style_native_box_button(back); row->addWidget(back); row->addStretch();
         auto* save=new QPushButton(already_created ? "Save" : "Create"); save->setObjectName(already_created ? "channelSetupSave" : "ghost"); style_native_box_button(save); save->setProperty("channelTypeCreate",true); row->addWidget(save);
         if (already_created) {
-            delete row->takeAt(1);
+            row->insertWidget(0, share_primary);
+            const auto source_current = account_dialog_context(dlg);
+            QObject::connect(private_type, &QRadioButton::toggled, dlg,
+                [share_primary, primary](bool checked) {
+                    share_primary->setVisible(checked && !primary->url.isEmpty());
+                });
+            QObject::connect(share_primary, &QPushButton::clicked, dlg,
+                [this, dlg, invite, primary, created_channel, source_current] {
+                    const auto url = primary->url;
+                    const auto code = backend::invitation_token_from_link(str(url));
+                    const auto identifier = invite->property("projectPrimaryInviteId").toString();
+                    if (!source_current() || primary->pending || code.empty() || identifier.isEmpty()) {
+                        return;
+                    }
+                    const auto valid = [source_current, primary, url, invite = QPointer<QPushButton>(invite), identifier] {
+                        return source_current() && invite && !primary->pending && primary->url == url
+                            && invite->property("projectPrimaryInviteId").toString() == identifier;
+                    };
+                    show_project_link_share(dlg, valid, desktop_ui::LinkSharingController::Source{
+                        desktop_ui::LinkSharingController::Domain::InvitationLink, store_.current_user_id(),
+                        str(identifier), created_channel, code});
+                });
+            delete row->takeAt(2);
             row->insertStretch(0);
             row->setSpacing(8);
         }
@@ -53877,7 +53964,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void run_profile_stories_workflow_smoke() {
         try {
             QFile input(QDir(qstr(args_.smoke_save_dir)).filePath(args_.ui_business_link_sharing_smoke
-                ? "business-sharing-input.json" : "profile-stories-input.json"));
+                ? "business-sharing-input.json" : args_.ui_invitation_link_sharing_smoke
+                    ? "invitation-sharing-input.json" : "profile-stories-input.json"));
             QJsonObject settings;
             if (input.open(QIODevice::ReadOnly)) {
                 settings = QJsonDocument::fromJson(input.readAll()).object();
@@ -53916,7 +54004,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return menu;
             };
             const auto profile = std::make_shared<QPointer<QDialog>>();
-            actions.open_profile = [this, profile]() -> QDialog* {
+            actions.open_profile = [this, profile, settings]() -> QDialog* {
+                if (args_.ui_invitation_link_sharing_smoke) {
+                    const auto id = str(settings.value("source_conversation_id").toString());
+                    if (settings.value("primary").toBool()) {
+                        show_channel_type_dialog("Owned invitation channel", {}, nullptr, {}, id);
+                    } else {
+                        show_project_invite_manager(id);
+                    }
+                    *profile = modal_host_->activeDialog();
+                    return profile->data();
+                }
                 if (args_.ui_business_link_sharing_smoke) {
                     *profile = show_native_business_links();
                     return profile->data();
@@ -53963,10 +54061,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         member_page->findChild<QObject*>("projectStoryAlbumMembersController")) : nullptr;
                 const bool member_request = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("members-held"));
                 const auto* share_page = first_top_level(args_.ui_business_link_sharing_smoke
-                    ? "businessLinkShareModal" : "storyAlbumShareModal");
+                    ? "businessLinkShareModal" : args_.ui_invitation_link_sharing_smoke
+                        ? "invitationLinkShareModal" : "storyAlbumShareModal");
                 const auto* sharing = share_page ? dynamic_cast<desktop_ui::LinkSharingController*>(
                     share_page->findChild<QObject*>(args_.ui_business_link_sharing_smoke
-                        ? "projectBusinessLinkSharingController" : "projectStoryAlbumSharingController")) : nullptr;
+                        ? "projectBusinessLinkSharingController" : args_.ui_invitation_link_sharing_smoke
+                            ? "projectInvitationLinkSharingController" : "projectStoryAlbumSharingController")) : nullptr;
                 const bool share_read = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("sharing-preflight-held"));
                 const bool share_send = QFile::exists(QDir(qstr(args_.smoke_save_dir)).filePath("sharing-send-held"));
                 const bool retained_share = share_send && source_runtime && std::any_of(
@@ -53974,7 +54074,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     source_runtime->session()->store().conversations().end(), [&](const auto& peer) {
                         return std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
                             return (message.text.starts_with("telegram-like://user/")
-                                    || message.text.starts_with("telegram-like://business/"))
+                                    || message.text.starts_with("telegram-like://business/")
+                                    || message.text.starts_with("telegram-like://join/"))
                                 && source_runtime->session()->store().pending_text_send(peer.conversation_id, message.message_id).has_value();
                         });
                     });
@@ -54047,7 +54148,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     throw std::runtime_error("Owned Story account switch witness could not be saved");
                 }
             };
-            if (args_.ui_business_link_sharing_smoke) {
+            if (args_.ui_invitation_link_sharing_smoke) {
+                desktop_ui::verify_invitation_link_sharing(actions);
+            } else if (args_.ui_business_link_sharing_smoke) {
                 desktop_ui::verify_business_link_sharing(actions);
             } else {
                 desktop_ui::verify_profile_stories(actions);

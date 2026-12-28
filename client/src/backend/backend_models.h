@@ -916,6 +916,14 @@ struct CreateConversationInviteResult : AckResult {
     std::string token;
 };
 
+struct ConversationInviteSourceResult : AckResult {
+    ConversationInvite invite;
+    std::string conversation_id;
+    std::string token;
+    std::string url;
+    bool permanent = false;
+};
+
 struct ConversationInvitesResult : AckResult {
     std::vector<ConversationInvite> links;
 };

@@ -3,6 +3,7 @@
 #include "backend/text_send_operation.h"
 #include "backend/story_album_link.h"
 #include "backend/business_chat_link.h"
+#include "backend/invitation_link.h"
 #include "backend/contact_selection.h"
 #include "media/media_group.h"
 #include "chat/pinned_messages.h"
@@ -3921,6 +3922,14 @@ ConversationActionResult ControlPlaneClient::transfer_channel_ownership(const st
 }
 
 namespace {
+bool valid_response_context(const std::string& response,
+    const std::string& actor, const std::string& session) {
+    JsonValue root;
+    return JsonParser(response).parse(root) && root.is_object()
+        && string_or_empty(*root.as_object(), "actor_user_id") == actor
+        && string_or_empty(*root.as_object(), "session_id") == session;
+}
+
 std::optional<JsonObject> invitation_payload(AckResult& result, const std::optional<std::string>& response,
                                              std::string_view expected_type) {
     result = parse_ack_response(response, expected_type);
@@ -3931,6 +3940,64 @@ backend::ConversationInvite parse_invitation(const JsonObject& payload) {
     return {extract_string(payload, "invite_id"), extract_bool(payload, "approval_required"),
             extract_number(payload, "expires_at_ms")};
 }
+}
+
+backend::ConversationInviteSourceResult ControlPlaneClient::conversation_invite_source(
+    const std::string& conversation_id, const std::string& invite_id, const std::string& token) {
+    backend::ConversationInviteSourceResult result;
+    const bool valid_id = invite_id.size() == 64
+        && std::all_of(invite_id.begin(), invite_id.end(), [](unsigned char value) {
+            return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+        });
+    if (conversation_id.empty() || conversation_id.size() > 1024
+            || conversation_id.find('\0') != std::string::npos || !valid_id
+            || !backend::valid_invitation_token(token)) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto actor = user_id_, session = session_id_;
+    const auto response = send_and_wait("invite_link_source_request",
+        "{\"conversation_id\":" + quote(conversation_id) + ",\"invite_id\":" + quote(invite_id)
+        + ",\"token\":" + quote(token) + "}");
+    const auto invalid = [&]() {
+        result = {};
+        result.error_code = "bad_response";
+        result.error_message = "The invitation source response is invalid.";
+    };
+    if (response && extract_type(*response) != "invite_link_source_response" && extract_type(*response) != "error") {
+        invalid();
+        return result;
+    }
+    const auto payload = invitation_payload(result, response, "invite_link_source_response");
+    if (!result.ok) {
+        return result;
+    }
+    if (!payload || actor.empty() || session.empty() || actor != user_id_ || session != session_id_
+            || !valid_response_context(*response, actor, session)) {
+        invalid();
+        return result;
+    }
+    const auto* approval_value = find_member(*payload, "approval_required");
+    const auto* approval = approval_value ? std::get_if<bool>(&approval_value->storage) : nullptr;
+    const auto* permanent_value = find_member(*payload, "permanent");
+    const auto* permanent = permanent_value ? std::get_if<bool>(&permanent_value->storage) : nullptr;
+    const auto* expiry_value = find_member(*payload, "expires_at_ms");
+    const auto* expiry = expiry_value ? std::get_if<double>(&expiry_value->storage) : nullptr;
+    const auto url = extract_string(*payload, "url");
+    if (extract_string(*payload, "conversation_id") != conversation_id
+            || extract_string(*payload, "invite_id") != invite_id || extract_string(*payload, "token") != token
+            || backend::invitation_token_from_link(url) != token || !approval || !permanent || !expiry
+            || !std::isfinite(*expiry) || *expiry < 0 || *expiry >= 9223372036854775808.0
+            || std::floor(*expiry) != *expiry || (*permanent && (*approval || *expiry != 0))) {
+        invalid();
+        return result;
+    }
+    result.invite = {invite_id, *approval, static_cast<long long>(*expiry)};
+    result.conversation_id = conversation_id;
+    result.token = token;
+    result.url = url;
+    result.permanent = *permanent;
+    return result;
 }
 
 backend::CreateConversationInviteResult ControlPlaneClient::ensure_primary_conversation_invite(
@@ -6034,14 +6101,6 @@ backend::BusinessAutomation ControlPlaneClient::business_automation(const std::s
 
 namespace {
 
-bool valid_business_response_context(const std::string& response,
-    const std::string& actor, const std::string& session) {
-    JsonValue root;
-    return JsonParser(response).parse(root) && root.is_object()
-        && string_or_empty(*root.as_object(), "actor_user_id") == actor
-        && string_or_empty(*root.as_object(), "session_id") == session;
-}
-
 bool read_business_text(const JsonObject& object, const char* key, std::string& result,
     std::size_t maximum, bool required = false) {
     const auto* field = find_member(object, key);
@@ -6110,7 +6169,7 @@ backend::BusinessLinks ControlPlaneClient::business_links(const std::optional<ba
     if (user_id_ != actor || session_id_ != session) {
         return rejected("invalid_session");
     }
-    if (!valid_business_response_context(*response, actor, session)) {
+    if (!valid_response_context(*response, actor, session)) {
         return rejected("bad_response");
     }
     const auto* links = find_member(*body, "links");
@@ -6189,7 +6248,7 @@ backend::BusinessLinkResolution ControlPlaneClient::resolve_business_link(const 
     if (user_id_ != actor || session_id_ != session) {
         return rejected("invalid_session");
     }
-    if (!valid_business_response_context(*response, actor, session)
+    if (!valid_response_context(*response, actor, session)
         || !read_business_text(*body, "target_user_id", result.target_user_id, 128, true)
         || !read_business_text(*body, "text", result.text, 16384)) {
         return rejected("bad_response");

@@ -164,6 +164,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/sharing/story_album_sharing_controller.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/sharing/story_album_sharing_controller.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/business_link_sharing_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/invitation_link_sharing_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/invitation_link_sharing_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/business_link_sharing_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/story_album_sharing_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/story_album_sharing_smoke.h"

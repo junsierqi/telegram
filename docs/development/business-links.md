@@ -10,7 +10,7 @@ Share sends one message per chosen recipient: the canonical URI, followed by a n
 
 Python remains authoritative for link ownership, Premium management, delivery permissions, blocking, visit counts and persistence. The picker reloads source data and checks current recipients before admission. All original local operations are saved before any message RPC. Existing stable operation IDs, rollback, retained account settlement and retry apply; sharing creates no new queue or storage schema.
 
-The common native controller has only two supported domains: Story albums and Business chat links. Unsupported generic invitation, QR, photo and other Story sharing paths retain their existing guards. Closing the source or retiring the account invalidates pending preparation; owned Share and scheduling children use the captured dialog lifetime. After durable admission, settlement belongs to the captured account.
+The common native controller supports Story albums, Business chat links and actually issued invitation text links. Generic QR-image, photo and other Story sharing paths retain their existing guards. Closing the source or retiring the account invalidates pending preparation; owned Share and scheduling children use the captured dialog lifetime. After durable admission, settlement belongs to the captured account.
 
 ## Receiving from the message timeline
 
@@ -45,3 +45,5 @@ The driver retains original process exits, logs, authoritative request observati
 ## Acceptance boundary
 
 This integration is a bounded first-two-stage feature. Dedicated native scenario expansion, current final source/build/index binding, visual inspection, original regressions and exact-head platform receipts remain required before its milestone is accepted. Full desktop/page parity, invitations and other sharing variants, viewer details, system integration, installation and whole desktop/Python stage acceptance remain separate open work. Android/iOS and Wallet remain deferred in the agreed order.
+
+Issued invitation text links now use the same finite sharing controller through a concrete source descriptor. See [issued invitation sharing](invitation-sharing.md) for its supplied-code, read-only authority and unchanged hash-only privacy contract. The original Story and Business constructor adapters remain compatible.

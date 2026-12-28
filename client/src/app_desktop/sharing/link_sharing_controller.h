@@ -15,7 +15,15 @@ namespace telegram_like::client::app_desktop {
 // The view owns selection and presentation; Python remains the policy authority.
 class LinkSharingController : public QObject {
 public:
-    enum class Domain { StoryAlbum, BusinessChatLink };
+    enum class Domain { StoryAlbum, BusinessChatLink, InvitationLink };
+
+    struct Source {
+        Domain domain;
+        std::string owner;
+        std::string id;
+        std::string conversation_id;
+        std::string token;
+    };
 
     struct Recipient {
         std::string key;
@@ -33,6 +41,8 @@ public:
 
     LinkSharingController(QObject* parent, std::shared_ptr<backend::ChatBackend> provider,
         Domain domain, std::string owner, std::string source_id, std::function<bool()> context_valid);
+    LinkSharingController(QObject* parent, std::shared_ptr<backend::ChatBackend> provider,
+        Source source, std::function<bool()> context_valid);
     ~LinkSharingController() override;
     void load();
     void search(std::string query);
@@ -52,8 +62,8 @@ private:
     void set_busy(bool value);
 
     std::shared_ptr<backend::ChatBackend> provider_;
-    Domain domain_;
-    std::string actor_, session_, owner_, source_id_, url_;
+    Source source_;
+    std::string actor_, session_, url_;
     std::function<bool()> context_valid_;
     async::QtRequestContext requests_;
     std::shared_ptr<std::atomic<bool>> cancelled_;

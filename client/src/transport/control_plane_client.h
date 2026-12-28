@@ -340,6 +340,8 @@ public:
     [[nodiscard]] ConversationActionResult join_channel(const std::string& username) override;
     [[nodiscard]] ConversationActionResult open_direct_conversation(const std::string& target_user_id) override;
     [[nodiscard]] ConversationActionResult open_support_conversation() override;
+    backend::ConversationInviteSourceResult conversation_invite_source(
+        const std::string& conversation_id, const std::string& invite_id, const std::string& token) override;
     [[nodiscard]] backend::CreateConversationInviteResult ensure_primary_conversation_invite(
         const std::string& conversation_id) override;
     [[nodiscard]] backend::CreateConversationInviteResult create_conversation_invite(

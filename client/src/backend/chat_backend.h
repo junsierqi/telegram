@@ -393,6 +393,14 @@ public:
     virtual ConversationActionResult join_channel(const std::string&) {
         return {false, {}, "unsupported", "Joining channels is unavailable."};
     }
+    virtual ConversationInviteSourceResult conversation_invite_source(
+        const std::string& conversation_id, const std::string& invite_id, const std::string& token) {
+        ConversationInviteSourceResult result;
+        result.error_code = "unsupported";
+        result.error_message = "Invitation sharing is unavailable.";
+        return result;
+    }
+
     virtual CreateConversationInviteResult ensure_primary_conversation_invite(const std::string&) {
         return {{false, "unsupported", "Primary invitations are unavailable."}, {}, {}};
     }
