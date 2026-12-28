@@ -99,7 +99,10 @@ def main() -> None:
                 if not request.exists() or answer.exists():
                     continue
                 try:
-                    assert request.read_text() == "owned-test-fixture\n"
+                    try:
+                        assert request.read_text() == "owned-test-fixture\n"
+                    except PermissionError:
+                        continue
                     if operation in ("revoke", "restore", "revoke-file", "restore-file"):
                         with (
                             app.state.account_settings_lock,
