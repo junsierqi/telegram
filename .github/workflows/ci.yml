@@ -90,6 +90,7 @@ jobs:
         run: |
           cmake -S client/core -B build-core -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
           cmake --build build-core --target client_core language_pack_sdk_test portable_tls_test story_management_test story_albums_test business_links_test primary_invite_sdk_test
+          cmake --build build-core --parallel 2
 
       - name: Verify standalone Business sharing through the real Python service
         run: python scripts/validate_business_link_sharing.py --sdk-binary build-core/business_links_test --evidence-dir artifacts/linux-business-sharing
@@ -215,7 +216,22 @@ jobs:
           python scripts/validate_notification_activity.py --binary build-linux/client/src/core/notification_activity_test --sdk-only
           python scripts/validate_session_end.py --binary build-linux/client/src/core/session_end_test --sdk-only
           python scripts/validate_session_resume.py --binary build-linux/client/src/core/session_resume_test --sdk-only
-          python scripts/_sweep_validators.py
+
+      - name: Validator sweep with built binaries
+        if: success() || failure()
+        run: python scripts/_sweep_validators.py --build-dir build-core --build-dir build-linux --evidence-root artifacts/linux-core-sweep --result-json artifacts/linux-core-results.json
+
+      - name: Retain standalone Core validator results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-noqt-validator-results
+          path: |
+            artifacts/linux-core-results.json
+            artifacts/linux-core-results-logs
+            artifacts/linux-core-sweep
+            build-core/CMakeCache.txt
+          if-no-files-found: warn
 
       - name: Retain standalone language SDK evidence
         if: always()
@@ -282,6 +298,12 @@ jobs:
           cmake -S . -B build-linux -GNinja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" 2>&1 | tee platform-configure.log
 
+      - name: Build all standalone Core acceptance targets
+        run: |
+          set -o pipefail
+          cmake -S client/core -B build-core -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE 2>&1 | tee platform-core-configure.log
+          cmake --build build-core --parallel 2 2>&1 | tee platform-core-build.log
+
       - name: Build Qt desktop + mobile + portable targets
         run: |
           set -o pipefail
@@ -292,6 +314,7 @@ jobs:
             story_management_test story_albums_test business_links_test language_pack_sdk_test language_resources_test portable_tls_test \
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke 2>&1 | tee platform-build.log
+          cmake --build build-linux --parallel 2 2>&1 | tee platform-all-build.log
 
       - name: Verify native compression and service SDK
         env:
@@ -447,6 +470,26 @@ jobs:
       - name: Verify mobile request lifetime with actual Qt bridge
         run: python scripts/validate_mobile_request_lifecycle.py --binary build-linux/client/src/mobile_request_lifecycle_test
 
+      - name: Validator sweep with built binaries
+        if: success() || failure()
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          python scripts/_sweep_validators.py --build-dir build-core --build-dir build-linux --qt-bin "$QT_ROOT_DIR/bin" --evidence-root artifacts/platform-sweep --result-json artifacts/platform-results.json 2>&1 | tee platform-validator-sweep.log
+
+      - name: Retain Linux validator results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-qt-validator-results
+          path: |
+            artifacts/platform-results.json
+            artifacts/platform-results-logs
+            artifacts/platform-sweep
+            build-core/CMakeCache.txt
+          if-no-files-found: warn
+
       - name: Retain Linux build and runtime evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -543,6 +586,12 @@ jobs:
             -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" 2>&1 | tee platform-configure.log
 
+      - name: Build all standalone Core acceptance targets
+        run: |
+          set -o pipefail
+          cmake -S client/core -B build-core -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" 2>&1 | tee platform-core-configure.log
+          cmake --build build-core --parallel 2 2>&1 | tee platform-core-build.log
+
       - name: Build Qt desktop + mobile + portable targets
         run: |
           set -o pipefail
@@ -552,6 +601,7 @@ jobs:
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke \
             app_desktop app_mobile 2>&1 | tee platform-build.log
+          cmake --build build-macos --parallel 2 2>&1 | tee platform-all-build.log
 
       - name: Verify macOS binary architectures
         run: |
@@ -703,6 +753,26 @@ jobs:
         run: |
           test -d build-macos/client/src/app_desktop.app
           test -d build-macos/client/src/app_mobile.app
+
+      - name: Validator sweep with built binaries
+        if: success() || failure()
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          python scripts/_sweep_validators.py --build-dir build-core --build-dir build-macos --qt-bin "$QT_ROOT_DIR/bin" --evidence-root artifacts/platform-sweep --result-json artifacts/platform-results.json 2>&1 | tee platform-validator-sweep.log
+
+      - name: Retain macOS validator results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-validator-results-${{ matrix.arch }}
+          path: |
+            artifacts/platform-results.json
+            artifacts/platform-results-logs
+            artifacts/platform-sweep
+            build-core/CMakeCache.txt
+          if-no-files-found: warn
 
       - name: Retain macOS build and runtime evidence
         if: always()
