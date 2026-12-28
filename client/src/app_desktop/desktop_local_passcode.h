@@ -13,6 +13,7 @@ struct LocalPasscodeSetup {
     QByteArray key;
 };
 
+[[nodiscard]] bool local_cache_protection_supported();
 [[nodiscard]] bool local_passcode_supported();
 [[nodiscard]] qint64 local_passcode_device_idle_ms();
 [[nodiscard]] std::optional<LocalPasscodeSetup> create_local_passcode(QStringView passcode, QByteArrayView existing_cache_key = {});

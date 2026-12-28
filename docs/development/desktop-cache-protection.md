@@ -26,6 +26,11 @@ first-time access to an unavailable credential service can wait for that deadlin
 POSIX local-passcode UI and device-idle handling remain unsupported by this
 change and require their own implementation and acceptance.
 
+Normal startup reads and restores an existing device-cache key record independently
+of local-passcode UI support. If the native credential store is unavailable, the
+original record is retained and a replacement key is refused. Unlock the native
+credential store and restart to retry recovery; the cache is not silently reset.
+
 `desktop_cache_protection_test` exercises real public cache APIs, a new process
 restoring the same device record, binary data, wrong-key/record/integrity rejection
 and exact owned credential cleanup. Linux additionally starts a child with a
@@ -46,3 +51,10 @@ API references:
 - [OpenSSL EVP authenticated encryption](https://docs.openssl.org/3.0/man3/EVP_EncryptInit/)
 - [libsecret password storage](https://gnome.pages.gitlab.gnome.org/libsecret/func.password_store_sync.html)
 - [Apple generic-password Keychain items](https://developer.apple.com/documentation/security/ksecclassgenericpassword)
+
+The compiled native-cache capability is separate from password-lock support.
+Saved-account availability, recovery protection, inactive-account saves and cache
+clearing use the cache capability on Windows, Linux and macOS. A missing native
+key on these platforms blocks a protected write or clear; it does not select a
+plaintext fallback. Password-lock UI, idle handling and their tests keep the
+original password capability and remain unavailable on POSIX.

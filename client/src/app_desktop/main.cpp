@@ -19686,7 +19686,7 @@ private:
         return !args_.ui_preview && !args_.gui_smoke &&
                (!args_.ui_workflow_smoke || args_.ui_account_recovery_smoke || (args_.ui_text_outbox_smoke || args_.ui_photo_album_outbox_smoke || args_.ui_photo_album_forward_smoke)
                    || (args_.ui_profile_stories_smoke && owned_recovery_cache_enabled()) || args_.ui_account_runtime_smoke) &&
-               desktop_ui::local_passcode_supported();
+               desktop_ui::local_cache_protection_supported();
     }
 
     desktop_ui::AccountRuntimes& account_runtimes() {
@@ -19892,7 +19892,7 @@ private:
         }
         const bool saved = !account_cache_key().isEmpty()
             ? write_protected_account_snapshot(session->store(), qstr(view.cache_file), account_cache_key())
-            : !desktop_ui::local_passcode_supported()
+            : !desktop_ui::local_cache_protection_supported()
                 && telegram_like::client::storage::save_chat_cache(session->store(), qstr(view.cache_file));
         if (saved) {
             runtime->locally_saved_draft_revision = session->store().local_drafts_revision();
@@ -20388,7 +20388,7 @@ private:
         request.cache.working_directory = cache_legacy_directory();
         request.cache.explicit_base = args_.cache_file_set ? std::optional<QString>(qstr(args_.cache_file)) : std::nullopt;
         request.cache.enabled = account_cache_enabled();
-        request.cache.require_protection = desktop_ui::local_passcode_supported();
+        request.cache.require_protection = desktop_ui::local_cache_protection_supported();
         request.cache.preferred_scope = account.cache_scope.empty()
             ? desktop_ui::legacy_account_cache_scope(account.connection, account.identifier) : qstr(account.cache_scope);
         request.cache.legacy_scopes = {request.cache.preferred_scope,
@@ -30444,15 +30444,20 @@ protected:
     }
 
     void initialize_local_passcode() {
-        if (args_.ui_preview || args_.gui_smoke || !desktop_ui::local_passcode_supported()) return;
-        connect(&local_idle_timer_, &QTimer::timeout, this, [this] {
-            const auto limit = qint64(local_auto_lock_minutes()) * 60'000;
-            if (local_unlock_time_.hasExpired(limit) && desktop_ui::local_passcode_device_idle_ms() >= limit)
-                lock_local_desktop();
-        });
+        if (args_.ui_preview || args_.gui_smoke) return;
+        if (desktop_ui::local_passcode_supported()) {
+            connect(&local_idle_timer_, &QTimer::timeout, this, [this] {
+                const auto limit = qint64(local_auto_lock_minutes()) * 60'000;
+                if (local_unlock_time_.hasExpired(limit) && desktop_ui::local_passcode_device_idle_ms() >= limit)
+                    lock_local_desktop();
+            });
+        }
         local_passcode_record_ = QSettings().value(local_passcode_record_key()).toByteArray();
         if (local_passcode_record_.isEmpty()) return;
         local_cache_key_ = desktop_ui::restore_local_cache_key(local_passcode_record_);
+        if (!desktop_ui::local_passcode_supported()) {
+            return;
+        }
         local_passcode_enabled_ = local_cache_key_.isEmpty();
         local_lock_button_->setVisible(local_passcode_enabled_);
         if (local_passcode_enabled_) lock_local_desktop();
@@ -80411,7 +80416,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         if (!active_cache_owner_key_.isEmpty() &&
             (QFileInfo(qstr(active_cache_file_)).isSymLink() ||
-             (desktop_ui::local_passcode_supported() && account_cache_key().size() != 32))) {
+             (desktop_ui::local_cache_protection_supported() && account_cache_key().size() != 32))) {
             return false;
         }
         QScopedValueRollback write_guard(cache_writes_blocked_, false);
@@ -80541,7 +80546,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         request.working_directory = cache_legacy_directory();
         request.explicit_base = args_.cache_file_set ? std::optional<QString>(qstr(args_.cache_file)) : std::nullopt;
         request.enabled = account_cache_enabled();
-        request.require_protection = desktop_ui::local_passcode_supported();
+        request.require_protection = desktop_ui::local_cache_protection_supported();
         request.preferred_scope = desktop_ui::account_cache_namespace(identity);
         if (load_saved_accounts()) {
             const auto previous = std::find_if(saved_accounts_.accounts.begin(), saved_accounts_.accounts.end(),

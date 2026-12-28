@@ -75,6 +75,14 @@ std::optional<QByteArray> protect_bytes(QByteArrayView data, QByteArrayView key,
 
 } // namespace
 
+bool local_cache_protection_supported() {
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool local_passcode_supported() {
 #ifdef Q_OS_WIN
     return true;
