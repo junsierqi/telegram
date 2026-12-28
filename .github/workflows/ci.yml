@@ -771,7 +771,7 @@ jobs:
         shell: cmd
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
-      - name: Build all targets
+      - name: Build desktop and selected Qt targets
         shell: cmd
         run: >-
           cmake --build build --config Release --target client_core mark_all_read_test chat_folder_membership_test notification_policy_test pin_notification_policy_test message_mentions_test message_mentions_transport_test conversation_preferences_test read_acknowledgement_queue_test snapshot_read_state_test account_session_test notification_tones_test reaction_notifications_test notification_activity_test session_end_test session_resume_test json_parser_test app_desktop_store_test
@@ -779,6 +779,13 @@ jobs:
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
           service_commands_test lottie_animation_test app_desktop_prepared_archive_test
           language_pack_sdk_test language_resources_test story_management_test story_albums_test business_links_test
+          call_authorization_test staged_attachment_download_test mobile_request_lifecycle_test
+
+      - name: Build Qt-independent Core targets
+        shell: cmd
+        run: |
+          cmake -S client/core -B build-core -G "Visual Studio 17 2022" -A x64 -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE || exit /b 1
+          cmake --build build-core --config Release --parallel 2 || exit /b 1
 
       - name: Validate Windows runtime package
         shell: pwsh
@@ -956,7 +963,7 @@ jobs:
       - name: Validator sweep with built binaries
         if: success() || failure()
         shell: cmd
-        run: python scripts\_sweep_validators.py --build-dir build --qt-bin "%QT_ROOT_DIR%\bin" --evidence-root artifacts\windows-sweep --result-json artifacts\windows-results.json
+        run: python scripts\_sweep_validators.py --build-dir build --build-dir build-core --qt-bin "%QT_ROOT_DIR%\bin" --evidence-root artifacts\windows-sweep --result-json artifacts\windows-results.json
 
       - name: Retain Windows validator results
         if: always()
