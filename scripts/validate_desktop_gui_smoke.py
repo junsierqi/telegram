@@ -30,6 +30,11 @@ import tempfile
 from pathlib import Path
 
 if __package__:
+    from ._desktop_runtime import require_qt_core
+else:
+    from _desktop_runtime import require_qt_core
+
+if __package__:
     from .validate_desktop_image_diff import DEFAULT_FILES
 else:
     from validate_desktop_image_diff import DEFAULT_FILES
@@ -77,8 +82,11 @@ def main() -> int:
     parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
     parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
     args = parser.parse_args()
-    if args.qt_bin and not (args.qt_bin / 'Qt6Core.dll').is_file():
-        parser.error('--qt-bin must contain Qt6Core.dll')
+    if args.qt_bin:
+        try:
+            require_qt_core(args.qt_bin)
+        except AssertionError as error:
+            parser.error(str(error))
     app_desktop = args.binary or next((p for p in _binary_candidates("app_desktop") if p.exists()), None)
     output_dir = args.output_dir.resolve()
     if output_dir == (REPO / "artifacts/desktop-reference-baseline").resolve():

@@ -11,6 +11,11 @@ import subprocess
 import tempfile
 import time
 if __package__:
+    from ._desktop_runtime import require_qt_core
+else:
+    from _desktop_runtime import require_qt_core
+
+if __package__:
     from .desktop_capture_diagnostics import preserve_failed_capture
 else:
     from desktop_capture_diagnostics import preserve_failed_capture
@@ -82,8 +87,11 @@ def main() -> int:
         parser.error('--cover-video-fixture requires --covers or --files and an existing local video')
     if args.covers and not args.cover_video_fixture:
         parser.error('--covers requires --cover-video-fixture')
-    if args.qt_bin and not (args.qt_bin / 'Qt6Core.dll').is_file():
-        parser.error('--qt-bin must contain Qt6Core.dll')
+    if args.qt_bin:
+        try:
+            require_qt_core(args.qt_bin)
+        except AssertionError as error:
+            parser.error(str(error))
     if args.timeout <= 0:
         parser.error('--timeout must be positive')
     if not .5 <= args.scale_factor <= 4:

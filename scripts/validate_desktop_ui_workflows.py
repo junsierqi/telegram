@@ -26,6 +26,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+from scripts._desktop_runtime import require_qt_core
 from scripts.validate_connection_resume import Peer
 from scripts.personal_channel_faults import personal_channel_faults
 from scripts.validate_sticker_library import DOCUMENT, WEBP, upload_sticker
@@ -53,8 +54,11 @@ def main() -> int:
     parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
     parser.add_argument("--app-timeout", type=int, default=120, help="Timeout for the combined desktop workflow process")
     args = parser.parse_args()
-    if args.qt_bin and not (args.qt_bin / 'Qt6Core.dll').is_file():
-        parser.error('--qt-bin must contain Qt6Core.dll')
+    if args.qt_bin:
+        try:
+            require_qt_core(args.qt_bin)
+        except AssertionError as error:
+            parser.error(str(error))
     candidates = [REPO / build / "client/src" / config / ("app_desktop" + extension)
                   for build in ("build-codex-verify", "build-ui-verify", "build-verify", "build", "build-linux", "build-wsl")
                   for config in ("Debug", "", "Release")
