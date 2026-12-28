@@ -194,7 +194,7 @@ def run_case(args) -> dict:
     assert row["text"] == edited_text and row.get("edited") is True
     assert restored.business_bots.get("u_alice")["edit_access_available"]
     assert runtime(restored)["next_edit_event_id"] == 1
-    frame = json.loads((evidence / "edit-frame.json").read_text())
+    frame = json.loads((evidence / "edit-frame.json").read_text(encoding="utf-8"))
     assert frame["message_id"] == row["message_id"] and frame["edited_text"] == row["text"]
     assert all(frame[key] for key in ("draft_preserved", "edited_role", "actual_ui_submit"))
     images = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in evidence.glob("*.png")}
