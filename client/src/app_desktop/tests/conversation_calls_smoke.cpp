@@ -66,9 +66,10 @@ void remote_action(const QString& output, const QString& name) {
             "Owned remote action marker could not be written");
     request.close();
     const auto result = QDir(output).filePath(name + ".result");
-    require(wait_for([&] { return QFile::exists(result); }), "Actual remote TCP action did not finish");
     QFile reply(result);
-    require(reply.open(QIODevice::ReadOnly) && reply.readAll() == "ok", "Actual remote TCP action failed");
+    require(wait_for([&] { return reply.isOpen() || reply.open(QIODevice::ReadOnly); }),
+            "Actual remote TCP action did not finish");
+    require(reply.isOpen() && reply.readAll() == "ok", "Actual remote TCP action failed");
 }
 
 void save_frame(QWidget* page, const QString& output, const QString& name) {
