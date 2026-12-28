@@ -209,6 +209,9 @@ bool AccountSession::settle_attachment_send(const std::string& scope, const chat
             || !chat::valid_pending_attachment_send(intent)) {
         return false;
     }
+    if (result.ok && !store_.attachment_comment_confirmed(*pending)) {
+        return false;
+    }
     return settle_send(scope, intent, result, true)
         && (!result.ok || !store_.pending_attachment_send(intent.conversation_id, intent.local_message_id));
 }

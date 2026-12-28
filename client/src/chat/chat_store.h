@@ -25,6 +25,13 @@ struct PhotoAlbumForwardCommentReference {
     bool operator==(const PhotoAlbumForwardCommentReference&) const = default;
 };
 
+struct AttachmentCommentReference {
+    std::string local_message_id;
+    std::string request_id;
+    std::string confirmed_message_id;
+    bool operator==(const AttachmentCommentReference&) const = default;
+};
+
 struct PendingPhotoAlbumForwardSource {
     std::string conversation_id;
     std::string message_id;
@@ -84,6 +91,7 @@ struct Message {
     int send_album_index{0};
     int send_album_size{0};
     std::optional<PendingPhotoAlbumForwardSource> send_forward_source;
+    std::optional<AttachmentCommentReference> send_attachment_comment;
 };
 
 // A copy of one original text intent; retries never read the current composer.
@@ -111,6 +119,7 @@ struct PendingAttachmentSend {
     long long size_bytes = 0;
     std::optional<media::DocumentMedia> document_media;
     std::string body_key;
+    std::optional<AttachmentCommentReference> comment;
 };
 
 [[nodiscard]] bool valid_pending_attachment_send(const PendingAttachmentSend& intent);
@@ -326,6 +335,11 @@ public:
         std::optional<media::DocumentMedia> document_media = std::nullopt);
     [[nodiscard]] std::optional<PendingAttachmentSend> pending_attachment_send(
         const std::string& conversation_id, const std::string& local_message_id) const;
+    [[nodiscard]] bool link_attachment_comment(const PendingAttachmentSend& photo, const PendingTextSend& comment);
+    [[nodiscard]] std::optional<PendingTextSend> pending_attachment_comment(const PendingAttachmentSend& photo) const;
+    [[nodiscard]] bool attachment_comment_confirmed(const PendingAttachmentSend& photo) const;
+    [[nodiscard]] std::vector<PendingAttachmentSend> unconfirmed_attachment_sends(const PendingTextSend& comment) const;
+    [[nodiscard]] bool rollback_pending_attachment_sends(const std::vector<PendingAttachmentSend>& photos);
     [[nodiscard]] std::optional<PendingAttachmentSend> retry_pending_attachment_send(
         const std::string& conversation_id, const std::string& local_message_id);
     [[nodiscard]] std::optional<PendingPhotoAlbumSend> add_pending_photo_album_send(
@@ -464,6 +478,7 @@ private:
         const PendingTextSend& comment) const;
     std::vector<PendingMessageForward> unconfirmed_message_forwards(const PendingTextSend& comment) const;
     bool cancel_pending_message_forward(const PendingMessageForward& intent, bool remove_comment);
+    void confirm_attachment_comments(const PendingTextSend& comment, const std::string& message_id);
     void confirm_photo_album_forward_comment(const PendingTextSend& comment, const std::string& message_id);
     bool cancel_photo_album_members(const std::string& conversation_id, const std::string& request_id,
         const std::vector<std::string>& local_message_ids);

@@ -196,6 +196,12 @@ public:
         result.error_message = "Checking these message recipients is unavailable with this provider.";
         return result;
     }
+    virtual TextSendPreflight preflight_photo_send(const PhotoSendPreflightRequest&) {
+        TextSendPreflight result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Checking these photo recipients is unavailable with this provider.";
+        return result;
+    }
     virtual MessageResult send_contact_card(const std::string&, const std::string&) {
         MessageResult result;
         result.error_code = "unsupported_provider";

@@ -2847,6 +2847,19 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
+        if message_type == MessageType.MESSAGE_PHOTO_PREFLIGHT_REQUEST:
+            try:
+                result = self.chat_service.preflight_photo(session.user_id, payload)
+                return make_response(
+                    MessageType.MESSAGE_PHOTO_PREFLIGHT_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type == MessageType.MESSAGE_TEXT_PREFLIGHT_REQUEST:
             try:
                 result = self.chat_service.preflight_text(session.user_id, payload)

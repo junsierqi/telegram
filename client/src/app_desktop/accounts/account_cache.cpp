@@ -167,12 +167,17 @@ bool retire_body(const QString& path, QString& error) {
 }
 
 QJsonObject body_identity(const std::string& scope, const chat::PendingAttachmentSend& intent) {
-    return {{"kind", "prepared_attachment_v1"}, {"scope", QString::fromStdString(scope)},
+    QJsonObject result{{"kind", "prepared_attachment_v1"}, {"scope", QString::fromStdString(scope)},
         {"actor", QString::fromStdString(intent.sender_user_id)},
         {"conversation_id", QString::fromStdString(intent.conversation_id)},
         {"local_message_id", QString::fromStdString(intent.local_message_id)},
         {"request_id", QString::fromStdString(intent.request_id)},
         {"size_bytes", static_cast<double>(intent.size_bytes)}};
+    if (intent.comment) {
+        result.insert("comment_local_message_id", QString::fromStdString(intent.comment->local_message_id));
+        result.insert("comment_request_id", QString::fromStdString(intent.comment->request_id));
+    }
+    return result;
 }
 
 QJsonObject album_body_identity(const chat::PendingPhotoAlbumSend& intent) {

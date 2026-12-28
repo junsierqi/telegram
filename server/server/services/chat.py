@@ -62,6 +62,7 @@ from ..protocol import (
     MessageDeleteBatchResponsePayload,
     MessageDeliverPayload,
     MessageTextPreflightRequestPayload,
+    MessagePhotoPreflightRequestPayload,
     MessageDescriptor,
     MessageEditedPayload,
     MessagePinUpdatedPayload,
@@ -561,9 +562,22 @@ class ChatService:
             required |= attachment_permission(filename, mime, message.get("document_media"))
         if not required:
             required = GroupPermission.TEXT
+        self._require_group_send_permission(
+            conversation, actor, required, now, enforce_interval=enforce_interval,
+        )
+
+    def _require_group_send_permission(
+        self, conversation: ConversationRecord, actor: str, required: GroupPermission, now: int,
+        *, enforce_interval: bool = True, message_count: int = 1,
+    ) -> None:
+        if (conversation.effective_peer_kind != "group" or not conversation.group_policy
+                or self._role_of(conversation, actor) in ("owner", "admin")):
+            return
         policy = self._group_policy(conversation)
         if (policy.allowed & required) != required:
             raise ServiceError(ErrorCode.GROUP_SEND_FORBIDDEN)
+        if policy.slowmode_seconds and message_count > 1:
+            raise ServiceError(ErrorCode.GROUP_SLOW_MODE, "Send one message at a time in this group.")
         if not enforce_interval or not policy.slowmode_seconds:
             return
         last_time = max((int(row.get("created_at_ms", 0)) for row in conversation.messages
@@ -1102,6 +1116,80 @@ class ChatService:
             request_id=request_id,
         )
 
+    @staticmethod
+    def _preflight_targets(targets_input: list[dict[str, str]]) -> list[tuple[str, str]]:
+        invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        if not isinstance(targets_input, list) or not 1 <= len(targets_input) <= 100:
+            raise invalid
+        targets = []
+        unique = set()
+        for target in targets_input:
+            if not isinstance(target, dict) or set(target) - {"conversation_id", "target_user_id"}:
+                raise invalid
+            key = (target.get("conversation_id", ""), target.get("target_user_id", ""))
+            if (any(not isinstance(value, str) or len(value) > 128 or "\0" in value for value in key)
+                    or bool(key[0]) == bool(key[1]) or key in unique):
+                raise invalid
+            unique.add(key)
+            targets.append(key)
+        return targets
+
+    def _preflight_conversation(
+        self, actor: str, conversation_id: str, target_user_id: str,
+    ) -> ConversationRecord:
+        if conversation_id:
+            conversation = self.require_message_delivery(conversation_id, actor)
+        else:
+            if target_user_id not in self._state.users:
+                raise ServiceError(ErrorCode.UNKNOWN_USER)
+            conversation = self._direct_conversation(actor, target_user_id)
+            if conversation is not None:
+                self.require_message_delivery(conversation.conversation_id, actor)
+            else:
+                conversation = ConversationRecord(
+                    conversation_id="", peer_kind="user",
+                    participant_user_ids=[actor] if actor == target_user_id else [actor, target_user_id],
+                )
+                self._require_private_delivery(conversation, actor)
+        return conversation
+
+    def preflight_photo(self, actor: str, request: MessagePhotoPreflightRequestPayload) -> dict:
+        """Read photo/comment authority without allocating chats, uploads or receipts."""
+        invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        targets = self._preflight_targets(request.targets)
+        if (not isinstance(request.filename, str) or not isinstance(request.mime_type, str)
+                or type(request.size_bytes) is not int
+                or not isinstance(request.caption, str) or not request.caption.strip()
+                or not isinstance(request.comment, str)
+                or (request.comment and not request.comment.strip())
+                or type(request.silent) is not bool
+                or type(request.scheduled_at_ms) is not int
+                or not 0 <= request.scheduled_at_ms <= 253_402_300_799_999):
+            raise invalid
+        validate_photo_metadata(request.filename, request.mime_type, request.size_bytes)
+        message_formatting(request.caption, {})
+        message_formatting(request.comment, {} if request.formatting is None else request.formatting)
+        required = GroupPermission.PHOTO
+        if request.comment:
+            required |= GroupPermission.TEXT
+        checks = []
+        with self.message_mutation():
+            now = self._now_ms()
+            for conversation_id, target_user_id in targets:
+                row = {"conversation_id": conversation_id, "target_user_id": target_user_id,
+                       "allowed": True, "error_code": "", "error_message": ""}
+                try:
+                    conversation = self._preflight_conversation(actor, conversation_id, target_user_id)
+                    self.message_privacy.require_delivery(conversation, actor)
+                    self._require_group_send_permission(
+                        conversation, actor, required, now,
+                        enforce_interval=True, message_count=2 if request.comment else 1,
+                    )
+                except ServiceError as error:
+                    row.update(allowed=False, error_code=error.code.value, error_message=error.human_message)
+                checks.append(row)
+        return {"checks": checks}
+
     def preflight_text(self, actor: str, request: MessageTextPreflightRequestPayload) -> dict:
         """Check original text targets without opening chats or allocating send state."""
         invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
@@ -1119,17 +1207,7 @@ class ChatService:
             raise invalid
         # Even a plain comment uses the existing UTF-16 text/range limits.
         message_formatting(request.text, {} if request.formatting is None else request.formatting)
-        targets = []
-        unique = set()
-        for target in request.targets:
-            if not isinstance(target, dict) or set(target) - {"conversation_id", "target_user_id"}:
-                raise invalid
-            key = (target.get("conversation_id", ""), target.get("target_user_id", ""))
-            if (any(not isinstance(value, str) or len(value) > 128 or "\0" in value for value in key)
-                    or bool(key[0]) == bool(key[1]) or key in unique):
-                raise invalid
-            unique.add(key)
-            targets.append(key)
+        targets = self._preflight_targets(request.targets)
         checks = []
         # This established guard orders policy domains before persistence. None
         # of the checks below stores a receipt, message, draft or slow-mode state.
@@ -1139,20 +1217,7 @@ class ChatService:
                 row = {"conversation_id": conversation_id, "target_user_id": target_user_id,
                        "allowed": True, "error_code": "", "error_message": ""}
                 try:
-                    if conversation_id:
-                        conversation = self.require_message_delivery(conversation_id, actor)
-                    else:
-                        if target_user_id not in self._state.users:
-                            raise ServiceError(ErrorCode.UNKNOWN_USER)
-                        conversation = self._direct_conversation(actor, target_user_id)
-                        if conversation is not None:
-                            self.require_message_delivery(conversation.conversation_id, actor)
-                        else:
-                            conversation = ConversationRecord(
-                                conversation_id="", peer_kind="user",
-                                participant_user_ids=[actor] if actor == target_user_id else [actor, target_user_id],
-                            )
-                            self._require_private_delivery(conversation, actor)
+                    conversation = self._preflight_conversation(actor, conversation_id, target_user_id)
                     self._require_schedule_repeat(actor, period)
                     if request.reply_to_message_id:
                         reply = self._find_visible_message(conversation, request.reply_to_message_id, actor)

@@ -514,6 +514,9 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
     return c;
 }
 
+bool valid_response_context(const std::string& response,
+    const std::string& actor, const std::string& session);
+
 }  // namespace
 
 static std::optional<JsonObject> parse_domain_response(
@@ -1259,13 +1262,88 @@ backend::TextSendPreflight ControlPlaneClient::preflight_text_send(
         + ",\"scheduled_at_ms\":" + std::to_string(options.scheduled_at_ms)
         + ",\"schedule_repeat_period\":" + std::to_string(options.schedule_repeat_period)
         + ",\"clear_draft\":" + (options.clear_draft ? "true" : "false") + '}';
+    return request_send_preflight("message_text_preflight_request", "message_text_preflight_response",
+        request, targets);
+}
+
+backend::TextSendPreflight ControlPlaneClient::preflight_photo_send(
+        const backend::PhotoSendPreflightRequest& input) {
+    backend::TextSendPreflight result;
+    const auto reject = [&](const std::string& code) {
+        result.error_code = code;
+        return result;
+    };
+    if (input.targets.empty() || input.targets.size() > 100 || input.caption.empty()
+            || input.filename.empty() || input.filename.find_first_of("/\\") != std::string::npos
+            || input.filename.find('\0') != std::string::npos
+            || input.mime_type != "image/png"
+            || input.size_bytes <= 0 || input.size_bytes > media::photo_max_bytes
+            || input.scheduled_at_ms < 0 || input.scheduled_at_ms > 253402300799999LL) {
+        return reject("invalid_input_payload");
+    }
+    backend::MessageSendOptions media_options;
+    media_options.media_clear_draft = false;
+    media_options.silent = input.silent;
+    media_options.scheduled_at_ms = input.scheduled_at_ms;
+    auto support = check_send_support(media_options, SendCapabilityMode::ReliableMedia);
+    if (support.ok && !input.comment.empty()) {
+        auto comment_options = media_options;
+        comment_options.media_clear_draft.reset();
+        comment_options.clear_draft = false;
+        support = check_send_support(comment_options, SendCapabilityMode::Text);
+    }
+    if (!support.ok) {
+        static_cast<backend::AckResult&>(result) = support;
+        return result;
+    }
+    std::set<std::pair<std::string, std::string>> unique;
+    std::string request = "{\"targets\":[";
+    for (const auto& target : input.targets) {
+        const auto valid = [](const std::string& id) {
+            return id.size() <= 128 && id.find('\0') == std::string::npos;
+        };
+        if (!valid(target.conversation_id) || !valid(target.target_user_id)
+                || target.conversation_id.empty() == target.target_user_id.empty()
+                || !unique.emplace(target.conversation_id, target.target_user_id).second) {
+            return reject("invalid_input_payload");
+        }
+        if (unique.size() > 1) {
+            request += ',';
+        }
+        request += "{\"conversation_id\":" + quote(target.conversation_id)
+            + ",\"target_user_id\":" + quote(target.target_user_id) + '}';
+    }
+    std::ostringstream formatting;
+    write_text_formatting(formatting, input.formatting, [](auto& out, const auto& value) { out << quote(value); });
+    request += "],\"filename\":" + quote(input.filename) + ",\"mime_type\":" + quote(input.mime_type)
+        + ",\"size_bytes\":" + std::to_string(input.size_bytes) + ",\"caption\":" + quote(input.caption)
+        + ",\"comment\":" + quote(input.comment) + ",\"formatting\":" + formatting.str()
+        + ",\"silent\":" + (input.silent ? "true" : "false")
+        + ",\"scheduled_at_ms\":" + std::to_string(input.scheduled_at_ms) + '}';
+    return request_send_preflight("message_photo_preflight_request", "message_photo_preflight_response",
+        request, input.targets);
+}
+
+backend::TextSendPreflight ControlPlaneClient::request_send_preflight(
+        const std::string& request_type, const std::string& response_type,
+        const std::string& request, const std::vector<backend::TextSendTarget>& targets) {
+    backend::TextSendPreflight result;
+    const auto rejected = [](const std::string& code) {
+        backend::TextSendPreflight error;
+        error.error_code = code;
+        return error;
+    };
     const auto actor = user_id_;
     const auto session = session_id_;
     if (actor.empty() || session.empty()) {
         return rejected("invalid_session");
     }
-    const auto payload = parse_domain_response(send_and_wait("message_text_preflight_request", request),
-        "message_text_preflight_response", result);
+    const auto response = send_and_wait(request_type, request);
+    if (response && (!valid_response_context(*response, actor, session)
+            || (extract_type(*response) != response_type && extract_type(*response) != "error"))) {
+        return rejected("bad_response");
+    }
+    const auto payload = parse_domain_response(response, response_type, result);
     if (!payload) {
         return result;
     }

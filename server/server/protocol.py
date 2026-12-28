@@ -457,6 +457,8 @@ class MessageType(StrEnum):
     MESSAGE_SEND_FORMATTED = "message_send_formatted"
     MESSAGE_TEXT_PREFLIGHT_REQUEST = "message_text_preflight_request"
     MESSAGE_TEXT_PREFLIGHT_RESPONSE = "message_text_preflight_response"
+    MESSAGE_PHOTO_PREFLIGHT_REQUEST = "message_photo_preflight_request"
+    MESSAGE_PHOTO_PREFLIGHT_RESPONSE = "message_photo_preflight_response"
     SCHEDULED_MESSAGES_LIST_REQUEST = "scheduled_messages_list_request"
     SCHEDULED_MESSAGES_RESPONSE = "scheduled_messages_response"
     SCHEDULED_MESSAGE_RESCHEDULE_REQUEST = "scheduled_message_reschedule_request"
@@ -1187,6 +1189,19 @@ class MessageTextPreflightRequestPayload:
     formatting: dict[str, Any] | None = None
     schedule_repeat_period: int = 0
     clear_draft: bool = False
+
+
+@dataclass(slots=True)
+class MessagePhotoPreflightRequestPayload:
+    targets: list[dict[str, str]]
+    filename: str
+    mime_type: str
+    size_bytes: int
+    caption: str
+    comment: str = ""
+    formatting: dict[str, Any] | None = None
+    silent: bool = False
+    scheduled_at_ms: int = 0
 
 
 @dataclass(slots=True)
@@ -4451,6 +4466,14 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return DeviceTrustUpdateRequestPayload(
             device_id=payload["device_id"],
             trusted=bool(payload["trusted"]),
+        )
+    if message_type == MessageType.MESSAGE_PHOTO_PREFLIGHT_REQUEST:
+        return MessagePhotoPreflightRequestPayload(
+            targets=payload.get("targets", []), filename=payload.get("filename", ""),
+            mime_type=payload.get("mime_type", ""), size_bytes=payload.get("size_bytes", 0),
+            caption=payload.get("caption", ""), comment=payload.get("comment", ""),
+            formatting=payload.get("formatting"), silent=payload.get("silent", False),
+            scheduled_at_ms=payload.get("scheduled_at_ms", 0),
         )
     if message_type == MessageType.MESSAGE_TEXT_PREFLIGHT_REQUEST:
         return MessageTextPreflightRequestPayload(

@@ -73,14 +73,31 @@ SourceLink read_source(backend::ChatBackend& provider, const LinkSharingControll
 backend::AckResult check_targets(backend::ChatBackend& provider,
     const std::vector<Recipient>& recipients, const std::string& text,
     const backend::MessageSendOptions& options, const backend::TextFormatting& formatting,
-    std::vector<Recipient>* allowed = nullptr) {
+    std::vector<Recipient>* allowed = nullptr,
+    const LinkSharingController::PhotoContent* photo = nullptr) {
     for (std::size_t offset = 0; offset < recipients.size(); offset += 100) {
         std::vector<backend::TextSendTarget> batch;
         const auto end = (std::min)(offset + 100, recipients.size());
         for (auto index = offset; index < end; ++index) {
             batch.push_back(recipients[index].target);
         }
-        const auto result = provider.preflight_text_send(batch, text, options, formatting);
+        backend::TextSendPreflight result;
+        if (photo) {
+            backend::PhotoSendPreflightRequest request;
+            request.targets = std::move(batch);
+            request.filename = photo->filename;
+            request.mime_type = photo->mime_type;
+            request.size_bytes = photo->size_bytes;
+            request.caption = photo->captured_url;
+            request.comment = text;
+            request.formatting = formatting;
+            request.silent = options.silent;
+            request.scheduled_at_ms = options.scheduled_at_ms;
+            result = provider.preflight_photo_send(request);
+            batch = std::move(request.targets);
+        } else {
+            result = provider.preflight_text_send(batch, text, options, formatting);
+        }
         if (!result.ok) {
             return {false, result.error_code, result.error_message};
         }
@@ -173,6 +190,13 @@ LinkSharingController::LinkSharingController(QObject* parent,
         : "projectInvitationLinkSharingController");
 }
 
+LinkSharingController::LinkSharingController(QObject* parent,
+    std::shared_ptr<backend::ChatBackend> provider, Source source, std::function<bool()> context_valid,
+    PhotoContent photo)
+    : LinkSharingController(parent, std::move(provider), std::move(source), std::move(context_valid)) {
+    photo_ = std::move(photo);
+}
+
 LinkSharingController::~LinkSharingController() {
     requests_.invalidate();
     cancelled_->store(true);
@@ -201,12 +225,16 @@ void LinkSharingController::load() {
     }
     set_busy(true);
     const auto token = requests_.capture();
-    requests_.run([this, token, provider = provider_, source = source_, actor = actor_] {
+    requests_.run([this, token, provider = provider_, source = source_, actor = actor_, photo = photo_] {
         const auto link = read_source(*provider, source);
         backend::AckResult status{link.ok, link.error_code, link.error_message};
         std::vector<Recipient> recipients;
         std::vector<std::string> blocked;
-        if (link.ok) {
+        if (link.ok && photo && (source.domain != Domain::BusinessChatLink
+                || photo->captured_url != link.url)) {
+            status = {false, "business_link_changed", "This QR link changed. Reopen QR Code to render it again."};
+        }
+        if (status.ok) {
             const auto contacts = provider->list_contacts();
             const auto blocked_users = provider->list_blocked_users();
             const auto sync = provider->conversation_sync();
@@ -219,7 +247,8 @@ void LinkSharingController::load() {
                 const auto all = collect_recipients(sync, contacts, actor, blocked);
                 backend::MessageSendOptions options;
                 options.clear_draft = false;
-                status = check_targets(*provider, all, link.url, options, {}, &recipients);
+                status = check_targets(*provider, all, photo ? std::string{} : link.url, options, {},
+                    &recipients, photo ? &*photo : nullptr);
             }
         }
         async::QtRequestContext::post(token, [this, status, link, recipients = std::move(recipients),
@@ -301,7 +330,7 @@ void LinkSharingController::begin_search() {
     search_pending_ = true;
     const auto token = requests_.capture();
     requests_.run([this, token, provider = provider_, query = query_, revision = query_revision_,
-                     existing = recipients_, blocked = blocked_, url = url_] {
+                     existing = recipients_, blocked = blocked_, url = url_, photo = photo_] {
         const auto result = provider->search_users(query, 100);
         std::vector<Recipient> matches;
         std::set<std::string> seen;
@@ -329,7 +358,8 @@ void LinkSharingController::begin_search() {
         backend::MessageSendOptions options;
         options.clear_draft = false;
         std::vector<Recipient> allowed;
-        const auto status = result.ok ? check_targets(*provider, matches, url, options, {}, &allowed)
+        const auto status = result.ok ? check_targets(*provider, matches, photo ? std::string{} : url,
+            options, {}, &allowed, photo ? &*photo : nullptr)
             : backend::AckResult{false, result.error_code, result.error_message};
         async::QtRequestContext::post(token, [this, revision, allowed = std::move(allowed), status]() mutable {
             if (!valid()) {
@@ -372,14 +402,16 @@ void LinkSharingController::prepare(std::vector<Recipient> recipients, std::stri
     set_busy(true);
     const auto token = requests_.capture();
     requests_.run([this, token, provider = provider_, source = source_, url = url_,
-                     revision = query_revision_,
+                     revision = query_revision_, photo = photo_,
                      recipients = std::move(recipients), comment = std::move(comment), formatting = std::move(formatting),
                      options, complete = std::move(complete)]() mutable {
         Prepared result;
         result.options = options;
         result.options.clear_draft = false;
-        result.text = url + (comment.empty() ? std::string{} : "\n" + comment);
-        const auto shift = static_cast<int>(url.size() + (comment.empty() ? 0 : 1));
+        result.photo = photo.has_value();
+        result.caption = photo ? url : std::string{};
+        result.text = photo ? comment : url + (comment.empty() ? std::string{} : "\n" + comment);
+        const auto shift = photo ? 0 : static_cast<int>(url.size() + (comment.empty() ? 0 : 1));
         for (auto& span : formatting.spans) {
             span.offset += shift;
         }
@@ -413,7 +445,8 @@ void LinkSharingController::prepare(std::vector<Recipient> recipients, std::stri
             }
         }
         if (status.ok) {
-            status = check_targets(*provider, recipients, result.text, result.options, result.formatting);
+            status = check_targets(*provider, recipients, result.text, result.options, result.formatting,
+                nullptr, photo ? &*photo : nullptr);
         }
         static_cast<backend::AckResult&>(result) = status;
         result.recipients = std::move(recipients);

@@ -325,10 +325,63 @@ void prepared_album_body_checks() {
     }
 }
 
+void attachment_comment_body_checks() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "Owned QR body directory failed");
+    const auto path = directory.filePath("account.cache");
+    auto store = fixture("owned-qr-body-scope", "u_alice");
+    const auto bytes = QByteArray::fromBase64(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1kAAAAASUVORK5CYII=");
+    backend::MessageSendOptions text_options;
+    text_options.clear_draft = false;
+    const auto comments = store.add_pending_text_send_batch({"cache-room"}, "Original QR comment", text_options);
+    backend::MessageSendOptions photo_options;
+    photo_options.media_clear_draft = false;
+    const auto local = store.add_pending_attachment_send("cache-room", "telegram-like://business/original",
+        "qr-code.png", "image/png", bytes.size(), photo_options);
+    auto photo = store.pending_attachment_send("cache-room", local);
+    require(photo && comments.size() == 1 && store.link_attachment_comment(*photo, comments[0]),
+        "Owned photo/comment could not be linked");
+    photo = store.pending_attachment_send("cache-room", local);
+    const auto key = desktop::create_local_cache_key();
+    require(photo && desktop::save_prepared_attachment_body(path, store.account_scope(), *photo, bytes, key)
+        == desktop::CachePublishResult::Published, "Owned dependent photo was not protected");
+    require(desktop::read_prepared_attachment_body(path, store.account_scope(), *photo, key) == bytes,
+        "Original dependent PNG could not be read");
+    auto confirmed = *photo;
+    confirmed.comment->confirmed_message_id = "original-comment-ack";
+    require(desktop::read_prepared_attachment_body(path, store.account_scope(), confirmed, key) == bytes
+        && desktop::save_prepared_attachment_body(path, store.account_scope(), confirmed, bytes, key)
+            == desktop::CachePublishResult::Existing,
+        "Mutable comment confirmation changed the protected original identity");
+    auto changed = *photo;
+    changed.comment->request_id += "_other";
+    require(!desktop::read_prepared_attachment_body(path, store.account_scope(), changed, key)
+        && desktop::save_prepared_attachment_body(path, store.account_scope(), changed, bytes, key)
+            == desktop::CachePublishResult::Failed
+        && desktop::read_prepared_attachment_body(path, store.account_scope(), *photo, key) == bytes,
+        "Another comment identity opened or replaced the original photo");
+    changed = *photo;
+    changed.comment->local_message_id = "local_999999";
+    require(!desktop::read_prepared_attachment_body(path, store.account_scope(), changed, key),
+        "Different original comment row opened protected PNG");
+    write(path, desktop::protect_local_cache(encode(store), key));
+    require(desktop::prune_prepared_attachment_bodies(path, store)
+        && desktop::read_prepared_attachment_body(path, store.account_scope(), *photo, key) == bytes,
+        "Pending tagged photo was pruned");
+    require(store.rollback_pending_attachment_sends({*photo}) && store.rollback_pending_text_send_batch(comments),
+        "Owned refused QR admission did not roll back");
+    write(path, desktop::protect_local_cache(encode(store), key));
+    require(desktop::prune_prepared_attachment_bodies(path, store)
+        && !desktop::read_prepared_attachment_body(path, store.account_scope(), *photo, key),
+        "Saved rollback retained an unreferenced owned photo body");
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
         prepared_body_checks();
+        attachment_comment_body_checks();
         prepared_album_body_checks();
         require(argc == 2 && QDir::isAbsolutePath(app.arguments()[1]), "Expected owned artifact directory");
         QTemporaryDir temporary(QDir(app.arguments()[1]).filePath("account-cache-XXXXXX"));

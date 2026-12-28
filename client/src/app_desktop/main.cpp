@@ -561,6 +561,7 @@ struct Args {
     bool ui_saved_groups_smoke = false;
     bool ui_profile_stories_smoke = false;
     bool ui_business_link_sharing_smoke = false;
+    bool ui_business_qr_sharing_smoke = false;
     bool ui_invitation_link_sharing_smoke = false;
     bool ui_channel_creation_smoke = false;
     bool ui_template_voice_smoke = false;
@@ -3996,6 +3997,10 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.ui_workflow_smoke = true;
             out.ui_profile_stories_smoke = true;
             out.ui_invitation_link_sharing_smoke = true;
+        } else if (arg == "--ui-business-qr-sharing-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_profile_stories_smoke = true;
+            out.ui_business_qr_sharing_smoke = true;
         } else if (arg == "--ui-business-link-sharing-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_profile_stories_smoke = true;
@@ -4474,7 +4479,12 @@ protected:
         if(event->type()==QEvent::MouseButtonPress&&dismiss)dismiss();return false;
     }
 };
-struct NativePeerQrState {QString link,about,username,title;std::string target;bool own=false;};
+struct NativePeerQrState {
+    QString link, about, username, title;
+    std::string target;
+    bool own = false;
+    std::optional<desktop_ui::LinkSharingController::Source> share_source;
+};
 
 class NativeShareRecipient final : public QAbstractButton {
 public:
@@ -16252,7 +16262,7 @@ private:
         const auto alive=[page=QPointer<QDialog>(dialog),valid]{return page&&valid();};
         auto* close=new NativePeerQrControl<QToolButton>("compose_close","Close",surface);close->setObjectName("inviteQrClose");close->move(334,16);QObject::connect(close,&QToolButton::clicked,dialog,&QDialog::reject);
         auto* copy=new NativePeerQrControl<QPushButton>("copy","Copy",surface);copy->setObjectName("inviteQrCopy");copy->setAutoDefault(false);
-        auto* share=new NativePeerQrControl<QPushButton>("share","Share",surface);share->setObjectName("inviteQrShare");share->setAutoDefault(false);if(!desktop_ui::is_preview_backend(*provider)){share->setEnabled(false);share->setToolTip("Sharing QR images is unavailable for this provider.");share->setAccessibleDescription(share->toolTip());}
+        auto* share=new NativePeerQrControl<QPushButton>("share","Share",surface);share->setObjectName("inviteQrShare");share->setAutoDefault(false);if(!desktop_ui::is_preview_backend(*provider) && !state->share_source){share->setEnabled(false);share->setToolTip("Sharing QR images is unavailable for this provider.");share->setAccessibleDescription(share->toolTip());}
         if(!state->title.isEmpty()){auto* title=new QLabel(state->title,surface);title->setObjectName("peerQrTitle");QFont font("Open Sans");font.setPixelSize(16);font.setWeight(QFont::DemiBold);title->setFont(font);title->setStyleSheet("background:transparent;color:white;");title->setGeometry(24,16+(40-QFontMetrics(font).height())/2,294,QFontMetrics(font).height());}
         auto* free=new desktop_ui::NativeFreeQrController(dialog);free->setObjectName("peerQrFreeController");free->contextValid=alive;
         auto* own=new desktop_ui::NativeOwnQrLinkController(dialog);own->setObjectName("peerQrOwnController");own->contextValid=alive;
@@ -16305,7 +16315,43 @@ private:
             });
         };
         QObject::connect(copy,&QPushButton::clicked,dialog,[this,dialog,render,copy]{render(copy,[this,dialog](QImage image){QApplication::clipboard()->setImage(image);show_native_toast("QR Code copied to clipboard.",dialog);});});
-        QObject::connect(share,&QPushButton::clicked,dialog,[this,render,current,free,provider,dialog,share]{render(share,[this,current,free,provider,dialog](QImage image){auto owner=std::make_shared<NativeInvitePageContext>();owner->page=dialog;owner->provider=provider;owner->sharedImage=std::move(image);const auto link=free->value().link;const auto generation=free->value().generation;owner->valid=[current,free=QPointer<desktop_ui::NativeFreeQrController>(free),link,generation]{return current()&&free&&free->imageUsable()&&free->value().link==link&&free->value().generation==generation;};desktop_ui::PreviewInviteLink value;value.url=str(link);show_invite_share_dialog(owner,value);});});
+        QObject::connect(share, &QPushButton::clicked, dialog,
+            [this, render, current, free, provider, dialog, share, state] {
+                render(share, [this, current, free, provider, dialog, state](QImage image) {
+                    const auto link = free->value().link;
+                    const auto generation = free->value().generation;
+                    const auto valid = [current, free = QPointer<desktop_ui::NativeFreeQrController>(free), link, generation] {
+                        return current() && free && free->imageUsable() && free->value().link == link
+                            && free->value().generation == generation;
+                    };
+                    if (!desktop_ui::is_preview_backend(*provider) && state->share_source) {
+                        QByteArray png;
+                        QBuffer encoded(&png);
+                        if (!encoded.open(QIODevice::WriteOnly) || !image.save(&encoded, "PNG")
+                                || png.isEmpty() || png.size() > client_media::photo_max_bytes
+                                || state->link != link) {
+                            show_native_toast("This QR image could not be prepared. Render it again.", dialog);
+                            return;
+                        }
+                        if (args_.ui_business_qr_sharing_smoke) {
+                            QFile witness(QDir(qstr(args_.smoke_save_dir)).filePath("qr-frozen.png"));
+                            if (!witness.open(QIODevice::WriteOnly) || witness.write(png) != png.size()) {
+                                throw std::runtime_error("Actual frozen QR witness could not be saved");
+                            }
+                        }
+                        show_project_link_share(dialog, valid, *state->share_source, std::move(png), str(link));
+                        return;
+                    }
+                    auto owner = std::make_shared<NativeInvitePageContext>();
+                    owner->page = dialog;
+                    owner->provider = provider;
+                    owner->sharedImage = std::move(image);
+                    owner->valid = valid;
+                    desktop_ui::PreviewInviteLink value;
+                    value.url = str(link);
+                    show_invite_share_dialog(owner, value);
+                });
+            });
                 const auto refresh=[this,state,provider,actor,own,free,alive]{if(!alive()||!state->own)return;desktop_ui::NativeOwnQrInput input;const auto handle=account_username();input.username=handle.isEmpty()?QString():"@"+handle;input.usernameLink=handle.isEmpty()?QString():args_.ui_preview||args_.gui_smoke?"https://t.me/"+handle:"telegram-like://user/"+QString::fromUtf8(QUrl::toPercentEncoding(handle));const auto metadata=desktop_ui::preview_own_qr_metadata(*provider,actor);if(metadata){input.phone=qstr(metadata->phone);input.phoneLabel=qstr(metadata->phone_label);input.phoneLink="https://t.me/+"+input.phone;const auto privacy=[](desktop_ui::PreviewQrPrivacy value){return value==desktop_ui::PreviewQrPrivacy::Nobody?desktop_ui::NativeQrPrivacy::Nobody:value==desktop_ui::PreviewQrPrivacy::Contacts?desktop_ui::NativeQrPrivacy::Contacts:desktop_ui::NativeQrPrivacy::Everyone;};if(metadata->phone_privacy)input.phonePrivacy=privacy(*metadata->phone_privacy);if(metadata->added_by_phone_privacy)input.addedByPhonePrivacy=privacy(*metadata->added_by_phone_privacy);if(free->value().price!=metadata->message_price)free->setPrice(metadata->message_price);}own->updateInput(std::move(input));};
         if(state->own)refresh();else{desktop_ui::NativeOwnQrLink plain;plain.kind=desktop_ui::NativeOwnQrLinkKind::Username;plain.link=state->link;plain.label=state->username;free->setPlain(plain);}
         relayout();*appearanceLayout=setup_native_qr_appearance(dialog,surface,copy,share,close,pillWidget,state,current);dialog->resize(390,qMin(surface->height(),qMax(260,height()-100)));present_dialog(dialog);
@@ -16431,14 +16477,89 @@ private:
             desktop_ui::LinkSharingController::Source{domain, std::move(owner), std::move(source_id), {}, {}});
     }
 
+    bool admit_qr_photo_shares(const std::vector<std::string>& targets,
+            const desktop_ui::LinkSharingController::Prepared& prepared, const QByteArray& png) {
+        using PhotoIntent = telegram_like::client::chat::PendingAttachmentSend;
+        if (active_cache_file_.empty() || account_cache_key().size() != 32 || !prepared.photo
+                || png.isEmpty() || png.size() > client_media::photo_max_bytes) {
+            return false;
+        }
+        const auto path = qstr(active_cache_file_);
+        const auto key = account_cache_key();
+        const auto scope = store_.account_scope();
+        const auto comments = prepared.text.empty() ? std::vector<PendingTextSend>{}
+            : store_.add_pending_text_send_batch(targets, prepared.text, prepared.options, prepared.formatting);
+        if (!prepared.text.empty() && comments.size() != targets.size()) {
+            return false;
+        }
+        auto media_options = prepared.options;
+        media_options.clear_draft = true;
+        media_options.media_clear_draft = false;
+        std::vector<PhotoIntent> photos;
+        std::vector<PhotoIntent> published;
+        bool admitted = true;
+        for (std::size_t index = 0; index < targets.size(); ++index) {
+            const auto local = store_.add_pending_attachment_send(targets[index], prepared.caption,
+                "qr-code.png", "image/png", png.size(), media_options);
+            auto photo = store_.pending_attachment_send(targets[index], local);
+            if (!photo) {
+                admitted = false;
+                break;
+            }
+            photos.push_back(*photo);
+            if (!comments.empty()) {
+                if (!store_.link_attachment_comment(*photo, comments[index])) {
+                    admitted = false;
+                    break;
+                }
+                photo = store_.pending_attachment_send(targets[index], local);
+                photos.back() = *photo;
+            }
+        }
+        if (admitted) {
+            for (const auto& photo : photos) {
+                const auto result = desktop_ui::save_prepared_attachment_body(path, scope, photo, png, key);
+                if (result == desktop_ui::CachePublishResult::Failed) {
+                    admitted = false;
+                    break;
+                }
+                if (result == desktop_ui::CachePublishResult::Published) {
+                    published.push_back(photo);
+                }
+            }
+        }
+        if (!admitted || !save_cache()) {
+            if (!photos.empty()) {
+                (void)store_.rollback_pending_attachment_sends(photos);
+            }
+            if (!comments.empty()) {
+                (void)store_.rollback_pending_text_send_batch(comments);
+            }
+            for (const auto& photo : published) {
+                (void)desktop_ui::discard_prepared_attachment_body(path, scope, photo);
+            }
+            render_store();
+            return false;
+        }
+        capture_active_account_runtime();
+        render_store();
+        for (const auto& photo : photos) {
+            account_domain()->dispatch_qr_photo(client_, scope, photo, path, key);
+        }
+        return true;
+    }
+
     void show_project_link_share(QDialog* parent, std::function<bool()> parent_valid,
-        desktop_ui::LinkSharingController::Source source) {
+        desktop_ui::LinkSharingController::Source source,
+ QByteArray photo = {}, std::string photo_url = {}) {
         if (!parent || !parent_valid() || !uses_project_text_outbox()) {
             return;
         }
         using Sharing = desktop_ui::LinkSharingController;
         const auto domain = source.domain;
-        const auto prefix = domain == Sharing::Domain::StoryAlbum ? QString("storyAlbumShare")
+        const bool photo_mode = !photo.isEmpty();
+        const auto prefix = photo_mode ? QString("businessQrShare")
+            : domain == Sharing::Domain::StoryAlbum ? QString("storyAlbumShare")
             : domain == Sharing::Domain::BusinessChatLink ? QString("businessLinkShare") : QString("invitationLinkShare");
         const auto copied_text = domain == Sharing::Domain::BusinessChatLink
             ? desktop_ui::nativeBusinessLabel("lng_chat_link_copied") : QString("Link copied");
@@ -16479,7 +16600,10 @@ private:
             return dialog && valid() && dialog->isVisible() && modal_host_
                 && modal_host_->activeDialog() == dialog;
         };
-        Sharing* controller = domain == Sharing::Domain::StoryAlbum
+        Sharing* controller = photo_mode
+            ? new Sharing(view.dialog, provider, source, valid,
+                Sharing::PhotoContent{photo_url, "qr-code.png", "image/png", photo.size()})
+            : domain == Sharing::Domain::StoryAlbum
             ? static_cast<Sharing*>(new desktop_ui::StoryAlbumSharingController(
                 view.dialog, provider, source.owner, source.id, valid))
             : new Sharing(view.dialog, provider, std::move(source), valid);
@@ -16495,12 +16619,12 @@ private:
             view.error->setText(message);
             view.error->setVisible(!message.isEmpty());
         };
-        const auto refresh = [this, view, state, controller] {
+        const auto refresh = [this, view, state, controller, photo_mode] {
             const bool chosen = !view.selected->selectedItems().empty();
             const bool loaded = !controller->url().empty();
-            view.send->setText(loaded ? chosen ? "Send" : "Copy Link" : "Retry");
+            view.send->setText(loaded ? chosen || photo_mode ? "Send" : "Copy Link" : "Retry");
             style_native_box_button(view.send);
-            view.send->setEnabled(!controller->busy() && !state->admitting);
+            view.send->setEnabled(!controller->busy() && !state->admitting && (!loaded || !photo_mode || chosen));
             view.comment_wrap->setShown(chosen);
             view.comment->setEnabled(!controller->busy() && !state->admitting);
             view.search_wrap->setEnabled(!controller->busy() && !state->admitting);
@@ -16608,7 +16732,7 @@ private:
             controller->search(str(view.search_wrap->searchField()->text().trimmed()));
         });
         const auto submit = [this, view, controller, state, valid, interaction, error, refresh, provider,
-                             actor, session, scope, pending, copied_text](bool silent = false, qint64 when = 0) {
+                             actor, session, scope, pending, copied_text, photo, photo_mode](bool silent = false, qint64 when = 0) {
             if (!interaction() || controller->busy() || state->admitting) {
                 return;
             }
@@ -16622,6 +16746,9 @@ private:
                 recipients.push_back(state->recipients.value(row->data(Qt::UserRole).toString()));
             }
             if (recipients.empty()) {
+                if (photo_mode) {
+                    return;
+                }
                 const auto expected = controller->url();
                 if (expected.empty()) {
                     return;
@@ -16650,9 +16777,12 @@ private:
             options.silent = silent;
             options.scheduled_at_ms = when;
             options.clear_draft = false;
-            const auto rich = view.comment->appliedRichState();
+            auto rich = view.comment->appliedRichState();
+            if (photo_mode && rich.text.trimmed().isEmpty()) {
+                rich = {};
+            }
             controller->prepare(std::move(recipients), str(rich.text), project_text_formatting(rich), options,
-                [this, view, state, valid, interaction, error, refresh, provider, actor, session, scope, pending]
+                [this, view, state, valid, interaction, error, refresh, provider, actor, session, scope, pending, photo]
                     (Sharing::Prepared prepared) {
                     if (!interaction()) {
                         return;
@@ -16683,7 +16813,7 @@ private:
                                 }
                             }
                             return result;
-                        }, [this, view, state, interaction, error, refresh, provider, scope, prepared]
+                        }, [this, view, state, interaction, error, refresh, provider, scope, prepared, photo]
                             (const std::vector<backend::ConversationActionResult>& opened) {
                             state->admitting = false;
                             refresh();
@@ -16709,6 +16839,14 @@ private:
                                 return;
                             }
                             store_.apply_incremental_sync(sync);
+                            if (prepared.photo) {
+                                if (!admit_qr_photo_shares(targets, prepared, photo)) {
+                                    error("Could not save these QR messages. Your comment is kept. Check local storage and retry.");
+                                    return;
+                                }
+                                view.dialog->accept();
+                                return;
+                            }
                             const auto intents = store_.add_pending_text_send_batch(targets, prepared.text,
                                 prepared.options, prepared.formatting);
                             if (intents.size() != targets.size()) {
@@ -37326,7 +37464,20 @@ protected:
             share.url = link->url;
             show_invite_share_dialog(owner, share, stillCurrent, desktop_ui::nativeBusinessLabel("lng_chat_link_copied"));
         });
-        add("QR Code","qrcode",[this,state,link,stillCurrent] { auto qr=std::make_shared<NativePeerQrState>(); qr->link=qstr(link->url); qr->title=desktop_ui::nativeBusinessLabel("lng_chat_link_qr_title"); qr->about=desktop_ui::nativeBusinessLabel("lng_chat_link_qr_about"); show_native_peer_qr_dialog(qr,[state,stillCurrent] { return state->valid() && stillCurrent(); },"businessChatLinkQrModal"); });
+        add("QR Code", "qrcode", [this, state, link, stillCurrent] {
+            auto qr = std::make_shared<NativePeerQrState>();
+            qr->link = qstr(link->url);
+            qr->title = desktop_ui::nativeBusinessLabel("lng_chat_link_qr_title");
+            qr->about = desktop_ui::nativeBusinessLabel("lng_chat_link_qr_about");
+            if (!desktop_ui::is_preview_backend(*state->provider)) {
+                qr->share_source = desktop_ui::LinkSharingController::Source{
+                    desktop_ui::LinkSharingController::Domain::BusinessChatLink, state->actor, link->id, {}, {}};
+            }
+            const auto current = desktop_ui::is_preview_backend(*state->provider)
+                ? std::function<bool()>([state, stillCurrent] { return state->valid() && stillCurrent(); })
+                : account_dialog_context(state->page);
+            show_native_peer_qr_dialog(qr, current, "businessChatLinkQrModal");
+        });
         add("Edit","edit",[this,state,id] { const auto current=current_business_chat_link(state,id); if(current) { state->snapshot=load_business_links(*state); show_business_chat_link_editor(state,current); } });
         add("Delete","delete",[this,state,id] {
             auto expected=load_business_links(*state); if(!expected) return;
@@ -53961,8 +54112,460 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    std::shared_ptr<desktop_ui::AccountRuntime> activate_owned_workflow_bob() {
+        if (!active_account_connection_) {
+            throw std::runtime_error("Owned workflow connection missing");
+        }
+        desktop_ui::AccountActivation activation;
+        activation.connection = *active_account_connection_;
+        activation.identifier = "bob";
+        activation.provider = backend::make_backend(activation.connection.provider);
+        const auto& connection = activation.connection;
+        const auto connected = activation.provider && (connection.tls
+            ? activation.provider->connect_tls(connection.host, connection.port,
+                connection.insecure_skip_verify, connection.server_name)
+            : activation.provider->connect(connection.host, connection.port));
+        if (!connected) {
+            throw std::runtime_error("Owned replacement Story account could not connect");
+        }
+        activation.authentication = activation.provider->login("bob", "bob_pw", "story-management-bob");
+        activation.synchronization = activation.provider->conversation_sync();
+        if (!activation.authentication.ok || !activation.synchronization.ok
+            || activation.authentication.user_id == store_.current_user_id()) {
+            throw std::runtime_error("Owned replacement Story identity missing");
+        }
+        desktop_ui::DesktopChatStore canonical;
+        canonical.set_account_scope("story-management-bob");
+        canonical.set_current_user(activation.authentication.user_id);
+        canonical.apply_sync(activation.synchronization);
+        const auto account_key = account_runtime_key(activation);
+        std::unique_ptr<desktop_ui::PreparedAccountSession> prepared;
+        const auto runtime = account_runtimes().adopt(account_key, activation, std::move(canonical), prepared);
+        if (!runtime || !runtime->session()->valid()) {
+            throw std::runtime_error("Owned replacement Story runtime missing");
+        }
+        prepare_account_view_switch(false);
+        client_ = activation.provider;
+        static_cast<telegram_like::client::chat::ChatStore&>(store_) = runtime->session()->fork_view();
+        presented_session_ = runtime->session();
+        runtime->view_owner = this;
+        active_saved_account_key_ = account_key;
+        logged_in_ = true;
+        account_runtimes().set_active(account_key);
+        if (!account_windows().bind(account_key, this)) {
+            throw std::runtime_error("Owned replacement Story window could not bind");
+        }
+        apply_account_connection_fields(activation);
+        render_store();
+        return runtime;
+    }
+
+    void run_business_qr_workflow_smoke() {
+        using PhotoIntent = telegram_like::client::chat::PendingAttachmentSend;
+        const auto require = [](bool ok, const char* message) {
+            if (!ok) {
+                throw std::runtime_error(message);
+            }
+        };
+        const auto settle = [](int milliseconds) {
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (elapsed.elapsed() < milliseconds) {
+                QApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(5);
+            }
+        };
+        const auto wait = [](const std::function<bool()>& condition) {
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (!condition() && elapsed.elapsed() < 8000) {
+                QApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(5);
+            }
+            return condition();
+        };
+        const QDir folder(qstr(args_.smoke_save_dir));
+        QFile input(folder.filePath("business-qr-input.json"));
+        require(input.open(QIODevice::ReadOnly), "Actual QR input missing");
+        const auto settings = QJsonDocument::fromJson(input.readAll()).object();
+        const auto mode = settings.value("case").toString("comment");
+        const auto phase = settings.value("phase").toString();
+        const bool remove_outbox = mode == "remove-comment" || mode == "remove-photo";
+        const auto url = str(settings.value("url").toString());
+        const auto exists = [&](const char* name) { return QFile::exists(folder.filePath(name)); };
+        const auto signal = [&](const char* name, const QJsonObject& object = QJsonObject{}) {
+            QSaveFile output(folder.filePath(name));
+            const auto bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
+            require(output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() && output.commit(),
+                "Owned QR witness could not be saved");
+        };
+        const auto capture = [&](QWidget* widget, const char* label) {
+            settle(250);
+            require(widget && widget->isVisible() && save_gui_smoke_capture(widget, label),
+                "Actual QR page capture missing");
+        };
+        if (phase == "restore" || phase == "restore-removed") {
+            start_saved_account_or_login();
+            require(wait([&] { return logged_in_ && client_ && store_.current_user_id() == "u_alice"; }),
+                "Original QR account did not restore");
+        } else {
+            connect_for_direct_workflow_smoke();
+        }
+        const auto source_provider = client_;
+        const auto source_runtime = account_runtimes().find(source_provider);
+        const auto source_actor = store_.current_user_id();
+        const auto source_scope = store_.account_scope();
+        const auto source_generation = session_generation_;
+        require(source_runtime && source_runtime->session()->valid(), "Original QR runtime missing");
+        const auto pending_photos = [&] {
+            std::vector<PhotoIntent> photos;
+            const auto& source = source_runtime->session()->store();
+            for (const auto& peer : source.conversation_view()) {
+                for (const auto& row : peer.messages) {
+                    if (row.filename == "qr-code.png" && row.text == url) {
+                        if (const auto photo = source.pending_attachment_send(peer.conversation_id, row.message_id)) {
+                            photos.push_back(*photo);
+                        }
+                    }
+                }
+            }
+            return photos;
+        };
+        const auto witness = [&](const char* name) {
+            QJsonArray originals;
+            for (const auto& photo : pending_photos()) {
+                QJsonObject row{{"conversation_id", qstr(photo.conversation_id)},
+                    {"local_message_id", qstr(photo.local_message_id)}, {"request_id", qstr(photo.request_id)},
+                    {"body_key", qstr(photo.body_key)}, {"sender_user_id", qstr(photo.sender_user_id)}};
+                if (photo.comment) {
+                    row.insert("comment_local_message_id", qstr(photo.comment->local_message_id));
+                    row.insert("comment_request_id", qstr(photo.comment->request_id));
+                    row.insert("confirmed_comment_message_id", qstr(photo.comment->confirmed_message_id));
+                }
+                originals.push_back(row);
+            }
+            signal(name, {{"client_pid", static_cast<double>(QCoreApplication::applicationPid())},
+                {"scope", qstr(source_scope)}, {"actor", qstr(source_actor)}, {"originals", originals}});
+        };
+        QPointer<QDialog> manager;
+        QPointer<QDialog> qr;
+        QPointer<QDialog> picker;
+        const auto close_source = [&] {
+            if (picker && picker->isVisible()) {
+                picker->reject();
+            }
+            if (qr && qr->isVisible()) {
+                qr->reject();
+            }
+            if (manager && manager->isVisible()) {
+                manager->reject();
+            }
+            settle(200);
+        };
+        const auto use_outbox_action = [&](const PhotoIntent& original, bool remove, bool comment) {
+            close_source();
+            store_.set_selected_conversation(original.conversation_id);
+            conversation_->setText(qstr(original.conversation_id));
+            render_store();
+            auto* menu = new QMenu(this);
+            menu->setObjectName("businessQrOutboxMenu");
+            menu->setAttribute(Qt::WA_DeleteOnClose);
+            const auto local = comment && original.comment ? original.comment->local_message_id : original.local_message_id;
+            populate_message_context_menu(menu, qstr(local));
+            QAction* chosen = nullptr;
+            const auto label = remove ? "Remove from Outbox" : "Retry";
+            for (auto* entry : menu->actions()) {
+                if (entry->text() == label && entry->isEnabled()) {
+                    chosen = entry;
+                }
+            }
+            require(chosen, "Actual QR outbox action missing");
+            menu->popup(mapToGlobal(QPoint(440, 220)));
+            capture(menu, remove ? "business-qr-remove" : "business-qr-retry");
+            menu->close();
+            chosen->trigger();
+        };
+        const auto retry_photo = [&](const PhotoIntent& original) { use_outbox_action(original, false, false); };
+        const auto verify_saved_removal = [&](const QJsonObject& original) {
+            QFile snapshot(qstr(active_cache_file_));
+            require(snapshot.open(QIODevice::ReadOnly), "Removed QR protected snapshot missing");
+            const auto sealed = snapshot.readAll();
+            auto plain = desktop_ui::open_local_cache(sealed, account_cache_key());
+            require(plain.has_value(), "Removed QR protected snapshot could not open");
+            std::istringstream input(plain->toStdString());
+            desktop_ui::clear_local_passcode_key(*plain);
+            telegram_like::client::chat::ChatStore reopened;
+            require(reopened.load_from_stream(input) && reopened.account_scope() == source_scope
+                && reopened.current_user_id() == source_actor, "Removed QR cache cannot restore its original account");
+            const auto photo_id = str(original.value("request_id").toString());
+            const auto comment_id = str(original.value("comment_request_id").toString());
+            require(!photo_id.empty() && !comment_id.empty(), "Original removal identities missing");
+            for (const auto& peer : reopened.conversation_view()) {
+                for (const auto& row : peer.messages) {
+                    require(row.send_request_id != photo_id && row.send_request_id != comment_id,
+                        "Removed original QR operation survived in protected cache");
+                }
+            }
+            return QString::fromLatin1(QCryptographicHash::hash(sealed, QCryptographicHash::Sha256).toHex());
+        };
+        if (phase == "restore-removed") {
+            QFile failed(folder.filePath("qr-operations-failed.json"));
+            require(failed.open(QIODevice::ReadOnly), "Original QR removal witness missing");
+            const auto before = QJsonDocument::fromJson(failed.readAll()).object();
+            const auto originals = before.value("originals").toArray();
+            require(originals.size() == 1 && before.value("scope").toString() == qstr(source_scope)
+                && before.value("actor").toString() == qstr(source_actor), "Removed account identity changed at restart");
+            require(pending_photos().empty(), "Removed image reappeared in outbox at restart");
+            const auto hash = verify_saved_removal(originals.first().toObject());
+            signal("qr-removal-restored.json", {{"actor", qstr(source_actor)}, {"scope", qstr(source_scope)},
+                {"originals_removed", true}, {"cache_sha256", hash},
+                {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+            capture(this, "business-qr-removed-restored");
+            return;
+        }
+        if (phase == "restore") {
+            require(wait([&] { return pending_photos().size() == 1; }), "Original QR snapshot/body intent missing");
+            witness("qr-operations-restore.json");
+            retry_photo(pending_photos().front());
+        } else {
+            manager = show_native_business_links();
+            auto* list = manager->findChild<QListWidget*>("businessChatLinksList");
+            require(list && wait([&] { return list->count() == 1; }), "Actual QR Business source list missing");
+            list->itemClicked(list->item(0));
+            auto* menu = qobject_cast<QMenu*>(first_top_level("businessChatLinkMenu"));
+            require(menu && menu->isVisible(), "Actual QR source menu missing");
+            QAction* action = nullptr;
+            for (auto* entry : menu->actions()) {
+                if (entry->text() == "QR Code" && entry->isEnabled()) {
+                    action = entry;
+                }
+            }
+            require(action, "Actual Business QR entry missing");
+            menu->close();
+            action->trigger();
+            qr = qobject_cast<QDialog*>(first_top_level("businessChatLinkQrModal"));
+            require(qr, "Actual QR dialog missing");
+            settle(400);
+            capture(qr, "business-qr-source");
+            auto* share = qr->findChild<QPushButton*>("inviteQrShare");
+            require(share && share->isEnabled(), "Real Business QR Share stayed unavailable");
+            share->click();
+            require(wait([&] {
+                picker = qobject_cast<QDialog*>(first_top_level("businessQrShareModal"));
+                return picker && picker->findChild<QPushButton*>("businessQrShareSend");
+            }), "Actual photo recipient picker missing");
+            auto* controller = dynamic_cast<desktop_ui::LinkSharingController*>(
+                picker->findChild<QObject*>("projectBusinessLinkSharingController"));
+            require(controller && wait([&] { return !controller->busy() && !controller->url().empty(); }),
+                "Actual photo authority did not load");
+            auto* send = picker->findChild<QPushButton*>("businessQrShareSend");
+            require(send && !send->isEnabled() && send->text() == "Send", "Photo chooser exposed Copy Link");
+            auto keys = settings.value("recipient_keys").toArray();
+            if (keys.empty()) {
+                keys.push_back(settings.value("recipient_key").toString("c:conv_alice_bob"));
+            }
+            for (const auto& key : keys) {
+                auto* recipient = picker->findChild<QAbstractButton*>("businessQrShareRecipient_" + key.toString());
+                if (mode == "photo-denied") {
+                    require(!recipient, "Photo-forbidden group remained a recipient");
+                    capture(picker, "business-qr-photo-filter");
+                    picker->reject();
+                    return;
+                }
+                require(recipient && recipient->isVisible() && recipient->isEnabled(), "Actual QR recipient unavailable");
+                recipient->click();
+            }
+            settle(250);
+            auto* comment = dynamic_cast<NativeContactNoteEditor*>(picker->findChild<QTextEdit*>("businessQrShareComment"));
+            require(comment && send->isEnabled(), "Actual QR recipient selection failed");
+            if (mode == "rich") {
+                NativeRichTextState rich;
+                rich.text = QString::fromUtf8("\xF0\x9F\x9A\x80") + "Hello";
+                rich.spans.push_back({2, 5, "**"});
+                comment->setRichState(rich);
+            } else if (mode == "markdown") {
+                comment->setPlainText("**Hello**");
+            } else if (mode != "photo" && mode != "cancel") {
+                comment->setPlainText("Original QR comment");
+            }
+            capture(picker, "business-qr-picker");
+            if (mode == "cancel") {
+                picker->reject();
+                return;
+            }
+            if (mode == "silent" || mode == "schedule" || mode == "reminder") {
+                QMetaObject::invokeMethod(send, "customContextMenuRequested", Qt::DirectConnection,
+                    Q_ARG(QPoint, QPoint(4, 4)));
+                auto* options = qobject_cast<QMenu*>(first_top_level("businessQrShareMenu"));
+                require(options && options->isVisible(), "Actual QR send menu missing");
+                QAction* chosen = nullptr;
+                const auto label = mode == "silent" ? "Send Silently"
+                    : mode == "reminder" ? "Set a reminder" : "Schedule message";
+                for (auto* entry : options->actions()) {
+                    if (entry->text() == label && entry->isEnabled()) {
+                        chosen = entry;
+                    }
+                }
+                require(chosen, "Actual QR send option missing");
+                options->close();
+                chosen->trigger();
+                if (mode != "silent") {
+                    auto* schedule = dynamic_cast<NativeDateTimeDialog*>(first_top_level("businessQrShareScheduleModal"));
+                    require(schedule && schedule->commit(QDateTime::currentMSecsSinceEpoch() + 86400000),
+                        "Actual QR date/time choice failed");
+                    schedule->accept();
+                }
+            } else {
+                send->click();
+            }
+            const bool prepare_control = mode == "prepare-close" || mode == "source-close"
+                || mode == "prepare-covered" || mode == "switch-before";
+            if (prepare_control) {
+                require(wait([&] { return exists("qr-preflight-held"); }), "Owned QR preflight hold missing");
+                QPointer<QDialog> cover;
+                if (mode == "switch-before") {
+                    activate_owned_workflow_bob();
+                } else if (mode == "source-close") {
+                    qr->reject();
+                } else if (mode == "prepare-covered") {
+                    cover = new QDialog(this);
+                    cover->setObjectName("businessQrUnrelatedCover");
+                    cover->setAttribute(Qt::WA_DeleteOnClose);
+                    cover->resize(220, 120);
+                    present_dialog(cover);
+                } else {
+                    picker->reject();
+                }
+                signal("qr-release-held");
+                settle(500);
+                require(pending_photos().empty(), "Stale QR preflight admitted a photo");
+                if (cover) {
+                    cover->reject();
+                }
+                close_source();
+                return;
+            }
+            const bool refused = mode == "text-denied" || mode == "slowmode" || mode == "source-deleted"
+                || mode == "cache-failure" || mode == "fanout-failure";
+            if (refused) {
+                auto* error = picker->findChild<QLabel*>("businessQrShareError");
+                require(error && wait([&] { return error->isVisible() && !error->text().isEmpty(); })
+                    && comment->toPlainText() == "Original QR comment", "QR policy/admission error lost the comment");
+                require(pending_photos().empty(), "Refused QR admission retained a pending photo");
+                capture(picker, "business-qr-policy-error");
+                signal("qr-refusal-observed");
+                picker->reject();
+                return;
+            }
+            require(wait([&] { return !picker || !picker->isVisible(); }), "Actual QR send was not admitted");
+            if (settings.value("hold_send").toBool()) {
+                require(wait([&] { return exists("qr-send-held"); }), "Owned QR send hold missing");
+                require(pending_photos().size() == static_cast<std::size_t>(keys.size()),
+                    "Original batch was not retained before its first RPC");
+                witness("qr-operations-first.json");
+                signal("qr-admission-observed");
+            }
+            if (mode == "send-switch") {
+                const auto runtime = activate_owned_workflow_bob();
+                signal("qr-account-switch.json", {{"source_actor", qstr(source_actor)},
+                    {"target_actor", qstr(store_.current_user_id())}, {"provider_changed", client_ != source_provider},
+                    {"generation_changed", session_generation_ > source_generation},
+                    {"source_retained", account_runtimes().find(source_provider) == source_runtime
+                        && source_runtime->session()->valid() && source_runtime->session()->store().account_scope() == source_scope},
+                    {"independent_store", &store_.conversation_view() != &source_runtime->session()->store().conversation_view()},
+                    {"canonical_target", presented_session_ == runtime->session()}});
+                signal("qr-release-held");
+            } else if (mode == "send-close") {
+                close_source();
+                signal("qr-release-held");
+            }
+            if (mode == "comment-loss" || mode == "photo-loss" || mode.startsWith("recovery-") || remove_outbox) {
+                require(wait([&] {
+                    const auto photos = pending_photos();
+                    if (photos.empty()) {
+                        return false;
+                    }
+                    for (const auto& peer : source_runtime->session()->store().conversation_view()) {
+                        for (const auto& row : peer.messages) {
+                            if (row.message_id == photos.front().local_message_id) {
+                                return row.delivery_state == "failed";
+                            }
+                        }
+                    }
+                    return false;
+                }), "Lost QR acknowledgement did not retain a failed original intent");
+                require(save_cache(), "Original failed QR snapshot could not be saved");
+                witness("qr-operations-failed.json");
+                if (remove_outbox) {
+                    const auto original = pending_photos().front();
+                    require(original.comment.has_value(), "Original removal dependency missing");
+                    use_outbox_action(original, true, mode == "remove-comment");
+                    require(pending_photos().empty()
+                        && !source_runtime->session()->store().pending_text_send(original.conversation_id,
+                            original.comment->local_message_id), "Actual removal left an orphaned QR operation");
+                    require(save_cache(), "Removed original QR snapshot could not be saved");
+                    const QJsonObject identity{{"request_id", qstr(original.request_id)},
+                        {"comment_request_id", qstr(original.comment->request_id)}};
+                    const auto hash = verify_saved_removal(identity);
+                    signal("qr-removal-observed.json", {{"actor", qstr(source_actor)}, {"scope", qstr(source_scope)},
+                        {"originals_removed", true}, {"cache_sha256", hash},
+                        {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+                    capture(this, "business-qr-removed");
+                    return;
+                }
+                if (mode.startsWith("recovery-")) {
+                    return;
+                }
+                retry_photo(pending_photos().front());
+            }
+        }
+        const int expected = settings.value("expected_photos").toInt(1);
+        require(wait([&] {
+            int delivered = 0;
+            for (const auto& peer : source_runtime->session()->store().conversation_view()) {
+                for (const auto& row : peer.messages) {
+                    if (row.filename == "qr-code.png" && !row.message_id.starts_with("local_") && row.text == url) {
+                        ++delivered;
+                    }
+                }
+            }
+            return delivered == expected && pending_photos().empty();
+        }), "Actual QR Photo did not settle its original service acknowledgement");
+        close_source();
+        if (mode != "send-switch") {
+            const auto key = settings.value("recipient_key").toString("c:conv_alice_bob");
+            if (key.startsWith("c:")) {
+                store_.set_selected_conversation(str(key.mid(2)));
+                conversation_->setText(key.mid(2));
+                render_store();
+            }
+            if (mode != "schedule" && mode != "reminder") {
+                require(wait([&] {
+                    for (const auto& peer : store_.conversation_view()) {
+                        for (const auto& row : peer.messages) {
+                            if (row.filename == "qr-code.png" && row.text == url
+                                    && !row.attachment_id.empty() && !thumbnail_cache_.value(qstr(row.attachment_id)).isNull()) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }), "Actual delivered QR photo thumbnail did not render");
+            }
+        }
+        capture(this, "business-qr-delivered");
+        signal("qr-delivery-settled.json", {{"actor", qstr(source_actor)}, {"pending", pending_photos().size() != 0},
+            {"client_pid", static_cast<double>(QCoreApplication::applicationPid())}});
+        std::cout << "[ok] actual native Business QR photo " << mode.toStdString() << '\n';
+    }
+
     void run_profile_stories_workflow_smoke() {
         try {
+            if (args_.ui_business_qr_sharing_smoke) {
+                run_business_qr_workflow_smoke();
+                qApp->exit(0);
+                return;
+            }
             QFile input(QDir(qstr(args_.smoke_save_dir)).filePath(args_.ui_business_link_sharing_smoke
                 ? "business-sharing-input.json" : args_.ui_invitation_link_sharing_smoke
                     ? "invitation-sharing-input.json" : "profile-stories-input.json"));
@@ -54087,47 +54690,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if (!pending || !active_account_connection_ || !source_runtime || !source_runtime->session()->valid()) {
                     throw std::runtime_error("Owned pending Story source account missing");
                 }
-                desktop_ui::AccountActivation activation;
-                activation.connection = *active_account_connection_;
-                activation.identifier = "bob";
-                activation.provider = backend::make_backend(activation.connection.provider);
-                const auto& connection = activation.connection;
-                const auto connected = activation.provider && (connection.tls
-                    ? activation.provider->connect_tls(connection.host, connection.port,
-                        connection.insecure_skip_verify, connection.server_name)
-                    : activation.provider->connect(connection.host, connection.port));
-                if (!connected) {
-                    throw std::runtime_error("Owned replacement Story account could not connect");
-                }
-                activation.authentication = activation.provider->login("bob", "bob_pw", "story-management-bob");
-                activation.synchronization = activation.provider->conversation_sync();
-                if (!activation.authentication.ok || !activation.synchronization.ok
-                    || activation.authentication.user_id == source_actor) {
-                    throw std::runtime_error("Owned replacement Story identity missing");
-                }
-                desktop_ui::DesktopChatStore canonical;
-                canonical.set_account_scope("story-management-bob");
-                canonical.set_current_user(activation.authentication.user_id);
-                canonical.apply_sync(activation.synchronization);
-                const auto account_key = account_runtime_key(activation);
-                std::unique_ptr<desktop_ui::PreparedAccountSession> prepared;
-                const auto runtime = account_runtimes().adopt(account_key, activation, std::move(canonical), prepared);
-                if (!runtime || !runtime->session()->valid()) {
-                    throw std::runtime_error("Owned replacement Story runtime missing");
-                }
-                prepare_account_view_switch(false);
-                client_ = activation.provider;
-                static_cast<telegram_like::client::chat::ChatStore&>(store_) = runtime->session()->fork_view();
-                presented_session_ = runtime->session();
-                runtime->view_owner = this;
-                active_saved_account_key_ = account_key;
-                logged_in_ = true;
-                account_runtimes().set_active(account_key);
-                if (!account_windows().bind(account_key, this)) {
-                    throw std::runtime_error("Owned replacement Story window could not bind");
-                }
-                apply_account_connection_fields(activation);
-                render_store();
+                const auto runtime = activate_owned_workflow_bob();
+                const auto account_key = active_saved_account_key_;
                 const QJsonObject witness{
                     {"source_actor", qstr(source_actor)}, {"target_actor", qstr(store_.current_user_id())},
                     {"provider_changed", client_ != source_provider},
@@ -73294,6 +73858,78 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         dispatch_prepared_photo_albums({intent});
     }
 
+    std::set<std::string> qr_photo_inflight_;
+
+    void dispatch_qr_photo(const std::shared_ptr<backend::ChatBackend>& provider, const std::string& scope,
+            const telegram_like::client::chat::PendingAttachmentSend& original,
+            const QString& path, const QByteArray& key) {
+        const auto runtime = account_runtimes_ ? account_runtimes_->find(provider) : nullptr;
+        if (shutting_down_ || !runtime || runtime->session()->store().account_scope() != scope
+                || runtime->session()->store().current_user_id() != original.sender_user_id) {
+            return;
+        }
+        auto& store = runtime->session()->store();
+        const auto current = store.pending_attachment_send(original.conversation_id, original.local_message_id);
+        const auto flight = scope + ":" + original.request_id;
+        if (!current || current->request_id != original.request_id || current->body_key != original.body_key
+                || !qr_photo_inflight_.insert(flight).second) {
+            return;
+        }
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto photo = *current;
+        if (!store.attachment_comment_confirmed(photo)) {
+            const auto comment = store.pending_attachment_comment(photo);
+            if (!comment) {
+                qr_photo_inflight_.erase(flight);
+                store.fail_pending_message(photo.conversation_id, photo.local_message_id, "comment_unconfirmed");
+                persist_settled_send_runtime(runtime, scope);
+                return;
+            }
+            std::thread([owner, provider, scope, photo, path, key, flight, comment = *comment] {
+                const auto result = provider->send_text_once(comment.conversation_id, comment.text,
+                    comment.request_id, comment.options, comment.formatting);
+                QMetaObject::invokeMethod(qApp, [owner, provider, scope, photo, path, key, flight, comment, result] {
+                    if (!owner) {
+                        return;
+                    }
+                    owner->qr_photo_inflight_.erase(flight);
+                    const auto retained = owner->account_runtimes_ ? owner->account_runtimes_->find(provider) : nullptr;
+                    if (!retained || retained->session()->store().account_scope() != scope) {
+                        return;
+                    }
+                    const bool settled = retained->session()->settle_text_send(scope, comment, result);
+                    auto& store = retained->session()->store();
+                    const bool confirmed = settled && result.ok && store.attachment_comment_confirmed(photo);
+                    if (!confirmed) {
+                        store.fail_pending_message(photo.conversation_id, photo.local_message_id, "comment_unconfirmed");
+                    }
+                    if (auto* presenter = owner->runtime_presenter(retained)) {
+                        presenter->capture_active_account_runtime();
+                    }
+                    const bool saved = owner->persist_settled_send_runtime(retained, scope);
+                    if (confirmed && saved) {
+                        owner->dispatch_qr_photo(provider, scope, photo, path, key);
+                    } else if (confirmed) {
+                        store.fail_pending_message(photo.conversation_id, photo.local_message_id, "cache_save_failed");
+                        if (auto* presenter = owner->runtime_presenter(retained)) {
+                            presenter->render_store();
+                        }
+                    }
+                }, Qt::QueuedConnection);
+            }).detach();
+            return;
+        }
+        std::thread([owner, provider, scope, photo, path, key, flight] {
+            const auto result = send_prepared_attachment_intent(provider, scope, photo, path, key);
+            QMetaObject::invokeMethod(qApp, [owner, provider, scope, photo, flight, result] {
+                if (owner) {
+                    owner->qr_photo_inflight_.erase(flight);
+                    owner->settle_retained_attachment_send(provider, scope, photo, result);
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
     static transport::MessageResult send_prepared_attachment_intent(
             const std::shared_ptr<backend::ChatBackend>& provider, const std::string& scope,
             const telegram_like::client::chat::PendingAttachmentSend& intent,
@@ -73369,6 +74005,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             dispatch_prepared_photo_album(*intent);
             return;
         }
+        if (const auto photo = store_.pending_attachment_send(peer, local); photo && photo->comment) {
+            if (const auto comment = store_.pending_attachment_comment(*photo)) {
+                (void)store_.retry_pending_text_send(peer, comment->local_message_id);
+            }
+            const auto retry = store_.retry_pending_attachment_send(peer, local);
+            if (!retry) {
+                return;
+            }
+            if (active_cache_file_.empty() || account_cache_key().size() != 32 || !save_cache()) {
+                store_.fail_pending_message(peer, local, "cache_save_failed");
+                render_store();
+                return;
+            }
+            capture_active_account_runtime();
+            account_domain()->dispatch_qr_photo(client_, store_.account_scope(), *retry,
+                qstr(active_cache_file_), account_cache_key());
+            return;
+        }
         if (store_.pending_attachment_send(peer, local)) {
             const auto intent = store_.retry_pending_attachment_send(peer, local);
             if (!intent) {
@@ -73404,6 +74058,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }, Qt::QueuedConnection);
             }).detach();
             return;
+        }
+        if (const auto comment = store_.pending_text_send(peer, local)) {
+            const auto photos = store_.unconfirmed_attachment_sends(*comment);
+            if (!photos.empty()) {
+                retry_pending_send(peer, photos.front().local_message_id);
+                return;
+            }
         }
         // A shared comment Retry resumes only its still-pending original references.
         std::vector<ForwardIntent> linked;

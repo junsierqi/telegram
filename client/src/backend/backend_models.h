@@ -741,6 +741,18 @@ struct TextSendPreflight : AckResult {
     std::vector<TextSendCheck> checks;
 };
 
+struct PhotoSendPreflightRequest {
+    std::vector<TextSendTarget> targets;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes = 0;
+    std::string caption;
+    std::string comment;
+    TextFormatting formatting;
+    bool silent = false;
+    long long scheduled_at_ms = 0;
+};
+
 struct PhotoAlbumUploadPart {
     std::string filename;
     std::string content;

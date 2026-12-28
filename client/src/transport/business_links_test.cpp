@@ -18,6 +18,29 @@ void require(bool condition, const char* message) {
 
 void verify(ControlPlaneClient& alice, const std::string& host, unsigned short port, const std::string& mode) {
     const auto initial = alice.business_links();
+    if (mode.starts_with("photo-")) {
+        require(initial.ok && !initial.links.empty(), "Actual QR Business source missing");
+        backend::PhotoSendPreflightRequest request;
+        request.targets = {{"conv_alice_bob", {}}, {{}, "u_bob"}};
+        request.filename = "qr-code.png";
+        request.mime_type = "image/png";
+        request.size_bytes = 68;
+        request.caption = initial.links.front().url;
+        request.comment = "Original QR comment";
+        const auto result = alice.preflight_photo_send(request);
+        if (mode == "photo-malformed") {
+            require(!result.ok && result.error_code == "bad_response" && result.checks.empty(),
+                "Malformed photo preflight retained partial permission grants");
+        } else if (mode == "photo-unsupported") {
+            require(!result.ok && result.checks.empty(), "Unsupported photo provider fabricated a grant");
+        } else {
+            require(result.ok && result.checks.size() == 2 && result.checks[0].allowed && result.checks[1].allowed
+                && result.checks[0].target == request.targets[0] && result.checks[1].target == request.targets[1],
+                "Actual Qt-free photo authority/target binding failed");
+        }
+        std::cout << "[ok] actual Qt-free QR photo preflight\n";
+        return;
+    }
     if (mode == "malformed") {
         require(!initial.ok && initial.error_code == "bad_response" && initial.links.empty()
             && initial.personal_links.empty(), "Malformed Business reply retained partial source data");

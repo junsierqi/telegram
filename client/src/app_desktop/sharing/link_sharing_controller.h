@@ -32,17 +32,27 @@ public:
         std::string name;
         bool saved = false;
     };
+    struct PhotoContent {
+        std::string captured_url;
+        std::string filename;
+        std::string mime_type;
+        long long size_bytes = 0;
+    };
     struct Prepared : backend::AckResult {
         std::vector<Recipient> recipients;
         std::string text;
         backend::TextFormatting formatting;
         backend::MessageSendOptions options;
+        bool photo = false;
+        std::string caption;
     };
 
     LinkSharingController(QObject* parent, std::shared_ptr<backend::ChatBackend> provider,
         Domain domain, std::string owner, std::string source_id, std::function<bool()> context_valid);
     LinkSharingController(QObject* parent, std::shared_ptr<backend::ChatBackend> provider,
         Source source, std::function<bool()> context_valid);
+    LinkSharingController(QObject* parent, std::shared_ptr<backend::ChatBackend> provider,
+        Source source, std::function<bool()> context_valid, PhotoContent photo);
     ~LinkSharingController() override;
     void load();
     void search(std::string query);
@@ -63,6 +73,7 @@ private:
 
     std::shared_ptr<backend::ChatBackend> provider_;
     Source source_;
+    std::optional<PhotoContent> photo_;
     std::string actor_, session_, url_;
     std::function<bool()> context_valid_;
     async::QtRequestContext requests_;

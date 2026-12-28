@@ -153,6 +153,7 @@ OPTIONAL_BINARY_ARGUMENTS = {
     "validate_story_album_links.py": "story_albums_test",
     "validate_story_album_sharing.py": "story_albums_test",
     "validate_business_link_sharing.py": "business_links_test",
+    "validate_business_qr_sharing.py": "business_links_test",
     "validate_invitation_link_sharing.py": "primary_invite_sdk_test",
     "validate_story_pinning.py": "story_management_test",
     "validate_story_album_reorder.py": "story_albums_test",
@@ -239,6 +240,7 @@ EVIDENCE_ARGUMENTS = {
     "validate_story_album_links.py": "--evidence-dir",
     "validate_story_album_sharing.py": "--evidence-dir",
     "validate_business_link_sharing.py": "--evidence-dir",
+    "validate_business_qr_sharing.py": "--evidence-dir",
     "validate_invitation_link_sharing.py": "--evidence-dir",
     "validate_desktop_story_album_sharing.py": "--evidence-dir",
     "validate_desktop_business_link_sharing.py": "--evidence-dir",
@@ -615,6 +617,14 @@ def plan_validator(
                 command.append("--api-only")
         elif binary:
             command.extend(("--binary", str(binary.resolve())))
+    if name == "validate_business_qr_sharing.py":
+        core = find_built_binary("attachment_comment_test", roots)
+        if core:
+            command.extend(("--core-binary", str(core.resolve())))
+        desktop = find_built_binary("app_desktop", roots)
+        if desktop and args.qt_bin:
+            command.extend(("--desktop-binary", str(desktop.resolve()), "--qt-bin", str(args.qt_bin),
+                            "--case", "comment", "--storage", "sqlite", "--theme", "light"))
     if name in REQUIRED_QT and args.qt_bin is None:
         return ValidationPlan(name, skip="SKIP_NO_QT (use --qt-bin or TELEGRAM_QT_BIN)")
     if name in QT_ARGUMENTS and args.qt_bin:
