@@ -7,6 +7,7 @@ import socketserver
 import ssl
 import sys
 import time
+from contextlib import closing, nullcontext
 from typing import Any
 
 from .app import ServerApplication
@@ -61,6 +62,13 @@ def _trace_rpc(enabled: bool, phase: str, message: object = None, **metrics: int
 
 class _ControlPlaneHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
+        app: ServerApplication = self.server.app  # type: ignore[attr-defined]
+        # Retain WAL state between request transactions without sharing a transaction.
+        storage = closing(app.state._connect_sqlite()) if app.state.db_file else nullcontext()
+        with storage:
+            self._handle_requests()
+
+    def _handle_requests(self) -> None:
         app: ServerApplication = self.server.app  # type: ignore[attr-defined]
         diagnostics = os.environ.get("TELEGRAM_RPC_DIAGNOSTICS") == "1"
 

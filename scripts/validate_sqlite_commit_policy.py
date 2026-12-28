@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -160,6 +161,110 @@ print(json.dumps(result))
                         "main-only WAL copy, universal timing or full native/hosted acceptance claim."}
 
 
+def check_tcp_storage_scope(directory: Path) -> dict:
+    from scripts.validate_connection_resume import Peer, local_server, send
+    from server.server.app import ServerApplication
+    from server.server.protocol import MessageType
+
+    directory.mkdir()
+    database = directory / "tcp.sqlite3"
+    app = ServerApplication(db_file=str(database))
+    original_connection = state_module._ClosingConnection
+    connections = []
+    anchors = []
+    requests = []
+
+    class ObservedConnection(original_connection):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.created_thread = threading.get_ident()
+            self.closed_thread = None
+            connections.append(self)
+
+        def close(self):
+            super().close()
+            self.closed_thread = threading.get_ident()
+
+    dispatch = app.dispatch
+
+    def observe(message, **kwargs):
+        thread = threading.get_ident()
+        active = [connection for connection in connections
+                  if connection.created_thread == thread and connection.closed_thread is None]
+        assert len(active) == 1, "The live TCP handler did not retain exactly one idle connection"
+        connection = active[0]
+        assert not connection.in_transaction, "The TCP lifetime connection retained a transaction"
+        assert connection.execute("PRAGMA synchronous").fetchone()[0] >= 2
+        assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
+        if mode == "wal":
+            assert connection.execute("PRAGMA wal_autocheckpoint").fetchone()[0] == 1000
+        anchors.append(connection)
+        requests.append(message.get("type"))
+        if message.get("payload", {}).get("owned_dispatch_failure"):
+            raise RuntimeError("Owned handler cleanup fixture")
+        return dispatch(message, **kwargs)
+
+    app.dispatch = observe
+    with patch.object(state_module, "_ClosingConnection", ObservedConnection):
+        with local_server(app) as address:
+            with Peer(address) as actor:
+                actor.login("bob")
+                denied = actor.request(MessageType.MESSAGE_EDIT, {
+                    "conversation_id": "conv_alice_bob", "message_id": "msg_1",
+                    "text": "Forbidden owned edit",
+                })
+                assert denied["type"] == "error" and denied["payload"]["code"] == "message_edit_denied"
+                sent = send(actor, "Owned active SQLite connection scope")
+                failed = actor.request(MessageType.CONVERSATION_SYNC, {"owned_dispatch_failure": True})
+                assert failed["type"] == "error" and failed["payload"]["code"] == "unknown"
+                actor.stream.write(b"{\n")
+                actor.stream.flush()
+                malformed = actor.read()
+                assert malformed["type"] == "error" and malformed["correlation_id"] == "corr_transport_error"
+                synced = actor.request(MessageType.CONVERSATION_SYNC, {
+                    "conversation_ids": ["conv_alice_bob"],
+                })
+                assert synced["type"] == "conversation_sync"
+                assert anchors and all(connection is anchors[0] for connection in anchors)
+                assert anchors[0].closed_thread is None
+        assert all(connection.closed_thread == connection.created_thread for connection in connections)
+        assert len(connections) > 1, "Request writes did not retain separate transaction connections"
+        try:
+            anchors[0].execute("SELECT 1")
+        except sqlite3.ProgrammingError:
+            pass
+        else:
+            raise AssertionError("The exited handler leaked its SQLite connection")
+
+    restored = ServerApplication(db_file=str(database))
+    messages = restored.state.conversations["conv_alice_bob"].messages
+    assert messages[0]["text"] == "hello from alice"
+    delivered = next(message for message in messages if message["message_id"] == sent["message_id"])
+    assert delivered["text"] == "Owned active SQLite connection scope" and delivered["sender_user_id"] == "u_bob"
+    renamed = []
+    for path in directory.iterdir():
+        if path.is_file():
+            destination = path.with_name("closed-" + path.name)
+            path.rename(destination)
+            renamed.append(destination.name)
+    other_stores = []
+    for storage in ("memory", "json"):
+        options = {"state_file": str(directory / "state.json")} if storage == "json" else {}
+        other = ServerApplication(**options)
+        with patch.object(other.state, "_connect_sqlite", side_effect=AssertionError("Unexpected SQLite connection")):
+            with local_server(other) as address:
+                with Peer(address) as actor:
+                    actor.login("alice")
+                    send(actor, "Owned non-SQLite TCP scope")
+        other_stores.append(storage)
+    return {"passed": True, "validation_type": "real-product-path TCP/SQLite and memory/JSON",
+            "idle_connection_without_transaction": True, "request_connections_separate": True,
+            "permissions_and_durable_reload": True, "dispatch_and_malformed_errors_recovered": True,
+            "same_thread_cleanup": True, "closed_database_files_renamed": renamed,
+            "request_count": len(requests), "non_sqlite_stores": other_stores}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path)
@@ -169,6 +274,7 @@ def main() -> None:
         evidence.mkdir(parents=True, exist_ok=False)
         with tempfile.TemporaryDirectory(prefix="sqlite-commit-policy-data-") as temporary:
             proof = check(Path(temporary), evidence)
+            proof["tcp_storage_scope"] = check_tcp_storage_scope(Path(temporary) / "tcp-scope")
         (evidence / "proof.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(proof, indent=2))
 
