@@ -583,7 +583,12 @@ jobs:
 
       - name: Install portable TLS dependency
         run: |
+          # Keep the Intel image's Python commands while satisfying build dependencies.
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            brew install --skip-link python@3.15
+          fi
           brew install openssl@3 ffmpeg
+          python -c "import sys; assert sys.version_info[:2] == (3, 12), sys.version"
           "$(brew --prefix openssl@3)/bin/openssl" version
           ffmpeg -version
 
