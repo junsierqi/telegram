@@ -501,6 +501,18 @@ jobs:
           python scripts/check_linux_package_runtime.py --package-dir "$stage" --archive "${archives[0]}" --evidence-dir artifacts/linux-runtime-package/evidence 2>&1 | tee platform-package-runtime.log
           sha256sum "${archives[0]}" > artifacts/linux-runtime-package/SHA256SUMS.txt
 
+      - name: Retain Linux package evidence before regression
+        if: (success() || failure()) && hashFiles('platform-package-*.log') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-qt6113-package-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            platform-package-*.log
+            artifacts/linux-runtime-package/evidence
+            artifacts/linux-runtime-package/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Validator sweep with built binaries
         if: success() || failure()
         env:
