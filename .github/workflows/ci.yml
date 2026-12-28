@@ -831,6 +831,16 @@ jobs:
         shell: cmd
         run: python -m pip install --upgrade pip cryptography "tzdata>=2024.1"
 
+      - name: Prepare verified SQLite service runtime
+        shell: cmd
+        run: |
+          python scripts/test_prepare_sqlite_runtime.py || exit /b 1
+          python scripts/prepare_sqlite_runtime.py --target artifacts/service-sqlite-runtime --github-path || exit /b 1
+
+      - name: Validate verified SQLite service runtime
+        shell: cmd
+        run: python scripts/validate_sqlite_runtime.py --evidence-dir artifacts/sqlite-runtime-validation
+
       - name: Install notification audio decoder
         shell: cmd
         run: |

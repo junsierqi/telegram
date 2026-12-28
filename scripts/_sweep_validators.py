@@ -234,6 +234,7 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_sqlite_runtime.py": "--evidence-dir",
     "validate_story_album_links.py": "--evidence-dir",
     "validate_story_album_sharing.py": "--evidence-dir",
     "validate_business_link_sharing.py": "--evidence-dir",
@@ -530,6 +531,7 @@ COMMAND_TIMEOUTS = {
 
 # These validators' default paths require Windows plugins, DLLs or protected storage.
 NEEDS_PLATFORM = {
+    "validate_sqlite_runtime.py": {"win32"},
     "validate_portable_tls.py": {"linux", "darwin"},
     "validate_desktop_tls_runtime.py": {"linux", "darwin"},
     "validate_archive_windows.py": {"win32"},
