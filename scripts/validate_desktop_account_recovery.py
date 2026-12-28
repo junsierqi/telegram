@@ -37,6 +37,11 @@ NATIVE_CACHE_BACKENDS = {
     "linux": "Linux-Secret-Service",
     "darwin": "macOS-Keychain",
 }
+NATIVE_CACHE_MAGIC = {
+    "win32": b"TLCC\x01",
+    "linux": b"TLCCP\x01",
+    "darwin": b"TLCCP\x01",
+}
 CACHE_CASES = (
     "cached-pending", "cached-pending-locked", "cached-pending-email",
     "cached-pending-email-locked", "cached-pending-legacy",
@@ -393,7 +398,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             assert all(secret not in settings.read_text(encoding="utf-8-sig") for secret in secrets)
             if scenario in CACHE_CASES:
                 first_cache = (capture / "account-cache-first-authenticated.protected").read_bytes()
-                assert first_cache.startswith(b"TLCC\x01"), "First authenticated snapshot was not sealed"
+                assert first_cache.startswith(NATIVE_CACHE_MAGIC[sys.platform]), "First authenticated snapshot was not sealed"
                 assert all(secret.encode() not in first_cache for secret in secrets)
                 (evidence / "first-authenticated-chat-cache.protected").write_bytes(first_cache)
                 metadata = json.loads((capture / "account-cache-seed.json").read_text(encoding="utf-8"))
@@ -425,7 +430,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                     assert legacy_path.is_relative_to(capture.resolve()) and legacy_path != cache_path
                     assert not legacy_path.exists(), "Declared legacy destination was already occupied"
                     legacy_fixture = (capture / "account-cache-legacy-fixture.protected").read_bytes()
-                    assert legacy_fixture.startswith(b"TLCC\x01")
+                    assert legacy_fixture.startswith(NATIVE_CACHE_MAGIC[sys.platform])
                     legacy_path.write_bytes(legacy_fixture)
                     (evidence / "declared-legacy-chat-cache.protected").write_bytes(legacy_fixture)
                     cache_path.unlink()
