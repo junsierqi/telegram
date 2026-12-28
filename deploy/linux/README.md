@@ -90,8 +90,48 @@ together with an icon at `/usr/share/icons/hicolor/256x256/apps/telegram-like.pn
 ## Pending
 
 - Build a `.deb` / `.rpm` / AppImage (currently no package format wired —
-  CI just produces the raw binaries)
+  DEB/RPM/AppImage are not wired; the opt-in TGZ runtime below is separate)
 - Record current Ubuntu CI build/runtime results and physical desktop
   acceptance; other distributions have no current acceptance evidence
-- Wire `windeployqt` analogue (`linuxdeployqt` or `linuxdeploy`) so the
-  binary tree is portable, not tied to system Qt
+- Assess actual target Qt 6.11.3 runtime deployment and archive results below;
+  source/configuration checks alone do not establish package acceptance
+
+## Opt-in Qt 6.11.3 runtime archive
+
+Native Linux builds can enable `TELEGRAM_LIKE_PACKAGE_LINUX_DESKTOP` (default
+`OFF`). This requires the exact Qt 6.11.3 SDK and `patchelf`. Qt's native CMake
+deployment copies its runtime libraries, plugins, translations and `qt.conf`;
+CPack packages the `DesktopRuntime` component. Other platforms and standalone
+Qt-free Core builds keep their existing default behavior.
+
+```bash
+cmake -S . -B build-linux -GNinja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DTELEGRAM_LIKE_PACKAGE_LINUX_DESKTOP=ON
+cmake --build build-linux --target app_desktop --parallel 2
+# Choose a new owned prefix; do not overwrite an existing installation.
+stage="$PWD/artifacts/linux-runtime-stage"
+test ! -e "$stage"
+cmake --install build-linux --prefix "$stage" --component DesktopRuntime
+cpack --config build-linux/client/src/CPackConfig.cmake -B artifacts/linux-runtime-package
+python scripts/check_linux_package_runtime.py --package-dir "$stage" \
+    --archive artifacts/linux-runtime-package/telegram_like_linux_desktop_0.1.0_x86_64.tar.gz \
+    --evidence-dir artifacts/linux-runtime-package/evidence
+```
+
+Use the archive name CPack reports for other existing project versions or native
+architectures. Its extracted `bin/app_desktop` uses an origin-relative library
+path. The desktop entry, icon and existing third-party notices are included;
+copying these files does not itself register or accept a physical desktop launch.
+This archive still uses the host's non-Qt runtime prerequisites, including its
+compatible libc, graphics/audio libraries, OpenSSL, libsecret, DBus/keyring and
+font support. It is not evidence for every Linux distribution.
+
+The checker compares every regular file/link and executable bit with the archive
+without extracting it, then launches the installed app from an owned scratch
+working directory. Qt SDK/loader variables are removed only in the child;
+`ldd` and actual loaded Qt/offscreen-plugin paths must resolve inside the package.
+The original GUI smoke renders its preview-provider pages and requires compiled
+and loaded Qt 6.11.3. Logs, exact hashes and original frames are retained in CI
+under `artifacts/linux-runtime-package`; real service behavior has its own tests.
+Actual hosted package results, DEB/RPM/AppImage, physical desktop integration,
+macOS delivery and complete first/second-stage acceptance remain separate.

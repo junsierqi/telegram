@@ -37,6 +37,7 @@ if(_client_mobile_platform)
 endif()
 option(TELEGRAM_LIKE_BUILD_DESKTOP "Build the desktop Widgets application" ${_client_desktop_default})
 option(TELEGRAM_LIKE_BUILD_MOBILE "Build the mobile Quick application or host preview" ON)
+option(TELEGRAM_LIKE_PACKAGE_LINUX_DESKTOP "Package the native Linux desktop runtime" OFF)
 
 # Desktop-only HTML facade and its portable tests do not belong to mobile builds.
 # Keep them available without Qt for the default desktop/core CI path.
@@ -68,6 +69,9 @@ if(TELEGRAM_LIKE_BUILD_DESKTOP AND NOT _client_mobile_platform AND TARGET Qt6::W
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/DesktopApplication.cmake")
 else()
     message(STATUS "Desktop application disabled or Qt6 Widgets unavailable for this platform")
+endif()
+if(TELEGRAM_LIKE_PACKAGE_LINUX_DESKTOP)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/LinuxDesktopDeployment.cmake")
 endif()
 if(TELEGRAM_LIKE_BUILD_MOBILE AND TARGET Qt6::Qml AND TARGET Qt6::Quick AND TARGET Qt6::QuickControls2)
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/MobileApplication.cmake")

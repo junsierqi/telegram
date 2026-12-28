@@ -270,7 +270,7 @@ jobs:
             build-essential cmake ninja-build ffmpeg libgl1-mesa-dev libssl-dev \
             libsecret-1-dev gnome-keyring dbus libglib2.0-bin \
             fontconfig fonts-noto-cjk \
-            zlib1g-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            zlib1g-dev patchelf libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
             libxcb-keysyms1 libxcb-xinerama0 libxcb-xkb1 libxcb-render-util0
 
       - name: Start owned native credential session
@@ -300,6 +300,7 @@ jobs:
         run: |
           set -o pipefail
           cmake -S . -B build-linux -GNinja -DCMAKE_BUILD_TYPE=Release \
+            -DTELEGRAM_LIKE_PACKAGE_LINUX_DESKTOP=ON \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" 2>&1 | tee platform-configure.log
 
       - name: Build all standalone Core acceptance targets
@@ -487,6 +488,19 @@ jobs:
       - name: Verify mobile request lifetime with actual Qt bridge
         run: python scripts/validate_mobile_request_lifecycle.py --binary build-linux/client/src/mobile_request_lifecycle_test
 
+      - name: Package and verify the deployed Linux desktop runtime
+        if: (success() || failure()) && hashFiles('build-linux/client/src/app_desktop') != ''
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/telegram-like-runtime-stage"
+          test ! -e "$stage"
+          cmake --install build-linux --prefix "$stage" --component DesktopRuntime 2>&1 | tee platform-package-install.log
+          cpack --config build-linux/client/src/CPackConfig.cmake -B artifacts/linux-runtime-package 2>&1 | tee platform-package-archive.log
+          archives=(artifacts/linux-runtime-package/*.tar.gz)
+          test "${#archives[@]}" = 1
+          python scripts/check_linux_package_runtime.py --package-dir "$stage" --archive "${archives[0]}" --evidence-dir artifacts/linux-runtime-package/evidence 2>&1 | tee platform-package-runtime.log
+          sha256sum "${archives[0]}" > artifacts/linux-runtime-package/SHA256SUMS.txt
+
       - name: Validator sweep with built binaries
         if: success() || failure()
         env:
@@ -524,6 +538,9 @@ jobs:
             artifacts/platform-tls
             artifacts/platform-story-management
             artifacts/platform-account-recovery
+            artifacts/linux-runtime-package/*.tar.gz
+            artifacts/linux-runtime-package/SHA256SUMS.txt
+            artifacts/linux-runtime-package/evidence
             artifacts/lottie-frames
             artifacts/archive-fixtures
           if-no-files-found: warn
