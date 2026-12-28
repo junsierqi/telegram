@@ -4,7 +4,8 @@ param(
     [string]$Config = "Debug",
     [switch]$DeployRuntime,
     [string]$QtBinDir = "",
-    [string]$VcRuntimeDir = ""
+    [string]$VcRuntimeDir = "",
+    [string]$RuntimeDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,6 +30,9 @@ $packageOptions = @{
     Config = $Config
     SkipQtDeploy = -not [bool]$DeployRuntime
     Zip = $true
+}
+if ($RuntimeDir) {
+    $packageOptions.RuntimeDir = $RuntimeDir
 }
 if ($QtBinDir) { $packageOptions.QtBinDir = $QtBinDir }
 if ($VcRuntimeDir) { $packageOptions.VcRuntimeDir = $VcRuntimeDir }

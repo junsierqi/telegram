@@ -58,3 +58,17 @@ clearing use the cache capability on Windows, Linux and macOS. A missing native
 key on these platforms blocks a protected write or clear; it does not select a
 plaintext fallback. Password-lock UI, idle handling and their tests keep the
 original password capability and remain unavailable on POSIX.
+
+Native cold-start account acceptance reuses
+`scripts/validate_desktop_account_recovery.py --case success` and
+`--case cached-pending` on Linux and macOS. These explicit cases exercise the
+existing saved-account and protected pending-cache recovery paths against the
+real Python service. Windows retains the complete default suite. POSIX default
+`all` and password-lock cases are rejected because password and idle support
+remain separate unfinished work. CI retains each case under
+`artifacts/platform-account-recovery`; actual target execution is required.
+
+The dedicated acceptance branch uses a commit-specific CI concurrency group so
+a later verified head can build while earlier feedback finishes. Ordinary
+branches retain branch-level cancellation. Repeating the same acceptance head
+still shares its group; preserve its original feedback before any rerun.

@@ -7,9 +7,9 @@ on:
     branches: ["main"]
   workflow_dispatch: {}
 
-# Cancel in-progress runs of the same branch when a new push lands.
+# Preserve distinct acceptance heads; ordinary branches cancel superseded runs.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/codex/desktop-service-acceptance-20261223' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -325,6 +325,14 @@ jobs:
           ./build-linux/client/src/desktop_cache_protection_test
           ./build-linux/client/src/desktop_account_cache_test "$RUNNER_TEMP"
 
+      - name: Verify native saved-account cold recovery
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          python scripts/validate_desktop_account_recovery.py --binary build-linux/client/src/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --case success --evidence-dir artifacts/platform-account-recovery/success 2>&1 | tee platform-account-recovery-success.log
+          python scripts/validate_desktop_account_recovery.py --binary build-linux/client/src/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --case cached-pending --evidence-dir artifacts/platform-account-recovery/cached-pending 2>&1 | tee platform-account-recovery-cached-pending.log
+
       - name: Verify native compression and service SDK
         env:
           QT_QPA_PLATFORM: offscreen
@@ -515,6 +523,7 @@ jobs:
             artifacts/platform-language
             artifacts/platform-tls
             artifacts/platform-story-management
+            artifacts/platform-account-recovery
             artifacts/lottie-frames
             artifacts/archive-fixtures
           if-no-files-found: warn
@@ -621,6 +630,14 @@ jobs:
         run: |
           ./build-macos/client/src/desktop_cache_protection_test
           ./build-macos/client/src/desktop_account_cache_test "$RUNNER_TEMP"
+
+      - name: Verify native saved-account cold recovery
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          python scripts/validate_desktop_account_recovery.py --binary build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --case success --evidence-dir artifacts/platform-account-recovery/success 2>&1 | tee platform-account-recovery-success.log
+          python scripts/validate_desktop_account_recovery.py --binary build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --case cached-pending --evidence-dir artifacts/platform-account-recovery/cached-pending 2>&1 | tee platform-account-recovery-cached-pending.log
 
       - name: Verify macOS binary architectures
         run: |
@@ -805,6 +822,7 @@ jobs:
             artifacts/platform-language
             artifacts/platform-tls
             artifacts/platform-story-management
+            artifacts/platform-account-recovery
             artifacts/lottie-frames
             artifacts/archive-fixtures
           if-no-files-found: warn

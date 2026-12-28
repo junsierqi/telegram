@@ -11,7 +11,8 @@ param(
     [string]$AppUrl = "https://example.invalid/telegram-like",
     [string]$IsccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
     [string]$QtBinDir = "",
-    [string]$VcRuntimeDir = ""
+    [string]$VcRuntimeDir = "",
+    [string]$RuntimeDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,8 +31,16 @@ if ([System.IO.Path]::IsPathRooted($OutDir)) {
     $artifactRoot = Join-Path $repoRoot $OutDir
 }
 
-$binaryDir = Join-Path $buildRoot "client\src\$Config"
-if (!(Test-Path $binaryDir)) {
+if ($RuntimeDir) {
+    if ([System.IO.Path]::IsPathRooted($RuntimeDir)) {
+        $binaryDir = $RuntimeDir
+    } else {
+        $binaryDir = Join-Path $repoRoot $RuntimeDir
+    }
+} else {
+    $binaryDir = Join-Path $buildRoot "client\src\$Config"
+}
+if (!(Test-Path -LiteralPath $binaryDir -PathType Container)) {
     throw "Build output directory not found: $binaryDir"
 }
 
@@ -43,7 +52,7 @@ $requiredExecutables = @(
 
 foreach ($exe in $requiredExecutables) {
     $path = Join-Path $binaryDir $exe
-    if (!(Test-Path $path)) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Required executable not found: $path"
     }
 }
@@ -150,7 +159,7 @@ $stageDir = Join-Path $artifactRoot "telegram_like_windows_desktop_$stamp"
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
 foreach ($exe in $requiredExecutables) {
-    Copy-Item -Path (Join-Path $binaryDir $exe) -Destination $stageDir
+    Copy-Item -LiteralPath (Join-Path $binaryDir $exe) -Destination $stageDir
 }
 
 $licensesDir = Join-Path $binaryDir "licenses"
@@ -159,8 +168,8 @@ if (Test-Path -LiteralPath $licensesDir -PathType Container) {
 }
 
 if ($IncludeDebugSymbols) {
-    Get-ChildItem -Path $binaryDir -Filter "*.pdb" | ForEach-Object {
-        Copy-Item -Path $_.FullName -Destination $stageDir
+    Get-ChildItem -LiteralPath $binaryDir -Filter "*.pdb" | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $stageDir
     }
 }
 
@@ -196,7 +205,7 @@ $packageReadme | Set-Content -Encoding UTF8 -Path (Join-Path $stageDir "README_P
 $manifest = [ordered]@{
     package = "telegram_like_windows_desktop"
     created_at = (Get-Date).ToString("o")
-    build_dir = (Resolve-Path $binaryDir).Path
+    build_dir = (Resolve-Path -LiteralPath $binaryDir).Path
     config = $Config
     include_debug_symbols = [bool]$IncludeDebugSymbols
     qt_deploy_attempted = -not [bool]$SkipQtDeploy

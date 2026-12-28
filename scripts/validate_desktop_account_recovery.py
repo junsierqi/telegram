@@ -31,6 +31,7 @@ CASES = (
     "reset-write-failure", "credential-save-failure", "cached-pending", "cached-pending-locked",
     "cached-pending-email", "cached-pending-email-locked", "cached-pending-legacy",
 )
+NATIVE_CACHE_CASES = ("success", "cached-pending")
 CACHE_CASES = (
     "cached-pending", "cached-pending-locked", "cached-pending-email",
     "cached-pending-email-locked", "cached-pending-legacy",
@@ -572,8 +573,10 @@ def main() -> int:
     parser.add_argument("--case", choices=(*CASES, "all"), default="all")
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     args = parser.parse_args()
-    if sys.platform != "win32":
-        parser.error("Windows DPAPI account recovery acceptance requires Windows")
+    if sys.platform not in ("win32", "linux", "darwin"):
+        parser.error("Native account recovery acceptance requires Windows, Linux or macOS")
+    if sys.platform != "win32" and args.case not in NATIVE_CACHE_CASES:
+        parser.error("Linux/macOS acceptance requires explicit --case success or cached-pending")
     with tempfile.TemporaryDirectory(prefix="account-recovery-evidence-") as temporary:
         for scenario in CASES if args.case == "all" else (args.case,):
             verify(args.binary, args.qt_bin, (args.evidence_dir or Path(temporary)) / scenario,
