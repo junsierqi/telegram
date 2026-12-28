@@ -495,7 +495,7 @@ jobs:
           stage="$RUNNER_TEMP/telegram-like-runtime-stage"
           test ! -e "$stage"
           cmake --install build-linux --prefix "$stage" --component DesktopRuntime 2>&1 | tee platform-package-install.log
-          cpack --config build-linux/client/src/CPackConfig.cmake -B artifacts/linux-runtime-package 2>&1 | tee platform-package-archive.log
+          cpack --config build-linux/CPackConfig.cmake -B artifacts/linux-runtime-package 2>&1 | tee platform-package-archive.log
           archives=(artifacts/linux-runtime-package/*.tar.gz)
           test "${#archives[@]}" = 1
           python scripts/check_linux_package_runtime.py --package-dir "$stage" --archive "${archives[0]}" --evidence-dir artifacts/linux-runtime-package/evidence 2>&1 | tee platform-package-runtime.log

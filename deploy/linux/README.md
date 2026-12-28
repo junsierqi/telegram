@@ -112,7 +112,7 @@ cmake --build build-linux --target app_desktop --parallel 2
 stage="$PWD/artifacts/linux-runtime-stage"
 test ! -e "$stage"
 cmake --install build-linux --prefix "$stage" --component DesktopRuntime
-cpack --config build-linux/client/src/CPackConfig.cmake -B artifacts/linux-runtime-package
+cpack --config build-linux/CPackConfig.cmake -B artifacts/linux-runtime-package
 python scripts/check_linux_package_runtime.py --package-dir "$stage" \
     --archive artifacts/linux-runtime-package/telegram_like_linux_desktop_0.1.0_x86_64.tar.gz \
     --evidence-dir artifacts/linux-runtime-package/evidence
