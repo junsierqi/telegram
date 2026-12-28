@@ -771,7 +771,7 @@ jobs:
         shell: cmd
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
-      - name: Build desktop and selected Qt targets
+      - name: Build all targets
         shell: cmd
         run: >-
           cmake --build build --config Release --target client_core mark_all_read_test chat_folder_membership_test notification_policy_test pin_notification_policy_test message_mentions_test message_mentions_transport_test conversation_preferences_test read_acknowledgement_queue_test snapshot_read_state_test account_session_test notification_tones_test reaction_notifications_test notification_activity_test session_end_test session_resume_test json_parser_test app_desktop_store_test
