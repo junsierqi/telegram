@@ -27,6 +27,15 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def policy_binary_path(binary: Path) -> Path:
+    directory = binary.parent
+    if (sys.platform == "darwin" and directory.name == "MacOS"
+            and directory.parent.name == "Contents" and directory.parent.parent.suffix == ".app"):
+        directory = directory.parent.parent.parent
+    suffix = ".exe" if sys.platform == "win32" else ""
+    return directory / ("pin_notification_policy_test" + suffix)
+
+
 def native_case(binary: Path, qt_bin: Path, evidence: Path, storage_kind: str, theme: str, mode: str) -> None:
     evidence.mkdir(parents=True, exist_ok=False)
     before = {name: digest(ROOT / name) for name in INPUTS}
@@ -95,7 +104,7 @@ def native_case(binary: Path, qt_bin: Path, evidence: Path, storage_kind: str, t
                 QT_QPA_PLATFORM_PLUGIN_PATH=str(qt_bin.parent / "plugins/platforms"),
             )
             try:
-                policy_binary = binary.parent / "pin_notification_policy_test.exe"
+                policy_binary = policy_binary_path(binary)
                 assert policy_binary.is_file()
                 component = subprocess.run([str(policy_binary), str(server.server_address[1])],
                                            cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
