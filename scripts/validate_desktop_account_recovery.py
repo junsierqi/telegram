@@ -32,6 +32,11 @@ CASES = (
     "cached-pending-email", "cached-pending-email-locked", "cached-pending-legacy",
 )
 NATIVE_CACHE_CASES = ("success", "cached-pending")
+NATIVE_CACHE_BACKENDS = {
+    "win32": "Windows-DPAPI",
+    "linux": "Linux-Secret-Service",
+    "darwin": "macOS-Keychain",
+}
 CACHE_CASES = (
     "cached-pending", "cached-pending-locked", "cached-pending-email",
     "cached-pending-email-locked", "cached-pending-legacy",
@@ -361,6 +366,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 feedback_file = capture / "account-feedback-observation.json"
                 if feedback_file.exists():
                     (evidence / ("feedback-" + phase + ".json")).write_bytes(feedback_file.read_bytes())
+                if code != 0:
+                    print(text, flush=True)
                 assert code == 0, text[-7000:]
                 assert feedback_file.exists(), "Native feedback observation missing"
                 feedback = json.loads(feedback_file.read_text(encoding="utf-8"))
@@ -525,7 +532,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         assert hashes == {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sources}
         assert binary_hash == hashlib.sha256(binary.read_bytes()).hexdigest()
         (evidence / "verification.json").write_text(json.dumps({
-            "case": scenario, "theme": theme, "validation_type": "actual-native/SDK/TCP/SQLite/Windows-DPAPI",
+            "case": scenario, "theme": theme, "validation_type": "actual-native/SDK/TCP/SQLite/" + NATIVE_CACHE_BACKENDS[sys.platform],
             "source_sha256": hashes, "binary_sha256": binary_hash, "recoveries": recoveries,
             "recoveries_by_actor": recoveries_by_actor,
             "new_credentials_during_recovery": 0, "ended_credentials": len(ended),

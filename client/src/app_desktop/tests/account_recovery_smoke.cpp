@@ -224,7 +224,7 @@ void verify_first_authenticated_cache(const AccountRecoverySmokeActions& actions
 void verify_protected_registry(const QDir& folder) {
     const auto key = create_local_cache_key();
     const auto wrong_key = create_local_cache_key();
-    require(key.size() == 32 && wrong_key != key, "Actual Windows key generation failed");
+    require(key.size() == 32 && wrong_key != key, "Native cache key generation failed");
     AccountRegistry registry(folder.filePath("owned-registry-test.dat"));
     SavedAccount account{{"project", "127.0.0.1", 1234}, "owned-user",  "owned-secret-credential", "Owned name",
                          "owned@example.test",           "owned-device"};
@@ -257,10 +257,15 @@ void verify_protected_registry(const QDir& folder) {
             "Owned corruption fixture failed");
     file.close();
     require(!registry.load(key, error), "Corrupted protected credentials were accepted");
-    const auto setup = create_local_passcode(QStringLiteral("Owned-passcode-112"), key);
-    require(setup && unlock_local_passcode(setup->record, QStringLiteral("Owned-passcode-112")) == key &&
-                unlock_local_passcode(setup->record, QStringLiteral("wrong")).isEmpty(),
-            "Passcode did not protect the same vault key");
+    if (local_passcode_supported()) {
+        const auto setup = create_local_passcode(QStringLiteral("Owned-passcode-112"), key);
+        require(setup && unlock_local_passcode(setup->record, QStringLiteral("Owned-passcode-112")) == key &&
+                    unlock_local_passcode(setup->record, QStringLiteral("wrong")).isEmpty(),
+                "Passcode did not protect the same vault key");
+    } else {
+        require(!create_local_passcode(QStringLiteral("Owned-passcode-112"), key),
+                "Unsupported password locking became available during cache acceptance");
+    }
     QFile blocker(folder.filePath("owned-registry-blocker"));
     require(blocker.open(QIODevice::WriteOnly) && blocker.write("owned") == 5,
             "Owned registry write-failure fixture failed");
