@@ -224,6 +224,82 @@ class ValidatorSweepTest(unittest.TestCase):
                 self.assertEqual(sweep.find_built_binary("owned_test", [self.root]), binary)
                 binary.unlink()
 
+    def bundle(self, stem: str, relative: str = "") -> Path:
+        path = self.root / relative / (stem + ".app") / "Contents" / "MacOS" / stem
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"declared macOS bundle fixture; never executed")
+        return path
+
+    def test_darwin_bundle_flat_config_and_nested_outputs(self) -> None:
+        with patch.object(sweep.sys, "platform", "darwin"):
+            for relative in (
+                "", "Release", "Debug", "client/src", "client/src/Release", "client/src/core/Debug",
+            ):
+                with self.subTest(relative=relative):
+                    binary = self.bundle("owned_test", relative)
+                    self.assertEqual(sweep.find_built_binary("owned_test", [self.root]), binary)
+                    self.assertEqual(sweep.find_built_binary("owned_test", [binary.parents[3]]), binary)
+                    binary.unlink()
+
+    def test_darwin_bundle_requires_matching_inner_file(self) -> None:
+        with patch.object(sweep.sys, "platform", "darwin"):
+            inner = self.root / "owned_test.app/Contents/MacOS/owned_test"
+            inner.mkdir(parents=True)
+            self.assertIsNone(sweep.find_built_binary("owned_test", [self.root]))
+            inner.rmdir()
+            inner.with_name("wrong_test").write_bytes(b"wrong inner name; never executed")
+            self.assertIsNone(sweep.find_built_binary("owned_test", [self.root]))
+            outside = self.bundle("owned_test", "outside")
+            self.assertIsNone(sweep.find_built_binary("owned_test", [self.root]))
+            self.assertEqual(sweep.find_built_binary("owned_test", [outside.parents[3]]), outside)
+
+    def test_darwin_bundle_and_flat_choose_newest_inner_file(self) -> None:
+        with patch.object(sweep.sys, "platform", "darwin"):
+            flat = self.binary("owned_test")
+            bundle = self.bundle("owned_test")
+            stamp = 1_700_000_000_000_000_000
+            os.utime(flat, ns=(stamp, stamp))
+            os.utime(bundle, ns=(stamp + 10_000_000, stamp + 10_000_000))
+            self.assertEqual(sweep.find_built_binary("owned_test", [self.root]), bundle)
+            os.utime(flat, ns=(stamp + 20_000_000, stamp + 20_000_000))
+            self.assertEqual(sweep.find_built_binary("owned_test", [self.root]), flat)
+            os.utime(bundle, ns=(stamp + 20_000_000, stamp + 20_000_000))
+            self.assertEqual(sweep.find_built_binary("owned_test", [self.root]), flat)
+
+    def test_windows_and_linux_keep_flat_binary_contract(self) -> None:
+        for platform in ("win32", "linux"):
+            with self.subTest(platform=platform), patch.object(sweep.sys, "platform", platform):
+                self.bundle("owned_test")
+                self.assertIsNone(sweep.find_built_binary("owned_test", [self.root]))
+                flat = self.binary("owned_test")
+                self.assertEqual(sweep.find_built_binary("owned_test", [self.root]), flat)
+                flat.unlink()
+
+    def test_darwin_required_desktop_consumer_uses_bundle(self) -> None:
+        with patch.object(sweep.sys, "platform", "darwin"):
+            binary = self.bundle("app_desktop", "client/src")
+            plan = self.plan("validate_desktop_ui_workflows.py", platform="darwin")
+            self.assertFalse(plan.skip)
+            self.assertEqual(plan.command[plan.command.index("--binary") + 1], str(binary))
+            self.assertNotIn("--require-native-audio", plan.command)
+            binary.unlink()
+            self.assertIn(
+                "SKIP_NO_BINARY (app_desktop)",
+                self.plan("validate_desktop_ui_workflows.py", platform="darwin").skip,
+            )
+
+    def test_darwin_optional_desktop_consumer_uses_bundle(self) -> None:
+        with patch.object(sweep.sys, "platform", "darwin"):
+            self.binary("business_links_test")
+            binary = self.bundle("app_desktop", "client/src")
+            plan = self.plan("validate_business_qr_sharing.py", platform="darwin")
+            self.assertFalse(plan.skip)
+            self.assertEqual(plan.command[plan.command.index("--desktop-binary") + 1], str(binary))
+            binary.unlink()
+            plan = self.plan("validate_business_qr_sharing.py", platform="darwin")
+            self.assertFalse(plan.skip)
+            self.assertNotIn("--desktop-binary", plan.command)
+
     def test_explicit_root_does_not_fall_back_to_other_builds_or_override(self) -> None:
         outside = self.binary("core_service_chain_test", "other")
         self.assertIsNone(sweep.find_built_binary("core_service_chain_test", [self.root / "empty"]))

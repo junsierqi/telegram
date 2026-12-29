@@ -584,9 +584,15 @@ def find_built_binary(stem: str, roots: list[Path]) -> Path | None:
     candidates = []
     for root in roots:
         for config in ("Release", "Debug", ""):
-            candidates.append(root / config / filename)
-            for directory in ("", "core"):
-                candidates.append(root / "client" / "src" / directory / config / filename)
+            directories = (
+                root / config,
+                root / "client" / "src" / config,
+                root / "client" / "src" / "core" / config,
+            )
+            for directory in directories:
+                candidates.append(directory / filename)
+                if sys.platform == "darwin":
+                    candidates.append(directory / (stem + ".app") / "Contents" / "MacOS" / stem)
     return max(
         (path for path in candidates if path.is_file()),
         key=lambda path: path.stat().st_mtime_ns,
