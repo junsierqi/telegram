@@ -329,7 +329,7 @@ class ValidatorSweepTest(unittest.TestCase):
             str(controller),
         )
         self.args.qt_bin = None
-        self.assertIn("SKIP_NO_QT", self.plan("validate_desktop_account_runtime.py").skip)
+        self.assertIn("SKIP_NO_QT", self.plan("validate_desktop_account_runtime.py", platform="win32").skip)
         self.args.reference_root = None
         self.assertIn("SKIP_NO_REFERENCE", self.plan("validate_desktop_keys_legend.py").skip)
         self.assertIn(
