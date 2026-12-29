@@ -126,6 +126,7 @@ def owned_clock(clock_file: str):
 
 def serve(pipe, storage: dict, port: int, fault: str, redacted_contact: bool = False,
           clock_file: str = "") -> None:
+    ready = False
     try:
         app = ServerApplication(clock=owned_clock(clock_file), **storage)
         if redacted_contact:
@@ -184,6 +185,7 @@ def serve(pipe, storage: dict, port: int, fault: str, redacted_contact: bool = F
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             pipe.send(("ready", server.server_address[1], os.getpid()))
+            ready = True
             try:
                 assert pipe.recv() == "stop"
             finally:
@@ -191,6 +193,13 @@ def serve(pipe, storage: dict, port: int, fault: str, redacted_contact: bool = F
                 worker.join(5)
                 assert not worker.is_alive(), "Owned caller service worker did not stop"
         pipe.send(("stopped", {**observed, "dropped": dropped}))
+    except BaseException as error:
+        if not ready:
+            try:
+                pipe.send(("startup-error", type(error).__name__, getattr(error, "errno", None)))
+            except (OSError, EOFError):
+                pass  # The parent may already have stopped waiting for this owned child.
+        raise
     finally:
         pipe.close()
 
@@ -201,32 +210,54 @@ def service(storage: dict, port: int = 0, fault: str = "", redacted_contact: boo
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=serve, args=(child, storage, port, fault, redacted_contact, clock_file))
-    process.start()
-    child.close()
+    try:
+        process.start()
+    except BaseException:
+        parent.close()
+        raise
+    finally:
+        child.close()
     state = {}
+    ready = False
     try:
         assert parent.poll(15), "Owned caller service did not start"
-        kind, actual_port, pid = parent.recv()
+        response = parent.recv()
+        if response[0] == "startup-error":
+            raise RuntimeError(
+                "Owned caller service startup failed: "
+                f"{response[1]} (errno {response[2]})"
+            )
+        kind, actual_port, pid = response
         assert kind == "ready" and pid == process.pid
         state.update(port=actual_port, pid=pid)
+        ready = True
         yield state
     finally:
-        if process.is_alive():
-            parent.send("stop")
-        received = parent.poll(10)
-        reply = parent.recv() if received else None
-        process.join(10)
-        if process.is_alive():
-            process.terminate()  # Only this fixture's directly created child.
-            process.join(5)
-            raise AssertionError("Owned caller service did not stop")
-        assert process.exitcode == 0 and reply is not None
-        kind, observed = reply
-        assert kind == "stopped"
-        state["observed"] = observed
-        if "evidence" in state:
-            Path(state["evidence"]).write_text(json.dumps(observed, indent=2), encoding="utf-8")
-        parent.close()
+        try:
+            if ready:
+                if process.is_alive():
+                    parent.send("stop")
+                received = parent.poll(10)
+                reply = parent.recv() if received else None
+                process.join(10)
+                if process.is_alive():
+                    process.terminate()  # Only this fixture's directly created child.
+                    process.join(5)
+                    raise AssertionError("Owned caller service did not stop")
+                assert process.exitcode == 0 and reply is not None
+                kind, observed = reply
+                assert kind == "stopped"
+                state["observed"] = observed
+                if "evidence" in state:
+                    Path(state["evidence"]).write_text(json.dumps(observed, indent=2), encoding="utf-8")
+            else:
+                process.join(10)
+                if process.is_alive():
+                    process.terminate()  # Only this fixture's child that never reported ready.
+                    process.join(5)
+                    assert not process.is_alive(), "Owned failed-start service did not stop"
+        finally:
+            parent.close()
 
 
 def expect(peer: Peer, kind: MessageType, payload: dict, response: str) -> dict:
