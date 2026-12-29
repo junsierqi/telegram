@@ -1,4 +1,5 @@
 #include "app_desktop/tests/photo_album_forward_batch_smoke.h"
+#include "app_desktop/tests/owned_cache_write_blocker.h"
 
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_local_passcode.h"
@@ -26,13 +27,6 @@
 #include <stdexcept>
 #include <unordered_set>
 #include <variant>
-
-#ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -655,24 +649,10 @@ void verify_scheduled_forward(const PhotoAlbumForwardSmokeActions& actions,
     const auto control = config.value("schedule_control").toString();
     const auto before = read(actions.cache_path());
     if (control == "cache") {
-#ifdef Q_OS_WIN
-        const auto path = actions.cache_path();
-        const auto relative = folder.relativeFilePath(QFileInfo(path).canonicalFilePath());
-        require(!QDir::isAbsolutePath(relative) && relative != ".." && !relative.startsWith("../"),
-            "Scheduled cache fault escaped owned root");
-        const auto handle = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-        require(handle != INVALID_HANDLE_VALUE, "Owned scheduled cache blocker unavailable");
-        try {
+        {
+            OwnedCacheWriteBlocker blocked(folder, actions.cache_path());
             actions.send(config);
-        } catch (...) {
-            CloseHandle(handle);
-            throw;
         }
-        CloseHandle(handle);
-#else
-        throw std::runtime_error("Owned scheduled cache refusal requires Windows");
-#endif
         require(read(actions.cache_path()) == before, "Scheduled refusal changed protected cache");
     } else {
         actions.send(config);
@@ -915,24 +895,10 @@ void verify_photo_album_forward_batch(const PhotoAlbumForwardSmokeActions& actio
         }
         if (scenario == "cache") {
             const auto before = read(actions.cache_path());
-#ifdef Q_OS_WIN
-            const auto path = actions.cache_path();
-            const auto relative = folder.relativeFilePath(QFileInfo(path).canonicalFilePath());
-            require(!QDir::isAbsolutePath(relative) && relative != ".." && !relative.startsWith("../"),
-                "Batch cache fault escaped owned root");
-            const auto handle = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ,
-                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-            require(handle != INVALID_HANDLE_VALUE, "Owned batch cache blocker unavailable");
-            try {
+            {
+                OwnedCacheWriteBlocker blocked(folder, actions.cache_path());
                 actions.send(config);
-            } catch (...) {
-                CloseHandle(handle);
-                throw;
             }
-            CloseHandle(handle);
-#else
-            throw std::runtime_error("Owned batch cache refusal requires Windows");
-#endif
             require(pending_operations(actions.store()).empty(), "Batch cache refusal retained pending operations");
             require(read(actions.cache_path()) == before, "Batch cache refusal changed the protected snapshot");
             require(actions.draft_kept() && actions.composer_text() == current_draft,

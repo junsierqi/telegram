@@ -1,4 +1,5 @@
 #include "app_desktop/tests/photo_album_outbox_smoke.h"
+#include "app_desktop/tests/owned_cache_write_blocker.h"
 
 #include "app_desktop/accounts/account_cache.h"
 #include "app_desktop/bubble_list_view.h"
@@ -31,13 +32,6 @@
 #include <stdexcept>
 #include <unordered_set>
 #include <vector>
-
-#ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -225,34 +219,7 @@ void capture_settled(const PhotoAlbumOutboxSmokeActions& actions, const QDir& fo
 }
 
 // Explicit fault: deny replacement of one existing owned snapshot only.
-class SnapshotBlocker final {
-public:
-    SnapshotBlocker(const QDir& folder, const QString& path) {
-        const auto relative = folder.relativeFilePath(QFileInfo(path).canonicalFilePath());
-        require(!QDir::isAbsolutePath(relative) && relative != ".." && !relative.startsWith("../"),
-            "Album snapshot fault escaped owned test root");
-#ifdef Q_OS_WIN
-        handle_ = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-        require(handle_ != INVALID_HANDLE_VALUE, "Owned album snapshot blocker unavailable");
-#else
-        throw std::runtime_error("Owned snapshot blocker requires Windows");
-#endif
-    }
-    ~SnapshotBlocker() {
-#ifdef Q_OS_WIN
-        if (handle_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(handle_);
-        }
-#endif
-    }
-    SnapshotBlocker(const SnapshotBlocker&) = delete;
-    SnapshotBlocker& operator=(const SnapshotBlocker&) = delete;
-private:
-#ifdef Q_OS_WIN
-    HANDLE handle_ = INVALID_HANDLE_VALUE;
-#endif
-};
+using SnapshotBlocker = OwnedCacheWriteBlocker;
 std::vector<chat::Message> split_rows(const chat::ChatStore& store, bool pending_only) {
     std::vector<chat::Message> result;
     for (const auto& room : store.conversation_view()) {

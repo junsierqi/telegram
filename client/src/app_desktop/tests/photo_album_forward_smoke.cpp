@@ -1,4 +1,5 @@
 #include "app_desktop/tests/photo_album_forward_smoke.h"
+#include "app_desktop/tests/owned_cache_write_blocker.h"
 
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_local_passcode.h"
@@ -24,13 +25,6 @@
 #include <stdexcept>
 #include <vector>
 #include <unordered_set>
-
-#ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -281,24 +275,10 @@ void verify_photo_album_forward(const PhotoAlbumForwardSmokeActions& actions) {
         }
         if (scenario == "cache") {
             const auto original = read(actions.cache_path());
-#ifdef Q_OS_WIN
-            const auto path = actions.cache_path();
-            const auto relative = folder.relativeFilePath(QFileInfo(path).canonicalFilePath());
-            require(!QDir::isAbsolutePath(relative) && relative != ".." && !relative.startsWith("../"),
-                "Forward snapshot fault escaped owned root");
-            const auto handle = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ,
-                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-            require(handle != INVALID_HANDLE_VALUE, "Owned forward snapshot blocker unavailable");
-            try {
+            {
+                OwnedCacheWriteBlocker blocked(folder, actions.cache_path());
                 actions.send(config);
-            } catch (...) {
-                CloseHandle(handle);
-                throw;
             }
-            CloseHandle(handle);
-#else
-            throw std::runtime_error("Owned cache refusal fixture requires Windows");
-#endif
             require(!pending(actions.store()) && actions.draft_kept() && read(actions.cache_path()) == original,
                 "Cache refusal retained group or replaced protected snapshot");
             write(folder, phase, {{"cache_refused", true}});

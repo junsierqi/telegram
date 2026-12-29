@@ -1,4 +1,5 @@
 #include "app_desktop/tests/text_outbox_smoke.h"
+#include "app_desktop/tests/owned_cache_write_blocker.h"
 
 #include "app_desktop/desktop_local_passcode.h"
 #include "app_desktop/accounts/account_cache.h"
@@ -24,13 +25,6 @@
 #include <sstream>
 #include <stdexcept>
 
-#ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 namespace telegram_like::client::app_desktop {
 namespace {
 constexpr auto peer_id = "conv_alice_bob";
@@ -46,36 +40,7 @@ void require(bool condition, const char* message) {
 }
 
 // Explicit fault fixture: deny replacement of this owned existing cache only.
-class CacheWriteBlocker final {
-public:
-    CacheWriteBlocker(const QDir& folder, const QString& path) {
-        const auto relative = folder.relativeFilePath(QFileInfo(path).canonicalFilePath());
-        require(!QDir::isAbsolutePath(relative) && relative != ".." && !relative.startsWith("../"),
-                "Cache fault target escaped the owned test directory");
-#ifdef Q_OS_WIN
-        handle_ = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                              nullptr, OPEN_EXISTING, 0, nullptr);
-        require(handle_ != INVALID_HANDLE_VALUE, "Owned cache write-blocking fixture failed");
-#else
-        Q_UNUSED(path);
-        throw std::runtime_error("Owned cache write-blocking fixture requires Windows");
-#endif
-    }
-    ~CacheWriteBlocker() {
-#ifdef Q_OS_WIN
-        if (handle_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(handle_);
-        }
-#endif
-    }
-    CacheWriteBlocker(const CacheWriteBlocker&) = delete;
-    CacheWriteBlocker& operator=(const CacheWriteBlocker&) = delete;
-
-private:
-#ifdef Q_OS_WIN
-    HANDLE handle_ = INVALID_HANDLE_VALUE;
-#endif
-};
+using CacheWriteBlocker = OwnedCacheWriteBlocker;
 
 bool wait_for(const std::function<bool()>& predicate) {
     QElapsedTimer timer;
