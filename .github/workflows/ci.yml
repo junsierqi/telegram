@@ -336,6 +336,15 @@ jobs:
             app_chat telegram_like_client remote_session_smoke 2>&1 | tee platform-build.log
           cmake --build build-linux --parallel 2 2>&1 | tee platform-all-build.log
 
+      - name: Verify native conference media transport
+        if: success() || failure()
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          cmake --build build-linux --parallel 2 --target core_service_chain_test conference_media_test 2>&1 | tee platform-conference-media-build.log
+          python scripts/validate_conference_media.py --binary build-linux/client/src/core_service_chain_test --native-binary build-linux/client/src/conference_media_test 2>&1 | tee platform-conference-media.log
+
       - name: Verify real device cache protection and account recovery
         run: |
           ./build-linux/client/src/desktop_cache_protection_test
@@ -687,6 +696,15 @@ jobs:
             app_chat telegram_like_client remote_session_smoke \
             app_desktop app_mobile 2>&1 | tee platform-build.log
           cmake --build build-macos --parallel 2 2>&1 | tee platform-all-build.log
+
+      - name: Verify native conference media transport
+        if: success() || failure()
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          cmake --build build-macos --parallel 2 --target core_service_chain_test conference_media_test 2>&1 | tee platform-conference-media-build.log
+          python scripts/validate_conference_media.py --binary build-macos/client/src/core_service_chain_test --native-binary build-macos/client/src/conference_media_test 2>&1 | tee platform-conference-media.log
 
       - name: Verify real device cache protection and account recovery
         run: |

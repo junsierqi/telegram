@@ -647,6 +647,20 @@ def _intel_sweep_partitions():
     assert "Check validator partition and aggregation contracts" in raw
 
 
+@scenario("foreign_native_conference_media_is_built_and_executed")
+def _foreign_native_conference_media():
+    for job, build in (("linux-desktop", "build-linux"), ("macos-build", "build-macos")):
+        step = _job_step(job, "Verify native conference media transport")
+        assert "if: success() || failure()" in step
+        assert "QT_QPA_PLATFORM: offscreen" in step and "set -o pipefail" in step
+        assert (f"cmake --build {build} --parallel 2 --target core_service_chain_test conference_media_test "
+                "2>&1 | tee platform-conference-media-build.log") in step
+        assert (f"python scripts/validate_conference_media.py --binary {build}/client/src/core_service_chain_test "
+                f"--native-binary {build}/client/src/conference_media_test 2>&1 | tee platform-conference-media.log") in step
+        for forbidden in ("continue-on-error:", "|| true", "if: false", "--api-only"):
+            assert forbidden not in step, f"Native media execution was weakened: {forbidden}"
+
+
 def main() -> int:
     failed = 0
     for name, fn in SCENARIOS:

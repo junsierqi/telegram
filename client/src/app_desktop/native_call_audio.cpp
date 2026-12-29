@@ -23,13 +23,20 @@
 #include <QWindowCapture>
 #include <QtEndian>
 
+#if defined(Q_OS_WIN)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#endif
 
 #include <limits>
+#include <memory>
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -46,8 +53,10 @@ constexpr int kMaxVideoFragments = 64;
 constexpr int kVideoWidth = 320;
 constexpr int kVideoHeight = 240;
 
+#if defined(Q_OS_WIN)
 PUCHAR bytes(char* value) { return reinterpret_cast<PUCHAR>(value); }
 PUCHAR bytes(const char* value) { return bytes(const_cast<char*>(value)); }
+#endif
 
 QByteArray relayPacket(const QByteArray& sender, const QByteArray& body) {
     QByteArray frame(4, Qt::Uninitialized);
@@ -78,10 +87,22 @@ struct NativeCallAudio::State {
     ~State() {
         stopDevices();
         stopVideoCapture();
+#if defined(Q_OS_WIN)
         if (key) BCryptDestroyKey(key);
         if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
         if (!keyObject.isEmpty()) SecureZeroMemory(keyObject.data(), keyObject.size());
         if (!registration.isEmpty()) SecureZeroMemory(registration.data(), registration.size());
+#else
+        if (algorithm) {
+            EVP_CIPHER_free(algorithm);
+        }
+        if (!secret_key.isEmpty()) {
+            OPENSSL_cleanse(secret_key.data(), secret_key.size());
+        }
+        if (!registration.isEmpty()) {
+            OPENSSL_cleanse(registration.data(), registration.size());
+        }
+#endif
     }
 
     void stopDevices() {
@@ -102,6 +123,7 @@ struct NativeCallAudio::State {
     }
 
     bool initializeKey(const QByteArray& secret) {
+#if defined(Q_OS_WIN)
         DWORD objectSize = 0;
         DWORD returned = 0;
         if (secret.size() != 32 || BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_AES_ALGORITHM, nullptr, 0) < 0
@@ -112,6 +134,24 @@ struct NativeCallAudio::State {
         keyObject.resize(objectSize);
         return BCryptGenerateSymmetricKey(algorithm, &key, bytes(keyObject.data()), objectSize,
             bytes(secret.constData()), 32, 0) >= 0;
+#else
+        if (secret.size() != 32) {
+            return false;
+        }
+        auto* next_algorithm = EVP_CIPHER_fetch(nullptr, "AES-256-GCM", nullptr);
+        if (!next_algorithm) {
+            return false;
+        }
+        if (algorithm) {
+            EVP_CIPHER_free(algorithm);
+        }
+        if (!secret_key.isEmpty()) {
+            OPENSSL_cleanse(secret_key.data(), secret_key.size());
+        }
+        algorithm = next_algorithm;
+        secret_key = QByteArray(secret.constData(), secret.size());
+        return true;
+#endif
     }
 
     QByteArray crypt(const QByteArray& input, bool seal) const {
@@ -119,6 +159,7 @@ struct NativeCallAudio::State {
         const bool video = payloadSize >= kVideoHeaderBytes && payloadSize <= kVideoHeaderBytes + kVideoFragmentBytes;
         if (payloadSize != kFrameBytes + 4 && !video) return {};
         QByteArray output(seal ? payloadSize + kNonceBytes + kTagBytes : payloadSize, Qt::Uninitialized);
+#if defined(Q_OS_WIN)
         auto* nonce = seal ? bytes(output.data()) : bytes(input.constData());
         if (seal && BCryptGenRandom(nullptr, nonce, kNonceBytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return {};
         BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO auth;
@@ -139,6 +180,50 @@ struct NativeCallAudio::State {
                       destination, static_cast<ULONG>(payloadSize), &written, 0) < 0
             || written != payloadSize) return {};
         return output;
+#else
+        if (!algorithm || secret_key.size() != 32) {
+            return {};
+        }
+        auto* nonce = reinterpret_cast<unsigned char*>(seal ? output.data()
+            : const_cast<char*>(input.constData()));
+        if (seal && RAND_bytes(nonce, kNonceBytes) != 1) {
+            return {};
+        }
+        const std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> context(
+            EVP_CIPHER_CTX_new(), &EVP_CIPHER_CTX_free);
+        if (!context) {
+            return {};
+        }
+        const auto& identity = seal ? sender : recipient;
+        const auto* input_bytes = reinterpret_cast<const unsigned char*>(input.constData())
+            + (seal ? 0 : kNonceBytes);
+        auto* destination = reinterpret_cast<unsigned char*>(output.data())
+            + (seal ? kNonceBytes : 0);
+        int written = 0;
+        if (EVP_CipherInit_ex(context.get(), algorithm, nullptr, nullptr, nullptr, seal ? 1 : 0) != 1
+            || EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_SET_IVLEN, kNonceBytes, nullptr) != 1
+            || EVP_CipherInit_ex(context.get(), nullptr, nullptr,
+                reinterpret_cast<const unsigned char*>(secret_key.constData()), nonce, seal ? 1 : 0) != 1
+            || EVP_CipherUpdate(context.get(), nullptr, &written,
+                reinterpret_cast<const unsigned char*>(identity.constData()), int(identity.size())) != 1
+            || EVP_CipherUpdate(context.get(), destination, &written, input_bytes, int(payloadSize)) != 1) {
+            return {};
+        }
+        if (!seal && EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_SET_TAG, kTagBytes,
+                const_cast<char*>(input.constData()) + kNonceBytes + payloadSize) != 1) {
+            return {};
+        }
+        int final_bytes = 0;
+        if (EVP_CipherFinal_ex(context.get(), destination + written, &final_bytes) != 1
+            || written + final_bytes != payloadSize) {
+            return {};
+        }
+        if (seal && EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_GET_TAG, kTagBytes,
+                output.data() + kNonceBytes + payloadSize) != 1) {
+            return {};
+        }
+        return output;
+#endif
     }
 
     bool sendEncrypted(const QByteArray& plain) {
@@ -311,10 +396,18 @@ struct NativeCallAudio::State {
     QUdpSocket udp;
     QTimer registrationTimer;
     QTimer videoIdle;
-    QByteArray sender, recipient, registration, keyObject;
+    QByteArray sender, recipient, registration;
+#if defined(Q_OS_WIN)
+    QByteArray keyObject;
+#endif
     QByteArray inputId, outputId, captureBuffer;
+#if defined(Q_OS_WIN)
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_KEY_HANDLE key = nullptr;
+#else
+    EVP_CIPHER* algorithm = nullptr;
+    QByteArray secret_key;
+#endif
     QAudioSource* source = nullptr;
     QAudioSink* sink = nullptr;
     QMetaObject::Connection captureConnection;
@@ -357,7 +450,13 @@ bool NativeCallAudio::start(const backend::CallRendezvousResult& route, const QB
     auto secret = QByteArray::fromBase64(QByteArray::fromStdString(route.key_b64),
         QByteArray::Base64Encoding | QByteArray::AbortOnBase64DecodingErrors);
     const bool keyed = state.initializeKey(secret);
+#if defined(Q_OS_WIN)
     if (!secret.isEmpty()) SecureZeroMemory(secret.data(), secret.size());
+#else
+    if (!secret.isEmpty()) {
+        OPENSSL_cleanse(secret.data(), secret.size());
+    }
+#endif
     if (!keyed) return false;
     state.sender = QByteArray::fromStdString(route.sender_id);
     state.recipient = QByteArray::fromStdString(route.recipient_id);

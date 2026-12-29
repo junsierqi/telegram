@@ -756,3 +756,29 @@ when implementing our provider's delivery rather than labeling a plain local
 preview as an implemented equivalent. These message controls/delivery and group/
 channel voice-call administration remain open. This audit records source facts;
 it does not mark their UI, encryption, service or persistence work complete.
+
+
+## Native transport platform build boundary
+
+The desktop native call and conference targets cover Windows, Linux and macOS
+when Qt Multimedia and Network are available. Windows retains its existing CNG
+provider and `bcrypt` linkage. Linux and macOS use the existing OpenSSL 3 build
+dependency for the same AES-256-GCM media envelope: a 12-byte nonce, unchanged
+audio/video ciphertext and 16-byte tag, with the existing sender/recipient
+identity as authenticated data. The protocol, Core interfaces, Python grants,
+session membership and durable service data remain unchanged.
+
+The OpenSSL adapter checks provider initialization, random generation and every
+cipher operation, then releases the per-operation context and clears its owned
+secret bytes at shutdown. Existing local Windows API behavior remains in its
+platform branch. This is transport/library integration, without a new media
+algorithm or product-level key/permission policy.
+
+Linux and both macOS architectures build and run the existing authenticated
+TCP/UDP Core/native media integration explicitly in CI, with retained build and
+execution logs and failure propagation. Local cross-provider component checks
+are fixtures; they do not substitute for those actual host executions. Platform
+acceptance remains open until the corresponding exact-head results are retained.
+Physical microphone/camera/screen capture, global shortcut support, complete
+conference visual parity and other remaining call controls retain their separate
+acceptance boundaries. Android/iOS and Wallet remain outside this desktop change.
