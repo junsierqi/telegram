@@ -279,10 +279,24 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
                     "text_options": [], "new_uploads": 0, "inline_file_fetches": [],
                     "all_text_requests": [], "preserved_stash_drafts": []}
         file_attachments = set()
+        thumbnail_fetch_counts: dict[str, int] = {}
+        thumbnail_fetch_responses: dict[str, int] = {}
+        thumbnail_fetch_lock = threading.Lock()
 
         def dispatch(message: dict, **options) -> dict:
             kind = message.get("type")
             payload = message.get("payload", {})
+            correlation = message.get("correlation_id")
+            native_thumbnail_fetch = (
+                kind == "attachment_fetch_request"
+                and isinstance(correlation, str)
+                and correlation.startswith("rpc_")
+            )
+            attachment_id = payload.get("attachment_id") if native_thumbnail_fetch else None
+            if native_thumbnail_fetch and isinstance(attachment_id, str):
+                with thumbnail_fetch_lock:
+                    thumbnail_fetch_counts[attachment_id] = (
+                        thumbnail_fetch_counts.get(attachment_id, 0) + 1)
             text_request = kind in {"message_send", "message_send_formatted"}
             keyed_text = text_request and payload.get("request_id")
             if text_request:
@@ -315,6 +329,11 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
 
             before_draft = current_draft() if audit_draft else None
             response = original(message, **options)
+            if native_thumbnail_fetch:
+                with thumbnail_fetch_lock:
+                    response_kind = response.get("type", "")
+                    thumbnail_fetch_responses[response_kind] = (
+                        thumbnail_fetch_responses.get(response_kind, 0) + 1)
             if audit_draft:
                 assert current_draft() == before_draft, "Stash dispatch changed its recipient cloud draft"
                 observed["preserved_stash_drafts"].append({"kind": kind, "request_id": payload.get("request_id"),
@@ -371,6 +390,14 @@ def serve(pipe, database: str, port: int, fault: str, source_keys: tuple[str, ..
                 server.shutdown()
                 worker.join(5)
                 assert not worker.is_alive()
+        with thumbnail_fetch_lock:
+            counts = list(thumbnail_fetch_counts.values())
+            observed["thumbnail_fetches"] = {
+                "requests": sum(counts), "distinct_attachments": len(counts),
+                "maximum_requests_per_attachment": max(counts, default=0),
+                "attachments_requested_more_than_once": sum(count > 1 for count in counts),
+                "response_types": dict(thumbnail_fetch_responses),
+            }
         pipe.send(("stopped", {**observed, "dropped": dropped}))
     except BaseException as error:
         if not ready:
@@ -1249,6 +1276,13 @@ def verify(args: argparse.Namespace) -> dict:
                            for row in observed["all_text_requests"]), "Native no-comment flow attempted a text RPC"
             assert observed["new_uploads"] == 0
             assert not observed["inline_file_fetches"], "Explicit File was automatically fetched as inline media"
+            if record_case == "gif-file-max-only":
+                fetches = observed["thumbnail_fetches"]
+                assert fetches["requests"] > 0 and fetches["distinct_attachments"] > 0, fetches
+                # The original source/target and inline captures allow a conservative
+                # four complete selection-sized fetch passes.
+                assert fetches["requests"] <= 4 * config["count"], (
+                    "Maximum GIF thumbnails exceeded four selection-sized fetch passes", fetches)
             if config["entry"] == "batch":
                 with service(database, source_keys=seed_keys, clock_file=str(clock_file)) as audit:
                     with Peer(("127.0.0.1", audit["port"])) as recipient:

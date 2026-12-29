@@ -18380,7 +18380,10 @@ private:
                         return;
                     }
                     sync_inline_gifs();
-                    if (thumbnail_cache_.size() < 64) {
+                    // A completed request may have blocked newly visible items behind the inflight limit.
+                    const bool visible_default = !source_current && isVisible() && !isMinimized()
+                        && messages_ && messages_->isVisible();
+                    if (visible_default || thumbnail_cache_.size() < 64) {
                         request_more();
                     }
                 });
@@ -18402,7 +18405,12 @@ private:
                 request_message(*it);
             }
         }
+        // Default background prefetch fills spare slots without evicting settled thumbnails on every render.
+        // Explicit source views retain their existing snapshot request policy.
         for (auto it = conv->messages.rbegin(); it != conv->messages.rend() && thumbnail_inflight_.size() < 8; ++it) {
+            if (!source && thumbnail_cache_.size() + thumbnail_inflight_.size() >= 64) {
+                break;
+            }
             if (!visible.contains(qstr(it->message_id))) {
                 request_message(*it);
             }
