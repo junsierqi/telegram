@@ -698,3 +698,13 @@ target_sources(app_desktop PRIVATE
     app_desktop/tests/photo_album_forward_smoke.h
     app_desktop/tests/photo_album_forward_batch_smoke.cpp
     app_desktop/tests/photo_album_forward_batch_smoke.h)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/join_requests_controller.cpp
+    app_desktop/join_requests_controller.h
+)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/tests/join_requests_smoke.cpp
+    app_desktop/tests/join_requests_smoke.h
+)

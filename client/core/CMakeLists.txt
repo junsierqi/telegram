@@ -332,3 +332,6 @@ target_link_libraries(scheduled_forward_sdk_test PRIVATE client_core)
 
 add_executable(stars_history_test "${core_sources}/transport/stars_history_test.cpp")
 target_link_libraries(stars_history_test PRIVATE client_core)
+
+add_executable(join_requests_test "${core_sources}/transport/join_requests_test.cpp")
+target_link_libraries(join_requests_test PRIVATE client_core)

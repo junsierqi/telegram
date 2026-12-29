@@ -14,6 +14,7 @@
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/tests/conversation_calls_smoke.h"
 #include "app_desktop/tests/stars_history_smoke.h"
+#include "app_desktop/tests/join_requests_smoke.h"
 #include "app_desktop/tests/contact_stories_smoke.h"
 #include "app_desktop/tests/business_link_sharing_smoke.h"
 #include "app_desktop/tests/invitation_link_sharing_smoke.h"
@@ -147,6 +148,7 @@
 #include "notifications/notification_policy.h"
 #include "app_desktop/preview_backend.h"
 #include "app_desktop/stars_history_view.h"
+#include "app_desktop/join_requests_controller.h"
 #include "app_desktop/tests/fixtures/animation_mp4.h"
 #include "app_desktop/tests/real_sticker_workflow.h"
 #include "app_desktop/tests/real_emoji_status_workflow.h"
@@ -532,6 +534,7 @@ struct Args {
     bool ui_emoji_status_documents_smoke = false;
     bool ui_conversation_calls_smoke = false;
     bool ui_stars_history_smoke = false;
+    bool ui_join_requests_smoke = false;
     bool ui_message_anchor_smoke = false;
     bool ui_session_end_smoke = false;
     bool ui_message_deletion_smoke = false;
@@ -4102,6 +4105,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-message-anchor-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_message_anchor_smoke = true;
+        } else if (arg == "--ui-join-requests-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_join_requests_smoke = true;
         } else if (arg == "--ui-stars-history-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_stars_history_smoke = true;
@@ -10958,6 +10964,8 @@ public:
                         run_session_end_workflow_smoke();
                     } else if (args_.ui_message_anchor_smoke) {
                         run_message_anchor_workflow_smoke();
+                    } else if (args_.ui_join_requests_smoke) {
+                        run_join_requests_workflow_smoke();
                     } else if (args_.ui_stars_history_smoke) {
                         run_stars_history_workflow_smoke();
                     } else if (args_.ui_conversation_calls_smoke) {
@@ -26166,7 +26174,10 @@ protected:
         decline->setObjectName("projectInviteDecline");
         auto* refresh = new NativeBoxButton("Refresh", page);
         refresh->setObjectName("projectInviteRefresh");
-        for (auto* button : {create, copy, share, revoke, accept, decline, refresh}) {
+        auto* native_requests = new NativeBoxButton("Join Requests", page);
+        native_requests->setObjectName("projectInviteOpenRequests");
+        native_requests->hide();
+        for (auto* button : {create, copy, share, revoke, accept, decline, refresh, native_requests}) {
             style_native_box_button(button);
             button->setFixedHeight(36);
         }
@@ -26175,7 +26186,7 @@ protected:
             button->setMaximumWidth(QWIDGETSIZE_MAX);
             button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         }
-        for (auto* widget : {static_cast<QWidget*>(approval), static_cast<QWidget*>(expiry), static_cast<QWidget*>(create),
+        for (auto* widget : {static_cast<QWidget*>(native_requests), static_cast<QWidget*>(approval), static_cast<QWidget*>(expiry), static_cast<QWidget*>(create),
              static_cast<QWidget*>(token), static_cast<QWidget*>(issued_actions), static_cast<QWidget*>(codes), static_cast<QWidget*>(revoke),
              static_cast<QWidget*>(requests), static_cast<QWidget*>(accept), static_cast<QWidget*>(decline), static_cast<QWidget*>(refresh)}) {
             layout->addWidget(widget);
@@ -26187,14 +26198,15 @@ protected:
         sheet.body->addWidget(controls);
         sheet.body->addWidget(status);
         sheet.body->addStretch();
-        const auto list = [this, page, id, controls, status, codes, requests] {
+        const auto list = [this, page, id, controls, status, codes, requests, native_requests] {
             controls->setEnabled(false);
             run_project_invite_task(page, [id](auto& backend) {
                 return std::pair{backend.conversation_invites(id), backend.conversation_join_requests(id)};
-            }, [controls, status, codes, requests](const auto& result) {
+            }, [controls, status, codes, requests, native_requests](const auto& result) {
                 controls->setEnabled(true);
                 const auto& [links, pending] = result;
                 if (!links.ok || !pending.ok) {
+                    native_requests->hide();
                     codes->clear();
                     requests->clear();
                     status->setText(qstr(!links.ok ? links.error_message : pending.error_message));
@@ -26216,11 +26228,31 @@ protected:
                 }
                 if (codes->count()) codes->setCurrentRow(0);
                 if (requests->count()) requests->setCurrentRow(0);
+                native_requests->setText(QString("Join Requests (%1)").arg(static_cast<qulonglong>(pending.requests.size())));
+                native_requests->setVisible(!pending.requests.empty());
             });
         };
         connect(refresh, &QPushButton::clicked, page, list);
         connect(copy, &QPushButton::clicked, page, [token] { QApplication::clipboard()->setText(token->text()); });
         const auto source_current = account_dialog_context(page);
+        connect(native_requests, &QPushButton::clicked, page, [this, page, id, source_current] {
+            if (!source_current()) {
+                return;
+            }
+            const auto* current = loaded_info_conversation(id);
+            if (!current || !can_manage_project_invites(*current)) {
+                return;
+            }
+            page->accept();
+            set_details_panel_visible(true);
+            if (right_info_peer_id() != id) {
+                open_info_loaded_peer(id);
+            }
+            set_right_info_mode(RightInfoMode::Requests);
+            if (project_join_requests_ && project_join_requests_->state().loaded) {
+                project_join_requests_->refresh();
+            }
+        });
         connect(share, &QPushButton::clicked, page, [this, page, id, token, source_current] {
             const auto code = token->text();
             const auto invite = token->property("inviteId").toString();
@@ -59209,6 +59241,59 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_join_requests_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::JoinRequestsSmokeActions actions;
+            actions.provider = client_;
+            actions.window = this;
+            actions.output = qstr(args_.smoke_save_dir);
+            actions.select = [this](const std::string& id) {
+                store_.set_selected_conversation(id);
+                conversation_->setText(qstr(id));
+                render_store();
+            };
+            actions.open = [this, select = actions.select](const std::string& id) {
+                select(id);
+                show_project_invite_manager(id);
+                return qobject_cast<QDialog*>(first_top_level("projectInviteManagerModal"));
+            };
+            actions.back = [this] { detail_back_button_->click(); };
+            actions.requests_active = [this] {
+                return right_info_mode_ == RightInfoMode::Requests && !details_panel_->isHidden();
+            };
+            actions.has_member = [this](const std::string& id, const std::string& user) {
+                const auto* peer = loaded_info_conversation(id);
+                return peer && std::find(peer->participant_user_ids.begin(), peer->participant_user_ids.end(), user)
+                    != peer->participant_user_ids.end();
+            };
+            actions.controller = [this] { return project_join_requests_.data(); };
+            actions.cover = [this](bool shown) {
+                if (shown) {
+                    const auto sheet = native_settings_sheet("Owned request cover", "joinRequestsCoverModal", 300);
+                    sheet.body->addWidget(new QLabel("Owned delayed-response fixture", sheet.dialog));
+                    present_dialog(sheet.dialog);
+                } else if (auto* page = qobject_cast<QDialog*>(first_top_level("joinRequestsCoverModal"))) {
+                    page->accept();
+                }
+            };
+            actions.replace_account = [this] { (void)activate_owned_workflow_bob(); };
+            actions.current_provider = [this] { return client_.get(); };
+            actions.canonical_account = [this] {
+                const auto runtime = account_runtimes().find(client_);
+                return runtime && runtime->session()->valid() && runtime->view_owner == this
+                    && runtime->session()->store().current_user_id() == store_.current_user_id()
+                    && client_->user_id() == store_.current_user_id();
+            };
+            desktop_ui::verify_join_requests(actions);
+            std::cout << "[ok] real native join requests and durable decisions, async/late/account guards\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Join requests workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
+        }
+    }
+
     void run_stars_history_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -66942,12 +67027,84 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         right_members_label_ = members;
     }
 
+    desktop_ui::NativeJoinRequestsController* ensure_project_join_requests(
+        const desktop_ui::DesktopConversation& peer) {
+        if (!can_manage_project_invites(peer)) {
+            if (project_join_requests_) {
+                project_join_requests_->retire();
+                project_join_requests_->deleteLater();
+                project_join_requests_.clear();
+                detail_requests_signature_.clear();
+            }
+            return nullptr;
+        }
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto info_generation = info_context_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto id = peer.conversation_id;
+        if (project_join_requests_ && !project_join_requests_->matches(provider, id, info_generation)) {
+            project_join_requests_->retire();
+            project_join_requests_->deleteLater();
+            project_join_requests_.clear();
+        }
+        if (!project_join_requests_) {
+            const QPointer<DesktopWindow> window(this);
+            const auto valid = [window, provider, generation, info_generation, actor, scope, id] {
+                if (!window) {
+                    return false;
+                }
+                const auto* current = window->right_info_peer();
+                return !window->shutting_down_ && window->client_ == provider
+                    && window->session_generation_ == generation
+                    && window->info_context_generation_ == info_generation
+                    && window->store_.current_user_id() == actor && window->store_.account_scope() == scope
+                    && window->right_info_mode_ == RightInfoMode::Requests
+                    && window->isVisible() && window->details_panel_->isVisible()
+                    && current && current->conversation_id == id
+                    && window->can_manage_project_invites(*current)
+                    && (!window->modal_host_ || !window->modal_host_->activeDialog());
+            };
+            project_join_requests_ = new desktop_ui::NativeJoinRequestsController(this, provider, id,
+                info_generation, valid, [window, valid] {
+                    QMetaObject::invokeMethod(qApp, [window, valid] {
+                        if (window && valid()) {
+                            window->update_details_profile_panel();
+                        }
+                    }, Qt::QueuedConnection);
+                }, [window, valid](bool approved) {
+                    if (window && valid() && approved) {
+                        window->sync_after_server_mutation();
+                    }
+                });
+            detail_requests_signature_.clear();
+        }
+        project_join_requests_->ensure_loaded();
+        return project_join_requests_;
+    }
+
     void update_join_requests() {
         // This directory is explicit provider data. A count alone cannot produce names.
         const auto* peer=right_info_peer();
         if(!peer || !client_) return;
         const auto id=peer->conversation_id; const auto provider=client_; const auto generation=session_generation_;
-        const auto details=desktop_ui::preview_peer_details(*provider,id);
+        const bool real = args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*provider);
+        QPointer<desktop_ui::NativeJoinRequestsController> project;
+        desktop_ui::PreviewPeerDetails details;
+        if (real) {
+            project = ensure_project_join_requests(*peer);
+            details.can_manage = project && project->active() && !project->state().permission_denied;
+            if (project && project->active() && project->state().loaded) {
+                details.join_requests.emplace();
+                for (const auto& entry : project->state().entries) {
+                    details.join_requests->push_back({entry.user_id, entry.user_id,
+                        entry.display_name, entry.invite_id, entry.requested_at_ms});
+                }
+            }
+        } else {
+            details = desktop_ui::preview_peer_details(*provider, id);
+        }
         const auto query=detail_member_search_->text().trimmed();
         QCryptographicHash signature(QCryptographicHash::Sha256);
         const auto part=[&](const QByteArray& value) { signature.addData(QByteArray::number(value.size())); signature.addData(":"); signature.addData(value); };
@@ -66959,6 +67116,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(details.join_requests) for(const auto& request:*details.join_requests) {
             part(QByteArray::fromStdString(request.id)); part(QByteArray::fromStdString(request.user_id));
             part(QByteArray::fromStdString(request.display_name)); part(QByteArray::number(request.requested_at_ms));
+        }
+        if (project) {
+            part(QByteArray::number(static_cast<qulonglong>(project->state().revision)));
+            part(project->active() ? "active" : "inactive");
         }
         const auto digest=signature.result();
         if(detail_requests_signature_==digest) return;
@@ -66974,6 +67135,31 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             empty->setStyleSheet(QString("background:transparent;color:%1;font:13px 'Open Sans';").arg(native_settings_muted_ink().name()));
             detail_requests_layout_->addWidget(empty);
         };
+        if (real && project && project->active()) {
+            const auto& state = project->state();
+            if (state.loading) {
+                label(QStringLiteral("Loading join requests..."));
+                return;
+            }
+            if (!state.error_code.empty()) {
+                label(state.permission_denied ? QStringLiteral("Join requests are unavailable for this account.")
+                    : state.error_code == "join_request_not_found" ? QStringLiteral("This request is no longer pending.")
+                    : QStringLiteral("Could not update join requests. Try again."));
+                auto* retry = new NativeBoxButton("Retry", detail_requests_section_);
+                retry->setObjectName("joinRequestsRetry");
+                style_native_box_button(retry);
+                retry->setFixedHeight(34);
+                connect(retry, &QPushButton::clicked, this, [this, project] {
+                    if (project && project == project_join_requests_ && project->active()) {
+                        project->refresh();
+                    }
+                });
+                detail_requests_layout_->addWidget(retry);
+                if (state.permission_denied || !state.loaded) {
+                    return;
+                }
+            }
+        }
         if(!details.can_manage.value_or(false) || !details.join_requests) {
             label(QStringLiteral("Join requests are unavailable for this account.")); return;
         }
@@ -66984,7 +67170,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             ++shown;
             auto* row=new NativeRequestRow(); row->setObjectName("joinRequestRow"); row->setProperty("requestId",qstr(request.id)); row->setFixedHeight(99);
             row->setAccessibleName(name);
-            QObject::connect(row,&QAbstractButton::clicked,this,[this,provider,generation,id,user=request.user_id,name,actor=store_.current_user_id()] {
+            QObject::connect(row,&QAbstractButton::clicked,this,[this,provider,generation,id,user=request.user_id,name,actor=store_.current_user_id(),project,real] {
+                if (real) {
+                    if (project && project == project_join_requests_ && project->active()) {
+                        open_info_user(qstr(user), name);
+                    }
+                    return;
+                }
                 if(client_==provider && session_generation_==generation && store_.current_user_id()==actor && store_.selected_conversation_id()==id && right_info_mode_==RightInfoMode::Requests) open_info_user(qstr(user),name);
             });
             auto* photo=new QLabel(row); photo->setGeometry(16,7,42,42); photo->setPixmap(avatar_pixmap_for(request.user_id,name,42));
@@ -66997,6 +67189,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             int x=71;
             for(bool accept:{true,false}) {
                 auto* button=new NativeRoundButton(accept ? peer->peer_kind=="channel" ? "Add to Channel" : "Add to Group" : "Dismiss",6,4,accept,row);
+                if (real) {
+                    button->setEnabled(project && !project->state().busy && project->state().error_code.empty());
+                }
                 button->setObjectName(accept ? "joinRequestAccept" : "joinRequestDismiss"); button->setAutoDefault(false); button->setFocusPolicy(Qt::StrongFocus);
                 QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(QFont::DemiBold); button->setFont(font);
                 const auto fg=native_resolved_color(accept ? "activeButtonFg" : "lightButtonFg",accept ? QColor(Qt::white) : QColor(desktop_ui::design::native_settings_colors().active_text));
@@ -67005,7 +67200,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 button->setStyleSheet(QString("QPushButton {background:%1;color:%2;border:0;border-radius:4px;padding:0;font:600 13px 'Open Sans';} QPushButton:hover {background:%3;}").arg(bg.name(),fg.name(),over.name()));
                 const int width=qCeil(QFontMetricsF(font).horizontalAdvance(button->text()))+28;
                 button->setGeometry(x,58,width,30); x+=width+9;
-                QObject::connect(button,&QPushButton::clicked,this,[this,provider,generation,id,requestId=request.id,userId=request.user_id,name,accept] {
+                QObject::connect(button,&QPushButton::clicked,this,[this,provider,generation,id,requestId=request.id,userId=request.user_id,name,accept,project,real] {
+                    if (real) {
+                        if (project && project == project_join_requests_) {
+                            (void)project->resolve(userId, accept);
+                        }
+                        return;
+                    }
                     if(provider!=client_ || generation!=session_generation_ || store_.selected_conversation_id()!=id || right_info_mode_!=RightInfoMode::Requests) return;
                     const auto result=desktop_ui::preview_review_join_request(*provider,id,requestId,accept);
                     if(!result.ok) { show_information(this,"Join Requests",qstr(result.error_message)); update_details_profile_panel(); return; }
@@ -67017,8 +67218,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             detail_requests_layout_->addWidget(row);
         }
         if(!shown) {
-            if(query.isEmpty()) detail_requests_section_->setAccessibleDescription(QStringLiteral("There are no pending join requests."));
-            else label(QStringLiteral("No users found."),true);
+            if (query.isEmpty()) {
+                detail_requests_section_->setAccessibleDescription(QStringLiteral("There are no pending join requests."));
+                if (real) {
+                    label(QStringLiteral("There are no pending join requests."));
+                }
+            } else {
+                label(QStringLiteral("No users found."), true);
+            }
         }
     }
 
@@ -81480,6 +81687,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QWidget* detail_requests_section_=nullptr;
     QVBoxLayout* detail_requests_layout_=nullptr;
     QByteArray detail_requests_signature_;
+    QPointer<desktop_ui::NativeJoinRequestsController> project_join_requests_;
     QLabel* detail_members_title_ {nullptr};
     QLineEdit* detail_member_search_ {nullptr};
     QWidget* detail_member_search_row_ {nullptr};

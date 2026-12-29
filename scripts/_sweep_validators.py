@@ -94,6 +94,7 @@ BINARY_ARGUMENTS = {
     "validate_desktop_contact_updates.py": "app_desktop",
     "validate_desktop_conversation_calls.py": "app_desktop",
     "validate_desktop_stars_history.py": "app_desktop",
+    "validate_desktop_join_requests.py": "app_desktop",
     "validate_desktop_custom_notification_tones.py": "app_desktop",
     "validate_desktop_custom_status.py": "app_desktop",
     "validate_desktop_download.py": "staged_attachment_download_test",
@@ -152,6 +153,7 @@ BINARY_ARGUMENTS = {
 # These consumers can run real Python service checks without a compiled client.
 OPTIONAL_BINARY_ARGUMENTS = {
     "validate_stars_history.py": "stars_history_test",
+    "validate_join_requests.py": "join_requests_test",
     "validate_story_album_links.py": "story_albums_test",
     "validate_story_album_sharing.py": "story_albums_test",
     "validate_business_link_sharing.py": "business_links_test",
@@ -238,6 +240,8 @@ EXECUTABLE_ARGUMENTS = {
 
 EVIDENCE_ARGUMENTS = {
     "validate_desktop_stars_history.py": "--evidence-dir",
+    "validate_desktop_join_requests.py": "--evidence-dir",
+    "validate_join_requests.py": "--evidence-dir",
     "validate_sqlite_commit_policy.py": "--evidence-dir",
     "validate_sqlite_runtime.py": "--evidence-dir",
     "validate_story_album_links.py": "--evidence-dir",
@@ -373,6 +377,7 @@ EVIDENCE_ARGUMENTS = {
 
 REQUIRED_QT = {
     "validate_desktop_stars_history.py",
+    "validate_desktop_join_requests.py",
     "validate_desktop_story_album_sharing.py",
     "validate_desktop_business_link_sharing.py",
     "validate_desktop_invitation_link_sharing.py",
@@ -434,6 +439,7 @@ REQUIRED_QT = {
 
 QT_ARGUMENTS = {
     "validate_desktop_stars_history.py",
+    "validate_desktop_join_requests.py",
     "validate_desktop_story_album_sharing.py",
     "validate_desktop_business_link_sharing.py",
     "validate_desktop_invitation_link_sharing.py",
@@ -521,6 +527,8 @@ QT_ARGUMENTS = {
 }
 
 COMMAND_TIMEOUTS = {
+    # Two durable storage runs; each native child keeps its 120-second limit.
+    "validate_desktop_join_requests.py": 300,
     # Portable matrices contain 66/444 storage-cases; SDK children keep their own 120-second limits.
     "validate_message_forward_once.py": 1200,
     "validate_message_forward_outbox.py": 14400,

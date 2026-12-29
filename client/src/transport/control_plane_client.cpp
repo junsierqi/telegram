@@ -4425,30 +4425,72 @@ backend::RedeemConversationInviteResult ControlPlaneClient::redeem_conversation_
 
 backend::ConversationJoinRequestsResult ControlPlaneClient::conversation_join_requests(const std::string& conversation_id) {
     backend::ConversationJoinRequestsResult result;
+    const auto actor = user_id();
+    const auto session = session_id();
     const auto response = send_and_wait("join_request_list_request", "{\"conversation_id\":" + quote(conversation_id) + "}");
-    if (const auto payload = invitation_payload(result, response, "join_request_list_response")) {
-        const auto* requests = find_member(*payload, "requests");
-        if (!requests || !requests->is_array()) {
-            result.ok = false;
-            result.error_code = "bad_response";
-            return result;
-        }
-        for (const auto& entry : *requests->as_array()) {
-            if (!entry.is_object()) continue;
-            const auto& row = *entry.as_object();
-            auto user_id = extract_string(row, "user_id");
-            if (!user_id.empty()) result.requests.push_back({std::move(user_id), extract_string(row, "invite_id"),
-                                                            extract_number(row, "requested_at_ms"), extract_string(row, "display_name")});
-        }
+    const auto payload = invitation_payload(result, response, "join_request_list_response");
+    if (!payload) {
+        return result;
     }
+    const auto malformed = [&result] {
+        result = {};
+        result.error_code = "bad_response";
+        return result;
+    };
+    const auto* requests = find_member(*payload, "requests");
+    if (actor.empty() || session.empty() || !valid_response_context(*response, actor, session)
+        || extract_string(*payload, "conversation_id") != conversation_id
+        || !requests || !requests->is_array()) {
+        return malformed();
+    }
+    std::vector<backend::ConversationJoinRequest> parsed;
+    std::set<std::string> identifiers;
+    for (const auto& entry : *requests->as_array()) {
+        const auto* row = entry.as_object();
+        if (!row) {
+            return malformed();
+        }
+        const auto* user_value = find_member(*row, "user_id");
+        const auto* invite_value = find_member(*row, "invite_id");
+        const auto* name_value = find_member(*row, "display_name");
+        const auto* user = user_value ? user_value->as_string() : nullptr;
+        const auto* invite = invite_value ? invite_value->as_string() : nullptr;
+        const auto* name = name_value ? name_value->as_string() : nullptr;
+        const auto requested = read_nonnegative_integer(*row, "requested_at_ms");
+        if (!user || user->empty() || !invite || invite->empty() || !requested
+            || (name_value && !name) || !identifiers.insert(*user).second) {
+            return malformed();
+        }
+        parsed.push_back({*user, *invite, *requested, name ? *name : std::string()});
+    }
+    if (user_id() != actor || session_id() != session) {
+        return malformed();
+    }
+    result.requests = std::move(parsed);
     return result;
 }
 
 AckResult ControlPlaneClient::resolve_conversation_join_request(const std::string& conversation_id,
     const std::string& user_id, bool approved) {
-    return parse_ack_response(send_and_wait("join_request_resolve_request", "{\"conversation_id\":" + quote(conversation_id)
-        + ",\"user_id\":" + quote(user_id) + ",\"approved\":" + (approved ? "true" : "false") + "}"),
-        "join_request_resolve_response");
+    const auto actor = this->user_id();
+    const auto session = session_id();
+    const auto response = send_and_wait("join_request_resolve_request", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"user_id\":" + quote(user_id) + ",\"approved\":" + (approved ? "true" : "false") + "}");
+    auto result = parse_ack_response(response, "join_request_resolve_response");
+    if (!result.ok) {
+        return result;
+    }
+    const auto payload = parse_payload(*response);
+    const auto* decision = payload ? find_member(*payload, "approved") : nullptr;
+    const auto* value = decision ? std::get_if<bool>(&decision->storage) : nullptr;
+    if (actor.empty() || session.empty() || !valid_response_context(*response, actor, session)
+        || !payload || extract_string(*payload, "conversation_id") != conversation_id
+        || extract_string(*payload, "user_id") != user_id || !value || *value != approved
+        || this->user_id() != actor || session_id() != session) {
+        result = {};
+        result.error_code = "bad_response";
+    }
+    return result;
 }
 
 ConversationActionResult ControlPlaneClient::add_conversation_participant(
