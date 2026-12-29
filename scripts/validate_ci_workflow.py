@@ -626,6 +626,27 @@ def _t25():
     assert "continue-on-error:" not in pg and "|| true" not in pg
 
 
+@scenario("intel_sweep_partitions_preserve_full_acceptance")
+def _intel_sweep_partitions():
+    raw = WORKFLOW.read_text(encoding="utf-8")
+    mac = raw.split("  macos-build:", 1)[1].split("  windows-build:", 1)[0]
+    entries = re.findall(r"- runner: (\S+)\n            arch: (\S+)\n            sweep_index: (\d+)\n            sweep_count: (\d+)", mac)
+    assert entries == [("macos-15-intel", "x86_64", str(index), "3") for index in range(3)] + [
+        ("macos-latest", "arm64", "0", "1")]
+    step = _job_step("macos-build", "Validator sweep with built binaries")
+    assert '--shard-index "${{ matrix.sweep_index }}" --shard-count "${{ matrix.sweep_count }}"' in step
+    for forbidden in ("continue-on-error:", "|| true", "--only", "--case", "--storage", "--theme"):
+        assert forbidden not in step
+    assert "format('-shard-{0}', matrix.sweep_index)" in _job_step("macos-build", "Retain macOS validator results")
+    aggregate = raw.split("  macos-intel-results:", 1)[1]
+    assert "needs: macos-build" in aggregate and "if: always()" in aggregate
+    assert "macos-validator-results-x86_64-shard-*" in aggregate
+    assert '--count 3 --source-head "$GITHUB_SHA" --platform darwin --architecture x86_64' in aggregate
+    assert "name: macos-validator-results-x86_64" in aggregate
+    assert "continue-on-error:" not in aggregate and "|| true" not in aggregate
+    assert "Check validator partition and aggregation contracts" in raw
+
+
 def main() -> int:
     failed = 0
     for name, fn in SCENARIOS:

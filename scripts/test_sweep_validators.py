@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import ast
 import contextlib
 import io
@@ -18,6 +19,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import _sweep_validators as sweep
+from scripts import merge_validator_shards as merge
 
 
 def required_options(path: Path) -> set[str]:
@@ -566,6 +568,179 @@ class ValidatorSweepTest(unittest.TestCase):
             self.assertFalse(plan.skip)
             self.assertEqual(plan.command[plan.command.index("--binary") + 1], str(binary))
             self.assertNotIn("--qt-bin", plan.command)
+
+
+class ValidatorShardTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="validator-shard-test-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.input = self.root / "input"
+        self.output = self.root / "output"
+        self.names = sorted(["validate_a.py", "validate_b.py", "validate_z.py",
+            "validate_desktop_photo_album_forward_batches.py", "validate_message_forward_outbox.py"])
+        self.plans = [sweep.ValidationPlan(name, ("owned-command", name), "owned skip" if name == "validate_a.py" else "")
+                      for name in self.names]
+        self.partitions = sweep.partition_plans(self.plans, 3)
+
+    def fixture(self, present: tuple[int, ...] = (0, 1, 2), failed: str | None = None) -> list[Path]:
+        paths = []
+        for index in present:
+            artifact = self.input / ("shard-" + str(index))
+            result = artifact / "artifacts/platform-results.json"
+            result.parent.mkdir(parents=True)
+            selected = [plan.name for plan in self.partitions[index]]
+            rows = [{"name": name, "status": "skipped" if name == "validate_a.py" else "failed" if name == failed else "passed",
+                     "command": ["owned-command", name], "returncode": 1 if name == failed else 0}
+                    for name in selected]
+            rows = [{"name": row["name"], "status": "skipped", "reason": "owned skip"}
+                    if row["status"] == "skipped" else row for row in rows]
+            scope = {"schema": "validator-sweep-shard/v1", "index": index, "count": 3,
+                "full_names": self.names, "selected_names": selected, "only": [],
+                "source_head": "owned-fixture-head", "platform": "darwin", "architecture": "x86_64",
+                "sweep_sha256": hashlib.sha256(Path(sweep.__file__).read_bytes()).hexdigest()}
+            document = {"completed": True, "planned": len(rows), "passed": sum(row["status"] == "passed" for row in rows),
+                "failed": sum(row["status"] == "failed" for row in rows), "skipped": sum(row["status"] == "skipped" for row in rows),
+                "results": rows, "shard": scope}
+            result.write_text(json.dumps(document))
+            for name in selected:
+                if name == "validate_a.py":
+                    continue
+                evidence = artifact / "artifacts/platform-sweep" / Path(name).stem
+                evidence.mkdir(parents=True)
+                (evidence / "owned.txt").write_text(name)
+                logs = artifact / "artifacts/platform-results-logs"
+                logs.mkdir(parents=True, exist_ok=True)
+                (logs / (Path(name).stem + ".stdout.log")).write_text(name)
+            paths.append(result)
+        return paths
+
+    def merge(self) -> dict:
+        return merge.merge_shards(self.input, self.output, count=3,
+            source_head="owned-fixture-head", names=self.names, platform_name="darwin", architecture="x86_64")
+
+    def test_partition_preserves_every_original_plan_once(self) -> None:
+        flattened = [plan for shard in self.partitions for plan in shard]
+        self.assertCountEqual([plan.name for plan in flattened], self.names)
+        self.assertEqual(len(flattened), len(self.names))
+        self.assertTrue(all(any(plan is original for original in self.plans) for plan in flattened))
+        self.assertIs(sweep.partition_plans(self.plans, 1)[0], self.plans)
+        by_name = {plan.name: index for index, shard in enumerate(self.partitions) for plan in shard}
+        self.assertNotEqual(by_name["validate_desktop_photo_album_forward_batches.py"],
+                            by_name["validate_message_forward_outbox.py"])
+
+    def test_partition_does_not_depend_on_dependency_skips(self) -> None:
+        missing = [sweep.ValidationPlan(plan.name, (), "SKIP_NO_BINARY") for plan in self.plans]
+        self.assertEqual([[plan.name for plan in shard] for shard in sweep.partition_plans(missing, 3)],
+                         [[plan.name for plan in shard] for shard in self.partitions])
+
+    def test_partition_rejects_bad_count_and_duplicate_inventory(self) -> None:
+        with self.assertRaises(ValueError):
+            sweep.partition_plans(self.plans, 0)
+        with self.assertRaises(ValueError):
+            sweep.partition_plans([self.plans[0], self.plans[0]], 3)
+
+    def test_merge_preserves_complete_coverage_logs_and_evidence(self) -> None:
+        self.fixture()
+        report = self.merge()
+        self.assertTrue(report["completed"])
+        self.assertEqual((report["planned"], report["passed"], report["failed"], report["skipped"]), (5, 4, 0, 1))
+        self.assertEqual([row["name"] for row in report["results"]], self.names)
+        self.assertEqual(next(row for row in report["results"] if row["name"] == "validate_a.py")["reason"], "owned skip")
+        for name in self.names:
+            if name == "validate_a.py":
+                continue
+            self.assertEqual((self.output / "artifacts/platform-sweep" / Path(name).stem / "owned.txt").read_text(), name)
+            self.assertEqual((self.output / "artifacts/platform-results-logs" / (Path(name).stem + ".stdout.log")).read_text(), name)
+
+    def test_merge_retains_failed_validator(self) -> None:
+        self.fixture(failed="validate_b.py")
+        report = self.merge()
+        self.assertTrue(report["completed"])
+        self.assertEqual(report["failed"], 1)
+        self.assertEqual(next(row for row in report["results"] if row["name"] == "validate_b.py")["returncode"], 1)
+
+    def test_missing_shard_cannot_be_complete(self) -> None:
+        self.fixture(present=(0, 2))
+        report = self.merge()
+        self.assertFalse(report["completed"])
+        self.assertEqual(report["planned"], len(self.names))
+        self.assertEqual(report["shards"]["missing_shards"], [1])
+
+    def test_incomplete_shard_cannot_be_complete(self) -> None:
+        paths = self.fixture()
+        path = next(path for path in paths if json.loads(path.read_text())["results"])
+        document = json.loads(path.read_text())
+        removed = document["results"].pop()
+        document[removed["status"]] -= 1
+        document["completed"] = False
+        path.write_text(json.dumps(document))
+        self.assertFalse(self.merge()["completed"])
+
+    def test_merge_rejects_wrong_source_and_inventory(self) -> None:
+        paths = self.fixture()
+        document = json.loads(paths[0].read_text())
+        document["shard"]["source_head"] = "another-source"
+        paths[0].write_text(json.dumps(document))
+        with self.assertRaises(ValueError):
+            self.merge()
+
+    def test_merge_rejects_modified_inventory(self) -> None:
+        paths = self.fixture()
+        document = json.loads(paths[0].read_text())
+        document["shard"]["full_names"].pop()
+        paths[0].write_text(json.dumps(document))
+        with self.assertRaises(ValueError):
+            self.merge()
+
+    def test_merge_rejects_mixed_architecture(self) -> None:
+        paths = self.fixture()
+        document = json.loads(paths[0].read_text())
+        document["shard"]["architecture"] = "arm64"
+        paths[0].write_text(json.dumps(document))
+        with self.assertRaises(ValueError):
+            self.merge()
+
+    def test_default_result_schema_and_skip_remain_unchanged(self) -> None:
+        result = self.root / "legacy-result.json"
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(sweep, "_run_validator") as run:
+            self.assertEqual(sweep.run_plans([sweep.ValidationPlan("validate_a.py", skip="owned skip")], {}, result), 0)
+        run.assert_not_called()
+        document = json.loads(result.read_text())
+        self.assertEqual(set(document), {"completed", "planned", "passed", "failed", "skipped", "results"})
+        self.assertEqual((document["passed"], document["skipped"]), (0, 1))
+        self.assertEqual(document["results"][0]["reason"], "owned skip")
+
+    def test_bad_cli_shard_options_fail_before_creating_evidence(self) -> None:
+        for options in (("--shard-count", "0"), ("--shard-count", "3", "--shard-index", "3"),
+                        ("--shard-count", "3", "--shard-index", "-1")):
+            evidence = self.root / "must-not-create"
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+                sweep.main([*options, "--evidence-root", str(evidence)])
+            self.assertEqual(failure.exception.code, 2)
+            self.assertFalse(evidence.exists())
+
+    def test_merge_rejects_duplicate_shard(self) -> None:
+        paths = self.fixture()
+        document = json.loads(paths[1].read_text())
+        document["shard"]["index"] = 0
+        paths[1].write_text(json.dumps(document))
+        with self.assertRaises(ValueError):
+            self.merge()
+
+    def test_merge_rejects_false_counters(self) -> None:
+        paths = self.fixture()
+        document = json.loads(paths[0].read_text())
+        document["passed"] += 1
+        paths[0].write_text(json.dumps(document))
+        with self.assertRaises(ValueError):
+            self.merge()
+
+    def test_aggregate_output_cannot_recurse_into_its_inputs(self) -> None:
+        self.fixture()
+        self.output = self.input / "recursive-output"
+        with self.assertRaises(ValueError):
+            self.merge()
 
 
 if __name__ == "__main__":

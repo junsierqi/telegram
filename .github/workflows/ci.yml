@@ -52,6 +52,10 @@ jobs:
       - name: Run validator sweep
         run: python scripts/_sweep_validators.py --evidence-root artifacts/service-sweep --result-json artifacts/service-results.json
 
+      - name: Check validator partition and aggregation contracts
+        if: success() || failure()
+        run: python scripts/test_sweep_validators.py
+
       - name: Retain service validation results
         if: always()
         uses: actions/upload-artifact@v4
@@ -573,7 +577,7 @@ jobs:
   #    This job uses the desktop SDK, so it builds desktop macOS .app
   #    bundles only — iOS remains a hand-off (see deploy/ios/README.md).
   macos-build:
-    name: macOS Qt desktop + mobile build (${{ matrix.arch }})
+    name: macOS Qt desktop + mobile build (${{ matrix.arch }}${{ matrix.sweep_count > 1 && format(', shard {0} of {1}', matrix.sweep_index, matrix.sweep_count) || '' }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -581,8 +585,20 @@ jobs:
         include:
           - runner: macos-15-intel
             arch: x86_64
+            sweep_index: 0
+            sweep_count: 3
+          - runner: macos-15-intel
+            arch: x86_64
+            sweep_index: 1
+            sweep_count: 3
+          - runner: macos-15-intel
+            arch: x86_64
+            sweep_index: 2
+            sweep_count: 3
           - runner: macos-latest
             arch: arm64
+            sweep_index: 0
+            sweep_count: 1
     steps:
       - uses: actions/checkout@v4
 
@@ -842,13 +858,13 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           set -o pipefail
-          python scripts/_sweep_validators.py --build-dir build-core --build-dir build-macos --qt-bin "$QT_ROOT_DIR/bin" --evidence-root artifacts/platform-sweep --result-json artifacts/platform-results.json 2>&1 | tee platform-validator-sweep.log
+          python scripts/_sweep_validators.py --build-dir build-core --build-dir build-macos --qt-bin "$QT_ROOT_DIR/bin" --evidence-root artifacts/platform-sweep --result-json artifacts/platform-results.json --shard-index "${{ matrix.sweep_index }}" --shard-count "${{ matrix.sweep_count }}" 2>&1 | tee platform-validator-sweep.log
 
       - name: Retain macOS validator results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-validator-results-${{ matrix.arch }}
+          name: macos-validator-results-${{ matrix.arch }}${{ matrix.sweep_count > 1 && format('-shard-{0}', matrix.sweep_index) || '' }}
           path: |
             artifacts/platform-results.json
             artifacts/platform-results-logs
@@ -860,7 +876,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-qt6113-build-runtime-${{ matrix.arch }}
+          name: macos-qt6113-build-runtime-${{ matrix.arch }}${{ matrix.sweep_index > 0 && format('-shard-{0}', matrix.sweep_index) || '' }}
           path: |
             platform-*.log
             build-macos/CMakeCache.txt
@@ -1347,4 +1363,31 @@ jobs:
         with:
           name: postgres-service-results
           path: artifacts/postgres
+          if-no-files-found: warn
+
+  macos-intel-results:
+    name: macOS Intel validator aggregate
+    needs: macos-build
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-validator-results-x86_64-shard-*
+          path: artifacts/intel-shards
+      - name: Aggregate complete Intel validator inventory
+        if: success() || failure()
+        run: |
+          python scripts/merge_validator_shards.py --input-root artifacts/intel-shards --output-root artifacts/merged-intel --count 3 --source-head "$GITHUB_SHA" --platform darwin --architecture x86_64
+      - name: Retain canonical Intel validator results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-validator-results-x86_64
+          path: artifacts/merged-intel
           if-no-files-found: warn

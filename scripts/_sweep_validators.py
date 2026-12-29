@@ -6,8 +6,10 @@ them. Missing dependencies are reported as skips, separately from passing checks
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import platform
 import signal
 import subprocess
 import sys
@@ -579,6 +581,25 @@ class ValidationPlan:
     skip: str = ""
 
 
+def partition_plans(plans: list[ValidationPlan], count: int) -> list[list[ValidationPlan]]:
+    """Balance existing command budgets without changing commands, skips or execution order."""
+    if count < 1:
+        raise ValueError("Shard count must be positive")
+    names = [plan.name for plan in plans]
+    if len(names) != len(set(names)):
+        raise ValueError("Validator names must be unique")
+    if count == 1:
+        return [plans]
+    loads = [0] * count
+    assignments: dict[str, int] = {}
+    for plan in sorted(plans, key=lambda plan: (-COMMAND_TIMEOUTS.get(plan.name, 200), plan.name)):
+        index = min(range(count), key=lambda index: (loads[index], index))
+        assignments[plan.name] = index
+        # Keep assignment independent of machine-specific missing dependencies.
+        loads[index] += COMMAND_TIMEOUTS.get(plan.name, 200)
+    return [[plan for plan in plans if assignments[plan.name] == index] for index in range(count)]
+
+
 def find_built_binary(stem: str, roots: list[Path]) -> Path | None:
     filename = stem + (".exe" if sys.platform == "win32" else "")
     candidates = []
@@ -727,6 +748,7 @@ def _run_validator(
 
 def run_plans(
     plans: list[ValidationPlan], env: dict[str, str], result_path: Path | None = None,
+    *, shard_scope: dict | None = None,
 ) -> int:
     passed = failed = skipped = 0
     fail_names = []
@@ -748,10 +770,13 @@ def run_plans(
                     content = content.decode("utf-8", errors="replace")
                 path.write_text(content, encoding="utf-8")
                 row[label] = str(path.resolve())
-        result_path.write_text(json.dumps({
+        document = {
             "completed": len(results) == len(plans), "planned": len(plans),
             "passed": passed, "failed": failed, "skipped": skipped, "results": results,
-        }, indent=2) + "\n", encoding="utf-8")
+        }
+        if shard_scope is not None:
+            document["shard"] = shard_scope
+        result_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
     if result_path is not None:
         result_path.parent.mkdir(parents=True, exist_ok=True)
@@ -817,7 +842,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="Write commands/skips to this file without running checks")
     parser.add_argument("--result-json", type=Path,
                         help="Write per-check status and complete stdout/stderr logs during execution")
+    parser.add_argument("--shard-index", type=int, default=0,
+                        help="Zero-based isolated validator partition")
+    parser.add_argument("--shard-count", type=int, default=1,
+                        help="Combine all numbered results before platform acceptance")
     args = parser.parse_args(argv)
+    if args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count:
+        parser.error("Require --shard-count >= 1 and 0 <= --shard-index < --shard-count")
     if args.source_manifest:
         args.source_manifest = args.source_manifest.resolve()
         if not args.source_manifest.is_file():
@@ -876,17 +907,36 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     plans = [plan_validator(path, args, roots, env) for path in scripts]
+    shard_scope = None
+    if args.shard_count > 1:
+        names = [plan.name for plan in plans]
+        partitions = partition_plans(plans, args.shard_count)
+        plans = partitions[args.shard_index]
+        source_head = os.environ.get("GITHUB_SHA")
+        if not source_head and args.source_manifest:
+            source_head = json.loads(args.source_manifest.read_text(encoding="utf-8")).get("head")
+        shard_scope = {
+            "schema": "validator-sweep-shard/v1", "index": args.shard_index,
+            "count": args.shard_count, "full_names": names,
+            "selected_names": [plan.name for plan in plans], "only": args.only,
+            "source_head": source_head, "platform": sys.platform,
+            "architecture": platform.machine(),
+            "sweep_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        }
     if args.plan_json:
         args.plan_json.parent.mkdir(parents=True, exist_ok=True)
         args.plan_json.write_text(json.dumps([
             {"name": plan.name, "command": list(plan.command), "skip": plan.skip}
             for plan in plans
         ], indent=2) + "\n", encoding="utf-8")
+        if shard_scope is not None:
+            Path(str(args.plan_json) + ".scope.json").write_text(
+                json.dumps(shard_scope, indent=2) + "\n", encoding="utf-8")
         print(f"Planned {len(plans)} validators; no checks executed: {args.plan_json}")
         return 0
     if any(EVIDENCE_ARGUMENTS.get(plan.name) for plan in plans if not plan.skip):
         args.evidence_root.mkdir(parents=True, exist_ok=False)
-    return run_plans(plans, env, result_path=args.result_json)
+    return run_plans(plans, env, result_path=args.result_json, shard_scope=shard_scope)
 
 
 if __name__ == "__main__":
