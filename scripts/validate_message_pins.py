@@ -15,10 +15,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.validate_channel_service import error
 from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_direct_conversations import open_chat
-from scripts.validate_group_pin_notifications import send
+from scripts.validate_group_pin_notifications import send as send_message
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
+from server.server.services.rate_limiter import DEFAULT_LIMITS
 from server.server.services.group_policy import GroupPermission
+
+
+def send(peer: Peer, conversation: str, text: str, **options: Any) -> str:
+    # Positive pin checks must not depend on storage or runner speed for refill.
+    time.sleep(1.0 / DEFAULT_LIMITS["message_send"].rate)
+    return send_message(peer, conversation, text, **options)
 
 
 def query(peer: Peer, conversation: str, **options: Any) -> dict[str, Any]:

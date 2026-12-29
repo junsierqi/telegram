@@ -13,6 +13,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -26,6 +27,7 @@ SMTP_USER = "owned-smtp"
 SMTP_PASSWORD = "owned-smtp-fixture-password"
 PASSWORD = "owned-account-fixture-password"
 NEW_PASSWORD = "owned-account-replacement-password"
+SMTP_COMMANDS = frozenset({"EHLO", "HELO", "AUTH", "QUIT", "MAIL", "RCPT", "DATA"})
 SUBJECTS = {
     "registration": "Verify your account email",
     "address_update": "Verify your new account email",
@@ -35,17 +37,23 @@ SUBJECTS = {
 
 class SmtpHandler(socketserver.StreamRequestHandler):
     def setup(self) -> None:
+        self.server.record_phase("socket-accepted")
         self.server.stage = "tls-handshake"
         self.server.handshake_pending = True
         self.request.settimeout(5)
+        self.server.record_phase("tls-handshake-started")
         self.request = self.server.tls.wrap_socket(self.request, server_side=True)
         self.server.handshake_pending = False
         self.server.tls_versions.append(self.request.version())
         super().setup()
+        self.server.record_phase("tls-ready")
 
     def reply(self, text: str) -> None:
+        code = text[:3] if re.fullmatch(r"[0-9]{3}", text[:3]) else "OTHER"
+        self.server.record_phase("reply-" + code + "-started")
         self.wfile.write((text + "\r\n").encode("ascii"))
         self.wfile.flush()
+        self.server.record_phase("reply-" + code + "-sent")
 
     def handle(self) -> None:
         authenticated = False
@@ -58,7 +66,9 @@ class SmtpHandler(socketserver.StreamRequestHandler):
             assert len(raw) <= 65536 and raw.endswith(b"\n"), "Invalid fixture SMTP line"
             command, _, argument = raw.decode("ascii").strip().partition(" ")
             command = command.upper()
-            self.server.stage = command
+            label = command if command in SMTP_COMMANDS else "OTHER"
+            self.server.stage = label
+            self.server.record_phase("command-" + label)
             if command in ("EHLO", "HELO"):
                 self.reply("250-owned-loopback\r\n250-AUTH PLAIN\r\n250 SIZE 65536")
             elif command == "AUTH":
@@ -112,6 +122,8 @@ class SmtpHandler(socketserver.StreamRequestHandler):
 class OwnedSmtpServer(socketserver.TCPServer):
     def __init__(self, cert: Path, key: Path, evidence: Path) -> None:
         self.evidence = evidence
+        self.started_monotonic = time.monotonic()
+        self.timeline: list[dict[str, str | float]] = []
         self.stage = "not-connected"
         self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.tls.load_cert_chain(cert, key)
@@ -125,6 +137,12 @@ class OwnedSmtpServer(socketserver.TCPServer):
         self.errors = []
         super().__init__(("127.0.0.1", 0), SmtpHandler)
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+
+    def record_phase(self, phase: str) -> None:
+        self.timeline.append({
+            "phase": phase,
+            "elapsed_ms": round((time.monotonic() - self.started_monotonic) * 1000, 3),
+        })
 
     def handle_error(self, request, client_address) -> None:
         error = sys.exc_info()[1]
@@ -143,10 +161,15 @@ class OwnedSmtpServer(socketserver.TCPServer):
         return self
 
     def __exit__(self, exc_type: object, *_: object) -> None:
+        self.record_phase("shutdown-started")
         self.shutdown()
         self.server_close()
         self.thread.join(timeout=5)
+        if not self.thread.is_alive():
+            self.record_phase("server-stopped")
         (self.evidence / "transport.json").write_text(json.dumps({
+            "stage": self.stage, "handshake_pending": self.handshake_pending,
+            "timeline": self.timeline, "openssl_version": ssl.OPENSSL_VERSION,
             "accepted_messages": len(self.messages), "auth_successes": self.auth_successes,
             "auth_failures": self.auth_failures, "handshake_failures": self.handshake_failures,
             "handshake_errors": self.handshake_errors,
@@ -316,6 +339,32 @@ def verify_delivery_failure(root: Path, evidence: Path, name: str,
     return {"case": name, "delivery_failed": True, "no_account": True, "accepted_messages": 0}
 
 
+def verify_phase_timeline(smtp: OwnedSmtpServer) -> dict:
+    assert smtp.timeline and all(set(row) == {"phase", "elapsed_ms"} for row in smtp.timeline)
+    phases = [row["phase"] for row in smtp.timeline]
+    elapsed = [row["elapsed_ms"] for row in smtp.timeline]
+    assert all(isinstance(value, float) and value >= 0 for value in elapsed)
+    assert elapsed == sorted(elapsed)
+    allowed = {
+        "socket-accepted", "tls-handshake-started", "tls-ready",
+        "shutdown-started", "server-stopped",
+    }
+    allowed.update("command-" + command for command in SMTP_COMMANDS | {"OTHER"})
+    assert all(
+        phase in allowed or re.fullmatch(r"reply-(?:[0-9]{3}|OTHER)-(?:started|sent)", phase)
+        for phase in phases
+    )
+    assert phases[0] == "socket-accepted" and phases[-1] == "server-stopped"
+    assert phases.count("tls-ready") == len(smtp.tls_versions)
+    assert phases.count("reply-220-sent") == len(smtp.tls_versions)
+    assert phases.count("command-AUTH") == smtp.auth_successes + smtp.auth_failures
+    assert phases.count("command-DATA") == len(smtp.messages)
+    assert phases.index("tls-ready") < phases.index("reply-220-sent") < phases.index("command-AUTH")
+    serialized = json.dumps(smtp.timeline)
+    assert all(secret not in serialized for secret in (SMTP_PASSWORD, PASSWORD, NEW_PASSWORD))
+    return {"events": len(phases), "ordered": True, "only_safe_phase_labels_and_elapsed_ms": True}
+
+
 def verify(evidence: Path) -> None:
     observation_controls = verify_handshake_observations()
     with tempfile.TemporaryDirectory(prefix="owned-email-smtp-") as directory:
@@ -347,6 +396,7 @@ def verify(evidence: Path) -> None:
                      "external_delivery": False, "system_trust_changed": False,
                      "boundary": "Actual CLI/TCP/TLS SMTP integration with owned sink/cert/accounts; "
                                  "JSON/SQLite only, no external provider or desktop acceptance."}
+        proof["smtp_phase_evidence"] = verify_phase_timeline(smtp)
         (evidence / "proof.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
 
 
