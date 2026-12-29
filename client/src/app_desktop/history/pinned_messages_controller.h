@@ -33,6 +33,8 @@ public:
     void set_preview(const backend::MessagePinsResult& result);
     void refresh(std::string around = {}, bool include_anchor = true, std::string search = {},
                  std::string sender = {}, long long around_created_at_ms = 0);
+    // Requery the latest requested position, including a pending refresh.
+    void refresh_current();
     void load_older();
     void load_newer();
     void clear_all(std::function<void(const backend::MessagePinsClearResult&)> completed);
@@ -50,6 +52,7 @@ private:
     PinnedMessagesContext owner_;
     chat::PinnedMessagesState state_;
     std::optional<backend::MessagePinsQuery> queued_;
+    backend::MessagePinsQuery refresh_query_;
     std::string error_;
     std::uint64_t epoch_ {0};
     bool pending_ {false};

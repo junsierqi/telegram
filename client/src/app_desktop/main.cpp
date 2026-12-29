@@ -76930,9 +76930,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
         } else if (version != pinned_render_version_) {
             pinned_render_version_ = version;
-            const auto* metadata = pinned_bar_controller_->state().metadata();
-            pinned_bar_controller_->refresh(metadata ? metadata->query.around_message_id : std::string{},
-                metadata ? metadata->query.include_anchor : true);
+            pinned_bar_controller_->refresh_current();
             if (pinned_view_open_ && pinned_list_controller_) {
                 refresh_pinned_list();
                 if (pinned_view_->is_searching()) {

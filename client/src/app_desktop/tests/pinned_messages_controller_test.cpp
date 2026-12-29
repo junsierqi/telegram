@@ -60,6 +60,66 @@ public:
     }
 };
 
+void verify_background_refresh_intent() {
+    auto provider = std::make_shared<DelayedProvider>();
+    ui::PinnedMessagesContext context {provider, "actor", "session", "account", "peer", 1, 1, 0};
+    ui::PinnedMessagesController controller(nullptr, [&] { return context; }, [] {});
+    controller.synchronize();
+    await([&] { return provider->calls == 1; });
+    provider->release(1);
+    await([&] { return !controller.loading(); });
+    require(controller.state().metadata(), "Initial pin metadata absent");
+    controller.refresh("owned-anchor", false);
+    await([&] { return provider->calls == 2; });
+    controller.refresh_current();
+    provider->release(2);
+    await([&] { return provider->calls == 3; });
+    provider->release(3);
+    await([&] { return !controller.loading(); });
+    const auto* metadata = controller.state().metadata();
+    require(metadata && metadata->query.around_message_id == "owned-anchor"
+        && !metadata->query.include_anchor,
+        "Background version refresh lost the pending pin-cycle intent");
+    controller.refresh({}, false, "owned filter", "owned sender", 123);
+    await([&] { return provider->calls == 4; });
+    provider->release(4);
+    await([&] { return !controller.loading(); });
+    controller.refresh_current();
+    await([&] { return provider->calls == 5; });
+    provider->release(5);
+    await([&] { return !controller.loading(); });
+    const auto* filtered = controller.state().metadata();
+    require(filtered && filtered->query.around_message_id.empty()
+        && filtered->query.around_created_at_ms == 123 && !filtered->query.include_anchor
+        && filtered->query.text_query == "owned filter"
+        && filtered->query.sender_user_id == "owned sender",
+        "Current refresh dropped query filters or date intent");
+    ++context.generation;
+    context.session = "replacement-session";
+    controller.refresh_current();
+    await([&] { return provider->calls == 6; });
+    require(!controller.state().metadata(), "Current refresh retained old context metadata");
+    provider->release(6);
+    await([&] { return !controller.loading(); });
+    const auto* reset = controller.state().metadata();
+    require(reset && reset->query.around_message_id.empty() && reset->query.include_anchor
+        && reset->query.around_created_at_ms == 0 && reset->query.text_query.empty()
+        && reset->query.sender_user_id.empty(),
+        "Current refresh carried old intent across account generation");
+    auto preview = *reset;
+    preview.query.around_message_id = "owned-preview-anchor";
+    preview.query.include_anchor = false;
+    controller.set_preview(preview);
+    controller.refresh_current();
+    await([&] { return provider->calls == 7; });
+    provider->release(7);
+    await([&] { return !controller.loading(); });
+    require(controller.state().metadata()
+        && controller.state().metadata()->query.around_message_id == "owned-preview-anchor"
+        && !controller.state().metadata()->query.include_anchor,
+        "Current refresh lost an accepted preview query");
+}
+
 void run() {
     auto provider = std::make_shared<DelayedProvider>();
     ui::PinnedMessagesContext context {provider, "actor", "session", "account", "peer", 1, 1, 0};
@@ -115,6 +175,7 @@ void run() {
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     try {
+        verify_background_refresh_intent();
         run();
         return 0;
     } catch (const std::exception& error) {

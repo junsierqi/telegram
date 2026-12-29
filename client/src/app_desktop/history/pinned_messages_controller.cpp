@@ -21,6 +21,7 @@ bool PinnedMessagesController::update_context() {
     owner_ = std::move(current);
     ++epoch_;
     queued_.reset();
+    refresh_query_ = {};
     state_.reset(owner_.scope, owner_.conversation);
     error_.clear();
     return true;
@@ -40,6 +41,8 @@ void PinnedMessagesController::set_preview(const backend::MessagePinsResult& res
     if (!state_.apply(owner_.scope, result)) {
         state_.reset(owner_.scope, owner_.conversation);
         error_ = "bad_preview";
+    } else {
+        refresh_query_ = result.query;
     }
 }
 
@@ -54,10 +57,21 @@ void PinnedMessagesController::refresh(std::string around, bool include_anchor, 
     query.text_query = std::move(search);
     query.sender_user_id = std::move(sender);
     query.around_created_at_ms = around_created_at_ms;
+    refresh_query_ = query;
     queued_ = std::move(query);
     error_.clear();
     pump();
     changed_();
+}
+
+void PinnedMessagesController::refresh_current() {
+    if (update_context()) {
+        refresh();
+        return;
+    }
+    const auto query = refresh_query_;
+    refresh(query.around_message_id, query.include_anchor, query.text_query,
+        query.sender_user_id, query.around_created_at_ms);
 }
 
 void PinnedMessagesController::page(bool older) {
