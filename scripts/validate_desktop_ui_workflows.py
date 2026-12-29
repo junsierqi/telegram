@@ -346,13 +346,15 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
 
     app.emoji_status.update = fail_custom_status_once
     contact_frames: list[tuple[str, str, str, tuple[str, ...]]] = []
+    contact_observation = threading.Condition()
+    active_contact_frames = 0
     profile_frames: list[dict[str, object]] = []
     unscoped_contact_reads: list[str] = []
     photo_upload_receipts: list[tuple[str, str, bool]] = []
     file_upload_receipts: list[tuple[str, str, bool]] = []
     dispatch = app.dispatch
 
-    def observe_contact_frame(message: dict[str, object], **kwargs: object) -> dict[str, object]:
+    def dispatch_with_contact_observation(message: dict[str, object], **kwargs: object) -> dict[str, object]:
         previous = getattr(contact_context, "reads", None)
         reads: list[str] = []
         contact_context.reads = reads
@@ -396,18 +398,38 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 response = {**response, "payload": {**payload, "upload_request_id": "wrong-file-operation"}}
         return response
 
+    def observe_contact_frame(message: dict[str, object], **kwargs: object) -> dict[str, object]:
+        nonlocal active_contact_frames
+        with contact_observation:
+            active_contact_frames += 1
+        try:
+            return dispatch_with_contact_observation(message, **kwargs)
+        finally:
+            with contact_observation:
+                active_contact_frames -= 1
+                contact_observation.notify_all()
+
     app.dispatch = observe_contact_frame
     personal_clear_faults = personal_channel_faults(app, ("after",))
 
     def delayed_contacts(owner_user_id):
-        contact_calls.append(owner_user_id)
-        reads = getattr(contact_context, "reads", None)
-        if reads is None:
-            unscoped_contact_reads.append(owner_user_id)
-        else:
-            reads.append(owner_user_id)
+        with contact_observation:
+            contact_calls.append(owner_user_id)
+            reads = getattr(contact_context, "reads", None)
+            if reads is None:
+                unscoped_contact_reads.append(owner_user_id)
+            else:
+                reads.append(owner_user_id)
         time.sleep(0.3)
         return list_contacts(owner_user_id)
+
+    def contact_snapshot() -> tuple[tuple, tuple, tuple]:
+        # Finish observed dispatches before comparing started reads with completed frames.
+        with contact_observation:
+            assert contact_observation.wait_for(lambda: active_contact_frames == 0, timeout=5), (
+                "Desktop contact observation did not finish its in-flight dispatches"
+            )
+            return tuple(contact_calls), tuple(contact_frames), tuple(unscoped_contact_reads)
 
     app.chat_service.shared_media_page = delayed_media
     app.contacts_service.list = delayed_contacts
@@ -1095,9 +1117,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             # deltas and the Close boundary against real wire requests.
             assert len(deletion_owners) == 1 and deletion_owners[0] not in app.state.users
             contact_owners = {"u_alice", "u_bob", deletion_owners[0]}
-            assert not unscoped_contact_reads, unscoped_contact_reads
-            assert sum(len(reads) for _, _, _, reads in contact_frames) == len(contact_calls)
-            for actor, response_type, response_actor, reads in contact_frames:
+            observed_calls, observed_frames, observed_unscoped_reads = contact_snapshot()
+            assert not observed_unscoped_reads, observed_unscoped_reads
+            assert sum(len(reads) for _, _, _, reads in observed_frames) == len(observed_calls)
+            for actor, response_type, response_actor, reads in observed_frames:
                 if response_type == "contact_list_response":
                     assert actor in contact_owners and response_actor == actor and reads == (actor,), (
                         "Contact response did not read exactly its authenticated owner's directory",
@@ -1105,8 +1128,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                     )
                 else:
                     assert not reads, ("Unexpected directory read in another operation", actor, reads)
-            assert set(contact_calls) == contact_owners
-            assert contact_calls.count(deletion_owners[0]) == 1 and contact_calls.count("u_bob") == 1
+            assert set(observed_calls) == contact_owners
+            assert observed_calls.count(deletion_owners[0]) == 1 and observed_calls.count("u_bob") == 1
             email_dir = Path(tmp) / "email"
             email_dir.mkdir()
             mailbox = email_dir / "mailbox.txt"
