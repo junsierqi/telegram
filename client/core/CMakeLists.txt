@@ -329,3 +329,6 @@ target_link_libraries(message_forward_outbox_test PRIVATE client_core)
 
 add_executable(scheduled_forward_sdk_test "${core_sources}/transport/scheduled_forward_test.cpp")
 target_link_libraries(scheduled_forward_sdk_test PRIVATE client_core)
+
+add_executable(stars_history_test "${core_sources}/transport/stars_history_test.cpp")
+target_link_libraries(stars_history_test PRIVATE client_core)

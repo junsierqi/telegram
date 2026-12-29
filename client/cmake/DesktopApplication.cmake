@@ -129,6 +129,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/call_history_workflow_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/conversation_calls_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/conversation_calls_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/stars_history_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/stars_history_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/personal_channel_card.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/personal_channel_card.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/profile_stories_smoke.cpp"
@@ -309,6 +311,7 @@ target_sources(app_desktop PRIVATE
     app_desktop/desktop_message_bubble.h
     app_desktop/native_photo_group.cpp app_desktop/native_photo_group.h
     app_desktop/business_bot_view.cpp app_desktop/business_bot_view.h
+    app_desktop/stars_history_view.cpp app_desktop/stars_history_view.h
     app_desktop/business_bot_chat_bar.cpp app_desktop/business_bot_chat_bar.h
     app_desktop/desktop_template_history.cpp app_desktop/desktop_template_history.h
     app_desktop/desktop_rich_markdown.cpp app_desktop/desktop_rich_html.cpp

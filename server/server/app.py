@@ -25,6 +25,8 @@ from .protocol import (
     NotificationToneRequestPayload,
     NotificationToneSaveRequestPayload,
     AccountFeaturesUpdateRequestPayload,
+    StarsHistoryRequestPayload,
+    StarsReceiptRequestPayload,
     AttachmentFetchRequestPayload,
     AttachmentFetchChunkRequestPayload,
     AccountSettingsResponsePayload,
@@ -241,6 +243,7 @@ from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
 from .services.gif_library import GifLibraryService
 from .services.sticker_library import StickerLibraryService
+from .services.stars_history import StarsHistoryService
 from .services.stories import StoriesService
 from .services.emoji_status import EmojiStatusCatalogConfig, EmojiStatusService
 from .services.emoji_status_collectibles import EmojiStatusCollectibleGrant, EmojiStatusCollectibleService
@@ -399,6 +402,7 @@ class ServerApplication:
         self.sticker_library = StickerLibraryService(
             self.state, attachments, self.chat_service, clock=self.clock,
         )
+        self.stars_history = StarsHistoryService(self.state)
         self.emoji_status_collectibles = EmojiStatusCollectibleService(
             self.state, self.sticker_library, grants=emoji_status_collectible_grants,
         )
@@ -2558,6 +2562,28 @@ class ServerApplication:
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.STARS_HISTORY_REQUEST, MessageType.STARS_RECEIPT_REQUEST):
+            try:
+                if message_type == MessageType.STARS_HISTORY_REQUEST:
+                    assert isinstance(payload, StarsHistoryRequestPayload)
+                    result = self.stars_history.history(
+                        session.user_id, payload.filter, payload.cursor, payload.limit,
+                    )
+                    response_type = MessageType.STARS_HISTORY_RESPONSE
+                else:
+                    assert isinstance(payload, StarsReceiptRequestPayload)
+                    result = self.stars_history.receipt(session.user_id, payload.id)
+                    response_type = MessageType.STARS_RECEIPT_RESPONSE
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
 
         if message_type == MessageType.ACCOUNT_FEATURES_GET_REQUEST:
             return make_response(

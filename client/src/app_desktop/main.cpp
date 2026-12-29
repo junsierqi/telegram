@@ -13,6 +13,7 @@
 #include "app_desktop/tests/media_summary_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/tests/conversation_calls_smoke.h"
+#include "app_desktop/tests/stars_history_smoke.h"
 #include "app_desktop/tests/contact_stories_smoke.h"
 #include "app_desktop/tests/business_link_sharing_smoke.h"
 #include "app_desktop/tests/invitation_link_sharing_smoke.h"
@@ -145,6 +146,7 @@
 #include "qrcodegen.hpp"
 #include "notifications/notification_policy.h"
 #include "app_desktop/preview_backend.h"
+#include "app_desktop/stars_history_view.h"
 #include "app_desktop/tests/fixtures/animation_mp4.h"
 #include "app_desktop/tests/real_sticker_workflow.h"
 #include "app_desktop/tests/real_emoji_status_workflow.h"
@@ -529,6 +531,7 @@ struct Args {
     bool ui_call_history_smoke = false;
     bool ui_emoji_status_documents_smoke = false;
     bool ui_conversation_calls_smoke = false;
+    bool ui_stars_history_smoke = false;
     bool ui_message_anchor_smoke = false;
     bool ui_session_end_smoke = false;
     bool ui_message_deletion_smoke = false;
@@ -4099,6 +4102,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-message-anchor-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_message_anchor_smoke = true;
+        } else if (arg == "--ui-stars-history-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_stars_history_smoke = true;
         } else if (arg == "--ui-conversation-calls-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_conversation_calls_smoke = true;
@@ -10952,6 +10958,8 @@ public:
                         run_session_end_workflow_smoke();
                     } else if (args_.ui_message_anchor_smoke) {
                         run_message_anchor_workflow_smoke();
+                    } else if (args_.ui_stars_history_smoke) {
+                        run_stars_history_workflow_smoke();
                     } else if (args_.ui_conversation_calls_smoke) {
                         run_conversation_calls_workflow_smoke();
                     } else if (args_.ui_call_history_smoke) {
@@ -34634,36 +34642,204 @@ protected:
         switch(entry.origin){case O::Peer:return entry.peer_name;case O::AppStore:key="lng_credits_box_history_entry_app_store";break;case O::PlayMarket:key="lng_credits_box_history_entry_play_market";break;case O::Fragment:key="lng_credits_box_history_entry_fragment";break;case O::PremiumBot:key="lng_credits_box_history_entry_via_premium_bot";break;case O::Ads:key="lng_credits_box_history_entry_ads";break;case O::API:key="lng_credits_box_history_entry_api";break;default:break;}
         return key?desktop_ui::nativePromoSourceLabel(key):entry.peer_name;
     }
-    void show_native_stars_receipt(const std::shared_ptr<NativeStarsEntryContext>& context,const std::string& id) {
-        if(!context->valid() || modal_host_->activeDialog()!=context->root)return;
-        const auto snapshot=desktop_ui::preview_stars_receipt(*context->provider,context->actor,id);
-        auto box=business_hours_box({},"starsReceiptModal",520);box.dialog->setFixedWidth(364);const QPointer<QDialog> dialog(box.dialog);
-        auto* state=new QLabel();state->setObjectName("starsReceiptState");state->setWordWrap(true);state->setContentsMargins(24,16,24,16);box.body->addWidget(state);
-        const auto close=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_close"),box.dialog);close->setFixedHeight(34);close->setObjectName("starsReceiptClose");style_native_box_button(close);box.buttons->insertWidget(1,close);QObject::connect(close,&QPushButton::clicked,box.dialog,&QDialog::reject);
-        const auto current=[this,context,dialog,id,snapshot]{if(!context->valid() || !dialog || !dialog->isVisible() || modal_host_->activeDialog()!=dialog || !snapshot || !snapshot->entry)return false;const auto fresh=desktop_ui::preview_stars_receipt(*context->provider,context->actor,id);return fresh && fresh->state==desktop_ui::PreviewStarsDataState::Ready && fresh->actor==context->actor && fresh->account_scope==snapshot->account_scope && fresh->revision==snapshot->revision && fresh->entry==snapshot->entry;};
-        if(!snapshot || snapshot->actor!=context->actor || snapshot->state!=desktop_ui::PreviewStarsDataState::Ready){state->setText(snapshot&&!snapshot->error.isEmpty()?snapshot->error:"Transaction details are unavailable.");}
-        else if(!snapshot->entry){state->setText("This transaction is no longer available.");}
-        else {
-            state->hide();const auto& entry=*snapshot->entry;dialog->setProperty("starsReceiptEntryId",qstr(id));
-            auto* amount=new QLabel(desktop_ui::nativeStarsExactAmount(entry.whole,entry.nano,true));amount->setObjectName("starsReceiptAmount");amount->setAlignment(Qt::AlignCenter);QFont f=amount->font();f.setPixelSize(28);f.setBold(true);amount->setFont(f);box.body->addWidget(amount);
-            auto* title=new QLabel(entry.title);title->setObjectName("starsReceiptTitle");title->setTextFormat(Qt::PlainText);title->setWordWrap(true);title->setAlignment(Qt::AlignCenter);box.body->addWidget(title);
-            auto* description=new QLabel(entry.description);description->setObjectName("starsReceiptDescription");description->setTextFormat(Qt::PlainText);description->setWordWrap(true);description->setContentsMargins(24,12,24,12);box.body->addWidget(description);
-            auto field=[&](const char* name,const QString& label,const QString& value){auto* row=new NativeSettingsRow(label,value);row->setObjectName(name);row->setTrailingChevron(false);row->setFocusPolicy(Qt::NoFocus);row->setAttribute(Qt::WA_TransparentForMouseEvents);box.body->addWidget(row);return row;};
-            if(const auto status=stars_history_status(entry.status);!status.isEmpty())field("starsReceiptStatus",{},status);
-            const auto origin=stars_history_origin(entry);if(!origin.isEmpty())field("starsReceiptPeer",desktop_ui::nativePromoSourceLabel(entry.incoming?"lng_credits_box_history_entry_peer_in":"lng_credits_box_history_entry_peer"),origin);
-            if(!entry.transaction_id.isEmpty()){
-                auto* row=field("starsReceiptTransactionId",desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_id"),entry.transaction_id);row->setEnabled(entry.can_copy_id);row->setAttribute(Qt::WA_TransparentForMouseEvents,!entry.can_copy_id);if(entry.can_copy_id)row->setFocusPolicy(Qt::StrongFocus);
-                QObject::connect(row,&QAbstractButton::clicked,box.dialog,[this,current,entry,dialog]{if(!current())return;auto publicId=entry.transaction_id;publicId.replace(QChar(0x2015),QChar('-'));QGuiApplication::clipboard()->setText(publicId);show_native_toast(desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_id_copied"),dialog);});
-            }
-            field("starsReceiptDate",desktop_ui::nativePromoSourceLabel("lng_gift_link_label_date"),QLocale().toString(entry.date.toLocalTime(),QLocale::ShortFormat));
-            if(entry.success_date.isValid())field("starsReceiptSuccessDate",desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_success_date"),QLocale().toString(entry.success_date.toLocalTime(),QLocale::ShortFormat));
-            if(!entry.success_url.isEmpty()){
-                auto* row=field("starsReceiptSuccessUrl",desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_success_url"),entry.success_url);row->setAttribute(Qt::WA_TransparentForMouseEvents,false);row->setFocusPolicy(Qt::StrongFocus);
-                QObject::connect(row,&QAbstractButton::clicked,box.dialog,[current,url=entry.success_url]{const QUrl target(url);if(current() && target.isValid() && target.scheme()=="https" && !target.host().isEmpty() && target.userInfo().isEmpty())QDesktopServices::openUrl(target);});
-            }
+    void show_native_stars_receipt(const std::shared_ptr<NativeStarsEntryContext>& context,
+                                  const std::string& id) {
+        if (!context->valid() || modal_host_->activeDialog() != context->root) {
+            return;
         }
-        box.body->addStretch();QObject::connect(context->root,&QDialog::finished,box.dialog,&QDialog::reject);
-        auto* timer=new QTimer(box.dialog);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,box.dialog,[context,dialog]{if(dialog&&!context->valid())dialog->reject();});timer->start();present_dialog(box.dialog);
+        auto box = business_hours_box({}, "starsReceiptModal", 520);
+        box.dialog->setFixedWidth(364);
+        const QPointer<QDialog> dialog(box.dialog);
+        auto* state = new QLabel();
+        state->setObjectName("starsReceiptState");
+        state->setWordWrap(true);
+        state->setContentsMargins(24, 16, 24, 16);
+        box.body->addWidget(state);
+        auto* close = new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_close"), box.dialog);
+        close->setFixedHeight(34);
+        close->setObjectName("starsReceiptClose");
+        style_native_box_button(close);
+        box.buttons->insertWidget(1, close);
+        QObject::connect(close, &QPushButton::clicked, box.dialog, &QDialog::reject);
+        const auto active = [this, context, dialog] {
+            return context->valid() && dialog && dialog->isVisible() && modal_host_->activeDialog() == dialog;
+        };
+        const auto render = [this, context, dialog, id, box, state, active](
+                std::optional<desktop_ui::PreviewStarsReceiptSnapshot> snapshot) {
+            if (!dialog || !context->valid()) {
+                return;
+            }
+            if (!snapshot || snapshot->actor != context->actor
+                || snapshot->state != desktop_ui::PreviewStarsDataState::Ready) {
+                state->setText(snapshot && !snapshot->error.isEmpty()
+                    ? snapshot->error : QString("Transaction details are unavailable."));
+                box.body->addStretch();
+                return;
+            }
+            if (!snapshot->entry) {
+                state->setText("This transaction is no longer available.");
+                box.body->addStretch();
+                return;
+            }
+            state->hide();
+            dialog->setProperty("starsReceiptEntryId", qstr(id));
+            const auto entry = *snapshot->entry;
+            const auto current = [context, dialog, id, snapshot, active] {
+                if (!active()) {
+                    return false;
+                }
+                if (context->provider->capabilities().stars_history) {
+                    return true;
+                }
+                const auto fresh = desktop_ui::preview_stars_receipt(*context->provider, context->actor, id);
+                return fresh && fresh->state == desktop_ui::PreviewStarsDataState::Ready
+                    && fresh->actor == context->actor && fresh->account_scope == snapshot->account_scope
+                    && fresh->revision == snapshot->revision && fresh->entry == snapshot->entry;
+            };
+            const auto busy = std::make_shared<bool>(false);
+            const auto with_current = [context, dialog, id, snapshot, state, current, busy](
+                    std::function<void()> action) {
+                if (!current() || *busy) {
+                    return;
+                }
+                if (!context->provider->capabilities().stars_history) {
+                    action();
+                    return;
+                }
+                *busy = true;
+                dialog->setProperty("starsReceiptBusy", true);
+                const auto provider = context->provider;
+                const auto actor = context->actor;
+                std::thread([provider, actor, id, snapshot, state, dialog, current, busy, action] {
+                    auto fresh = desktop_ui::stars_receipt_view(*provider, actor, id);
+                    QMetaObject::invokeMethod(qApp, [fresh = std::move(fresh), snapshot, state,
+                                                   dialog, current, busy, action] {
+                        *busy = false;
+                        if (!current()) {
+                            return;
+                        }
+                        dialog->setProperty("starsReceiptBusy", false);
+                        if (fresh && fresh->state == desktop_ui::PreviewStarsDataState::Ready
+                            && fresh->actor == snapshot->actor && fresh->account_scope == snapshot->account_scope
+                            && fresh->revision == snapshot->revision && fresh->entry == snapshot->entry) {
+                            action();
+                        } else {
+                            state->setText("Transaction details changed or are unavailable. Reopen this receipt.");
+                            state->show();
+                        }
+                    }, Qt::QueuedConnection);
+                }).detach();
+            };
+            auto* amount = new QLabel(desktop_ui::nativeStarsExactAmount(entry.whole, entry.nano, true));
+            amount->setObjectName("starsReceiptAmount");
+            amount->setAlignment(Qt::AlignCenter);
+            auto font = amount->font();
+            font.setPixelSize(28);
+            font.setBold(true);
+            while (font.pixelSize() > 12
+                   && QFontMetrics(font).horizontalAdvance(amount->text()) > dialog->width() - 48) {
+                font.setPixelSize(font.pixelSize() - 1);
+            }
+            amount->setFont(font);
+            box.body->addWidget(amount);
+            auto* title = new QLabel(entry.title);
+            title->setObjectName("starsReceiptTitle");
+            title->setTextFormat(Qt::PlainText);
+            title->setWordWrap(true);
+            title->setAlignment(Qt::AlignCenter);
+            box.body->addWidget(title);
+            auto* description = new QLabel(entry.description);
+            description->setObjectName("starsReceiptDescription");
+            description->setTextFormat(Qt::PlainText);
+            description->setWordWrap(true);
+            description->setContentsMargins(24, 12, 24, 12);
+            box.body->addWidget(description);
+            const auto field = [&](const char* name, const QString& label, const QString& value) {
+                auto* row = new NativeSettingsRow(label, value);
+                row->setObjectName(name);
+                row->setTrailingChevron(false);
+                row->setFocusPolicy(Qt::NoFocus);
+                row->setAttribute(Qt::WA_TransparentForMouseEvents);
+                box.body->addWidget(row);
+                return row;
+            };
+            if (const auto status = stars_history_status(entry.status); !status.isEmpty()) {
+                field("starsReceiptStatus", {}, status);
+            }
+            const auto origin = stars_history_origin(entry);
+            if (!origin.isEmpty()) {
+                field("starsReceiptPeer", desktop_ui::nativePromoSourceLabel(entry.incoming
+                    ? "lng_credits_box_history_entry_peer_in" : "lng_credits_box_history_entry_peer"), origin);
+            }
+            if (!entry.transaction_id.isEmpty()) {
+                auto* row = field("starsReceiptTransactionId",
+                    desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_id"), entry.transaction_id);
+                row->setEnabled(entry.can_copy_id);
+                row->setAttribute(Qt::WA_TransparentForMouseEvents, !entry.can_copy_id);
+                if (entry.can_copy_id) {
+                    row->setFocusPolicy(Qt::StrongFocus);
+                }
+                QObject::connect(row, &QAbstractButton::clicked, dialog,
+                    [this, with_current, entry, dialog] {
+                        with_current([this, entry, dialog] {
+                            auto public_id = entry.transaction_id;
+                            public_id.replace(QChar(0x2015), QChar('-'));
+                            QGuiApplication::clipboard()->setText(public_id);
+                            show_native_toast(desktop_ui::nativePromoSourceLabel(
+                                "lng_credits_box_history_entry_id_copied"), dialog);
+                        });
+                    });
+            }
+            field("starsReceiptDate", desktop_ui::nativePromoSourceLabel("lng_gift_link_label_date"),
+                  QLocale().toString(entry.date.toLocalTime(), QLocale::ShortFormat));
+            if (entry.success_date.isValid()) {
+                field("starsReceiptSuccessDate",
+                      desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_success_date"),
+                      QLocale().toString(entry.success_date.toLocalTime(), QLocale::ShortFormat));
+            }
+            if (!entry.success_url.isEmpty()) {
+                auto* row = field("starsReceiptSuccessUrl",
+                    desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_success_url"), entry.success_url);
+                row->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+                row->setFocusPolicy(Qt::StrongFocus);
+                QObject::connect(row, &QAbstractButton::clicked, dialog, [with_current, url = entry.success_url] {
+                    with_current([url] {
+                        const QUrl target(url);
+                        if (target.isValid() && target.scheme() == "https" && !target.host().isEmpty()
+                            && target.userInfo().isEmpty()) {
+                            QDesktopServices::openUrl(target);
+                        }
+                    });
+                });
+            }
+            box.body->addStretch();
+        };
+        QObject::connect(context->root, &QDialog::finished, box.dialog, &QDialog::reject);
+        auto* timer = new QTimer(box.dialog);
+        timer->setInterval(200);
+        QObject::connect(timer, &QTimer::timeout, box.dialog, [context, dialog] {
+            if (dialog && !context->valid()) {
+                dialog->reject();
+            }
+        });
+        timer->start();
+        if (!context->provider->capabilities().stars_history) {
+            render(desktop_ui::preview_stars_receipt(*context->provider, context->actor, id));
+            present_dialog(box.dialog);
+            return;
+        }
+        state->setText(desktop_ui::nativePromoSourceLabel("lng_contacts_loading"));
+        present_dialog(box.dialog);
+        const auto provider = context->provider;
+        const auto actor = context->actor;
+        std::thread([provider, actor, id, render, active] {
+            auto snapshot = desktop_ui::stars_receipt_view(*provider, actor, id);
+            QMetaObject::invokeMethod(qApp, [render, active, snapshot = std::move(snapshot)]() mutable {
+                if (active()) {
+                    render(std::move(snapshot));
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
     }
     void attach_native_stars_history(desktop_ui::NativeStarsPage* stars,const std::shared_ptr<NativeStarsEntryContext>& context) {
         using Filter=desktop_ui::PreviewStarsHistoryFilter;using State=desktop_ui::PreviewStarsDataState;using Entry=desktop_ui::PreviewStarsHistoryEntry;
@@ -34696,14 +34872,84 @@ protected:
             status->setText(cache.loading?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):cache.error);status->setVisible(!status->text().isEmpty());more->setVisible(cache.loaded && !cache.all && cache.entries.size()>=100 && cache.error.isEmpty());retry->setVisible(!cache.loading && !cache.waiting && !cache.error.isEmpty());
             if(cache.loaded && !cache.all && cache.entries.size()<100 && cache.error.isEmpty())QTimer::singleShot(0,guard,[active,weakLoad]{if(active())if(auto fn=weakLoad.lock())(*fn)(false);});
         };
-        *load=[context,guard,data,active,weakRender](bool reset){
-            if(!active())return;auto& cache=data->caches[data->filter];if(cache.loading)return;if(reset)cache=Cache{};if(cache.all)return;
-            cache.loading=true;const auto result=desktop_ui::preview_stars_history(*context->provider,context->actor,Filter(data->filter),cache.cursor);cache.loading=false;cache.waiting=result && result->state==State::Loading;
-            if(!result || result->actor!=context->actor){cache.error="Transaction history is unavailable.";}
-            else if(result->state!=State::Ready){cache.error=result->error.isEmpty()?(result->state==State::Loading?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):QString("Transaction history is unavailable.")):result->error;cache.expired=result->error_code=="stars_history_cursor_expired";}
-            else if(cache.loaded && (cache.scope!=result->account_scope || cache.revision!=result->revision)){cache.error="Transaction history changed. Reload to continue.";cache.expired=true;}
-            else {cache.error.clear();cache.expired=false;cache.loaded=true;cache.scope=result->account_scope;cache.revision=result->revision;cache.all=result->all_loaded;cache.cursor=result->next_cursor;data->incoming=result->has_incoming;data->outgoing=result->has_outgoing;std::set<std::string> ids;for(const auto& old:cache.entries)ids.insert(old.id);for(const auto& entry:result->entries)if(ids.insert(entry.id).second)cache.entries.push_back(entry);}
-            if(auto fn=weakRender.lock())(*fn)();
+        *load = [context, guard, data, active, weakRender](bool reset) {
+            if (!active()) {
+                return;
+            }
+            const auto filter = data->filter;
+            auto& cache = data->caches[filter];
+            if (cache.loading) {
+                return;
+            }
+            if (reset) {
+                cache = Cache{};
+            }
+            if (cache.all) {
+                return;
+            }
+            cache.loading = true;
+            const auto cursor = cache.cursor;
+            const auto accept = [context, guard, data, weakRender, filter](
+                    std::optional<desktop_ui::PreviewStarsHistoryPage> result) {
+                if (!guard || !context->valid()) {
+                    return;
+                }
+                auto& cache = data->caches[filter];
+                cache.loading = false;
+                cache.waiting = result && result->state == State::Loading;
+                if (!result || result->actor != context->actor) {
+                    cache.error = "Transaction history is unavailable.";
+                } else if (result->state != State::Ready) {
+                    cache.error = result->error.isEmpty()
+                        ? (result->state == State::Loading
+                            ? desktop_ui::nativePromoSourceLabel("lng_contacts_loading")
+                            : QString("Transaction history is unavailable."))
+                        : result->error;
+                    cache.expired = result->error_code == "stars_history_cursor_expired";
+                } else if (cache.loaded
+                           && (cache.scope != result->account_scope || cache.revision != result->revision)) {
+                    cache.error = "Transaction history changed. Reload to continue.";
+                    cache.expired = true;
+                } else {
+                    cache.error.clear();
+                    cache.expired = false;
+                    cache.loaded = true;
+                    cache.scope = result->account_scope;
+                    cache.revision = result->revision;
+                    cache.all = result->all_loaded;
+                    cache.cursor = result->next_cursor;
+                    data->incoming = result->has_incoming;
+                    data->outgoing = result->has_outgoing;
+                    std::set<std::string> ids;
+                    for (const auto& old : cache.entries) {
+                        ids.insert(old.id);
+                    }
+                    for (const auto& entry : result->entries) {
+                        if (ids.insert(entry.id).second) {
+                            cache.entries.push_back(entry);
+                        }
+                    }
+                }
+                if (auto fn = weakRender.lock(); fn && *fn) {
+                    (*fn)();
+                }
+            };
+            if (!context->provider->capabilities().stars_history) {
+                accept(desktop_ui::preview_stars_history(
+                    *context->provider, context->actor, Filter(filter), cursor));
+                return;
+            }
+            if (auto fn = weakRender.lock(); fn && *fn) {
+                (*fn)();
+            }
+            const auto provider = context->provider;
+            const auto actor = context->actor;
+            std::thread([provider, actor, filter, cursor, accept] {
+                auto result = desktop_ui::stars_history_view(*provider, actor, Filter(filter), cursor);
+                QMetaObject::invokeMethod(qApp, [accept, result = std::move(result)]() mutable {
+                    accept(std::move(result));
+                }, Qt::QueuedConnection);
+            }).detach();
         };
         QObject::connect(more,&QAbstractButton::clicked,panel,[load]{(*load)(false);});QObject::connect(retry,&QAbstractButton::clicked,panel,[data,load]{(*load)(data->caches[data->filter].expired);});
         QObject::connect(tabs,&QTabBar::currentChanged,panel,[data,tabs,load,render,page](int index){if(index<0)return;const int filter=tabs->tabData(index).toInt();if(filter==data->filter)return;auto* scroll=page->findChild<QScrollArea*>("starsScroll");if(scroll)data->caches[data->filter].scroll=scroll->verticalScrollBar()->value();data->filter=filter;if(data->caches[filter].loaded)(*render)();else (*load)(true);if(scroll)scroll->verticalScrollBar()->setValue(data->caches[filter].scroll);});
@@ -58959,6 +59205,47 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             QApplication::exit(0);
         } catch (const std::exception& error) {
             std::cerr << "Message anchor workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
+        }
+    }
+
+    void run_stars_history_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::StarsHistorySmokeActions actions;
+            actions.provider = client_;
+            actions.output = qstr(args_.smoke_save_dir);
+            actions.open = [this] { return show_native_stars_page(); };
+            const auto scope = store_.account_scope();
+            std::optional<desktop_ui::DesktopChatStore> retained_view;
+            const auto restore_view = [this, &retained_view] {
+                if (retained_view) {
+                    store_ = std::move(*retained_view);
+                    retained_view.reset();
+                }
+            };
+            const auto restore_guard = qScopeGuard(restore_view);
+            actions.invalidate = [this, scope, &retained_view] {
+                if (!retained_view) {
+                    retained_view.emplace(std::move(store_));
+                }
+                store_ = *retained_view;
+                store_.set_account_scope(scope + "/stale-stars-history");
+            };
+            actions.restore = [this, restore_view] {
+                restore_view();
+                const auto runtime = account_runtimes_ ? account_runtimes_->find(client_) : nullptr;
+                if (!runtime || !runtime->session()->valid()
+                    || &runtime->session()->store().conversation_view() != &store_.conversation_view()) {
+                    throw std::runtime_error("Stars fixture did not restore canonical account binding");
+                }
+                render_store();
+            };
+            desktop_ui::verify_stars_history(actions);
+            std::cout << "[ok] real Stars owner pages/filter/receipt/exact64/async/stale account\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Stars history workflow failed: " << error.what() << '\n';
             QApplication::exit(1);
         }
     }

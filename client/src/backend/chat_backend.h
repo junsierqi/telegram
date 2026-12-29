@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/backend_models.h"
+#include "backend/stars_history.h"
 #include "backend/push_subscriptions.h"
 #include "privacy/account_inactivity.h"
 #include "backend/message_send_options.h"
@@ -28,6 +29,7 @@ struct BackendCapabilities {
     bool unread_mark {false};
     bool message_forward_options {false};
     bool message_mentions {false};
+    bool stars_history {false};
 };
 
 class ChatBackend {
@@ -351,6 +353,18 @@ public:
         return result;
     }
     virtual AccountSettingsResult account_settings_update(bool notifications_enabled, bool message_preview_enabled, const std::string& who_can_add_to_groups, const std::string& phone_number_visibility, bool two_step_verification_enabled, bool passcode_lock_enabled, const std::string& proxy_mode, const std::string& proxy_host, int proxy_port, const std::string& proxy_secret) = 0;
+    virtual StarsHistoryResult stars_history_get(const StarsHistoryRequest&) {
+        StarsHistoryResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Transaction history is unavailable.";
+        return result;
+    }
+    virtual StarsReceiptResult stars_receipt_get(const std::string&) {
+        StarsReceiptResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Transaction details are unavailable.";
+        return result;
+    }
     virtual AccountFeaturesResult account_features_get() = 0;
     virtual AccountFeaturesResult account_features_update(const std::string& emoji_status, const std::string& story_title, const std::string& story_text, const std::string& gift_title, const std::string& gift_recipient_user_id) = 0;
     virtual ConversationActionResult create_conversation(const std::vector<std::string>& participant_user_ids, const std::string& title) = 0;

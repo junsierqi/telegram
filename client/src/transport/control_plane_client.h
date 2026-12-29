@@ -101,6 +101,7 @@ public:
             .unread_mark = true,
             .message_forward_options = true,
             .message_mentions = true,
+            .stars_history = true,
         };
     }
 
@@ -307,6 +308,9 @@ public:
         const std::string& proxy_host,
         int proxy_port,
         const std::string& proxy_secret);
+    [[nodiscard]] backend::StarsHistoryResult stars_history_get(
+        const backend::StarsHistoryRequest& request) override;
+    [[nodiscard]] backend::StarsReceiptResult stars_receipt_get(const std::string& id) override;
     [[nodiscard]] AccountFeaturesResult account_features_get();
     [[nodiscard]] AccountFeaturesResult account_features_update(
         const std::string& emoji_status,

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstdint>
@@ -85,6 +86,186 @@ std::string int_array(const std::vector<int>& values) {
     }
     out += "]";
     return out;
+}
+
+std::string_view stars_filter_name(backend::StarsHistoryFilter filter) {
+    switch (filter) {
+    case backend::StarsHistoryFilter::All:
+        return "all";
+    case backend::StarsHistoryFilter::Incoming:
+        return "incoming";
+    case backend::StarsHistoryFilter::Outgoing:
+        return "outgoing";
+    }
+    return {};
+}
+
+bool read_stars_string(const JsonObject& object, std::string_view name, std::string& target,
+                       std::size_t maximum, bool required = false) {
+    const auto* value = find_member(object, name);
+    const auto* text = value ? value->as_string() : nullptr;
+    if (!text || text->size() > maximum * 4 || (required && text->empty())) {
+        return false;
+    }
+    target = *text;
+    return true;
+}
+
+bool read_stars_bool(const JsonObject& object, std::string_view name, bool& target) {
+    const auto* value = find_member(object, name);
+    const auto* flag = value ? std::get_if<bool>(&value->storage) : nullptr;
+    if (!flag) {
+        return false;
+    }
+    target = *flag;
+    return true;
+}
+
+bool read_stars_entry(const JsonObject& object, backend::StarsHistoryEntry& target) {
+    backend::StarsHistoryEntry parsed;
+    std::string whole;
+    if (!read_stars_string(object, "id", parsed.id, 512, true)
+        || !read_stars_string(object, "peer_id", parsed.peer_id, 256)
+        || !read_stars_string(object, "transaction_id", parsed.transaction_id, 1024)
+        || !read_stars_string(object, "title", parsed.title, 512)
+        || !read_stars_string(object, "description", parsed.description, 4096)
+        || !read_stars_string(object, "peer_name", parsed.peer_name, 256)
+        || !read_stars_string(object, "whole", whole, 20, true)
+        || !read_stars_string(object, "status", parsed.status, 32, true)
+        || !read_stars_string(object, "kind", parsed.kind, 32, true)
+        || !read_stars_string(object, "origin", parsed.origin, 32, true)
+        || !read_stars_string(object, "success_url", parsed.success_url, 4096)
+        || !read_stars_bool(object, "incoming", parsed.incoming)
+        || !read_stars_bool(object, "can_copy_id", parsed.can_copy_id)) {
+        return false;
+    }
+    const auto amount = std::from_chars(whole.data(), whole.data() + whole.size(), parsed.whole);
+    const auto nano = read_nonnegative_integer(object, "nano", 999999999);
+    const auto created = read_nonnegative_integer(object, "created_at_ms", 253402300799999LL);
+    const auto* success = find_member(object, "success_at_ms");
+    if (amount.ec != std::errc{} || amount.ptr != whole.data() + whole.size()
+        || std::to_string(parsed.whole) != whole || !nano || !created || !success
+        || (parsed.whole < 0 && parsed.incoming)
+        || ((parsed.whole > 0 || (parsed.whole == 0 && *nano > 0)) && !parsed.incoming)
+        || (parsed.status != "complete" && parsed.status != "pending"
+            && parsed.status != "failed" && parsed.status != "refunded")
+        || (parsed.kind != "top_up" && parsed.kind != "gift" && parsed.kind != "purchase"
+            && parsed.kind != "refund" && parsed.kind != "other")
+        || (parsed.origin != "peer" && parsed.origin != "app_store" && parsed.origin != "play_market"
+            && parsed.origin != "fragment" && parsed.origin != "premium_bot" && parsed.origin != "ads"
+            && parsed.origin != "api" && parsed.origin != "other")) {
+        return false;
+    }
+    parsed.nano = static_cast<int>(*nano);
+    parsed.created_at_ms = *created;
+    if (!std::holds_alternative<std::nullptr_t>(success->storage)) {
+        const auto date = read_nonnegative_integer(object, "success_at_ms", 253402300799999LL);
+        if (!date) {
+            return false;
+        }
+        parsed.success_at_ms = *date;
+    }
+    target = std::move(parsed);
+    return true;
+}
+
+template <typename Result>
+std::optional<JsonObject> read_stars_header(const std::string& response, std::string_view expected_type,
+                                          const std::string& user, const std::string& session,
+                                          Result& result) {
+    result.error_code = "bad_response";
+    JsonValue root;
+    if (!JsonParser(response).parse(root) || !root.is_object()) {
+        return {};
+    }
+    const auto& envelope = *root.as_object();
+    const auto* value = find_member(envelope, "payload");
+    const auto* payload = value ? value->as_object() : nullptr;
+    if (!payload) {
+        return {};
+    }
+    const auto type = string_or_empty(envelope, "type");
+    if (type == "error") {
+        const auto code = string_or_empty(*payload, "code");
+        if (!code.empty()) {
+            result.error_code = code;
+            result.error_message = string_or_empty(*payload, "message");
+        }
+        return {};
+    }
+    const auto revision = read_nonnegative_integer(*payload, "revision");
+    if (type != expected_type || user.empty() || session.empty()
+        || string_or_empty(envelope, "actor_user_id") != user
+        || string_or_empty(envelope, "session_id") != session
+        || !read_stars_string(*payload, "user_id", result.user_id, 256, true)
+        || result.user_id != user
+        || !read_stars_string(*payload, "account_scope", result.account_scope, 512, true)
+        || !revision || *revision == 0) {
+        return {};
+    }
+    result.revision = static_cast<std::uint64_t>(*revision);
+    return *payload;
+}
+
+backend::StarsHistoryResult parse_stars_history(const std::string& response, const std::string& user,
+                                               const std::string& session,
+                                               const backend::StarsHistoryRequest& request) {
+    backend::StarsHistoryResult result;
+    const auto payload = read_stars_header(response, "stars_history_response", user, session, result);
+    if (!payload) {
+        return result;
+    }
+    const auto* rows = find_member(*payload, "entries");
+    if (string_or_empty(*payload, "filter") != stars_filter_name(request.filter)
+        || !rows || !rows->is_array() || rows->as_array()->size() > static_cast<std::size_t>(request.limit)
+        || !read_stars_string(*payload, "next_cursor", result.next_cursor, 256)
+        || result.next_cursor.size() > 1024
+        || !read_stars_bool(*payload, "all_loaded", result.all_loaded)
+        || !read_stars_bool(*payload, "has_incoming", result.has_incoming)
+        || !read_stars_bool(*payload, "has_outgoing", result.has_outgoing)
+        || result.all_loaded != result.next_cursor.empty()
+        || (!result.all_loaded && (rows->as_array()->empty() || result.next_cursor == request.cursor))) {
+        return result;
+    }
+    std::set<std::string> identifiers;
+    for (const auto& value : *rows->as_array()) {
+        backend::StarsHistoryEntry record;
+        if (!value.is_object() || !read_stars_entry(*value.as_object(), record)
+            || !identifiers.insert(record.id).second
+            || (request.filter == backend::StarsHistoryFilter::Incoming && !record.incoming)
+            || (request.filter == backend::StarsHistoryFilter::Outgoing && record.incoming)) {
+            result.entries.clear();
+            return result;
+        }
+        result.entries.push_back(std::move(record));
+    }
+    result.filter = request.filter;
+    result.ok = true;
+    result.error_code.clear();
+    return result;
+}
+
+backend::StarsReceiptResult parse_stars_receipt(const std::string& response, const std::string& user,
+                                               const std::string& session, const std::string& id) {
+    backend::StarsReceiptResult result;
+    const auto payload = read_stars_header(response, "stars_receipt_response", user, session, result);
+    if (!payload || !read_stars_string(*payload, "id", result.id, 512, true) || result.id != id) {
+        return result;
+    }
+    const auto* value = find_member(*payload, "entry");
+    if (!value) {
+        return result;
+    }
+    if (!std::holds_alternative<std::nullptr_t>(value->storage)) {
+        backend::StarsHistoryEntry record;
+        if (!value->is_object() || !read_stars_entry(*value->as_object(), record) || record.id != id) {
+            return result;
+        }
+        result.entry = std::move(record);
+    }
+    result.ok = true;
+    result.error_code.clear();
+    return result;
 }
 
 std::string rpc_diagnostic_label(std::string_view value) {
@@ -3605,6 +3786,53 @@ AccountSettingsResult ControlPlaneClient::account_settings_update(
         return r;
     }
     return parse_account_settings(*response);
+}
+
+backend::StarsHistoryResult ControlPlaneClient::stars_history_get(const backend::StarsHistoryRequest& request) {
+    const auto filter = stars_filter_name(request.filter);
+    if (filter.empty() || request.cursor.size() > 1024 || request.limit < 1 || request.limit > 100) {
+        backend::StarsHistoryResult result;
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto user = user_id();
+    const auto session = session_id();
+    const auto payload = "{\"filter\":" + quote(filter) + ",\"cursor\":" + quote(request.cursor)
+        + ",\"limit\":" + std::to_string(request.limit) + "}";
+    const auto response = send_and_wait("stars_history_request", payload);
+    if (!response) {
+        backend::StarsHistoryResult result;
+        result.error_code = "transport_error";
+        return result;
+    }
+    auto result = parse_stars_history(*response, user, session, request);
+    if (result.ok && (user_id() != user || session_id() != session)) {
+        result = {};
+        result.error_code = "bad_response";
+    }
+    return result;
+}
+
+backend::StarsReceiptResult ControlPlaneClient::stars_receipt_get(const std::string& id) {
+    if (id.empty() || id.size() > 2048) {
+        backend::StarsReceiptResult result;
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto user = user_id();
+    const auto session = session_id();
+    const auto response = send_and_wait("stars_receipt_request", "{\"id\":" + quote(id) + "}");
+    if (!response) {
+        backend::StarsReceiptResult result;
+        result.error_code = "transport_error";
+        return result;
+    }
+    auto result = parse_stars_receipt(*response, user, session, id);
+    if (result.ok && (user_id() != user || session_id() != session)) {
+        result = {};
+        result.error_code = "bad_response";
+    }
+    return result;
 }
 
 AccountFeaturesResult ControlPlaneClient::account_features_get() {

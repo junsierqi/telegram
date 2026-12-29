@@ -14,6 +14,8 @@ class ErrorCode(StrEnum):
     """
 
     UNKNOWN = "unknown"
+    STARS_HISTORY_UNAVAILABLE = "stars_history_unavailable"
+    STARS_HISTORY_CURSOR_EXPIRED = "stars_history_cursor_expired"
     SUPPORT_UNAVAILABLE = "support_unavailable"
     INVALID_CREDENTIALS = "invalid_credentials"
     INVALID_SESSION = "invalid_session"
@@ -186,6 +188,8 @@ class ErrorCode(StrEnum):
 
 
 _ERROR_MESSAGES: dict[ErrorCode, str] = {
+    ErrorCode.STARS_HISTORY_UNAVAILABLE: "Transaction history is unavailable.",
+    ErrorCode.STARS_HISTORY_CURSOR_EXPIRED: "Transaction history changed. Reload to continue.",
     ErrorCode.UNKNOWN: "Unknown error.",
     ErrorCode.SUPPORT_UNAVAILABLE: "Support chat is unavailable on this server.",
     ErrorCode.INVALID_CREDENTIALS: "The username or password is invalid.",
@@ -573,6 +577,8 @@ class MessageType(StrEnum):
     ARCHIVE_SETTINGS_RESPONSE = "archive_settings_response"
     CONVERSATION_PREFERENCES_CHANGED = "conversation_preferences_changed"
     ACCOUNT_FEATURES_GET_REQUEST = "account_features_get_request"
+    STARS_HISTORY_REQUEST = "stars_history_request"
+    STARS_RECEIPT_REQUEST = "stars_receipt_request"
     ACCOUNT_FEATURES_UPDATE_REQUEST = "account_features_update_request"
     EMOJI_STATUS_GET_REQUEST = "emoji_status_get_request"
     EMOJI_STATUS_CATALOG_REQUEST = "emoji_status_catalog_request"
@@ -735,6 +741,8 @@ class MessageType(StrEnum):
     PEER_PROFILE_DETAILS_REQUEST = "peer_profile_details_request"
     PEER_PROFILE_DETAILS_RESPONSE = "peer_profile_details_response"
     ACCOUNT_FEATURES_RESPONSE = "account_features_response"
+    STARS_HISTORY_RESPONSE = "stars_history_response"
+    STARS_RECEIPT_RESPONSE = "stars_receipt_response"
     REPORT_CONVERSATION_REQUEST = "report_conversation_request"
     REPORT_CONVERSATION_RESPONSE = "report_conversation_response"
     REPORT_MESSAGES_REQUEST = "report_messages_request"
@@ -1955,6 +1963,18 @@ class AccountFeaturesUpdateRequestPayload:
     story_text: str = ""
     gift_title: str = ""
     gift_recipient_user_id: str = ""
+
+
+@dataclass(slots=True)
+class StarsHistoryRequestPayload:
+    filter: str = "all"
+    cursor: str = ""
+    limit: int = 50
+
+
+@dataclass(slots=True)
+class StarsReceiptRequestPayload:
+    id: str = ""
 
 
 @dataclass(slots=True)
@@ -4425,6 +4445,17 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             proxy_port=int(payload.get("proxy_port", 0) or 0),
             proxy_secret=payload.get("proxy_secret", ""),
         )
+    if message_type == MessageType.STARS_HISTORY_REQUEST:
+        if not isinstance(payload, dict) or set(payload) - {"filter", "cursor", "limit"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return StarsHistoryRequestPayload(
+            filter=payload.get("filter", "all"), cursor=payload.get("cursor", ""),
+            limit=payload.get("limit", 50),
+        )
+    if message_type == MessageType.STARS_RECEIPT_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {"id"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return StarsReceiptRequestPayload(id=payload["id"])
     if message_type == MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST:
         return AccountFeaturesUpdateRequestPayload(
             emoji_status=payload.get("emoji_status", ""),

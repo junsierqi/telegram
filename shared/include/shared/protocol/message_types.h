@@ -71,11 +71,23 @@ enum class MessageType : std::uint16_t {
     kConversationCallsResponse = 63,
     kConversationCallRequest = 64,
     kConversationCallState = 65,
-    kConversationCallsChanged = 66
+    kConversationCallsChanged = 66,
+    kStarsHistoryRequest = 67,
+    kStarsHistoryResponse = 68,
+    kStarsReceiptRequest = 69,
+    kStarsReceiptResponse = 70
 };
 
 [[nodiscard]] constexpr std::string_view to_string(MessageType type) {
     switch (type) {
+    case MessageType::kStarsHistoryRequest:
+        return "stars_history_request";
+    case MessageType::kStarsHistoryResponse:
+        return "stars_history_response";
+    case MessageType::kStarsReceiptRequest:
+        return "stars_receipt_request";
+    case MessageType::kStarsReceiptResponse:
+        return "stars_receipt_response";
     case MessageType::kConversationCallsRequest:
         return "conversation_calls_request";
     case MessageType::kConversationCallsResponse:
