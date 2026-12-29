@@ -1961,6 +1961,11 @@ void run_real_template_sticker_workflow(const RealTemplateStickerWorkflow& actio
         require(menu && menu->actions().size() == 3, "the template viewer exposed unsupported chat actions");
         QApplication::clipboard()->clear();
         trigger(menu, "Copy");
+        if (QGuiApplication::platformName() == "windows") {
+            // Replay a delayed notification without a newer native clipboard operation.
+            require(QMetaObject::invokeMethod(QApplication::clipboard(), "dataChanged", Qt::DirectConnection),
+                "the delayed clipboard notification could not be replayed");
+        }
         require(wait_for([&] { return QApplication::clipboard()->image() == pixels; }),
             "viewer Copy did not preserve the original full pixels after rotation");
         const auto saved_path = QDir(actions.output_directory).filePath("quick-reply-photo-viewer-saved.png");

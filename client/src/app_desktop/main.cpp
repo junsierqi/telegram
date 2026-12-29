@@ -45382,7 +45382,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto scene=[&](const desktop_ui::DesktopConversation& peer,const QString& name,const QStringList& expected,bool premium=false) {
             HeaderPeerMenuOptions options; options.premium=premium;
             QMenu menu(this); populate_header_peer_menu(&menu,peer,options); require(menu.windowFlags().testFlag(Qt::FramelessWindowHint),"peer menu missing source frameless flag before first show"); menu.popup(mapToGlobal(QPoint(80,80))); qApp->processEvents();
-            const auto handle=menu.windowHandle(); menu.style()->polish(&menu); require(menu.isVisible() && menu.windowHandle()==handle,"visible menu repolish recreated or hid native popup");
+            const auto handle = menu.windowHandle();
+            const auto visible_before = menu.isVisible();
+            const auto active_popup_before = QApplication::activePopupWidget() == &menu;
+            const auto modal_depth_before = modal_host_ ? modal_host_->depth() : 0;
+            const auto* modal_before = modal_host_ ? modal_host_->activeDialog() : nullptr;
+            const auto modal_visible_before = modal_before && modal_before->isVisible();
+            const auto modal_name_before = modal_before ? modal_before->objectName() : QString();
+            menu.style()->polish(&menu);
+            if (!menu.isVisible() || menu.windowHandle() != handle) {
+                std::cout << "[native-menu-repolish] scene=" << name.toStdString()
+                    << " visible_before=" << visible_before << " active_popup_before=" << active_popup_before
+                    << " modal_depth_before=" << modal_depth_before << " modal_visible_before=" << modal_visible_before
+                    << " modal_name_before=" << modal_name_before.toStdString()
+                    << " visible_after=" << menu.isVisible() << " handle_changed=" << (menu.windowHandle() != handle)
+                    << '\n';
+            }
+            require(menu.isVisible() && menu.windowHandle()==handle,"visible menu repolish recreated or hid native popup");
             std::cout << "[peer menu] " << name.toStdString() << ": " << labels(&menu).join(" / ").toStdString() << '\n';
             require(labels(&menu)==expected,"peer menu content/order diverged from source history branch");
             for(auto* action:menu.actions()) {
@@ -79309,7 +79325,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         // Do not overwrite a newer clipboard operation while the full image loads.
         const auto request=++clipboard_image_request_,nativeSequence=native_clipboard_sequence();
         auto* lifetime=new QObject(this); lifetime->setObjectName("attachmentCopyRequest"); QPointer<QObject> clipboardGuard=lifetime;
-        connect(QApplication::clipboard(),&QClipboard::dataChanged,lifetime,[lifetime] { lifetime->setProperty("changed",true); });
+        connect(QApplication::clipboard(), &QClipboard::dataChanged, lifetime, [lifetime, nativeSequence] {
+            // Windows may deliver an older Qt notification after this request captured the native sequence.
+            if (!nativeSequence || nativeSequence != native_clipboard_sequence()) {
+                lifetime->setProperty("changed", true);
+            }
+        });
         std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,scope,attachmentId,clipboardGuard,request,nativeSequence,source_current,photo] {
             const auto result=owner->fetch_attachment(str(attachmentId));
             QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,scope,result,clipboardGuard,request,nativeSequence,source_current,photo] {
