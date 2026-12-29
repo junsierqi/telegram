@@ -269,7 +269,7 @@ jobs:
           sudo apt-get install -y \
             build-essential cmake ninja-build ffmpeg libgl1-mesa-dev libssl-dev \
             libsecret-1-dev gnome-keyring dbus libglib2.0-bin \
-            fontconfig fonts-noto-cjk \
+            fontconfig fonts-noto-cjk xvfb xauth \
             zlib1g-dev patchelf libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
             libxcb-keysyms1 libxcb-xinerama0 libxcb-xkb1 libxcb-render-util0
 
@@ -498,7 +498,8 @@ jobs:
           cpack --config build-linux/CPackConfig.cmake -B artifacts/linux-runtime-package 2>&1 | tee platform-package-archive.log
           archives=(artifacts/linux-runtime-package/*.tar.gz)
           test "${#archives[@]}" = 1
-          python scripts/check_linux_package_runtime.py --package-dir "$stage" --archive "${archives[0]}" --evidence-dir artifacts/linux-runtime-package/evidence 2>&1 | tee platform-package-runtime.log
+          xvfb-run -a -e platform-package-xvfb.log -s "-screen 0 1280x1024x24 -nolisten tcp" \
+            python scripts/check_linux_package_runtime.py --package-dir "$stage" --archive "${archives[0]}" --evidence-dir artifacts/linux-runtime-package/evidence 2>&1 | tee platform-package-runtime.log
           sha256sum "${archives[0]}" > artifacts/linux-runtime-package/SHA256SUMS.txt
 
       - name: Retain Linux package evidence before regression

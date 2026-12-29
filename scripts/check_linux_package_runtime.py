@@ -124,7 +124,7 @@ def verify(prefix: Path, archive: Path, evidence: Path) -> dict[str, object]:
         raise ValueError("Packaged executable resolves missing or external Qt libraries")
     with tempfile.TemporaryDirectory(prefix="linux-package-runtime-") as temporary:
         scratch = Path(temporary)
-        env.update(QT_QPA_PLATFORM="offscreen", LD_DEBUG="libs",
+        env.update(QT_QPA_PLATFORM="xcb", LD_DEBUG="libs",
                    XDG_CONFIG_HOME=str(scratch / "config"), XDG_DATA_HOME=str(scratch / "data"),
                    XDG_CACHE_HOME=str(scratch / "cache"))
         command = [str(binary), "--gui-smoke", "--cache-file", "", "--smoke-theme", "light",
@@ -139,17 +139,17 @@ def verify(prefix: Path, archive: Path, evidence: Path) -> dict[str, object]:
     loaded = [Path(value.strip()).resolve(strict=True)
               for value in re.findall(r"calling init:\s*([^\n]+)", log)
               if Path(value.strip()).name.startswith("libQt6")
-              or Path(value.strip()).name == "libqoffscreen.so"]
+              or Path(value.strip()).name == "libqxcb.so"]
     names = {path.name.split(".so", 1)[0] for path in loaded}
-    if (not {"libQt6Core", "libQt6Gui", "libQt6Widgets", "libqoffscreen"}.issubset(names)
+    if (not {"libQt6Core", "libQt6Gui", "libQt6Widgets", "libqxcb"}.issubset(names)
             or any(not path.is_relative_to(prefix) for path in loaded)):
-        raise ValueError("Actual loaded Qt libraries or offscreen plugin are outside the package")
+        raise ValueError("Actual loaded Qt libraries or xcb plugin are outside the package")
     if installed_entries(prefix) != before:
         raise ValueError("Packaged files changed during runtime verification")
     return {"passed": True, "validation_type": "real-product-path packaged native runtime",
             "preview_provider_used": True, "prefix": str(prefix), "files": before,
             "archive_sha256": file_digest(archive), "binary_sha256": file_digest(binary),
-            "qt_version": "6.11.3", "host": platform.platform(), "libc": platform.libc_ver(),
+            "qt_version": "6.11.3", "qpa_platform": "xcb", "host": platform.platform(), "libc": platform.libc_ver(),
             "loaded_modules": {str(path): file_digest(path) for path in loaded},
             "sdk_environment_removed_in_child": True, "archive_extracted": False,
             "physical_desktop_install_accepted": False, "whole_stages_accepted": False}
