@@ -41,7 +41,12 @@ PUBLIC_CASES = (
     "public-success", "public-default-closed", "public-directory-closed",
     "public-closed", "public-stale", "public-config-changed", "public-legacy",
 )
-CASES += PUBLIC_CASES
+DEFAULT_RETURN_CASES = (
+    "public-default-return", "public-default-return-cancel", "public-default-return-save-failure",
+    "public-default-return-restart-failure", "public-default-return-closed",
+    "public-default-return-stale", "public-default-return-covered",
+)
+CASES += PUBLIC_CASES + DEFAULT_RETURN_CASES
 
 
 def publication() -> dict:
@@ -156,7 +161,7 @@ def public_service(folder: Path, ui: Path, storage: str, case: str, source: Path
     app = create_app(language_packs=read_language_packs(source), public_language_codes=codes,
                      seed_defaults=False, **options)
     app.state.save_runtime_state()
-    if case in {"public-success", "public-default-closed", "public-legacy"}:
+    if case in {"public-success", "public-default-closed", "public-legacy"} or case in DEFAULT_RETURN_CASES:
         evidence = folder / "main-evidence"
         evidence.mkdir()
         original = language.entrypoint.cli_command
@@ -450,9 +455,96 @@ def run_native(binary: Path, ui: Path, address: tuple[str, int], environment: di
                 replacement.close()
 
 
+def verify_default_return_case(binary: Path, evidence: Path, storage: str, case: str,
+                               theme: str, environment: dict, expected_qt: str,
+                               tls_files: tuple[Path, Path] | None = None) -> dict:
+    folder = evidence / (storage + "-" + case + "-" + theme)
+    ui = folder / "ui"
+    ui.mkdir(parents=True)
+    preferences = ui / "Telegram-like"
+    preferences.mkdir()
+    (preferences / "app_desktop_workflow_test.ini").write_text(
+        "[appearance]\ntheme_name=" + ("Tinted" if theme == "dark" else "Classic") + "\n",
+        encoding="utf-8",
+    )
+    (ui / "language-case").write_text(case, encoding="utf-8")
+    value = publication()
+    value["packs"][1]["strings"]["lng_switch_to_this"] = "Owned translated switch caption"
+    source = folder / "owned-publication.json"
+    source.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    chinese = {"action": "开始聊天", "description": "连接到你选择的消息服务器。\n你的账号和聊天记录保存在所选后端。"}
+    english = {"action": "Start Messaging", "description": "Connect to your messaging server.\nYour account and chats stay with the selected backend."}
+    (ui / "language-intro-expected.json").write_text(
+        json.dumps({"initial": chinese, "restart": english}, ensure_ascii=False), encoding="utf-8",
+    )
+    witness = {"operations": [], "injected": []}
+    with public_service(folder, ui, storage, case, source, witness, tls_files) as address:
+        with Peer(address) as guest:
+            if tls_files:
+                guest.stream.close()
+                context = ssl.create_default_context(cafile=str(tls_files[0]))
+                guest.socket = context.wrap_socket(guest.socket, server_hostname="localhost")
+                guest.stream = guest.socket.makefile("rwb")
+            expected = LanguagePacksService(read_language_packs(source)).public_subset(("en", "zh-CN"))
+            language.public_resources(guest, expected)
+            packs = []
+            for item in expected.languages()["languages"]:
+                response = guest.request(T.PUBLIC_LANGUAGE_PACK_GET_REQUEST, {"language_code": item["language_code"]})
+                assert response["type"] == "public_language_pack" and response["payload"] == expected.get(item["language_code"])
+                assert response["actor_user_id"] == response["session_id"] == ""
+                packs.append({**response["payload"]["language"], "strings": response["payload"]["strings"]})
+        identity = ["project", address[0], address[1], bool(tls_files), False,
+                    str(tls_files[0]) if tls_files else ""]
+        publisher = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+        cached = {"version": 1, "publisher": publisher, "language_code": "zh-CN", "packs": packs}
+        cache = ui / "language-resources.json"
+        cache.write_text(json.dumps(cached, ensure_ascii=False), encoding="utf-8")
+        before = cache.read_bytes()
+        report = run_native(binary, ui, address, environment, public_access=True, tls=bool(tls_files))
+        success = case == "public-default-return"
+        assert (report["restart"] is not None) == success
+        for observation in (report["parent"], *([report["restart"]["observation"]] if success else [])):
+            assert observation["compiled_qt"] == observation["runtime_qt"] == expected_qt
+            assert observation["scenario"] == case and observation["authenticated"] is False
+            assert observation["guest_entry_exercised"] and observation["actor_user_id"] == observation["session_id"] == ""
+            assert observation["pending_requests"] == 0
+            assert observation["language_code"] == ("en" if success else "zh-CN")
+        if success:
+            saved = json.loads(cache.read_text())
+            assert saved["language_code"] == "en" and saved["publisher"] == "" and saved["packs"] == []
+            assert (ui / "language-default-cached-restart.png").is_file()
+        else:
+            assert cache.read_bytes() == before
+        phases = ("initial", "restart") if success else ("initial",)
+        for phase in phases:
+            intro = json.loads((ui / ("language-intro-" + phase + ".json")).read_text())
+            assert intro["passed"] and intro["phase"] == phase
+            wanted = chinese if phase == "initial" else english
+            assert intro["description"] == wanted["description"] and intro["action"] == wanted["action"]
+        assert (ui / "language-default-return.png").is_file()
+        glyphs = json.loads((ui / "language-glyphs-default-return.json").read_text())
+        assert glyphs["renderable"] and glyphs["missing_count"] == 0 and glyphs["glyph_count"] > 0
+    durable = folder / "owned-public"
+    options = ({"db_file": str(durable / "state.sqlite3")} if storage == "sqlite" else {"state_file": str(durable / "state.json")})
+    restored = create_app(seed_defaults=False, **options)
+    assert not restored.state.users and not restored.state.sessions
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
+    proof = {"passed": True, "storage": storage, "case": case, "theme": theme,
+        "report": report, "witness": witness, "publication_sha256": source_hash,
+        "prior_cache_from_real_public_tcp": True, "durable_zero_accounts_sessions_reloaded": True,
+        "frontend_fault_control": None if success else case,
+        "boundary": "Actual guest UI, Qt-free model, verified public CLI resources and durable local cache. Healthy real replacement; named frontend failure controls. No guessed suggestion, shipped translation, external provider or full stage acceptance."}
+    (folder / "verification.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
+    return proof
+
+
 def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                 theme: str, environment: dict, expected_qt: str,
                 tls_files: tuple[Path, Path] | None = None) -> dict:
+    if case in DEFAULT_RETURN_CASES:
+        return verify_default_return_case(binary, evidence, storage, case, theme,
+                                          environment, expected_qt, tls_files)
     public_access = case in PUBLIC_CASES
     folder = evidence / (storage + "-" + case + "-" + theme)
     ui = folder / "ui"

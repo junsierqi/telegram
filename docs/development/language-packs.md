@@ -191,3 +191,26 @@ Curated translated availability, remaining literal source-key bindings, full plu
 rendering, automatic refresh and full introduction/suggested-language behavior still require development
 and acceptance. Complete A-11 and the first two delivery stages remain open; task runtime
 evidence and limitations belong to the development ledger.
+
+## Original-English return from a cached-language login
+
+The primary guest introduction keeps the existing manual Language entry. When a
+valid non-English cache is active, an adjacent `Continue in English` action uses
+the original `lng_switch_to_this` caption from pinned 7.4.4. The shared row keeps
+its 20px height and existing intro link styling. Default English, secondary login
+and preview/capture routes retain their current behavior.
+
+The action requires the visible current login and an explicit restart confirmation.
+Owner, account/provider generation and unchanged local resources are checked again
+after the nested confirmation. The existing default model, atomic cache save,
+actual process replacement and launch-failure rollback are reused. English is a
+local bundled fallback; this action creates no account preference or new API and
+does not require a language download. Hidden, closed, covered or stale owners,
+cancel and persistence/launch failures retain the old choice.
+
+Owned acceptance obtains the prior cache from real public no-seed CLI responses,
+then checks both JSON/SQLite services remain empty of accounts/sessions. The seven
+new frontend/replacement cases supplement every original language scenario; fault
+controls are distinct from healthy actual replacement. Runtime/render results
+belong to the ledger. Full intro/suggestion/automatic refresh and complete language
+coverage remain open, as do both delivery stages.

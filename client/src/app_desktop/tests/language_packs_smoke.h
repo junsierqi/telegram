@@ -23,6 +23,7 @@ struct LanguagePacksSmokeActions {
     std::function<void()> change_connection;
     std::function<bool()> unauthenticated;
     std::function<unsigned()> pending;
+    std::function<QDialog*()> open_login;
 };
 
 void verify_language_packs(const LanguagePacksSmokeActions& actions);

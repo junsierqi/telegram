@@ -345,10 +345,140 @@ void verify_plurals(const LanguagePacksSmokeActions& actions, const QDir& folder
 }
 } // namespace
 
+namespace {
+void verify_default_language_return(const LanguagePacksSmokeActions& actions,
+        const QDir& folder, const QString& scenario) {
+    require(actions.open_login && actions.unauthenticated && actions.unauthenticated(),
+        "Default return requires the actual guest login");
+    const auto phase_path = folder.filePath("language-restart-phase.json");
+    QPointer<QDialog> login = actions.open_login();
+    require(login && login->isVisible(), "Actual guest intro missing");
+    const auto phase = QFileInfo::exists(phase_path) ? QStringLiteral("restart") : QStringLiteral("initial");
+    verify_intro(actions, folder, phase);
+    auto* link = login->findChild<QPushButton*>("loginDefaultLanguageLink");
+    if (phase == "restart") {
+        const auto lineage = QJsonDocument::fromJson(read(phase_path)).object();
+        const auto& saved = native_language_resources().snapshot();
+        require(lineage.value("language_code").toString() == "en"
+            && !lineage.value("nonce").toString().isEmpty()
+            && lineage.value("parent_pid").toDouble() != double(QCoreApplication::applicationPid()),
+            "Default return did not replace the actual process");
+        require(saved.language_code == "en" && saved.publisher.empty() && saved.packs.empty() && !link,
+            "English startup retained a translated pack or unnecessary return link");
+        auto* manual = login->findChild<QPushButton*>("loginLanguageLink");
+        require(manual && manual->isVisible() && manual->isEnabled(),
+            "Visible replacement login lost its manual Language entry");
+        manual->click();
+        actions.host->setProperty("languageGuestEntryExercised", true);
+        QPointer<QDialog> page = actions.active();
+        require(wait_for([&] { return page && page->property("languageDirectoryReady").toBool(); }),
+            "Manual public Language entry did not remain usable after default return");
+        auto* english = choice(page, "en");
+        auto* title = page->findChild<QLabel*>("nativeLanguageTitle");
+        require(english && english->isChecked() && title && title->text() == "Language",
+            "Real English picker did not restore its default choice");
+        capture(page, folder, "language-default-cached-restart");
+        actions.close_all();
+        require(actions.pending() == 0, "Default restart retained a language worker");
+        result(actions, folder, scenario, "restart", lineage);
+        return;
+    }
+    const auto original = native_language_resources().snapshot();
+    const auto original_bytes = cache_bytes(folder.filePath("language-resources.json"));
+    require(original.language_code == "zh-CN" && !original.packs.empty()
+        && original_bytes && !original_bytes->isEmpty(),
+        "Default return did not begin with the verified non-English cache");
+    auto* manual = login->findChild<QPushButton*>("loginLanguageLink");
+    require(manual && manual->isVisible() && manual->isEnabled(), "Existing manual guest Language entry was removed");
+    require(link && link->isVisible() && link->isEnabled() && link->text() == "Continue in English"
+        && link->height() == 20 && manual->height() == 20,
+        "Pinned original-English caption/action geometry missing");
+    require(renderable_glyphs(link->text(), link->font(), folder, "default-return"),
+        "Default-return caption has missing glyphs");
+    capture(login, folder, "language-guest-entry");
+    capture(login, folder, "language-default-return");
+    const auto unchanged = [&] {
+        require(native_language_resources().snapshot() == original
+            && cache_bytes(folder.filePath("language-resources.json")) == original_bytes
+            && !actions.host->property("languageRestartRequested").toBool(),
+            "Unconfirmed, failed or stale default return changed the prior language");
+    };
+    if (scenario == "public-default-return-covered") {
+        QPointer<QDialog> cover = actions.cover();
+        require(cover && actions.active() == cover, "Actual guest login was not covered");
+        link->click();
+        actions.host->setProperty("languageGuestEntryExercised", true);
+        qApp->processEvents();
+        require(!login->property("languageDefaultReturnPending").toBool(), "Hidden owner opened a confirmation");
+        unchanged();
+        capture(cover, folder, "language-default-covered");
+        actions.close_all();
+        result(actions, folder, scenario, "parent");
+        return;
+    }
+    bool confirmed = false;
+    std::exception_ptr failure;
+    QTimer prompt;
+    QObject::connect(&prompt, &QTimer::timeout, [&] {
+        if (confirmed || failure || !login || !login->property("languageDefaultReturnPending").toBool()) {
+            return;
+        }
+        const QPointer<QDialog> confirmation = actions.active();
+        if (!confirmation || confirmation == login) {
+            return;
+        }
+        confirmed = true;
+        try {
+            capture(confirmation, folder, "language-default-confirm");
+            if (scenario == "public-default-return-closed") {
+                login->reject();
+            } else if (scenario == "public-default-return-stale") {
+                actions.invalidate();
+            }
+            if (confirmation && confirmation->isVisible()) {
+                actions.choose(confirmation, scenario != "public-default-return-cancel");
+            }
+        } catch (...) {
+            failure = std::current_exception();
+            if (confirmation) {
+                confirmation->reject();
+            }
+        }
+    });
+    prompt.start(5);
+    link->click();
+    actions.host->setProperty("languageGuestEntryExercised", true);
+    prompt.stop();
+    if (failure) {
+        std::rethrow_exception(failure);
+    }
+    require(confirmed, "Actual source English action did not show its restart confirmation");
+    if (scenario == "public-default-return") {
+        require(actions.host->property("languageRestartRequested").toBool()
+            && native_language_resources().snapshot().language_code == "en",
+            "Confirmed default return did not launch the real replacement");
+    } else {
+        unchanged();
+        if (scenario.endsWith("-failure")) {
+            require(login && !login->property("languageDefaultReturnError").toString().isEmpty(),
+                "Default-return save/launch failure was not reported");
+            capture(login, folder, "language-default-error");
+        }
+        actions.close_all();
+    }
+    require(actions.pending() == 0, "Local default action started a language worker");
+    result(actions, folder, scenario, "parent");
+}
+} // namespace
+
 void verify_language_packs(const LanguagePacksSmokeActions& actions) {
     require(actions.host && !actions.evidence.isEmpty(), "Owned language workflow missing");
     const QDir folder(actions.evidence);
     const auto original_scenario = QString::fromUtf8(read(folder.filePath("language-case"))).trimmed();
+    if (original_scenario.startsWith("public-default-return")) {
+        verify_default_language_return(actions, folder, original_scenario);
+        return;
+    }
     const auto public_access = original_scenario.startsWith("public-");
     const auto scenario = original_scenario == "public-default-closed" ? QStringLiteral("empty")
         : original_scenario == "public-legacy" ? QStringLiteral("success")

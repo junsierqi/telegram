@@ -17592,7 +17592,7 @@ private:
             QLabel#loginTitle { color:{intro_title}; font-size:17px; font-weight:600; }
             QLabel#loginTitle[welcomeTitle="true"] { font-size:22px; }
             QLabel#loginQrTitle {color:{intro_title};font-size:20px;font-weight:600;}
-            QPushButton#loginPhoneQrLink, QPushButton#loginQrPhoneLink, QPushButton#loginLanguageLink {background:transparent;border:none;padding:0;min-height:20px;max-height:20px;font-size:13px;color:{link};}
+            QPushButton#loginPhoneQrLink, QPushButton#loginQrPhoneLink, QPushButton#loginLanguageLink, QPushButton#loginDefaultLanguageLink {background:transparent;border:none;padding:0;min-height:20px;max-height:20px;font-size:13px;color:{link};}
             QDialog#loginModal QPushButton#primary, QDialog#loginModal QPushButton#loginAccountNext { min-height:42px; max-height:42px; padding:0; font-size:14px; border-radius:6px; background:{primary}; border:none; }
             QDialog#loginModal QPushButton#ghost { font-size:13px; }
             QLabel#loginSubtitle, QLabel#loginPhoneError { color:{intro_description}; font-size:13px; }
@@ -22359,7 +22359,60 @@ protected:
             auto* language = new QPushButton(desktop_ui::native_language_picker_title());
             language->setObjectName("loginLanguageLink");
             language->setFixedHeight(20);
-            root->addWidget(language, 0, Qt::AlignHCenter);
+            if (desktop_ui::native_language_resources().snapshot().language_code != "en") {
+                auto* language_links = new QWidget(dlg);
+                language_links->setFixedHeight(20);
+                auto* language_layout = new QHBoxLayout(language_links);
+                language_layout->setContentsMargins(0, 0, 0, 0);
+                language_layout->setSpacing(20);
+                language_layout->addWidget(language);
+                auto* default_language = new QPushButton("Continue in English", language_links);
+                default_language->setObjectName("loginDefaultLanguageLink");
+                default_language->setFixedHeight(20);
+                language_layout->addWidget(default_language);
+                root->addWidget(language_links, 0, Qt::AlignHCenter);
+                QObject::connect(default_language, &QPushButton::clicked, dlg,
+                    [this, self = QPointer<DesktopWindow>(this), page = QPointer<AuthSurface>(dlg),
+                     status = QPointer<QLabel>(status), context_current] {
+                        if (!self || !page) {
+                            return;
+                        }
+                        const auto previous = desktop_ui::native_language_resources().snapshot();
+                        const auto eligible = [self, page, context_current, previous] {
+                            return self && page && context_current() && !self->shutting_down_
+                                && !self->logged_in_ && self->login_dialog_ == page && page->isVisible()
+                                && self->modal_host_ && self->modal_host_->activeDialog() == page
+                                && desktop_ui::native_language_resources().snapshot() == previous
+                                && previous.language_code != "en";
+                        };
+                        if (!eligible()) {
+                            return;
+                        }
+                        const auto english = QStringLiteral("Telegram will restart in order to change the language");
+                        const auto current = desktop_ui::native_language_text("lng_sure_save_language", english);
+                        const auto question = current == english ? english : current + "\n\n" + english;
+                        page->setProperty("languageDefaultReturnPending", true);
+                        const auto answer = ask_confirmation(page, {}, question,
+                            desktop_ui::native_language_text("lng_settings_restart_now", "Restart Now"));
+                        if (!self || !page) {
+                            return;
+                        }
+                        page->setProperty("languageDefaultReturnPending", false);
+                        if (answer != QMessageBox::Yes || !eligible()) {
+                            return;
+                        }
+                        QString error;
+                        if (!restart_with_language({}, error)) {
+                            page->setProperty("languageDefaultReturnError", error);
+                            if (status) {
+                                status->setText(error);
+                                status->show();
+                            }
+                        }
+                    });
+            } else {
+                root->addWidget(language, 0, Qt::AlignHCenter);
+            }
             QObject::connect(language, &QPushButton::clicked, dlg, [this, host, port] {
                 if (logged_in_ || shutting_down_) {
                     return;
@@ -58148,8 +58201,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (!public_access && !QFile::exists(folder.filePath("language-restart-phase.json"))) {
                 connect_for_direct_workflow_smoke();
             }
-            setProperty("languageSaveFailure", scenario == "save-failure");
-            setProperty("languageRestartFailure", scenario == "restart-failure");
+            setProperty("languageSaveFailure", scenario == "save-failure" || scenario == "public-default-return-save-failure");
+            setProperty("languageRestartFailure", scenario == "restart-failure" || scenario == "public-default-return-restart-failure");
             desktop_ui::LanguagePacksSmokeActions actions;
             actions.host = this;
             actions.evidence = qstr(args_.smoke_save_dir);
@@ -58159,6 +58212,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     modal_host_->dismissAll();
                 }
                 qApp->processEvents();
+            };
+            actions.open_login = [this, close = actions.close_all] {
+                close();
+                show_login_dialog();
+                qApp->processEvents();
+                return qobject_cast<QDialog*>(login_dialog_.data());
             };
             actions.open_page = [this, public_access, folder, close = actions.close_all] {
                 close();
