@@ -71,6 +71,27 @@ def validate_native_capture_geometry(geometry: dict, physical_size: list[int], l
         raise ValueError("actual native DPR differs from the requested capture DPR")
 
 
+def validate_shared_links_capture_state(state: dict) -> None:
+    expected = {
+        "schema": "shared-links-capture/v1",
+        "validation_type": "fixture-only",
+        "actor": "alice",
+        "conversation": "ref_user_hello_blake",
+        "profile_entry": "8 shared links",
+        "profile_category": "links",
+        "profile_entry_visible": True,
+        "navigation_category": "links",
+        "link_count": 8,
+        "unique_fixture_links": 8,
+        "original_fixture_restored": True,
+    }
+    if not isinstance(state, dict) or any(
+        type(state.get(key)) is not type(value) or state.get(key) != value
+        for key, value in expected.items()
+    ):
+        raise ValueError("shared-links capture lacks its owned native profile/navigation state")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path)
@@ -159,6 +180,15 @@ def main() -> int:
             preserve_failed_capture(tmp, output_dir, 'FAIL')
             print("[FAIL] GUI smoke success marker missing")
             return 1
+        state_path = Path(tmp) / "shared-links-state.json"
+        try:
+            validate_shared_links_capture_state(json.loads(state_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError) as error:
+            preserve_failed_capture(tmp, output_dir, "FAIL")
+            print(f"[FAIL] shared-links native capture state: {error}")
+            return 1
+        shutil.copy2(state_path, output_dir / state_path.name)
+        print("[ok ] fixture-only shared-links profile and navigation semantics")
         output_dir.mkdir(parents=True, exist_ok=True)
         expected = (
             "login-welcome.png",
@@ -261,6 +291,12 @@ def main() -> int:
                     "theme": args.theme, "font_directory": env.get("QT_QPA_FONTDIR"),
                     "reference_map_sha256": hashlib.sha256(args.reference_map.read_bytes()).hexdigest(),
                     "settings_isolated": True, "native_frame_included": False, "screenshots": shots, "fixture_screenshots": fixture_shots}
+        manifest["fixture_state_receipts"] = {
+            state_path.name: {
+                "sha256": hashlib.sha256(state_path.read_bytes()).hexdigest(),
+                "validation_type": "fixture-only",
+            }
+        }
         (output_dir / "capture-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         if args.skip_diff:
             print("[UNVERIFIED] pixel comparison explicitly skipped; functional capture only")

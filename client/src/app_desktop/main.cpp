@@ -66391,6 +66391,146 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         });
     }
 
+    bool capture_gui_smoke_shared_links_state() {
+        if (args_.smoke_reference_map.empty()) {
+            client_->add_contact("blake");
+            set_right_info_mode(RightInfoMode::Profile);
+            render_store();
+            return save_gui_smoke_capture(this, "info-user-shared-links");
+        }
+        auto sync = gui_smoke_reference_sync();
+        for (auto& peer : sync.conversations) {
+            if (peer.conversation_id != "ref_user_hello_blake") {
+                continue;
+            }
+            std::vector<transport::SyncedMessage> links;
+            for (int index = 0; index < 8; ++index) {
+                const auto suffix = std::to_string(index);
+                links.push_back(gui_smoke_message("ref_shared_link_" + suffix, "blake",
+                    "Shared link https://example.test/shared/" + suffix, 1762261200000LL + index * 1000));
+            }
+            peer.messages.insert(peer.messages.begin(), links.begin(), links.end());
+            ++peer.version;
+        }
+        client_ = desktop_ui::make_preview_backend(std::move(sync), "alice");
+        if (!client_->connect("preview", 0) || !client_->login("alice", "preview", "ui").ok) {
+            return false;
+        }
+        client_->add_contact("blake");
+        store_.apply_sync(client_->conversation_sync_since({}));
+        set_right_info_mode(RightInfoMode::Profile);
+        render_store();
+        const auto links_entry = [this]() -> QListWidgetItem* {
+            for (int index = 0; index < detail_media_list_->count(); ++index) {
+                auto* item = detail_media_list_->item(index);
+                if (item->data(DetailRowKindRole).toString() == "right_info_mode_media"
+                    && item->data(DetailRowCommandRole).toString() == "links") {
+                    return item;
+                }
+            }
+            return nullptr;
+        };
+        const auto fail = [](const char* stage) {
+            std::cerr << "desktop gui smoke shared links failed: " << stage << "\n";
+            return false;
+        };
+        const bool captured = with_gui_smoke_reference_layout(
+            this, "info-user-shared-links", [this, &links_entry, &fail] {
+            auto* entry = links_entry();
+            if (!entry) {
+                return fail("mapped profile has no links entry");
+            }
+            if (entry->text() != "8 shared links") {
+                return fail("mapped profile has the wrong links count");
+            }
+            if (!detail_media_list_->isVisible()) {
+                return fail("mapped profile links entry is hidden");
+            }
+            const auto row = detail_media_list_->visualItemRect(entry);
+            const auto origin = detail_media_list_->viewport()->mapTo(this, row.topLeft());
+            if (!row.isValid() || !rect().contains(QRect(origin, row.size()))) {
+                return fail("profile entry lies outside the mapped capture viewport");
+            }
+            if (!save_gui_smoke_capture(this, "info-user-shared-links")) {
+                return fail("mapped profile PNG capture");
+            }
+            // Layout restoration can rebuild the rows; reacquire the actual entry.
+            entry = links_entry();
+            if (!entry || entry->text() != "8 shared links") {
+                return fail("entry, mapped visibility, navigation or returned links");
+            }
+            // Cached rows retain dynamic properties; only this reply may satisfy the wait.
+            detail_links_list_->setProperty("mediaKind", QVariant{});
+            detail_links_list_->setProperty("mediaConversation", QVariant{});
+            handle_detail_row_activated(entry);
+            QElapsedTimer wait;
+            wait.start();
+            while (detail_links_list_->property("mediaKind").toString() != "links" && wait.elapsed() < 2000) {
+                qApp->processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(1);
+            }
+            if (right_info_mode_ != RightInfoMode::Media || right_info_media_kind_ != "links"
+                || detail_media_tabs_->currentWidget() != detail_links_list_ || !detail_links_list_->isVisible()
+                || detail_links_list_->property("mediaConversation").toString() != "ref_user_hello_blake"
+                || detail_links_list_->property("mediaKind").toString() != "links"
+                || detail_links_list_->count() != 8 || store_.current_user_id() != "alice"
+                || store_.selected_conversation_id() != "ref_user_hello_blake") {
+                return fail("entry, mapped visibility, navigation or returned links");
+            }
+            QSet<QString> links;
+            for (int index = 0; index < detail_links_list_->count(); ++index) {
+                const auto* item = detail_links_list_->item(index);
+                if (item->data(DetailRowKindRole).toString() != "link") {
+                    return fail("entry, mapped visibility, navigation or returned links");
+                }
+                links.insert(item->data(DetailRowLinkRole).toString());
+            }
+            if (links.size() != 8) {
+                return fail("entry, mapped visibility, navigation or returned links");
+            }
+            for (int index = 0; index < 8; ++index) {
+                if (!links.contains(QStringLiteral("https://example.test/shared/%1").arg(index))) {
+                    return fail("entry, mapped visibility, navigation or returned links");
+                }
+            }
+            set_right_info_mode(RightInfoMode::Profile);
+            render_store();
+            return true;
+        });
+        if (!captured) {
+            return false;
+        }
+        // Subsequent mapped states retain the original two-message fixture.
+        client_ = desktop_ui::make_preview_backend(gui_smoke_reference_sync(), "alice");
+        if (!client_->connect("preview", 0) || !client_->login("alice", "preview", "ui").ok) {
+            return false;
+        }
+        client_->add_contact("blake");
+        store_.apply_sync(client_->conversation_sync_since({}));
+        set_right_info_mode(RightInfoMode::Profile);
+        render_store();
+        const auto* restored = store_.selected_conversation();
+        if (!restored || restored->messages.size() != 2 || links_entry()) {
+            return false;
+        }
+        const QJsonObject state {
+            {"schema", "shared-links-capture/v1"}, {"validation_type", "fixture-only"},
+            {"actor", "alice"}, {"conversation", "ref_user_hello_blake"},
+            {"profile_entry", "8 shared links"}, {"profile_category", "links"},
+            {"profile_entry_visible", true}, {"navigation_category", "links"},
+            {"link_count", 8}, {"unique_fixture_links", 8}, {"original_fixture_restored", true}
+        };
+        if (!args_.smoke_save_dir.empty()) {
+            const auto bytes = QJsonDocument(state).toJson();
+            QSaveFile file(QDir(qstr(args_.smoke_save_dir)).filePath("shared-links-state.json"));
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+                return false;
+            }
+        }
+        std::cout << "[ok ] fixture-only shared-links profile entry opened eight owned links and restored its source\n";
+        return true;
+    }
+
     bool capture_gui_smoke_additional_states() {
         // The JPEG family has a different source layout/version and uncertain fractional alignment.
         // Exercise the current frontend at measured approximate logical viewports, without pixel acceptance.
@@ -66407,9 +66547,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         show_peer_contact_form("blake"); qApp->processEvents();
         if(!save_gui_smoke_modal_overlay_capture(first_top_level("peerContactModal"),"add-contact-dialog")) return false;
         close_top_levels("peerContactModal");
-        client_->add_contact("blake");
-        set_right_info_mode(RightInfoMode::Profile); render_store();
-        if(!save_gui_smoke_capture(this,"info-user-shared-links")) return false;
+        if (!capture_gui_smoke_shared_links_state()) {
+            return false;
+        }
         for(const auto& pair : {std::pair{"ref_channel_m_team","info-channel-current"},std::pair{"ref_user_hello_blake","info-user-current"},std::pair{"ref_group_three","info-group-current"}}) {
             store_.set_selected_conversation(pair.first); conversation_->setText(pair.first); render_store();
             if(!save_gui_smoke_capture(this,pair.second)) return false;
