@@ -1,6 +1,7 @@
 #include "app_desktop/tests/gif_runtime_smoke.h"
 
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/bubble_list_view.h"
 #include "app_desktop/media/native_gif_playback.h"
 #include "app_desktop/tests/fixtures/animation_mp4.h"
 #include "backend/chat_backend.h"
@@ -16,6 +17,7 @@
 #include <QLabel>
 #include <QPointer>
 #include <QScrollArea>
+#include <QScopeGuard>
 #include <QTabBar>
 #include <QThread>
 
@@ -28,6 +30,28 @@
 
 namespace telegram_like::client::app_desktop {
 namespace {
+class InlineGeometryProbeView final : public BubbleListView {
+public:
+    QRect visualRect(const QModelIndex& index) const override {
+        if (recording_) {
+            queries_.push_back(index.data(BubbleMessageModel::MessageIdRole).toString());
+        }
+        return BubbleListView::visualRect(index);
+    }
+
+    QJsonArray observe(const std::function<void()>& synchronize) {
+        queries_ = {};
+        recording_ = true;
+        const auto restore = qScopeGuard([this] { recording_ = false; });
+        synchronize();
+        return queries_;
+    }
+
+private:
+    bool recording_ = false;
+    mutable QJsonArray queries_;
+};
+
 void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
@@ -39,13 +63,43 @@ QJsonArray geometry(const QWidget* widget) {
 }
 } // namespace
 
+BubbleListView* make_inline_geometry_probe() {
+    return new InlineGeometryProbeView();
+}
+
+QJsonArray observe_inline_geometry(BubbleListView* view, const std::function<void()>& synchronize) {
+    auto* probe = dynamic_cast<InlineGeometryProbeView*>(view);
+    require(probe && synchronize, "the actual inline playback geometry probe is unavailable");
+    return probe->observe(synchronize);
+}
+
 void verify_gif_runtime(const GifRuntimeSmokeActions& actions) {
+    std::string ordinary_message;
+    if (actions.inline_geometry) {
+        const auto ordinary = actions.provider->send_message("conv_alice_bob", "Inline geometry ordinary text");
+        require(ordinary.ok && !ordinary.message_id.empty(), "real ordinary geometry-control send failed");
+        ordinary_message = ordinary.message_id;
+    }
     const auto animation = QByteArray::fromBase64(test_fixtures::animation_mp4_base64);
     const media::DocumentMedia attributes{media::DocumentMediaKind::Animation, 64, 48, 1000};
     const auto source = actions.provider->send_attachment_with_document_media(
         "conv_alice_bob", "", "desktop-library-animation.mp4", "video/mp4", animation.toStdString(), attributes);
     require(source.ok, "real GIF library source upload failed");
     actions.prepare();
+    if (actions.inline_geometry) {
+        const auto observed = actions.inline_geometry();
+        const auto ordinary = QString::fromStdString(ordinary_message);
+        const auto gifs = observed.value("gifs").toArray();
+        const auto stickers = observed.value("stickers").toArray();
+        require(!gifs.isEmpty(), "eligible real animation skipped its geometry check");
+        for (const auto& query : gifs) {
+            require(query.toString() != ordinary, "ordinary text triggered GIF geometry work");
+        }
+        for (const auto& query : stickers) {
+            require(query.toString() != ordinary, "ordinary text triggered sticker geometry work");
+        }
+        std::cout << "[ok ] actual inline media synchronization filtered ordinary text before geometry checks\n";
+    }
     QPointer<NativeEmojiPanel> panel = actions.open_selector();
     require(panel, "real GIF selector did not open");
     panel->setHoverEnabled(false);

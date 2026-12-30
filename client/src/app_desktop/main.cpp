@@ -9091,7 +9091,9 @@ public:
         // headers, reaction chips, pinned markers + the right-click
         // context menu are all painted by BubbleDelegate, so we no longer
         // depend on Qt rich text supporting things it doesn't.
-        messages_ = new telegram_like::client::app_desktop::BubbleListView();
+        messages_ = args_.ui_gif_runtime_smoke
+            ? desktop_ui::make_inline_geometry_probe()
+            : new desktop_ui::BubbleListView();
         messages_->setObjectName("chatMessages");
         messages_->setCornerNavigationEnabled(true);
         connect(messages_,&desktop_ui::BubbleListView::composeStashRequested,this,[this] { exchange_compose_stash(); });
@@ -17873,16 +17875,15 @@ private:
         const auto* peer = source.conversation;
         for (int row = 0; row < view->model()->rowCount(); ++row) {
             const auto index = view->model()->index(row, 0);
-            if (!view->visualRect(index).intersects(view->viewport()->rect())) {
-                continue;
-            }
             const auto id = index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString();
             for (const auto& message : peer->messages) {
                 if (!message.deleted && message.delivery_state != "pending" && qstr(message.message_id) == id
                         && !message.attachment_id.empty()
                         && client_media::is_sticker(message.document_media, message.mime_type)) {
-                    visible_items.push_back({message.message_id, message.attachment_id,
-                        message.mime_type, *message.document_media});
+                    if (view->visualRect(index).intersects(view->viewport()->rect())) {
+                        visible_items.push_back({message.message_id, message.attachment_id,
+                            message.mime_type, *message.document_media});
+                    }
                 }
             }
         }
@@ -17933,7 +17934,7 @@ private:
         for (int row = 0; row < view->model()->rowCount(); ++row) {
             const auto index = view->model()->index(row, 0);
             const auto id = index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString();
-            if (id.isEmpty() || !view->visualRect(index).intersects(view->viewport()->rect())) {
+            if (id.isEmpty()) {
                 continue;
             }
             const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& candidate) {
@@ -17941,6 +17942,9 @@ private:
             });
             if (message == peer->messages.end() || message->deleted
                     || !client_media::is_animation(message->document_media, message->mime_type)) {
+                continue;
+            }
+            if (!view->visualRect(index).intersects(view->viewport()->rect())) {
                 continue;
             }
             const auto attachment = qstr(message->attachment_id);
@@ -53919,6 +53923,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         desktop_ui::GifRuntimeSmokeActions actions;
         actions.provider = client_;
         actions.evidence = qstr(args_.smoke_save_dir);
+        if (args_.ui_gif_runtime_smoke) {
+            actions.inline_geometry = [this] {
+                return QJsonObject{
+                    {"gifs", desktop_ui::observe_inline_geometry(messages_, [this] { sync_inline_gifs(); })},
+                    {"stickers", desktop_ui::observe_inline_geometry(messages_, [this] { sync_inline_stickers(); })}};
+            };
+        }
         actions.prepare = [this] {
             store_.apply_sync(client_->conversation_sync());
             store_.set_selected_conversation("conv_alice_bob");
