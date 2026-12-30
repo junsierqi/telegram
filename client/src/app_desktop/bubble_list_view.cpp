@@ -2196,18 +2196,28 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     return m;
 }
 
-int BubbleDelegate::topPadding(const QStyleOptionViewItem& option,const QModelIndex& index) const {
-    const int padding=settings_preview_padding(option);
-    if(index.row()!=0) return padding;
-    const auto* view=qobject_cast<const QAbstractItemView*>(option.widget);
-    if(!view || !index.model()) return padding;
-    int total=0;
-    for(int row=0;row<index.model()->rowCount();++row) {
-        const auto item=index.model()->index(row,0);
-        total += timeline_row_height(item,measure(item,view->viewport()->width()).bubbleSize.height())+2*padding;
+int BubbleDelegate::topPadding(const QStyleOptionViewItem& option, const QModelIndex& index) const {
+    const int padding = settings_preview_padding(option);
+    if (index.row() != 0) {
+        return padding;
     }
-    const int bottomSpace=std::clamp(view->property("nativeWallpaperBottomSpace").toInt(),0,80);
-    return padding+std::max(0,view->viewport()->height()-total-bottomSpace);
+    const auto* view = qobject_cast<const QAbstractItemView*>(option.widget);
+    if (!view || !index.model()) {
+        return padding;
+    }
+    const int bottom_space = std::clamp(view->property("nativeWallpaperBottomSpace").toInt(), 0, 80);
+    const int available_height = std::max(0, view->viewport()->height() - bottom_space);
+    int total = 0;
+    for (int row = 0; row < index.model()->rowCount(); ++row) {
+        // Rows below a filled viewport cannot add top-alignment space.
+        if (total >= available_height) {
+            break;
+        }
+        const auto item = index.model()->index(row, 0);
+        total += timeline_row_height(item, measure(item, view->viewport()->width()).bubbleSize.height())
+            + 2 * padding;
+    }
+    return padding + std::max(0, available_height - total);
 }
 
 QSize BubbleDelegate::sizeHint(const QStyleOptionViewItem& option,

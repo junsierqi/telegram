@@ -59796,6 +59796,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             timer.start();
             while (!ready() && timer.elapsed() < timeout) {
                 qApp->processEvents(QEventLoop::AllEvents, 20);
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                 QThread::msleep(5);
             }
             return ready();
