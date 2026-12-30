@@ -38271,7 +38271,10 @@ protected:
         dialog->setAccessibleDescription("Isolated preview suggestion model; users.SuggestBirthday backend action is unverified."); present_dialog(dialog); year->setFocus();
     }
 
-    bool media_preferences_fixture() const { return args_.ui_preview || args_.preview_smoke || args_.gui_smoke || args_.ui_workflow_smoke; }
+    bool media_preferences_fixture() const {
+        return args_.ui_preview || args_.preview_smoke || args_.gui_smoke || args_.ui_workflow_smoke
+            || (args_.ui_language_packs_smoke && property("languageMediaFixture").toBool());
+    }
 
     QByteArray media_device_id(const QString& key) const {
         const auto id=QSettings().value(key).toByteArray();
@@ -38286,9 +38289,9 @@ protected:
     }
 
     QString media_device_name(desktop_ui::NativeMediaDeviceKind kind,const QByteArray& id) {
-        if(id.isEmpty() || id=="default") return "Default";
+        if(id.isEmpty() || id=="default") return desktop_ui::native_language_text("lng_settings_call_device_default", "Default");
         for(const auto& device:media_device_model()->devices(kind)) if(device.id==id && !device.inactive) return device.name;
-        return "Default";
+        return desktop_ui::native_language_text("lng_settings_call_device_default", "Default");
     }
 
     void show_media_device_picker(desktop_ui::NativeMediaDeviceKind kind, const QString& key, const QString& title,
@@ -38312,6 +38315,7 @@ protected:
         root->setContentsMargins(0, 0, 0, 0);
         root->setSpacing(0);
         auto* heading = new NativeSettingsTitle(title);
+        heading->setObjectName("mediaDevicePickerTitle");
         heading->setFixedHeight(48);
         heading->setContentsMargins(24, 0, 24, 0);
         root->addWidget(heading);
@@ -38390,7 +38394,7 @@ protected:
                     dialog->accept();
                 });
             };
-            add("Default", {}, false);
+            add(desktop_ui::native_language_text("lng_settings_call_device_default", "Default"), {}, false);
             for (const auto& device : devices) {
                 if (!device.inactive) {
                     add(device.name, device.id, false);
@@ -38402,7 +38406,7 @@ protected:
                     auto* title_layout = new QVBoxLayout(section);
                     title_layout->setContentsMargins(22, 13, 10, 9);
                     title_layout->setSpacing(0);
-                    auto* heading = new QLabel("Unavailable");
+                    auto* heading = new QLabel(desktop_ui::native_language_text("lng_settings_devices_inactive", "Unavailable"));
                     heading->setObjectName("mediaDeviceUnavailable");
                     heading->setTextFormat(Qt::PlainText);
                     heading->setStyleSheet(
@@ -38426,7 +38430,7 @@ protected:
         auto* actions = new QHBoxLayout();
         actions->setContentsMargins(6, 10, 10, 10);
         actions->addStretch();
-        auto* ok = new QPushButton("OK");
+        auto* ok = new QPushButton(desktop_ui::native_language_text("lng_box_ok", "OK"));
         ok->setObjectName("ghost");
         ok->setAutoDefault(false);
         ok->setFixedHeight(34);
@@ -38442,7 +38446,8 @@ protected:
         using Kind = desktop_ui::NativeMediaDeviceKind;
         const bool fixture = media_preferences_fixture();
         const bool audio = fixture || desktop_ui::native_audio_devices_supported();
-        auto sheet = native_settings_sheet("Speakers and Camera", "mediaPreferencesModal", 600);
+        auto sheet = native_settings_sheet(desktop_ui::native_language_text("lng_settings_section_devices",
+            "Speakers and Camera"), "mediaPreferencesModal", 600);
         sheet.body->setSizeConstraint(QLayout::SetMinimumSize);
         const QPointer<QDialog> page(sheet.dialog);
         const auto provider = client_;
@@ -38471,13 +38476,14 @@ protected:
                                  }
                              }
                          });
-        auto section = [&](const QString& label, bool divider) {
+        auto section = [&](const char* language_key, const QString& fallback, bool divider) {
             sheet.body->addSpacing(6);
             if (divider) {
                 sheet.body->addWidget(new NativeSettingsDivider());
                 sheet.body->addSpacing(6);
             }
-            auto* title = new QLabel(label);
+            auto* title = new QLabel(desktop_ui::native_language_text(language_key, fallback));
+            title->setObjectName(QString::fromLatin1(language_key));
             title->setTextFormat(Qt::PlainText);
             title->setStyleSheet(QString("font-size:14px;font-weight:600;color:%1;padding:7px 10px 9px 22px;")
                                      .arg(desktop_ui::design::native_settings_colors().active_text));
@@ -38500,11 +38506,11 @@ protected:
                              });
             return row;
         };
-        section("Speakers and headphones", false);
-        device_row(sheet.body, "Output device", Kind::Playback, "media/playback_device", audio)
+        section("lng_settings_call_section_output", "Speakers and headphones", false);
+        device_row(sheet.body, desktop_ui::native_language_text("lng_settings_call_output_device", "Output device"), Kind::Playback, "media/playback_device", audio)
             ->setObjectName("mediaPlaybackDevice");
-        section("Microphone", true);
-        device_row(sheet.body, "Input device", Kind::Capture, "media/capture_device", audio)
+        section("lng_settings_call_section_input", "Microphone", true);
+        device_row(sheet.body, desktop_ui::native_language_text("lng_settings_call_input_device", "Input device"), Kind::Capture, "media/capture_device", audio)
             ->setObjectName("mediaCaptureDevice");
         auto* levelWrap = new QWidget();
         auto* levelLayout = new QHBoxLayout(levelWrap);
@@ -38515,13 +38521,15 @@ protected:
                                   : "Microphone input level; no audio is retained.");
         levelLayout->addWidget(meter);
         sheet.body->addWidget(levelWrap);
-        section("Calls and video chats", true);
-        auto* sameRow = new NativeSettingsRow("Use the same devices for calls");
+        section("lng_settings_devices_calls", "Calls and video chats", true);
+        const auto same_label = desktop_ui::native_language_text("lng_settings_devices_calls_same",
+            "Use the same devices for calls");
+        auto* sameRow = new NativeSettingsRow(same_label);
         sameRow->setObjectName("mediaSameDevicesRow");
         sheet.body->addWidget(sameRow);
         auto* same = new NightModeToggle();
         same->setObjectName("mediaSameDevicesToggle");
-        same->setAccessibleName("Use the same devices for calls");
+        same->setAccessibleName(same_label);
         same->setEnabled(audio);
         sameRow->setEnabled(audio);
         same->setChecked(QSettings().value("media/call_playback_device").toByteArray().isEmpty() &&
@@ -38537,9 +38545,9 @@ protected:
         overrideLayout->setContentsMargins(0, 0, 0, 0);
         overrideLayout->setSpacing(0);
         auto* callPlayback =
-            device_row(overrideLayout, "Output device", Kind::Playback, "media/call_playback_device", audio);
+            device_row(overrideLayout, desktop_ui::native_language_text("lng_settings_call_output_device", "Output device"), Kind::Playback, "media/call_playback_device", audio);
         auto* callCapture =
-            device_row(overrideLayout, "Input device", Kind::Capture, "media/call_capture_device", audio);
+            device_row(overrideLayout, desktop_ui::native_language_text("lng_settings_call_input_device", "Input device"), Kind::Capture, "media/call_capture_device", audio);
         sheet.body->addWidget(overrides);
         overrides->setFixedHeight(same->isChecked() ? 0 : 76);
         auto* motion = new NativeVariantAnimation(sheet.dialog);
@@ -38570,8 +38578,8 @@ protected:
             });
         desktop_ui::NativeCameraPreview* camera = nullptr;
         if (audio) {
-            section("Camera", true);
-            device_row(sheet.body, "Input device", Kind::Camera, "media/camera_device", true)
+            section("lng_settings_call_camera", "Camera", true);
+            device_row(sheet.body, desktop_ui::native_language_text("lng_settings_call_input_device", "Input device"), Kind::Camera, "media/camera_device", true)
                 ->setObjectName("mediaCameraDevice");
             camera = new desktop_ui::NativeCameraPreview(fixture);
             camera->setObjectName("mediaCameraPreview");
@@ -38742,9 +38750,15 @@ protected:
             stop();
         });
 
-        section("Other settings", true);
-        add_native_accept_calls_row(sheet.body, false, sheet.dialog);
-        auto* system = new NativeSettingsRow("Open system sound preferences");
+        section("lng_settings_call_section_other", "Other settings", true);
+        auto* accept_calls = add_native_accept_calls_row(sheet.body, false, sheet.dialog);
+        const auto accept_caption = desktop_ui::native_language_text("lng_settings_call_accept_calls",
+            "Accept calls on this device");
+        accept_calls->setText(accept_caption);
+        accept_calls->setAccessibleName(accept_caption);
+        accept_calls->toggleButton()->setAccessibleName(accept_caption);
+        auto* system = new NativeSettingsRow(desktop_ui::native_language_text("lng_settings_call_open_system_prefs",
+            "Open system sound preferences"));
         system->setObjectName("mediaSystemSoundPreferences");
         sheet.body->addWidget(system);
         QObject::connect(system, &QPushButton::clicked, sheet.dialog, [this, valid] {
@@ -58322,6 +58336,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 close();
                 show_settings_hub();
                 return qobject_cast<QDialog*>(first_top_level("settingsHubModal"));
+            };
+            actions.open_media = [this, close = actions.close_all] {
+                close();
+                setProperty("languageMediaFixture", true);
+                show_media_preferences_dialog();
+                return qobject_cast<QDialog*>(first_top_level("mediaPreferencesModal"));
             };
             actions.open_away = [this, close = actions.close_all] {
                 close();

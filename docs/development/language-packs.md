@@ -262,3 +262,25 @@ support. Actual build/runtime and render evidence belongs to the task ledger.
 Automatic background pack updates, remaining source-key bindings/translations,
 full introduction/layout/platform/physical/installed and stages1/2 acceptance
 remain separate; payment, mobile3 and Wallet4 retain their deferred order.
+
+
+## Speakers and Camera source-key consumers
+
+The actual media settings page, section/device captions, inherited-device label,
+call-authorization caption and device-picker Default/Unavailable/OK prefer their
+fourteen exact pinned7.4.4 keys. Existing selected/base/original lookup and explicit
+empty values retain their meanings. Device names remain original metadata; IDs,
+local preferences, permission requests and media/call authority are unchanged.
+The existing default-device name helper also serves existing call device views.
+
+Four named language scenarios use current resources, actual authenticated
+Core/Python publication, atomic cache and real replacement processes before
+opening the actual page. Device models, microphone levels and camera frames are
+explicit isolated fixtures; no physical capture, system sound page or volume
+change is performed. Checks cover selected/base/missing/empty resources, real
+picker captions/glyphs, stable selected IDs, disconnect/reconnect, original names
+and mnemonic escaping, overrides, unchanged language cache and local reopen.
+All prior language cases, assertions and deadlines remain. Runtime builds,
+affected original light/dark captures and actual/candidate results belong to the
+ledger. This is bounded source-key coverage, not complete translation, hardware,
+full page/reference, physical high-DPI, installed/platform or either stage acceptance.

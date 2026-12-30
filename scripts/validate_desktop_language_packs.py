@@ -74,6 +74,67 @@ SUGGESTION_CASES = (
 )
 CASES += SUGGESTION_CASES
 
+MEDIA_CASES = ("media", "media-base", "media-fallback", "media-empty")
+CASES += MEDIA_CASES
+MEDIA_CAPTIONS = {
+    "lng_settings_section_devices": [
+        "Speakers and Camera",
+        "扬声器和摄像头"
+    ],
+    "lng_settings_call_section_output": [
+        "Speakers and headphones",
+        "扬声器与耳机"
+    ],
+    "lng_settings_call_section_input": [
+        "Microphone",
+        "麦克风"
+    ],
+    "lng_settings_devices_calls": [
+        "Calls and video chats",
+        "通话和视频聊天"
+    ],
+    "lng_settings_devices_calls_same": [
+        "Use the same devices for calls",
+        "通话使用相同设备"
+    ],
+    "lng_settings_call_camera": [
+        "Camera",
+        "摄像头"
+    ],
+    "lng_settings_call_input_device": [
+        "Input device",
+        "输入设备"
+    ],
+    "lng_settings_call_output_device": [
+        "Output device",
+        "输出设备"
+    ],
+    "lng_settings_call_device_default": [
+        "Default",
+        "默认"
+    ],
+    "lng_settings_devices_inactive": [
+        "Unavailable",
+        "不可用"
+    ],
+    "lng_box_ok": [
+        "OK",
+        "确定"
+    ],
+    "lng_settings_call_section_other": [
+        "Other settings",
+        "其他设置"
+    ],
+    "lng_settings_call_accept_calls": [
+        "Accept calls on this device",
+        "允许此设备接听通话"
+    ],
+    "lng_settings_call_open_system_prefs": [
+        "Open system sound preferences",
+        "打开系统声音设置"
+    ]
+}
+
 
 @contextmanager
 def suggestion_service(folder: Path, ui: Path, storage: str, case: str, source: Path,
@@ -722,6 +783,23 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
     )
     (ui / "language-case").write_text(case, encoding="utf-8")
     value = publication()
+    if case in MEDIA_CASES:
+        english = {key: captions[0] for key, captions in MEDIA_CAPTIONS.items()}
+        translated = {key: captions[1] for key, captions in MEDIA_CAPTIONS.items()}
+        for pack in value["packs"]:
+            for key in MEDIA_CAPTIONS:
+                pack["strings"].pop(key, None)
+        expected_media = english if case == "media-fallback" else translated.copy()
+        if case != "media-fallback":
+            target = value["packs"][0 if case == "media-base" else 1]["strings"]
+            target.update(translated)
+            if case == "media-empty":
+                for key in ("lng_settings_call_section_output", "lng_settings_devices_calls_same"):
+                    target[key] = ""
+                    expected_media[key] = ""
+        (ui / "language-media-expected.json").write_text(
+            json.dumps(expected_media, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
     if case == "public-legacy":
         for pack in value["packs"]:
             pack["strings"].pop("lng_languages", None)
@@ -855,6 +933,7 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
             if case in {
                 "success", "english", "update", "update-base", "update-full", "tags", "plurals",
                 "public-success", "public-legacy",
+                *MEDIA_CASES,
             }:
                 assert report["restart"] is not None, "Actual replacement observation missing"
                 expected = "en" if case == "english" else "zh-CN"
@@ -877,6 +956,24 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                     tags = json.loads((ui / "language-tags-witness.json").read_text(encoding="utf-8"))
                     assert tags["passed"] and tags["service_available"]
                     assert (ui / "language-business-date-tags.png").is_file()
+                if case in MEDIA_CASES:
+                    media = json.loads(
+                        (ui / "language-media-witness.json").read_text(encoding="utf-8"))
+                    expected_media = json.loads(
+                        (ui / "language-media-expected.json").read_text(encoding="utf-8"))
+                    assert media["passed"] and media["source_key_count"] == 14
+                    assert media["explicit_hardware_fixture"] and not media["hardware_acceptance"]
+                    assert media["cache_unchanged"] and media["reopened_selection"]
+                    assert media["device_id"] == "preview-headphones"
+                    assert media["device_name"] == "USB & DAC"
+                    assert {row["key"] for row in media["captions"]} == set(expected_media)
+                    for row in media["captions"]:
+                        assert row["text"] == expected_media[row["key"]]
+                        assert row["explicit_empty"] == (row["text"] == "") and row["glyphs_renderable"]
+                    for capture in ("settings", "device-picker", "device-unavailable",
+                                    "device-reconnected", "call-overrides"):
+                        assert (ui / ("language-media-" + capture + ".png")).is_file()
+                    witness["media_source_bindings"] = media
             else:
                 assert report["restart"] is None, "Failed or cancelled choice launched a replacement"
                 assert report["parent"]["language_code"] == ("zh-CN" if case.startswith("update") else "en")

@@ -3,6 +3,7 @@
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_business.h"
 #include "app_desktop/localization/language_resources.h"
+#include "app_desktop/platform/media_devices.h"
 
 #include <QApplication>
 #include <QAbstractAnimation>
@@ -26,6 +27,7 @@
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QSettings>
 #include <QSpinBox>
 #include <QRegion>
 #include <QRawFont>
@@ -231,6 +233,158 @@ void verify_bundled_han_font(const QDir& folder) {
         {"source_commit", metadata.value("upstream_commit")}, {"copyright", metadata.value("copyright")},
         {"family", raw.familyName()}, {"sample", sample}, {"glyph_ids", glyph_ids}, {"missing_glyphs", 0},
         {"primary_family", QApplication::font().family()}, {"han_fallback_registered", fallback_registered}}).toJson());
+}
+
+void verify_media_language(const LanguagePacksSmokeActions& actions, const QDir& folder) {
+    require(bool(actions.open_media), "Media language action missing");
+    const auto expected = QJsonDocument::fromJson(read(folder.filePath("language-media-expected.json"))).object();
+    require(expected.size() == 14, "Owned media language expectations missing");
+    const auto value = [&](const char* key) {
+        require(expected.contains(key) && expected.value(key).isString(), "Media source-key expectation missing");
+        return expected.value(key).toString();
+    };
+    const auto cache = read(folder.filePath("language-resources.json"));
+    QPointer<QDialog> page = actions.open_media();
+    require(page && page->isVisible() && page->accessibleDescription().startsWith("Explicit fixture"),
+        "Media localization must use explicit no-hardware controls");
+    auto* devices = actions.host->findChild<NativeMediaDevices*>("nativeMediaDevices");
+    require(devices && devices->setPreviewDevices(NativeMediaDeviceKind::Playback,
+        devices->devices(NativeMediaDeviceKind::Playback)), "Media device model is not isolated from hardware");
+    const auto title = [](QDialog* dialog) -> QLabel* {
+        if (auto* header = dialog->findChild<QLabel*>("nativeSettingsHeaderTitle")) {
+            return header;
+        }
+        return dialog->findChild<QLabel*>("mediaDevicePickerTitle");
+    };
+    auto* heading = title(page);
+    require(heading && heading->text() == value("lng_settings_section_devices"),
+        "Published media title did not reach the actual page");
+    QJsonArray checked;
+    const auto glyphs = [&](const char* key, const QString& text, const QFont& font) {
+        require(text == value(key), "Actual media caption differs from admitted source key");
+        const auto visible = text.isEmpty() || renderable_glyphs(text, font, folder,
+            QString::fromLatin1(key), "language-media-glyphs-");
+        require(visible, "Actual media caption has unavailable glyphs");
+        checked.push_back(QJsonObject{{"key", QString::fromLatin1(key)}, {"text", text},
+            {"explicit_empty", text.isEmpty()}, {"glyphs_renderable", visible}});
+    };
+    glyphs("lng_settings_section_devices", heading->text(), heading->font());
+    for (const auto* key : {"lng_settings_call_section_output", "lng_settings_call_section_input",
+            "lng_settings_devices_calls", "lng_settings_call_camera", "lng_settings_call_section_other"}) {
+        auto* section = page->findChild<QLabel*>(QString::fromLatin1(key));
+        require(section, "Actual media source section missing");
+        glyphs(key, section->text(), section->font());
+    }
+    NativeSettingsRow* playback = nullptr;
+    int device_rows = 0;
+    for (auto* row : page->findChildren<NativeSettingsRow*>()) {
+        const auto setting = row->property("mediaDeviceKey").toString();
+        if (setting.isEmpty()) {
+            continue;
+        }
+        ++device_rows;
+        const auto* key = setting.contains("playback")
+            ? "lng_settings_call_output_device" : "lng_settings_call_input_device";
+        glyphs(key, row->label(), row->font());
+        require(row->value() == value("lng_settings_call_device_default"),
+            "Actual media Default value ignored current language or empty-ID semantics");
+        if (setting == "media/playback_device") {
+            playback = row;
+        }
+    }
+    require(device_rows == 5 && playback, "Actual media device rows missing");
+    auto* same = page->findChild<QPushButton*>("mediaSameDevicesToggle");
+    auto* same_row = page->findChild<NativeSettingsRow*>("mediaSameDevicesRow");
+    require(same && same_row && same->accessibleName() == value("lng_settings_devices_calls_same"),
+        "Media same-device accessibility caption did not use its source key");
+    glyphs("lng_settings_devices_calls_same", same_row->label(), same_row->font());
+    auto* accept = page->findChild<NativeSettingsRow*>("mediaAcceptCalls");
+    auto* system = page->findChild<NativeSettingsRow*>("mediaSystemSoundPreferences");
+    require(accept && system, "Actual media call/system rows missing");
+    glyphs("lng_settings_call_accept_calls", accept->text(), accept->font());
+    require(accept->accessibleName() == value("lng_settings_call_accept_calls"),
+        "Media call authorization row kept an old explicit accessible name");
+    auto* accept_toggle = accept->findChild<QPushButton*>();
+    require(accept_toggle && accept_toggle->accessibleName() == value("lng_settings_call_accept_calls"),
+        "Media authorization accessible caption differs from displayed text");
+    glyphs("lng_settings_call_open_system_prefs", system->label(), system->font());
+    capture(page, folder, "language-media-settings");
+    const auto open_picker = [&]() -> QDialog* {
+        playback->click();
+        auto* picker = actions.active();
+        require(picker && picker->objectName() == "mediaDevicePickerModal", "Actual media picker missing");
+        auto* picker_title = title(picker);
+        require(picker_title && picker_title->text() == value("lng_settings_call_output_device"),
+            "Device picker title did not retain the displayed source key");
+        auto* ok = picker->findChild<QPushButton*>("ghost");
+        require(ok, "Actual device picker completion missing");
+        glyphs("lng_box_ok", ok->text(), ok->font());
+        return picker;
+    };
+    const auto option = [](QDialog* picker, const QByteArray& id) -> NativeRadioButton* {
+        for (auto* radio : picker->findChildren<NativeRadioButton*>("mediaDeviceOption")) {
+            if (radio->property("mediaDeviceId").toByteArray() == id) {
+                return radio;
+            }
+        }
+        return nullptr;
+    };
+    auto* picker = open_picker();
+    auto* system_default = option(picker, {});
+    require(system_default && system_default->isChecked()
+        && system_default->accessibleName() == value("lng_settings_call_device_default"),
+        "Actual device picker Default or selection changed");
+    glyphs("lng_settings_call_device_default", system_default->accessibleName(), system_default->font());
+    auto* headphone = option(picker, "preview-headphones");
+    require(headphone && headphone->accessibleName() == "USB Headphones", "Device metadata was translated");
+    capture(picker, folder, "language-media-device-picker");
+    headphone->click();
+    QSettings preferences;
+    require(preferences.value("media/playback_device").toByteArray() == "preview-headphones"
+        && playback->value() == "USB Headphones", "Translated device choice lost its original persistent ID");
+    picker = open_picker();
+    require(devices->setPreviewDevices(NativeMediaDeviceKind::Playback,
+        {{"preview-speakers", "Built-in Speakers"}}), "Owned device removal failed");
+    qApp->processEvents();
+    auto* unavailable = picker->findChild<QLabel*>("mediaDeviceUnavailable");
+    require(unavailable, "Disconnected selected device lost its source section");
+    glyphs("lng_settings_devices_inactive", unavailable->text(), unavailable->font());
+    headphone = option(picker, "preview-headphones");
+    require(headphone && !headphone->isEnabled() && headphone->isChecked()
+        && headphone->accessibleName() == "USB Headphones"
+        && preferences.value("media/playback_device").toByteArray() == "preview-headphones",
+        "Translated inactive presentation changed original device identity");
+    capture(picker, folder, "language-media-device-unavailable");
+    require(devices->setPreviewDevices(NativeMediaDeviceKind::Playback,
+        {{"preview-speakers", "Built-in Speakers"}, {"preview-headphones", "USB & DAC"}}),
+        "Owned device reconnect failed");
+    qApp->processEvents();
+    headphone = option(picker, "preview-headphones");
+    require(headphone && headphone->isEnabled() && headphone->isChecked()
+        && headphone->text() == "USB && DAC" && headphone->accessibleName() == "USB & DAC"
+        && playback->value() == "USB & DAC" && !picker->findChild<QLabel*>("mediaDeviceUnavailable"),
+        "Translated picker changed live original names, mnemonic escaping or stable IDs");
+    capture(picker, folder, "language-media-device-reconnected");
+    picker->findChild<QPushButton*>("ghost")->click();
+    same->click();
+    auto* overrides = page->findChild<QWidget*>("mediaCallOverrides");
+    require(overrides && wait_for([&] { return overrides->height() == 76; }),
+        "Localized same-device action did not reveal real override controls");
+    capture(page, folder, "language-media-call-overrides");
+    require(read(folder.filePath("language-resources.json")) == cache,
+        "Device-local actions modified the selected language cache");
+    actions.close_all();
+    page = actions.open_media();
+    auto* reopened = page ? page->findChild<NativeSettingsRow*>("mediaPlaybackDevice") : nullptr;
+    require(reopened && reopened->value() == "USB & DAC"
+        && preferences.value("media/playback_device").toByteArray() == "preview-headphones",
+        "Localized device page did not retain actual local selection on reopen");
+    actions.close_all();
+    write(folder.filePath("language-media-witness.json"), QJsonDocument(QJsonObject{
+        {"passed", true}, {"captions", checked}, {"source_key_count", 14},
+        {"device_id", "preview-headphones"}, {"device_name", "USB & DAC"},
+        {"explicit_hardware_fixture", true}, {"hardware_acceptance", false},
+        {"cache_unchanged", true}, {"reopened_selection", true}}).toJson());
 }
 
 void verify_tags(const LanguagePacksSmokeActions& actions, const QDir& folder) {
@@ -736,6 +890,10 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         if (scenario == "tags") {
             verify_tags(actions, folder);
         }
+        if (scenario == "media" || scenario == "media-base"
+                || scenario == "media-fallback" || scenario == "media-empty") {
+            verify_media_language(actions, folder);
+        }
         if (scenario == "plurals") {
             verify_plurals(actions, folder);
         }
@@ -914,7 +1072,9 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         capture(page, folder, "language-transaction-failure");
     } else {
         require(scenario == "success" || scenario == "english" || scenario == "update"
-            || scenario == "update-base" || scenario == "update-full" || scenario == "tags" || scenario == "plurals",
+            || scenario == "update-base" || scenario == "update-full" || scenario == "tags" || scenario == "plurals"
+            || scenario == "media" || scenario == "media-base"
+            || scenario == "media-fallback" || scenario == "media-empty",
             "Unknown owned language scenario");
         require(choose_language(true) && actions.host->property("languageRestartRequested").toBool()
             && QFileInfo::exists(folder.filePath("language-restart-request.json")),
