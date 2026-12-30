@@ -802,19 +802,19 @@ def verify_default_return_case(binary: Path, evidence: Path, storage: str, case:
             assert observation["pending_requests"] == 0
             assert observation["language_code"] == ("en" if success else "zh-CN")
         if success:
-            saved = json.loads(cache.read_text())
+            saved = json.loads(cache.read_text(encoding="utf-8"))
             assert saved["language_code"] == "en" and saved["publisher"] == "" and saved["packs"] == []
             assert (ui / "language-default-cached-restart.png").is_file()
         else:
             assert cache.read_bytes() == before
         phases = ("initial", "restart") if success else ("initial",)
         for phase in phases:
-            intro = json.loads((ui / ("language-intro-" + phase + ".json")).read_text())
+            intro = json.loads((ui / ("language-intro-" + phase + ".json")).read_text(encoding="utf-8"))
             assert intro["passed"] and intro["phase"] == phase
             wanted = chinese if phase == "initial" else english
             assert intro["description"] == wanted["description"] and intro["action"] == wanted["action"]
         assert (ui / "language-default-return.png").is_file()
-        glyphs = json.loads((ui / "language-glyphs-default-return.json").read_text())
+        glyphs = json.loads((ui / "language-glyphs-default-return.json").read_text(encoding="utf-8"))
         assert glyphs["renderable"] and glyphs["missing_count"] == 0 and glyphs["glyph_count"] > 0
     durable = folder / "owned-public"
     options = ({"db_file": str(durable / "state.sqlite3")} if storage == "sqlite" else {"state_file": str(durable / "state.json")})
