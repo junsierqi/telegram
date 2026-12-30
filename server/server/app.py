@@ -329,8 +329,11 @@ class ServerApplication:
         business_bot_execution_enabled: bool = False,
         language_packs: tuple[PublishedLanguagePack, ...] = (),
         public_language_codes: tuple[str, ...] = (),
+        suggested_language_code: str = "",
     ) -> None:
-        self.language_packs = LanguagePacksService(language_packs)
+        self.language_packs = LanguagePacksService(
+            language_packs, suggested_language_code=suggested_language_code,
+        )
         self.public_language_packs = self.language_packs.public_subset(public_language_codes)
         if not isinstance(support_user_id, str) or len(support_user_id) > 256 or "\0" in support_user_id:
             raise ValueError("Support account must be a bounded service user ID.")
@@ -849,6 +852,7 @@ class ServerApplication:
                 )
 
         if message_type in (MessageType.PUBLIC_LANGUAGES_GET_REQUEST,
+                            MessageType.PUBLIC_LANGUAGE_SUGGESTION_GET_REQUEST,
                             MessageType.PUBLIC_LANGUAGE_PACK_GET_REQUEST):
             try:
                 if session_id != "" or actor_user_id != "":
@@ -6558,6 +6562,7 @@ def create_app(
     business_bot_execution_enabled: bool = False,
     language_packs: tuple[PublishedLanguagePack, ...] = (),
     public_language_codes: tuple[str, ...] = (),
+    suggested_language_code: str = "",
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -6581,4 +6586,5 @@ def create_app(
         business_bot_execution_enabled=business_bot_execution_enabled,
         language_packs=language_packs,
         public_language_codes=public_language_codes,
+        suggested_language_code=suggested_language_code,
     )

@@ -518,6 +518,7 @@ class MessageType(StrEnum):
     SESSION_CALL_SETTINGS = "session_call_settings"
     LANGUAGES_GET_REQUEST = "languages_get_request"
     PUBLIC_LANGUAGES_GET_REQUEST = "public_languages_get_request"
+    PUBLIC_LANGUAGE_SUGGESTION_GET_REQUEST = "public_language_suggestion_get_request"
     PUBLIC_LANGUAGES = "public_languages"
     PUBLIC_LANGUAGE_PACK_GET_REQUEST = "public_language_pack_get_request"
     PUBLIC_LANGUAGE_PACK = "public_language_pack"
@@ -4405,7 +4406,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return LanguagePackRequestPayload(payload["language_code"])
     if message_type in (MessageType.SESSION_END_REQUEST, MessageType.SESSION_INFO_REQUEST,
                         MessageType.SESSION_CALL_SETTINGS_GET_REQUEST, MessageType.LANGUAGES_GET_REQUEST,
-                        MessageType.PUBLIC_LANGUAGES_GET_REQUEST):
+                        MessageType.PUBLIC_LANGUAGES_GET_REQUEST,
+                        MessageType.PUBLIC_LANGUAGE_SUGGESTION_GET_REQUEST):
         if not isinstance(payload, dict) or payload:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return EmptyPayload()

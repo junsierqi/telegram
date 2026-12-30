@@ -31,6 +31,17 @@ target_include_directories(chat_desktop_language_resources PUBLIC "${CMAKE_CURRE
 target_compile_features(chat_desktop_language_resources PUBLIC cxx_std_20)
 target_link_libraries(chat_desktop_language_resources PUBLIC client_core Qt6::Core)
 target_link_libraries(app_desktop PRIVATE chat_desktop_language_resources)
+
+add_library(chat_desktop_intro_language STATIC
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/localization/intro_language_suggestion_controller.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/localization/intro_language_suggestion_controller.h")
+target_include_directories(chat_desktop_intro_language PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(chat_desktop_intro_language PUBLIC cxx_std_20)
+target_link_libraries(chat_desktop_intro_language PUBLIC chat_desktop_language_resources Qt6::Widgets)
+target_link_libraries(app_desktop PRIVATE chat_desktop_intro_language)
+if(MSVC)
+    target_compile_options(chat_desktop_intro_language PRIVATE /utf-8 /bigobj)
+endif()
 target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/language_packs_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/language_packs_smoke.h")

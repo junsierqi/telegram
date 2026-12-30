@@ -26,6 +26,7 @@
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QSpinBox>
 #include <QRegion>
 #include <QRawFont>
 #include <QTextLayout>
@@ -469,12 +470,189 @@ void verify_default_language_return(const LanguagePacksSmokeActions& actions,
     require(actions.pending() == 0, "Local default action started a language worker");
     result(actions, folder, scenario, "parent");
 }
+void verify_language_suggestion(const LanguagePacksSmokeActions& actions,
+        const QDir& folder, const QString& scenario) {
+    require(actions.unauthenticated && actions.unauthenticated(), "Suggestion requires the actual guest login");
+    QPointer<QDialog> login = actions.active();
+    if (!login || login->objectName() != "loginModal") {
+        login = actions.open_login();
+    }
+    require(login && login->isVisible(), "Actual suggestion intro is missing");
+    auto* manual = login->findChild<QPushButton*>("loginLanguageLink");
+    require(manual && manual->isVisible() && manual->isEnabled() && manual->height() == 20,
+        "Suggestion removed the existing manual Language entry");
+    actions.host->setProperty("languageGuestEntryExercised", true);
+    const auto phase_path = folder.filePath("language-restart-phase.json");
+    const bool restarted = QFileInfo::exists(phase_path);
+    verify_intro(actions, folder, restarted ? "restart" : "initial");
+    if (restarted) {
+        const auto lineage = QJsonDocument::fromJson(read(phase_path)).object();
+        require(scenario == "public-suggestion" && lineage.value("language_code").toString() == "zh-CN"
+            && !lineage.value("nonce").toString().isEmpty()
+            && lineage.value("parent_pid").toDouble() != double(QCoreApplication::applicationPid()),
+            "Suggestion did not replace the actual process");
+        const auto& saved = native_language_resources().snapshot();
+        require(saved.language_code == "zh-CN" && saved.packs.size() == 2,
+            "Suggested selected/base cache did not restore");
+        auto* english = login->findChild<QPushButton*>("loginDefaultLanguageLink");
+        require(english && english->isVisible() && english->text() == "Continue in English"
+            && !login->findChild<QPushButton*>("loginSuggestedLanguageLink"),
+            "Non-English replacement lost original-English precedence");
+        capture(login, folder, "language-suggestion-cached-restart");
+        actions.close_all();
+        require(wait_for([&] { return actions.pending() == 0; }), "Suggested replacement workers did not drain");
+        result(actions, folder, scenario, "restart", lineage);
+        return;
+    }
+    const auto previous = native_language_resources().snapshot();
+    const auto previous_bytes = cache_bytes(folder.filePath("language-resources.json"));
+    const auto unchanged = [&] {
+        require(native_language_resources().snapshot() == previous
+            && cache_bytes(folder.filePath("language-resources.json")) == previous_bytes
+            && !actions.host->property("languageRestartRequested").toBool(),
+            "Unconfirmed, failed or stale suggestion changed the previous language");
+    };
+    auto* link = login->findChild<QPushButton*>("loginSuggestedLanguageLink");
+    if (scenario == "public-suggestion-priority") {
+        auto* english = login->findChild<QPushButton*>("loginDefaultLanguageLink");
+        require(previous.language_code == "zh-CN" && !link && english && english->isVisible()
+            && english->text() == "Continue in English", "A provider hint displaced original English");
+        capture(login, folder, "language-suggestion-english-priority");
+        manual->click();
+        const QPointer page(actions.active());
+        require(wait_for([&] { return page && page->property("languageDirectoryReady").toBool(); }),
+            "Manual language selection stopped working with a configured suggestion");
+        actions.close_all();
+        require(wait_for([&] { return actions.pending() == 0; }), "Priority workers did not drain");
+        unchanged();
+        result(actions, folder, scenario, "parent");
+        return;
+    }
+    require(previous.language_code == "en" && link, "Primary English suggestion control is missing");
+    if (scenario == "public-suggestion-directory-closed") {
+        require(wait_for([&] { return QFileInfo::exists(folder.filePath("language-suggestion-held")); }),
+            "The actual suggestion response was not held");
+        login->reject();
+        write(folder.filePath("language-suggestion-release"), "release");
+        actions.close_all();
+        require(wait_for([&] { return actions.pending() == 0; }), "Closed suggestion discovery did not drain");
+        unchanged();
+        result(actions, folder, scenario, "parent");
+        return;
+    }
+    require(wait_for([&] { return link->property("languageSuggestionReady").toBool(); }),
+        "Actual optional suggestion discovery did not finish");
+    if (scenario == "public-suggestion-empty" || scenario == "public-suggestion-private"
+        || scenario == "public-suggestion-legacy") {
+        require(!link->isVisible() && !login->findChild<QPushButton*>("loginDefaultLanguageLink"),
+            "Absent/private/unsupported suggestion became a fabricated link");
+        capture(login, folder, "language-suggestion-unavailable");
+        manual->click();
+        const QPointer page(actions.active());
+        require(wait_for([&] { return page && page->property("languageDirectoryReady").toBool(); }),
+            "Optional suggestion failure blocked manual language selection");
+        actions.close_all();
+        require(wait_for([&] { return actions.pending() == 0; }), "Optional suggestion workers did not drain");
+        unchanged();
+        result(actions, folder, scenario, "parent");
+        return;
+    }
+    const auto caption = QString::fromUtf8(read(folder.filePath("language-suggestion-caption")));
+    require(link->isVisible() && link->isEnabled() && link->height() == 20
+        && link->property("languageCode").toString() == "zh-CN" && link->text() == caption
+        && link->accessibleName() == caption, "Suggested link lost the actual source caption or geometry");
+    require(renderable_glyphs(caption, link->font(), folder, "suggestion"), "Suggested caption has missing glyphs");
+    capture(login, folder, "language-suggestion-entry");
+    if (scenario == "public-suggestion-covered") {
+        const QPointer cover(actions.cover());
+        require(cover && actions.active() == cover, "The actual suggestion owner was not covered");
+        link->click();
+        qApp->processEvents();
+        require(!login->property("languageSuggestionConfirmationPending").toBool(),
+            "A covered suggestion owner opened a confirmation");
+        unchanged();
+        actions.close_all();
+    } else if (scenario == "public-suggestion-pack-closed") {
+        link->click();
+        require(wait_for([&] { return QFileInfo::exists(folder.filePath("language-suggestion-held")); }),
+            "The actual suggested pack response was not held");
+        login->reject();
+        write(folder.filePath("language-suggestion-release"), "release");
+        actions.close_all();
+        require(wait_for([&] { return actions.pending() == 0; }), "Closed suggested pack load did not drain");
+        unchanged();
+    } else {
+        bool confirmed = false;
+        std::exception_ptr failure;
+        QTimer prompt;
+        QObject::connect(&prompt, &QTimer::timeout, [&] {
+            if (confirmed || failure || !login || !login->property("languageSuggestionConfirmationPending").toBool()) {
+                return;
+            }
+            const QPointer<QDialog> confirmation(actions.active());
+            if (!confirmation || confirmation == login) {
+                return;
+            }
+            confirmed = true;
+            try {
+                capture(confirmation, folder, "language-suggestion-confirm");
+                if (scenario == "public-suggestion-closed") {
+                    login->reject();
+                } else if (scenario == "public-suggestion-stale") {
+                    actions.invalidate();
+                } else if (scenario == "public-suggestion-config-changed") {
+                    auto* port = login->findChild<QSpinBox*>("loginPort");
+                    require(port, "Actual suggestion connection control is missing");
+                    port->setValue(port->value() == 65535 ? 1 : port->value() + 1);
+                }
+                if (confirmation && confirmation->isVisible()) {
+                    actions.choose(confirmation, scenario != "public-suggestion-cancel");
+                }
+            } catch (...) {
+                failure = std::current_exception();
+                if (confirmation) {
+                    confirmation->reject();
+                }
+            }
+        });
+        prompt.start(5);
+        link->click();
+        require(wait_for([&] { return confirmed || failure; }), "Suggested resources did not reach explicit confirmation");
+        prompt.stop();
+        if (failure) {
+            std::rethrow_exception(failure);
+        }
+        if (scenario == "public-suggestion") {
+            require(actions.host->property("languageRestartRequested").toBool()
+                && native_language_resources().snapshot().language_code == "zh-CN",
+                "Confirmed suggestion did not launch the real replacement");
+        } else {
+            unchanged();
+            if (scenario.endsWith("-failure")) {
+                require(login && !login->property("languageSuggestionError").toString().isEmpty(),
+                    "Suggested save/launch failure was not visible");
+                capture(login, folder, "language-suggestion-error");
+            }
+            actions.close_all();
+        }
+    }
+    require(wait_for([&] { return actions.pending() == 0; }), "Suggested language workers did not drain");
+    if (scenario != "public-suggestion") {
+        unchanged();
+    }
+    result(actions, folder, scenario, "parent");
+}
+
 } // namespace
 
 void verify_language_packs(const LanguagePacksSmokeActions& actions) {
     require(actions.host && !actions.evidence.isEmpty(), "Owned language workflow missing");
     const QDir folder(actions.evidence);
     const auto original_scenario = QString::fromUtf8(read(folder.filePath("language-case"))).trimmed();
+    if (original_scenario.startsWith("public-suggestion")) {
+        verify_language_suggestion(actions, folder, original_scenario);
+        return;
+    }
     if (original_scenario.startsWith("public-default-return")) {
         verify_default_language_return(actions, folder, original_scenario);
         return;

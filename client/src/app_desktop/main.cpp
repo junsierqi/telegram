@@ -26,6 +26,7 @@
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/settings/native_settings_search_index.h"
 #include "app_desktop/localization/language_resources.h"
+#include "app_desktop/localization/intro_language_suggestion_controller.h"
 #include "app_desktop/folders/native_folder_tab.h"
 #include "app_desktop/tests/folder_badges_smoke.h"
 #include "app_desktop/desktop_widgets.h"
@@ -17592,7 +17593,7 @@ private:
             QLabel#loginTitle { color:{intro_title}; font-size:17px; font-weight:600; }
             QLabel#loginTitle[welcomeTitle="true"] { font-size:22px; }
             QLabel#loginQrTitle {color:{intro_title};font-size:20px;font-weight:600;}
-            QPushButton#loginPhoneQrLink, QPushButton#loginQrPhoneLink, QPushButton#loginLanguageLink, QPushButton#loginDefaultLanguageLink {background:transparent;border:none;padding:0;min-height:20px;max-height:20px;font-size:13px;color:{link};}
+            QPushButton#loginPhoneQrLink, QPushButton#loginQrPhoneLink, QPushButton#loginLanguageLink, QPushButton#loginDefaultLanguageLink, QPushButton#loginSuggestedLanguageLink {background:transparent;border:none;padding:0;min-height:20px;max-height:20px;font-size:13px;color:{link};}
             QDialog#loginModal QPushButton#primary, QDialog#loginModal QPushButton#loginAccountNext { min-height:42px; max-height:42px; padding:0; font-size:14px; border-radius:6px; background:{primary}; border:none; }
             QDialog#loginModal QPushButton#ghost { font-size:13px; }
             QLabel#loginSubtitle, QLabel#loginPhoneError { color:{intro_description}; font-size:13px; }
@@ -22411,7 +22412,88 @@ protected:
                         }
                     });
             } else {
-                root->addWidget(language, 0, Qt::AlignHCenter);
+                auto* language_links = new QWidget(dlg);
+                language_links->setFixedHeight(20);
+                auto* language_layout = new QHBoxLayout(language_links);
+                language_layout->setContentsMargins(0, 0, 0, 0);
+                language_layout->setSpacing(20);
+                language_layout->addWidget(language);
+                auto* suggested = new QPushButton(language_links);
+                suggested->setObjectName("loginSuggestedLanguageLink");
+                language_layout->addWidget(suggested);
+                root->addWidget(language_links, 0, Qt::AlignHCenter);
+                const QPointer self(this);
+                const QPointer page(dlg);
+                const QPointer error_label(status);
+                desktop_ui::IntroLanguageSuggestionOptions options;
+                options.owner_current = [self, page, context_current] {
+                    return self && page && context_current() && !self->shutting_down_ && !self->quitting_
+                        && !self->logged_in_ && self->login_dialog_ == page;
+                };
+                options.active = [self, page] {
+                    return self && page && page->isVisible() && self->modal_host_
+                        && self->modal_host_->activeDialog() == page;
+                };
+                options.connection = [self, input = QPointer(host), number = QPointer(port)] {
+                    desktop_ui::AccountConnection connection;
+                    if (self && input && number) {
+                        connection = self->requested_cache_connection();
+                        connection.host = str(input->text().trimmed());
+                        connection.port = static_cast<unsigned short>(number->value());
+                    }
+                    return connection;
+                };
+                options.show_error = [self, page, error_label](const QString& error) {
+                    if (self && page && error_label && page->isVisible() && self->modal_host_
+                        && self->modal_host_->activeDialog() == page) {
+                        page->setProperty("languageSuggestionError", error);
+                        error_label->setText(error);
+                        error_label->show();
+                    }
+                };
+                options.activate = [self, page, show_error = options.show_error](
+                        const desktop_ui::LanguageResourceSnapshot& snapshot, const std::function<bool()>& eligible) {
+                    if (!self || !page || !eligible()) {
+                        return;
+                    }
+                    desktop_ui::NativeLanguageResources translated;
+                    QString error;
+                    if (!translated.apply(snapshot, error)) {
+                        show_error(error);
+                        return;
+                    }
+                    const auto original = desktop_ui::native_language_text("lng_sure_save_language",
+                        "Telegram will restart in order to change the language");
+                    const auto target = translated.text("lng_sure_save_language", original);
+                    const auto question = original == target ? original : original + "\n\n" + target;
+                    page->setProperty("languageSuggestionConfirmationPending", true);
+                    const auto answer = self->ask_confirmation(page, {}, question,
+                        desktop_ui::native_language_text("lng_settings_restart_now", "Restart Now"));
+                    if (!self || !page) {
+                        return;
+                    }
+                    page->setProperty("languageSuggestionConfirmationPending", false);
+                    if (answer != QMessageBox::Yes || !eligible()) {
+                        return;
+                    }
+                    if (!self->restart_with_language(snapshot, error)) {
+                        show_error(error);
+                    }
+                };
+                options.requests = std::make_shared<telegram_like::client::async::QtRequestContext>(dlg);
+                options.cancelled = std::make_shared<std::atomic<bool>>(false);
+                std::erase_if(language_requests_, [](const auto& request) {
+                    return request.second->load() && !request.first->pending();
+                });
+                language_requests_.push_back({options.requests, options.cancelled});
+                auto* suggestion = new desktop_ui::IntroLanguageSuggestionController(suggested, dlg, std::move(options));
+                QObject::connect(host, &QLineEdit::editingFinished, suggestion,
+                    &desktop_ui::IntroLanguageSuggestionController::refresh);
+                QObject::connect(port, &QSpinBox::editingFinished, suggestion,
+                    &desktop_ui::IntroLanguageSuggestionController::refresh);
+                QObject::connect(modal_host_, &desktop_ui::DesktopModalHost::depthChanged, suggestion,
+                    [suggestion] { suggestion->refresh(); });
+                QTimer::singleShot(0, suggestion, &desktop_ui::IntroLanguageSuggestionController::refresh);
             }
             QObject::connect(language, &QPushButton::clicked, dlg, [this, host, port] {
                 if (logged_in_ || shutting_down_) {
@@ -58201,8 +58283,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (!public_access && !QFile::exists(folder.filePath("language-restart-phase.json"))) {
                 connect_for_direct_workflow_smoke();
             }
-            setProperty("languageSaveFailure", scenario == "save-failure" || scenario == "public-default-return-save-failure");
-            setProperty("languageRestartFailure", scenario == "restart-failure" || scenario == "public-default-return-restart-failure");
+            setProperty("languageSaveFailure", scenario == "save-failure" || scenario == "public-default-return-save-failure" || scenario == "public-suggestion-save-failure");
+            setProperty("languageRestartFailure", scenario == "restart-failure" || scenario == "public-default-return-restart-failure" || scenario == "public-suggestion-restart-failure");
             desktop_ui::LanguagePacksSmokeActions actions;
             actions.host = this;
             actions.evidence = qstr(args_.smoke_save_dir);

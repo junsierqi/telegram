@@ -530,6 +530,130 @@ def verify_sdk(binary: Path, evidence: Path, source: Path) -> list[dict]:
     return rows
 
 
+def verify_suggestion_cli(root: Path, evidence: Path, source: Path, storage: str) -> dict:
+    root.mkdir()
+    options = {"db_file": str(root / "state.sqlite3")} if storage == "sqlite" else {
+        "state_file": str(root / "state.json")}
+    create_app(seed_defaults=False, **options).state.save_runtime_state()
+    original = entrypoint.cli_command
+    expected = LanguagePacksService(read_language_packs(source), suggested_language_code="zh-CN").public_subset(("en", "zh-CN"))
+    pids = []
+    for phase in ("first", "replacement"):
+        def command(folder: Path, backend: str, port: int = 0) -> list[str]:
+            result = original(folder, backend, port) + ["--language-packs-file", str(source),
+                "--public-language-code", "en", "--public-language-code", "zh-CN"]
+            return result + ["--suggested-language-code", "zh-CN"] if phase == "first" else result
+
+        with patch.object(entrypoint, "cli_command", command), entrypoint.cli_server(
+            root, evidence, "suggestion-" + storage + "-" + phase, storage, None, no_seed=True,
+            environment_overrides={"TELEGRAM_SUGGESTED_LANGUAGE_CODE": "zh-CN" if phase == "replacement" else "missing"},
+        ) as (child, address):
+            with Peer(address) as guest:
+                result = guest.request(T.PUBLIC_LANGUAGE_SUGGESTION_GET_REQUEST, {})
+                assert result["type"] == "public_languages" and result["payload"] == expected.languages()
+                assert result["actor_user_id"] == result["session_id"] == ""
+                public_resources(guest, expected)
+            pids.append(child.pid)
+        assert child.poll() is not None
+        restored = create_app(seed_defaults=False, **options)
+        assert not restored.state.users and not restored.state.sessions
+    assert pids[0] != pids[1]
+    return {"storage": storage, "pids": pids, "actual_no_seed_cli": True,
+            "option_and_environment": True, "zero_durable_accounts_sessions": True}
+
+
+def verify_suggestion_sdk(binary: Path, evidence: Path, source: Path) -> list[dict]:
+    modes = ("suggestion-present", "suggestion-absent", "suggestion-private", "suggestion-empty",
+             "suggestion-bad-shape", "suggestion-bad-code", "suggestion-bad-caption",
+             "suggestion-bad-long", "suggestion-bad-actor", "suggestion-bad-session",
+             "suggestion-bad-null", "suggestion-error", "suggestion-legacy")
+    rows = []
+    for mode in modes:
+        codes = () if mode == "suggestion-empty" else ("en",) if mode == "suggestion-private" else ("en", "zh-CN")
+        app = create_app(seed_defaults=False, language_packs=read_language_packs(source),
+                         public_language_codes=codes,
+                         suggested_language_code="" if mode == "suggestion-absent" else "zh-CN")
+        dispatch = app.dispatch
+        injected = []
+
+        def observed(message, **options):
+            response = dispatch(message, **options)
+            if (message.get("type") != T.PUBLIC_LANGUAGE_SUGGESTION_GET_REQUEST or injected
+                    or not (mode.startswith("suggestion-bad-") or mode in {"suggestion-error", "suggestion-legacy"})):
+                return response
+            assert response["type"] == "public_languages"
+            response = deepcopy(response)
+            injected.append(mode)
+            if mode in {"suggestion-error", "suggestion-legacy"}:
+                response["type"] = "error"
+                response["payload"] = {"code": "unknown" if mode == "suggestion-error" else "unsupported_provider",
+                                       "message": "Owned suggestion response control"}
+            elif mode == "suggestion-bad-actor":
+                response["actor_user_id"] = "owned-not-an-account"
+            elif mode == "suggestion-bad-session":
+                response["session_id"] = "owned-not-a-session"
+            elif mode == "suggestion-bad-shape":
+                response["payload"]["language_suggestion"] = []
+            elif mode == "suggestion-bad-null":
+                response["payload"]["language_suggestion"] = None
+            elif mode == "suggestion-bad-code":
+                response["payload"]["language_suggestion"]["language_code"] = "private-unlisted"
+            elif mode == "suggestion-bad-caption":
+                response["payload"]["language_suggestion"]["switch_text"] = "bad\0caption"
+            elif mode == "suggestion-bad-long":
+                response["payload"]["language_suggestion"]["switch_text"] = "x" * (MAX_STRING_BYTES + 1)
+            else:
+                raise AssertionError("Unknown suggestion response control")
+            return response
+
+        log = evidence / ("sdk-" + mode + ".log")
+        with patch.object(app, "dispatch", observed), local_server(app) as address, log.open("wb") as stream:
+            result = subprocess.run([str(binary), str(address[1]), mode], cwd=ROOT,
+                                    stdout=stream, stderr=subprocess.STDOUT, timeout=90)
+        assert result.returncode == 0, "Actual suggested-language SDK failed; see " + log.name
+        assert bool(injected) == (mode.startswith("suggestion-bad-") or mode in {"suggestion-error", "suggestion-legacy"})
+        assert not app.state.users and not app.state.sessions
+        rows.append({"case": mode, "exit": result.returncode, "injected": injected, "log": log.name})
+    return rows
+
+
+def verify_suggestions(root: Path, evidence: Path, binary: Path | None) -> dict:
+    source = evidence / "owned-suggestion-publication.json"
+    data = publication()
+    data["packs"][1]["strings"]["lng_switch_to_this"] = "Owned suggested switch caption"
+    source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    published = read_language_packs(source)
+    api_rows = []
+    for storage in ("json", "sqlite"):
+        for scope in ("public", "private", "default"):
+            path = root / ("suggestion-" + storage + "-" + scope)
+            options = {"db_file": str(path) + ".sqlite3"} if storage == "sqlite" else {"state_file": str(path) + ".json"}
+            codes = ("en",) if scope == "private" else ("en", "zh-CN")
+            hint = "" if scope == "default" else "zh-CN"
+            app = create_app(seed_defaults=False, language_packs=published,
+                             public_language_codes=codes, suggested_language_code=hint, **options)
+            expected = LanguagePacksService(published, suggested_language_code=hint).public_subset(codes)
+            with local_server(app) as address, Peer(address) as guest:
+                result = guest.request(T.PUBLIC_LANGUAGE_SUGGESTION_GET_REQUEST, {})
+                assert result["type"] == "public_languages" and result["payload"] == expected.languages()
+                assert result["actor_user_id"] == result["session_id"] == ""
+                assert ("language_suggestion" in result["payload"]) == (scope == "public")
+                public_resources(guest, expected)
+                for identity in ({"actor": "owned-not-an-account"}, {"credential": "owned-not-a-session"}):
+                    rejected(guest.request(T.PUBLIC_LANGUAGE_SUGGESTION_GET_REQUEST, {}, **identity), "invalid_input_payload")
+                for payload in ({"extra": True}, []):
+                    rejected(guest.request(T.PUBLIC_LANGUAGE_SUGGESTION_GET_REQUEST, payload), "invalid_input_payload")
+            app.state.save_runtime_state()
+            restored = create_app(seed_defaults=False, **options)
+            assert not restored.state.users and not restored.state.sessions
+            api_rows.append({"storage": storage, "scope": scope, "durable_zero_identities": True})
+    cli_rows = [verify_suggestion_cli(root / ("suggestion-cli-" + storage), evidence, source, storage)
+                for storage in ("json", "sqlite")]
+    sdk_rows = verify_suggestion_sdk(binary.resolve(), evidence, source) if binary else []
+    return {"api_rows": api_rows, "cli_rows": cli_rows, "sdk_rows": sdk_rows,
+            "configured_hint_only": True, "private_allowlist_preserved": True}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", required=True, type=Path)
@@ -564,6 +688,7 @@ def main() -> int:
         assert result.returncode != 0 and "Duplicate JSON key in language publication" in text
         assert "[server] listening on " not in text
         sdk_cases = verify_sdk(args.binary.resolve(), evidence, source) if args.binary else []
+        suggestions = verify_suggestions(root, evidence, args.binary)
     proof = {"passed": True, "negative_sources": negatives, "restart_cases": rows,
              "public_config_negatives": public_checks["invalid_configs"],
              "public_identity_type_controls": public_checks["identity_type_controls"],
@@ -571,6 +696,7 @@ def main() -> int:
              "public_cli_config_controls": public_cli_negatives,
              "update_restart_cases": updates,
              "invalid_main_exit": result.returncode, "sdk_cases": sdk_cases,
+             "suggestion_checks": suggestions,
              "boundary": "Real Python publication loader/factory/authenticated TCP/main CLI/JSON-SQLite "
              "session resume across owned process replacement. Catalogue data are named test fixtures. "
              "Existing CLI fixture command amended only to pass actual new option; production server "

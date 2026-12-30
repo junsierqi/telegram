@@ -1283,6 +1283,11 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual LanguageDirectoryResult public_language_suggestion() {
+        LanguageDirectoryResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

@@ -788,8 +788,15 @@ struct SessionCallSettingsResult : AckResult {
     bool calls_disabled {true};
 };
 
+struct LanguageSuggestion {
+    std::string language_code;
+    std::string switch_text;
+    bool operator==(const LanguageSuggestion&) const = default;
+};
+
 struct LanguageDirectoryResult : AckResult {
     std::vector<localization::LanguageDescriptor> languages;
+    std::optional<LanguageSuggestion> suggestion;
 };
 
 struct LanguagePackResult : AckResult {

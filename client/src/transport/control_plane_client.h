@@ -376,6 +376,7 @@ public:
         std::optional<bool> calls_disabled = {}) override;
     [[nodiscard]] backend::LanguageDirectoryResult available_languages() override;
     [[nodiscard]] backend::LanguageDirectoryResult public_languages() override;
+    [[nodiscard]] backend::LanguageDirectoryResult public_language_suggestion() override;
     [[nodiscard]] backend::LanguagePackResult public_language_pack(const std::string& language_code) override;
     [[nodiscard]] backend::LanguagePackResult language_pack(const std::string& language_code) override;
     [[nodiscard]] backend::LanguagePackDifferenceResult language_pack_difference(
@@ -808,7 +809,8 @@ private:
 
     [[nodiscard]] std::string next_correlation_id();
     [[nodiscard]] int next_sequence();
-    [[nodiscard]] backend::LanguageDirectoryResult language_directory(bool public_catalog);
+    [[nodiscard]] backend::LanguageDirectoryResult language_directory(
+        bool public_catalog, bool suggestion_request = false);
     [[nodiscard]] backend::LanguagePackResult fetch_language_pack(const std::string& language_code, bool public_catalog);
 
     [[nodiscard]] std::string compose_envelope(const std::string& type,

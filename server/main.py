@@ -180,6 +180,11 @@ def main() -> None:
         help="Explicitly publish this existing language before login; repeat for every base. Default: none.",
     )
     parser.add_argument(
+        "--suggested-language-code",
+        default=os.getenv("TELEGRAM_SUGGESTED_LANGUAGE_CODE", ""),
+        help="Optional published language offered at login; public access still requires the allowlist.",
+    )
+    parser.add_argument(
         "--business-bots-execution", action="store_true",
         default=os.getenv("TELEGRAM_BUSINESS_BOTS_EXECUTION", "") == "1",
         help="Enable registered-bot plaintext events/replies after owner configuration; other actions unavailable.",
@@ -285,7 +290,9 @@ def main() -> None:
                              if args.business_bots_file else ())
         language_packs = (read_language_packs(Path(args.language_packs_file))
                           if args.language_packs_file else ())
-        LanguagePacksService(language_packs).public_subset(tuple(args.public_language_code))
+        LanguagePacksService(
+            language_packs, suggested_language_code=args.suggested_language_code,
+        ).public_subset(tuple(args.public_language_code))
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
@@ -312,6 +319,7 @@ def main() -> None:
         business_bot_execution_enabled=args.business_bots_execution,
         language_packs=language_packs,
         public_language_codes=tuple(args.public_language_code),
+        suggested_language_code=args.suggested_language_code,
     )
 
     screen_source = None

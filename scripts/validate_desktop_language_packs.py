@@ -65,6 +65,168 @@ def publication() -> dict:
     return value
 
 
+SUGGESTION_CASES = (
+    "public-suggestion", "public-suggestion-cancel", "public-suggestion-covered",
+    "public-suggestion-closed", "public-suggestion-stale", "public-suggestion-config-changed",
+    "public-suggestion-save-failure", "public-suggestion-restart-failure",
+    "public-suggestion-empty", "public-suggestion-private", "public-suggestion-priority",
+    "public-suggestion-directory-closed", "public-suggestion-pack-closed", "public-suggestion-legacy",
+)
+CASES += SUGGESTION_CASES
+
+
+@contextmanager
+def suggestion_service(folder: Path, ui: Path, storage: str, case: str, source: Path,
+                       witness: dict, tls_files: tuple[Path, Path] | None = None):
+    root = folder / "owned-suggestion"
+    root.mkdir()
+    codes = ("en",) if case == "public-suggestion-private" else ("en", "zh-CN")
+    hint = "" if case == "public-suggestion-empty" else "zh-CN"
+    options = {"db_file": str(root / "state.sqlite3")} if storage == "sqlite" else {
+        "state_file": str(root / "state.json")}
+    held = case in {"public-suggestion-directory-closed", "public-suggestion-pack-closed"}
+    if not held and case != "public-suggestion-legacy":
+        original = language.entrypoint.cli_command
+
+        def command(path: Path, backend: str, port: int = 0) -> list[str]:
+            result = original(path, backend, port) + ["--language-packs-file", str(source),
+                "--suggested-language-code", hint]
+            for code in codes:
+                result += ["--public-language-code", code]
+            if tls_files:
+                result += ["--tls-cert-file", str(tls_files[0]), "--tls-key-file", str(tls_files[1])]
+            return result
+
+        with patch.object(language.entrypoint, "cli_command", command), language.entrypoint.cli_server(
+            root, folder, case + "-" + storage, storage, None, no_seed=True,
+        ) as (child, address):
+            witness.update(service_kind="actual-no-seed-main-cli", service_pid=child.pid)
+            yield address
+        assert child.poll() is not None
+        return
+    assert tls_files is None, "Owned response gates use the existing plain local TCP fixture"
+    app = create_app(seed_defaults=False, language_packs=read_language_packs(source),
+                     public_language_codes=codes, suggested_language_code=hint, **options)
+    app.state.save_runtime_state()
+    dispatch = app.dispatch
+    release = threading.Event()
+
+    def observed(message, **arguments):
+        response = dispatch(message, **arguments)
+        kind = message.get("type")
+        operation = ("suggestion" if kind == T.PUBLIC_LANGUAGE_SUGGESTION_GET_REQUEST else
+                     "pack" if kind == T.PUBLIC_LANGUAGE_PACK_GET_REQUEST else "")
+        if not operation:
+            return response
+        witness["operations"].append(operation)
+        assert message.get("actor_user_id") == message.get("session_id") == ""
+        assert not app.state.users and not app.state.sessions
+        if case == "public-suggestion-legacy" and operation == "suggestion":
+            if not witness["injected"]:
+                witness["injected"].append("legacy-suggestion")
+            return {**response, "type": "error", "payload": {
+                "code": "unsupported_provider", "message": "Owned legacy suggestion API"}}
+        should_hold = (case == "public-suggestion-directory-closed" and operation == "suggestion"
+                       or case == "public-suggestion-pack-closed" and operation == "pack"
+                       and message.get("payload", {}).get("language_code") == "zh-CN")
+        if should_hold and not witness["injected"]:
+            witness["injected"].append(operation)
+            (ui / "language-suggestion-held").write_text("held", encoding="utf-8")
+            deadline = time.monotonic() + 35
+            while not release.is_set() and not (ui / "language-suggestion-release").exists():
+                assert time.monotonic() < deadline, "Owned suggestion response gate timed out"
+                release.wait(.005)
+        return response
+
+    witness["service_kind"] = "production-no-seed-factory-with-owned-response-control"
+    with patch.object(app, "dispatch", observed), local_server(app) as address:
+        try:
+            yield address
+        finally:
+            release.set()
+
+
+def verify_suggestion_case(binary: Path, evidence: Path, storage: str, case: str,
+                           theme: str, environment: dict, expected_qt: str,
+                           tls_files: tuple[Path, Path] | None = None) -> dict:
+    folder = evidence / (storage + "-" + case + "-" + theme)
+    ui = folder / "ui"
+    ui.mkdir(parents=True)
+    preferences = ui / "Telegram-like"
+    preferences.mkdir()
+    (preferences / "app_desktop_workflow_test.ini").write_text(
+        "[appearance]\ntheme_name=" + ("Tinted" if theme == "dark" else "Classic") + "\n",
+        encoding="utf-8")
+    (ui / "language-case").write_text(case, encoding="utf-8")
+    value = publication()
+    caption = "继续使用简体中文"
+    value["packs"][1]["strings"]["lng_switch_to_this"] = caption
+    (ui / "language-suggestion-caption").write_text(caption, encoding="utf-8")
+    source = folder / "owned-suggestion-publication.json"
+    source.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    english = {"action": "Start Messaging", "description":
+               "Connect to your messaging server.\nYour account and chats stay with the selected backend."}
+    chinese = {"action": "开始聊天", "description":
+               "连接到你选择的消息服务器。\n你的账号和聊天记录保存在所选后端。"}
+    initial = chinese if case == "public-suggestion-priority" else english
+    (ui / "language-intro-expected.json").write_text(
+        json.dumps({"initial": initial, "restart": chinese}, ensure_ascii=False), encoding="utf-8")
+    witness = {"operations": [], "injected": []}
+    cache = ui / "language-resources.json"
+    with suggestion_service(folder, ui, storage, case, source, witness, tls_files) as address:
+        if case == "public-suggestion-priority":
+            with Peer(address) as guest:
+                if tls_files:
+                    guest.stream.close()
+                    context = ssl.create_default_context(cafile=str(tls_files[0]))
+                    guest.socket = context.wrap_socket(guest.socket, server_hostname="localhost")
+                    guest.stream = guest.socket.makefile("rwb")
+                expected = LanguagePacksService(read_language_packs(source), suggested_language_code="zh-CN")
+                language.public_resources(guest, expected)
+                packs = []
+                for item in expected.languages()["languages"]:
+                    pack = guest.request(T.PUBLIC_LANGUAGE_PACK_GET_REQUEST, {"language_code": item["language_code"]})
+                    packs.append({**pack["payload"]["language"], "strings": pack["payload"]["strings"]})
+            identity = ["project", address[0], address[1], bool(tls_files), False, "localhost" if tls_files else ""]
+            publisher = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+            cache.write_text(json.dumps({"version": 1, "publisher": publisher,
+                                        "language_code": "zh-CN", "packs": packs}, ensure_ascii=False), encoding="utf-8")
+        before = cache.read_bytes() if cache.exists() else None
+        report = run_native(binary, ui, address, environment, public_access=True, tls=bool(tls_files))
+        success = case == "public-suggestion"
+        assert (report["restart"] is not None) == success
+        expected_code = "zh-CN" if success or case == "public-suggestion-priority" else "en"
+        observations = [report["parent"]] + ([report["restart"]["observation"]] if success else [])
+        for observation in observations:
+            assert observation["compiled_qt"] == observation["runtime_qt"] == expected_qt
+            assert observation["scenario"] == case and observation["language_code"] == expected_code
+            assert observation["authenticated"] is False and observation["guest_entry_exercised"]
+            assert observation["actor_user_id"] == observation["session_id"] == "" and observation["pending_requests"] == 0
+        if success:
+            saved = json.loads(cache.read_text(encoding="utf-8"))
+            assert saved["language_code"] == "zh-CN" and len(saved["packs"]) == 2
+            assert (ui / "language-suggestion-cached-restart.png").is_file()
+        else:
+            assert (cache.read_bytes() if cache.exists() else None) == before
+        if case in {"public-suggestion-directory-closed", "public-suggestion-pack-closed", "public-suggestion-legacy"}:
+            assert len(witness["injected"]) == 1
+        if case == "public-suggestion-pack-closed":
+            assert witness["operations"].count("pack") == 1, "Closed suggestion continued its base-language download"
+    durable = folder / "owned-suggestion"
+    options = {"db_file": str(durable / "state.sqlite3")} if storage == "sqlite" else {"state_file": str(durable / "state.json")}
+    restored = create_app(seed_defaults=False, **options)
+    assert not restored.state.users and not restored.state.sessions
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
+    proof = {"passed": True, "case": case, "storage": storage, "theme": theme,
+             "report": report, "witness": witness, "publication_sha256": source_hash,
+             "durable_zero_accounts_sessions_reloaded": True, "configured_hint_only": True,
+             "boundary": "Actual primary guest Main/Core/Python; healthy actual no-seed CLI and real replacement. "
+             "Named frontend/response controls preserve original deadlines. Owned translations only; no full language/stage acceptance."}
+    (folder / "verification.json").write_text(json.dumps(proof, indent=2), encoding="utf-8")
+    return proof
+
+
 class RestartChild:
     """Only observe/stop this fixture's recorded replacement executable and scope."""
 
@@ -542,6 +704,9 @@ def verify_default_return_case(binary: Path, evidence: Path, storage: str, case:
 def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                 theme: str, environment: dict, expected_qt: str,
                 tls_files: tuple[Path, Path] | None = None) -> dict:
+    if case in SUGGESTION_CASES:
+        return verify_suggestion_case(binary, evidence, storage, case, theme,
+                                      environment, expected_qt, tls_files)
     if case in DEFAULT_RETURN_CASES:
         return verify_default_return_case(binary, evidence, storage, case, theme,
                                           environment, expected_qt, tls_files)
@@ -824,6 +989,8 @@ def main() -> int:
         "client/cmake/DesktopApplication.cmake",
         "client/src/app_desktop/localization/language_resources.h",
         "client/src/app_desktop/localization/language_resources.cpp",
+        "client/src/app_desktop/localization/intro_language_suggestion_controller.h",
+        "client/src/app_desktop/localization/intro_language_suggestion_controller.cpp",
         "client/src/app_desktop/main.cpp", "client/src/app_desktop/desktop_premium.cpp",
         "client/src/app_desktop/desktop_business.cpp",
         "client/src/app_desktop/tests/language_resources_test.cpp",

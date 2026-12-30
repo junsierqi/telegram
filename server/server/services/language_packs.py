@@ -83,7 +83,8 @@ def _publication_size(pack: PublishedLanguagePack) -> int:
 
 
 class LanguagePacksService:
-    def __init__(self, packs: tuple[PublishedLanguagePack, ...] = ()) -> None:
+    def __init__(self, packs: tuple[PublishedLanguagePack, ...] = (), *,
+                 suggested_language_code: str = "") -> None:
         if (not isinstance(packs, tuple) or len(packs) > MAX_LANGUAGES
                 or any(not isinstance(pack, PublishedLanguagePack) for pack in packs)):
             raise ValueError("Use a bounded tuple of typed language publications.")
@@ -102,6 +103,13 @@ class LanguagePacksService:
                 seen.add(current)
                 current = self._packs[current].language.base_language_code
 
+        if (not isinstance(suggested_language_code, str)
+                or (suggested_language_code and not _CODE.fullmatch(suggested_language_code))):
+            raise ValueError("The suggested language requires a valid published code.")
+        self._suggested_language_code = "" if suggested_language_code == "en" else suggested_language_code
+        if self._suggested_language_code and self._suggested_language_code not in self._packs:
+            raise ValueError("The suggested language must be published by this service.")
+
     def public_subset(self, language_codes: tuple[str, ...]) -> LanguagePacksService:
         if (not isinstance(language_codes, tuple) or len(language_codes) > MAX_LANGUAGES
                 or any(not isinstance(code, str) or not _CODE.fullmatch(code)
@@ -110,10 +118,20 @@ class LanguagePacksService:
                 or any(code not in self._packs for code in language_codes)):
             raise ValueError("Public languages require a bounded unique tuple of published codes.")
         # The constructor checks base closure; do not implicitly disclose an unlisted base.
-        return LanguagePacksService(tuple(self._packs[code] for code in language_codes))
+        suggested = self._suggested_language_code if self._suggested_language_code in language_codes else ""
+        return LanguagePacksService(tuple(self._packs[code] for code in language_codes),
+                                    suggested_language_code=suggested)
 
     def languages(self) -> dict:
-        return {"languages": [asdict(self._packs[code].language) for code in sorted(self._packs)]}
+        result = {"languages": [asdict(self._packs[code].language) for code in sorted(self._packs)]}
+        if self._suggested_language_code:
+            pack = self._packs[self._suggested_language_code]
+            caption = next((value for key, value in pack.strings if key == "lng_switch_to_this"), "")
+            if caption:
+                result["language_suggestion"] = {
+                    "language_code": self._suggested_language_code, "switch_text": caption,
+                }
+        return result
 
     def get(self, language_code: str) -> dict:
         pack = self._packs.get(language_code)

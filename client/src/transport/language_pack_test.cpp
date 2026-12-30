@@ -313,6 +313,49 @@ void public_service(ChatBackend& provider, const std::string& mode) {
     std::cout << "[ok] real prelogin public SDK and unchanged private authorization: " << mode << '\n';
 }
 
+void suggestion_defaults() {
+    transport::ControlPlaneClient api;
+    require(api.ChatBackend::public_language_suggestion().error_code == "unsupported_provider",
+        "The default provider invented a suggested language");
+    require(api.public_language_suggestion().error_code == "transport_error",
+        "The disconnected suggestion query invented a successful response");
+}
+
+void suggestion_service(ChatBackend& provider, const std::string& mode) {
+    require(provider.user_id().empty() && provider.session_id().empty(), "Suggestion began with an identity");
+    const auto first = provider.public_language_suggestion();
+    const bool malformed = mode.starts_with("suggestion-bad-");
+    if (malformed || mode == "suggestion-error" || mode == "suggestion-legacy") {
+        const auto expected = malformed ? "bad_response"
+            : mode == "suggestion-error" ? "unknown" : "unsupported_provider";
+        require(!first.ok && first.error_code == expected && first.languages.empty() && !first.suggestion,
+            "Failed suggestion exposed partial or unscoped metadata");
+    } else {
+        require(first.ok, "Actual suggested-language query failed");
+    }
+    const auto directory = provider.public_language_suggestion();
+    require(directory.ok, "Suggested-language retry failed");
+    const bool offered = mode != "suggestion-absent" && mode != "suggestion-private"
+        && mode != "suggestion-empty";
+    require(directory.suggestion.has_value() == offered, "Default/private suggestion was fabricated or lost");
+    if (offered) {
+        const auto pack = provider.public_language_pack(directory.suggestion->language_code);
+        require(directory.suggestion->language_code == "zh-CN" && pack.ok
+            && pack.pack.strings.at("lng_switch_to_this") == directory.suggestion->switch_text,
+            "The actual suggested caption did not belong to its published pack");
+    }
+    require(directory.languages.size() == (mode == "suggestion-private" ? 1u
+        : mode == "suggestion-empty" ? 0u : 2u), "Suggestion bypassed the public catalogue boundary");
+    const auto manual = provider.public_languages();
+    require(manual.ok && manual.languages == directory.languages && manual.suggestion == directory.suggestion,
+        "The suggestion query damaged the original manual directory API");
+    require(provider.available_languages().error_code == "invalid_session"
+        && provider.language_pack("en").error_code == "invalid_session"
+        && provider.user_id().empty() && provider.session_id().empty(),
+        "Suggestion discovery created an account or weakened private authorization");
+    std::cout << "[ok] actual optional provider suggestion, caption/allowlist and unchanged manual API: " << mode << '\n';
+}
+
 void service(int argc, char** argv) {
     require(argc == 3, "Expected owned service port and mode");
     transport::ControlPlaneClient api;
@@ -320,6 +363,10 @@ void service(int argc, char** argv) {
     require(api.connect("127.0.0.1", static_cast<std::uint16_t>(std::stoi(argv[1]))), "Owned SDK connect failed");
     backend::ChatBackend& provider = api;
     const std::string mode = argv[2];
+    if (mode.starts_with("suggestion-")) {
+        suggestion_service(provider, mode);
+        return;
+    }
     if (mode.starts_with("public-")) {
         public_service(provider, mode);
         return;
@@ -409,6 +456,7 @@ void service(int argc, char** argv) {
 int main(int argc, char** argv) {
     try {
         units();
+        suggestion_defaults();
         if (argc > 1) {
             service(argc, argv);
         }

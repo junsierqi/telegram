@@ -1,5 +1,6 @@
 #include "transport/control_plane_client.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace telegram_like::client::transport {
@@ -80,14 +81,21 @@ backend::LanguageDirectoryResult ControlPlaneClient::public_languages() {
     return language_directory(true);
 }
 
-backend::LanguageDirectoryResult ControlPlaneClient::language_directory(bool public_catalog) {
+backend::LanguageDirectoryResult ControlPlaneClient::public_language_suggestion() {
+    return language_directory(true, true);
+}
+
+backend::LanguageDirectoryResult ControlPlaneClient::language_directory(
+        bool public_catalog, bool suggestion_request) {
     backend::LanguageDirectoryResult result;
     const auto actor = user_id(), session = session_id();
     if (public_catalog && (!actor.empty() || !session.empty())) {
         result.error_code = "invalid_session";
         return result;
     }
-    const auto response = send_and_wait(public_catalog ? "public_languages_get_request" : "languages_get_request", "{}");
+    const auto request_type = suggestion_request ? "public_language_suggestion_get_request"
+        : public_catalog ? "public_languages_get_request" : "languages_get_request";
+    const auto response = send_and_wait(request_type, "{}");
     if (!response) {
         result.error_code = "transport_error";
         return result;
@@ -112,6 +120,24 @@ backend::LanguageDirectoryResult ControlPlaneClient::language_directory(bool pub
     if (!localization::valid_language_directory(languages)) {
         return result;
     }
+    std::optional<backend::LanguageSuggestion> suggestion;
+    if (const auto* value = find_member(*fields, "language_suggestion")) {
+        const auto* suggested = value->as_object();
+        backend::LanguageSuggestion item;
+        if (!suggested || !read_string(*suggested, "language_code", item.language_code)
+            || !read_string(*suggested, "switch_text", item.switch_text)) {
+            return result;
+        }
+        const auto language = std::find_if(languages.begin(), languages.end(), [&](const auto& entry) {
+            return entry.language_code == item.language_code;
+        });
+        if (language == languages.end() || !localization::valid_language_pack(
+                {*language, {{"lng_switch_to_this", item.switch_text}}})) {
+            return result;
+        }
+        suggestion = std::move(item);
+    }
+    result.suggestion = std::move(suggestion);
     result.languages = std::move(languages);
     result.error_code.clear();
     result.ok = true;

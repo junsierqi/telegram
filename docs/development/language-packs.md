@@ -214,3 +214,51 @@ new frontend/replacement cases supplement every original language scenario; faul
 controls are distinct from healthy actual replacement. Runtime/render results
 belong to the ledger. Full intro/suggestion/automatic refresh and complete language
 coverage remain open, as do both delivery stages.
+
+
+## Provider-suggested language at the primary login
+
+`--suggested-language-code` (or `TELEGRAM_SUGGESTED_LANGUAGE_CODE`) is an optional
+operator hint, empty by default. A non-English hint must refer to an actual
+published pack. Default English produces no hint. The public subset keeps a hint
+only when that language and its required base chain are explicitly public; a
+private pack cannot leak its code or switch caption through this route.
+
+`public_language_suggestion_get_request` is a separate, empty-payload, anonymous
+read. It returns the existing `public_languages` shape with optional
+`language_suggestion` (`language_code`, `switch_text`) derived from the actual
+pack's `lng_switch_to_this`. Missing/empty source captions yield no suggestion.
+Existing manual directory/full-pack methods retain their names, payloads and
+authorization. The typed Core admits only a descriptor already in the validated
+directory and a string accepted by the existing resource bounds/UTF-8 rules.
+Older or unconfigured providers simply leave the manual Language entry available.
+
+The primary English guest intro may show the actual suggested caption next to
+the manual Language link. There is no OS-locale guess, fabricated catalogue,
+automatic language choice or account preference. A non-English cached interface
+continues to show original `Continue in English` first. Secondary and explicit
+preview/capture logins retain their previous behavior.
+
+A separate Qt controller owns background discovery and click-driven public pack
+loading through the existing request context and full/base-chain admission.
+Provider/publisher, TLS settings, host/port, account generation, local snapshot,
+request epoch, active owner and lifetime guard each completion. Modal activation
+callbacks are copied before entering nested confirmation. Closing/replacing a
+scope invalidates old responses; shutdown drains the owned work. Background
+failure leaves manual selection usable. A requested-load error is visible.
+
+Only an explicit current-owner bilingual confirmation reaches the established
+atomic cache save and actual process replacement. Save/launch failure and stale
+or cancelled confirmation preserve the prior resources. Long button captions
+are elided within the existing 20px row, with full accessible name and tooltip.
+
+Maintained service/SDK checks cover optional/public/private/default metadata,
+empty guest identity, malformed/legacy replies and actual no-seed CLI option/env
+and distinct-process restart with JSON/SQLite. Fourteen native scenarios extend
+every original language case, including real replacement, manual fallback,
+English precedence, held-response closure, covered/stale/config-changed owners
+and save/launch rollback. Catalogue text is owned test data, not shipped language
+support. Actual build/runtime and render evidence belongs to the task ledger.
+Automatic background pack updates, remaining source-key bindings/translations,
+full introduction/layout/platform/physical/installed and stages1/2 acceptance
+remain separate; payment, mobile3 and Wallet4 retain their deferred order.
