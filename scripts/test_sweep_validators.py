@@ -116,6 +116,24 @@ class ValidatorSweepTest(unittest.TestCase):
             routed.update(mapping.values())
         self.assertFalse(routed - targets, routed - targets)
 
+    def test_business_bot_chats_retains_api_checks_and_adds_present_sdk(self) -> None:
+        name = "validate_business_bot_chats.py"
+        without = self.plan(name)
+        self.assertFalse(without.skip)
+        self.assertNotIn("--sdk", without.command)
+        self.assertIn("--evidence-dir", without.command)
+        self.assertEqual(
+            without.command[without.command.index("--evidence-dir") + 1],
+            str(self.args.evidence_root / "validate_business_bot_chats"),
+        )
+        binary = self.binary("business_bot_chats_sdk_test")
+        present = self.plan(name)
+        self.assertFalse(present.skip)
+        self.assertIn("--sdk", present.command)
+        self.assertEqual(present.command[present.command.index("--sdk") + 1], str(binary.resolve()))
+        self.assertNotIn("--binary", present.command)
+        self.assertNotIn("--qt-bin", present.command)
+
     def test_optional_sdk_does_not_skip_real_service_checks(self) -> None:
         for name, target in sweep.OPTIONAL_BINARY_ARGUMENTS.items():
             with self.subTest(consumer=name):

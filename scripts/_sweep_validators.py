@@ -241,6 +241,7 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_business_bot_chats.py": "--evidence-dir",
     "validate_desktop_stars_history.py": "--evidence-dir",
     "validate_desktop_join_requests.py": "--evidence-dir",
     "validate_join_requests.py": "--evidence-dir",
@@ -657,6 +658,10 @@ def plan_validator(
                 command.append("--api-only")
         elif binary:
             command.extend(("--binary", str(binary.resolve())))
+    if name == "validate_business_bot_chats.py":
+        sdk = find_built_binary("business_bot_chats_sdk_test", roots)
+        if sdk:
+            command.extend(("--sdk", str(sdk.resolve())))
     if name == "validate_business_qr_sharing.py":
         core = find_built_binary("attachment_comment_test", roots)
         if core:
