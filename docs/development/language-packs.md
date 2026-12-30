@@ -284,3 +284,19 @@ All prior language cases, assertions and deadlines remain. Runtime builds,
 affected original light/dark captures and actual/candidate results belong to the
 ledger. This is bounded source-key coverage, not complete translation, hardware,
 full page/reference, physical high-DPI, installed/platform or either stage acceptance.
+
+### Notifications source captions
+
+The main Notifications and Sounds page uses the existing admitted selected/base/original
+resource lookup for its 15 source captions from Telegram Desktop 7.4.4. Persistent
+preference keys, control identifiers and production capability guards keep their existing
+identities. Category and child-dialog captions remain separate work.
+
+The `notifications`, `notifications-base`, `notifications-fallback` and
+`notifications-empty` desktop language cases publish distinct owned test strings through
+the real Python service, replace the actual desktop process and inspect the resulting
+page. They create a real service folder to reveal the conditional folder-counter caption,
+check the original empty-folder guard, source captions and toggle accessibility, exercise
+the unchanged unread-count preference across reopening, and retain the admitted cache.
+No system volume or physical notification integration is changed or accepted. Platforms
+without the existing volume capability omit that control and report this explicitly.

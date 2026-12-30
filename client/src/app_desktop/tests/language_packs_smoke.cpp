@@ -4,6 +4,7 @@
 #include "app_desktop/desktop_business.h"
 #include "app_desktop/localization/language_resources.h"
 #include "app_desktop/platform/media_devices.h"
+#include "app_desktop/notifications/notification_sound_player.h"
 
 #include <QApplication>
 #include <QAbstractAnimation>
@@ -234,6 +235,93 @@ void verify_bundled_han_font(const QDir& folder) {
         {"family", raw.familyName()}, {"sample", sample}, {"glyph_ids", glyph_ids}, {"missing_glyphs", 0},
         {"primary_family", QApplication::font().family()}, {"han_fallback_registered", fallback_registered}}).toJson());
 }
+
+void verify_notification_language(const LanguagePacksSmokeActions& actions, const QDir& folder) {
+    require(bool(actions.open_notifications), "Notification language action missing");
+    const auto expected = QJsonDocument::fromJson(
+        read(folder.filePath("language-notifications-expected.json"))).object();
+    require(expected.size() == 15, "Notification source-key expectations missing");
+    const auto cache = read(folder.filePath("language-resources.json"));
+    QPointer<QDialog> page = actions.open_notifications(false);
+    require(page && page->isVisible() && !page->findChild<QWidget*>("notificationFolderCounterRow"),
+        "Notification language initial page or empty-folder guard incorrect");
+    actions.close_all();
+    page = actions.open_notifications(true);
+    require(page && page->isVisible(), "Real-folder notification page missing");
+    QJsonArray checked;
+    const auto caption = [&](const char* key, const QString& text, const QFont& font) {
+        require(expected.contains(key) && text == expected.value(key).toString(),
+            "Actual notification caption differs from the admitted source key");
+        const auto visible = text.isEmpty() || renderable_glyphs(text, font, folder,
+            QString::fromLatin1(key), "language-notifications-glyphs-");
+        require(visible, "Notification source caption has unavailable glyphs");
+        checked.push_back(QJsonObject{{"key", QString::fromLatin1(key)}, {"text", text},
+            {"explicit_empty", text.isEmpty()}, {"glyphs_renderable", visible}});
+    };
+    auto* heading = page->findChild<QLabel*>("nativeSettingsHeaderTitle");
+    require(heading, "Actual notification page title missing");
+    caption("lng_settings_section_notify", heading->text(), heading->font());
+    for (const auto* key : {"lng_settings_notify_global", "lng_settings_notify_title",
+            "lng_settings_badge_title", "lng_settings_events_title",
+            "lng_settings_notifications_calls_title", "lng_settings_master_volume_notifications"}) {
+        auto* label = page->findChild<QLabel*>(QString::fromLatin1(key));
+        if (!label && QString::fromLatin1(key) == "lng_settings_master_volume_notifications"
+                && !NotificationSoundPlayer::volume_supported()) {
+            continue;
+        }
+        require(label, "Actual notification source section missing");
+        caption(key, label->text(), label->font());
+    }
+    const std::pair<const char*, const char*> rows[] = {
+        {"lng_settings_desktop_notify", "notificationRow_Desktop notifications"},
+        {"lng_settings_sound_allowed", "notificationRow_Play a sound"},
+        {"lng_settings_alert_windows", "notificationRow_Flash the taskbar icon"},
+        {"lng_settings_include_muted", "notificationRow_Include muted chats in unread count"},
+        {"lng_settings_include_muted_folders", "notificationFolderCounterRow"},
+        {"lng_settings_count_unread", "notificationRow_Count unread messages"},
+        {"lng_settings_events_joined", "notificationRow_Contact joined Telegram"},
+        {"lng_settings_events_pinned", "notificationRow_Pinned messages"},
+    };
+    for (const auto& [key, name] : rows) {
+        auto* row = page->findChild<NativeSettingsRow*>(QString::fromLatin1(name));
+        require(row, "Stable notification preference control missing");
+        caption(key, row->label(), row->font());
+        auto* toggle = row->findChild<QPushButton*>();
+        require(toggle && toggle->accessibleName() == expected.value(key).toString(),
+            "Notification toggle accessibility differs from its source caption");
+        if (QString::fromLatin1(key) == "lng_settings_events_joined") {
+            require(!row->isEnabled(), "Language changed the production preview-only capability guard");
+        }
+    }
+    capture(page, folder, "language-notifications-settings");
+    QSettings preferences;
+    const QString preference = "notifications/Count unread messages";
+    const auto previous = preferences.value(preference, true).toBool();
+    auto* counter = page->findChild<NativeSettingsRow*>("notificationRow_Count unread messages");
+    require(counter && counter->isEnabled(), "Actual unread counter control missing");
+    counter->click();
+    require(preferences.value(preference, true).toBool() == !previous,
+        "Translated counter changed its persistent preference identity");
+    actions.close_all();
+    page = actions.open_notifications(false);
+    counter = page ? page->findChild<NativeSettingsRow*>("notificationRow_Count unread messages") : nullptr;
+    auto* toggle = counter ? counter->findChild<QPushButton*>() : nullptr;
+    require(counter && toggle && toggle->isChecked() == !previous,
+        "Translated notification preference did not survive reopening");
+    counter->click();
+    require(preferences.value(preference, true).toBool() == previous,
+        "Notification language preference restore failed");
+    require(read(folder.filePath("language-resources.json")) == cache,
+        "Notification operations modified the admitted language cache");
+    write(folder.filePath("language-notifications-witness.json"), QJsonDocument(QJsonObject{
+        {"passed", true}, {"captions", checked}, {"source_key_count", checked.size()},
+        {"volume_supported", NotificationSoundPlayer::volume_supported()},
+        {"real_service_folder", true}, {"preference_identity_preserved", true},
+        {"cache_unchanged", true}, {"system_volume_changed", false},
+        {"preview_capability_still_disabled", true}}).toJson());
+    actions.close_all();
+}
+
 
 void verify_media_language(const LanguagePacksSmokeActions& actions, const QDir& folder) {
     require(bool(actions.open_media), "Media language action missing");
@@ -894,6 +982,10 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
                 || scenario == "media-fallback" || scenario == "media-empty") {
             verify_media_language(actions, folder);
         }
+        if (scenario == "notifications" || scenario == "notifications-base"
+                || scenario == "notifications-fallback" || scenario == "notifications-empty") {
+            verify_notification_language(actions, folder);
+        }
         if (scenario == "plurals") {
             verify_plurals(actions, folder);
         }
@@ -1074,7 +1166,9 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
         require(scenario == "success" || scenario == "english" || scenario == "update"
             || scenario == "update-base" || scenario == "update-full" || scenario == "tags" || scenario == "plurals"
             || scenario == "media" || scenario == "media-base"
-            || scenario == "media-fallback" || scenario == "media-empty",
+            || scenario == "media-fallback" || scenario == "media-empty"
+            || scenario == "notifications" || scenario == "notifications-base"
+            || scenario == "notifications-fallback" || scenario == "notifications-empty",
             "Unknown owned language scenario");
         require(choose_language(true) && actions.host->property("languageRestartRequested").toBool()
             && QFileInfo::exists(folder.filePath("language-restart-request.json")),

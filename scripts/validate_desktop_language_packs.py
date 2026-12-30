@@ -74,6 +74,74 @@ SUGGESTION_CASES = (
 )
 CASES += SUGGESTION_CASES
 
+NOTIFICATION_CASES = (
+    "notifications", "notifications-base", "notifications-fallback", "notifications-empty",
+)
+CASES += NOTIFICATION_CASES
+# Deliberately distinct owned test strings, not a shipped translation catalogue.
+NOTIFICATION_CAPTIONS = {
+    "lng_settings_section_notify": [
+        "Notifications and Sounds",
+        "通知设置：1"
+    ],
+    "lng_settings_notify_global": [
+        "Global settings",
+        "通知设置：2"
+    ],
+    "lng_settings_desktop_notify": [
+        "Desktop notifications",
+        "通知设置：3"
+    ],
+    "lng_settings_master_volume_notifications": [
+        "Volume",
+        "通知设置：4"
+    ],
+    "lng_settings_sound_allowed": [
+        "Allow sound",
+        "通知设置：5"
+    ],
+    "lng_settings_alert_windows": [
+        "Flash the taskbar icon",
+        "通知设置：6"
+    ],
+    "lng_settings_notify_title": [
+        "Notifications for chats",
+        "通知设置：7"
+    ],
+    "lng_settings_badge_title": [
+        "Badge counter",
+        "通知设置：8"
+    ],
+    "lng_settings_include_muted": [
+        "Include muted chats in unread count",
+        "通知设置：9"
+    ],
+    "lng_settings_include_muted_folders": [
+        "Include muted chats in folder counters",
+        "通知设置：10"
+    ],
+    "lng_settings_count_unread": [
+        "Count unread messages",
+        "通知设置：11"
+    ],
+    "lng_settings_events_title": [
+        "Events",
+        "通知设置：12"
+    ],
+    "lng_settings_events_joined": [
+        "Contact joined Telegram",
+        "通知设置：13"
+    ],
+    "lng_settings_events_pinned": [
+        "Pinned messages",
+        "通知设置：14"
+    ],
+    "lng_settings_notifications_calls_title": [
+        "Calls",
+        "通知设置：15"
+    ]
+}
+
 MEDIA_CASES = ("media", "media-base", "media-fallback", "media-empty")
 CASES += MEDIA_CASES
 MEDIA_CAPTIONS = {
@@ -783,6 +851,24 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
     )
     (ui / "language-case").write_text(case, encoding="utf-8")
     value = publication()
+    if case in NOTIFICATION_CASES:
+        english = {key: captions[0] for key, captions in NOTIFICATION_CAPTIONS.items()}
+        translated = {key: captions[1] for key, captions in NOTIFICATION_CAPTIONS.items()}
+        for pack in value["packs"]:
+            for key in NOTIFICATION_CAPTIONS:
+                pack["strings"].pop(key, None)
+        expected_notifications = english if case == "notifications-fallback" else translated.copy()
+        if case != "notifications-fallback":
+            target = value["packs"][0 if case == "notifications-base" else 1]["strings"]
+            target.update(translated)
+            if case == "notifications-empty":
+                for key in ("lng_settings_notify_global", "lng_settings_desktop_notify"):
+                    target[key] = ""
+                    expected_notifications[key] = ""
+        (ui / "language-notifications-expected.json").write_text(
+            json.dumps(expected_notifications, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+
     if case in MEDIA_CASES:
         english = {key: captions[0] for key, captions in MEDIA_CAPTIONS.items()}
         translated = {key: captions[1] for key, captions in MEDIA_CAPTIONS.items()}
@@ -933,7 +1019,7 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
             if case in {
                 "success", "english", "update", "update-base", "update-full", "tags", "plurals",
                 "public-success", "public-legacy",
-                *MEDIA_CASES,
+                *MEDIA_CASES, *NOTIFICATION_CASES,
             }:
                 assert report["restart"] is not None, "Actual replacement observation missing"
                 expected = "en" if case == "english" else "zh-CN"
@@ -956,6 +1042,24 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                     tags = json.loads((ui / "language-tags-witness.json").read_text(encoding="utf-8"))
                     assert tags["passed"] and tags["service_available"]
                     assert (ui / "language-business-date-tags.png").is_file()
+                if case in NOTIFICATION_CASES:
+                    notifications = json.loads(
+                        (ui / "language-notifications-witness.json").read_text(encoding="utf-8"))
+                    expected_notifications = json.loads(
+                        (ui / "language-notifications-expected.json").read_text(encoding="utf-8"))
+                    assert notifications["passed"] and notifications["real_service_folder"]
+                    assert notifications["preference_identity_preserved"] and notifications["cache_unchanged"]
+                    assert not notifications["system_volume_changed"]
+                    assert notifications["preview_capability_still_disabled"]
+                    if not notifications["volume_supported"]:
+                        expected_notifications.pop("lng_settings_master_volume_notifications")
+                    assert notifications["source_key_count"] == len(expected_notifications)
+                    assert {row["key"] for row in notifications["captions"]} == set(expected_notifications)
+                    for row in notifications["captions"]:
+                        assert row["text"] == expected_notifications[row["key"]]
+                        assert row["explicit_empty"] == (row["text"] == "") and row["glyphs_renderable"]
+                    assert (ui / "language-notifications-settings.png").is_file()
+                    witness["notification_source_bindings"] = notifications
                 if case in MEDIA_CASES:
                     media = json.loads(
                         (ui / "language-media-witness.json").read_text(encoding="utf-8"))

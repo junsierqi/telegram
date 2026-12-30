@@ -33408,9 +33408,21 @@ protected:
         refresh_project_notification_rules();
         using desktop_ui::NativeNotificationPreview; using desktop_ui::NativeNotificationTypeRow;
         using desktop_ui::NativeNotificationPosition; using desktop_ui::NativeNotificationCountSlider; using desktop_ui::NativeSlideWrap;
-        auto sheet=native_settings_sheet("Notifications and Sounds","notificationSettingsModal",580);
+        auto sheet = native_settings_sheet(
+            desktop_ui::native_language_text("lng_settings_section_notify", "Notifications and Sounds"),
+            "notificationSettingsModal", 580);
         const bool fixture=client_ && desktop_ui::is_preview_backend(*client_);
         const auto title=&DesktopWindow::native_notification_section_title;
+        const auto source_title = [](QVBoxLayout* body, const char* key, const char* original) {
+            native_notification_section_title(body, desktop_ui::native_language_text(key, original));
+            body->itemAt(body->count() - 1)->widget()->setObjectName(QString::fromLatin1(key));
+        };
+        const auto source_section = [source_title](QVBoxLayout* body, const char* key, const char* original) {
+            body->addSpacing(12);
+            body->addWidget(new NativeSettingsDivider());
+            body->addSpacing(12);
+            source_title(body, key, original);
+        };
         const auto section=[title](QVBoxLayout* body,const QString& text) { body->addSpacing(12); body->addWidget(new NativeSettingsDivider()); body->addSpacing(12); title(body,text); };
         const auto toggle=[this](QVBoxLayout* body,const QString& text,const QString& key,const QString& icon=QString(),bool available=true) {
             auto* row=new NativeSettingsToggleRow(text); row->setObjectName("notificationRow_"+key.section('/',-1));
@@ -33419,16 +33431,23 @@ protected:
             if(!available) row->setToolTip("This preference is not supported by your account service yet.");
             QObject::connect(row->toggleButton(),&QPushButton::toggled,row,[this,key](bool checked) { QSettings().setValue(key,checked); if(key=="notifications/Include muted chats in unread count" || key=="notifications/Count unread messages") refresh_account_unread_badges(); }); body->addWidget(row); return row->toggleButton();
         };
-        sheet.body->addSpacing(14); title(sheet.body,"Global settings");
-        auto* desktop=toggle(sheet.body,"Desktop notifications","notifications/Desktop notifications","notifications");
-        toggle(sheet.body,"Flash the taskbar icon","notifications/Flash the taskbar icon","notify_flash");
-        auto* sound = toggle(sheet.body, "Allow sound", "notifications/Play a sound", "unmute");
+        sheet.body->addSpacing(14);
+        source_title(sheet.body, "lng_settings_notify_global", "Global settings");
+        auto* desktop = toggle(sheet.body,
+            desktop_ui::native_language_text("lng_settings_desktop_notify", "Desktop notifications"),
+            "notifications/Desktop notifications", "notifications");
+        toggle(sheet.body,
+            desktop_ui::native_language_text("lng_settings_alert_windows", "Flash the taskbar icon"),
+            "notifications/Flash the taskbar icon", "notify_flash");
+        auto* sound = toggle(sheet.body,
+            desktop_ui::native_language_text("lng_settings_sound_allowed", "Allow sound"),
+            "notifications/Play a sound", "unmute");
         if (fixture || desktop_ui::NotificationSoundPlayer::volume_supported()) {
             auto* volume_body = new QWidget();
             auto* volume_layout = new QVBoxLayout(volume_body);
             volume_layout->setContentsMargins(0, 0, 0, 0);
             volume_layout->setSpacing(0);
-            title(volume_layout, "Volume");
+            source_title(volume_layout, "lng_settings_master_volume_notifications", "Volume");
             auto* volume_row = new QHBoxLayout();
             volume_row->setContentsMargins(21, 7, 21, 4);
             volume_row->setSpacing(8);
@@ -33485,7 +33504,7 @@ protected:
         auto* previewWrap=new NativeSlideWrap(preview); auto* dividerWrap=new NativeSlideWrap(new NativeSettingsDivider()); previewWrap->setShown(desktop->isChecked(),false); dividerWrap->setShown(!desktop->isChecked(),false); sheet.body->addWidget(previewWrap); sheet.body->addWidget(dividerWrap); sheet.body->addSpacing(9);
         QObject::connect(desktop,&QPushButton::toggled,sheet.dialog,[this,previewWrap,dividerWrap](bool enabled) { previewWrap->setShown(enabled); dividerWrap->setShown(!enabled); if(!enabled) { const auto windows=desktop_notices_; desktop_notices_.clear(); for(const auto& window:windows) if(window) window->close(); } });
         QObject::connect(preview,&NativeNotificationPreview::viewChanged,sheet.dialog,[this](bool name,bool text) { QSettings().setValue("notifications/Show sender names",name); QSettings().setValue("notifications/Show message previews",text); refresh_native_notification_displays(); });
-        title(sheet.body,"Notifications for chats");
+        source_title(sheet.body, "lng_settings_notify_title", "Notifications for chats");
         for(const auto& spec:QList<QStringList>{{"Private Chats","Private chats","profile"},{"Groups","Groups","group"},{"Channels","Channels","channel"},{"Reactions","Reactions","notify_reactions"}}) {
             const QString key=spec[1]=="Reactions" ? QStringLiteral("preview/notifications/Reactions") : "notifications/"+spec[1];
             auto* check=new NightModeToggle(); check->setChecked(spec[1]=="Reactions" ? QSettings().value(key,true).toBool() : notification_category_enabled(spec[1])); check->setAccessibleName(spec[0]);
@@ -33587,12 +33606,22 @@ protected:
                 child.body->addStretch(); present_dialog(child.dialog);
             });
         }
-        section(sheet.body,"Events"); toggle(sheet.body,"Contact joined Telegram","notifications/Contact joined Telegram","notify_invite",fixture); toggle(sheet.body,"Pinned messages","notifications/Pinned messages","pin");
-        section(sheet.body,"Calls"); add_native_accept_calls_row(sheet.body, true, sheet.dialog);
-        section(sheet.body, "Badge counter");
-        toggle(sheet.body, "Include muted chats in unread count", "notifications/Include muted chats in unread count");
+        source_section(sheet.body, "lng_settings_events_title", "Events");
+        toggle(sheet.body,
+            desktop_ui::native_language_text("lng_settings_events_joined", "Contact joined Telegram"),
+            "notifications/Contact joined Telegram", "notify_invite", fixture);
+        toggle(sheet.body,
+            desktop_ui::native_language_text("lng_settings_events_pinned", "Pinned messages"),
+            "notifications/Pinned messages", "pin");
+        source_section(sheet.body, "lng_settings_notifications_calls_title", "Calls");
+        add_native_accept_calls_row(sheet.body, true, sheet.dialog);
+        source_section(sheet.body, "lng_settings_badge_title", "Badge counter");
+        toggle(sheet.body,
+            desktop_ui::native_language_text("lng_settings_include_muted", "Include muted chats in unread count"),
+            "notifications/Include muted chats in unread count");
         if (!native_chat_folders().empty()) {
-            auto* row = new NativeSettingsToggleRow("Include muted chats in folder counters");
+            auto* row = new NativeSettingsToggleRow(desktop_ui::native_language_text(
+                "lng_settings_include_muted_folders", "Include muted chats in folder counters"));
             row->setObjectName("notificationFolderCounterRow");
             auto* check = row->toggleButton();
             check->setObjectName("notificationFolderCounterToggle");
@@ -33637,7 +33666,9 @@ protected:
                     refresh_account_unread_badges();
                 });
         }
-        toggle(sheet.body, "Count unread messages", "notifications/Count unread messages");
+        toggle(sheet.body,
+            desktop_ui::native_language_text("lng_settings_count_unread", "Count unread messages"),
+            "notifications/Count unread messages");
         section(sheet.body,"System integration"); auto* native=toggle(sheet.body,"Use Windows notifications","preview/notifications/native",{},fixture); native->setChecked(fixture && QSettings().value("preview/notifications/native",false).toBool());
         auto* advanced=new QWidget(); auto* advancedBody=new QVBoxLayout(advanced); advancedBody->setContentsMargins(0,0,0,0); advancedBody->setSpacing(0);
         toggle(advancedBody,"Respect system Focus mode","preview/notifications/focus",{},fixture);
@@ -58353,6 +58384,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 setProperty("languageMediaFixture", true);
                 show_media_preferences_dialog();
                 return qobject_cast<QDialog*>(first_top_level("mediaPreferencesModal"));
+            };
+            actions.open_notifications = [this, close = actions.close_all](bool with_folder) {
+                close();
+                if (with_folder) {
+                    const auto current = client_->get_chat_folders();
+                    if (!current.ok || !current.folders.empty()) {
+                        throw std::runtime_error("Notification language folder fixture was not empty");
+                    }
+                    backend::ChatFolder folder;
+                    folder.id = "language-notifications";
+                    folder.name = "Language";
+                    folder.included = {"conv_alice_bob"};
+                    const auto saved = client_->set_chat_folders(current.revision, {folder});
+                    if (!saved.ok || !apply_project_chat_folders(saved)) {
+                        throw std::runtime_error("The real notification language folder could not be saved");
+                    }
+                }
+                show_native_notifications_page();
+                return qobject_cast<QDialog*>(first_top_level("notificationSettingsModal"));
             };
             actions.open_away = [this, close = actions.close_all] {
                 close();
