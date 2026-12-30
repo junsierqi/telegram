@@ -65280,11 +65280,40 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto target_url = qstr(peer_links.links[0].url);
                 require(messages_->focusMessage(qstr(shared.message_id)), "the received Business row cannot be focused");
                 QPoint target(-1, -1);
-                for (int y = 0; y < messages_->viewport()->height() && target.x() < 0; y += 3) {
-                    for (int x = 0; x < messages_->viewport()->width(); x += 4) {
-                        if (messages_->business_chat_link_at(QPoint(x, y)) == target_url) {
-                            target = QPoint(x, y);
-                            break;
+                // The focused message gives an actual visible row, not a data-only link target.
+                const auto target_message_id = qstr(shared.message_id);
+                const auto* message_model = messages_->model();
+                for (int model_row = 0; model_row < message_model->rowCount(); ++model_row) {
+                    const auto row_index = message_model->index(model_row, 0);
+                    if (row_index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()
+                            != target_message_id) {
+                        continue;
+                    }
+                    const auto visible_row = messages_->visualRect(row_index).intersected(
+                        messages_->viewport()->rect());
+                    if (!visible_row.isEmpty()) {
+                        for (int y = 0; y < messages_->viewport()->height() && target.x() < 0; y += 3) {
+                            if (y < visible_row.top() || y > visible_row.bottom()) {
+                                continue;
+                            }
+                            for (int x = 0; x < messages_->viewport()->width(); x += 4) {
+                                if (messages_->business_chat_link_at(QPoint(x, y)) == target_url) {
+                                    target = QPoint(x, y);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                // Keep the original full-viewport search if the row-first pass has no hit.
+                if (target.x() < 0) {
+                    for (int y = 0; y < messages_->viewport()->height() && target.x() < 0; y += 3) {
+                        for (int x = 0; x < messages_->viewport()->width(); x += 4) {
+                            if (messages_->business_chat_link_at(QPoint(x, y)) == target_url) {
+                                target = QPoint(x, y);
+                                break;
+                            }
                         }
                     }
                 }
