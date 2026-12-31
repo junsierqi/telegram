@@ -167,7 +167,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
 
     def fail_first_replacement_end(call_id, actor, device_id, *, session_id=""):
         record = app.state.calls.get(call_id)
-        if (args.require_native_audio and not replacement_end_failures and record is not None
+        if (replacement_create_attempts and not replacement_end_failures and record is not None
                 and actor == record.caller_user_id == "u_alice" and record.state == "accepted"):
             replacement_end_failures.append(call_id)
 
@@ -185,7 +185,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
 
     def fail_first_conference_departure(actor, session_id, conference_id):
         record = app.state.conferences.get(conference_id)
-        if (args.require_native_audio and not conference_leave_failures and actor == "u_alice"
+        if (replacement_create_attempts and not conference_leave_failures and actor == "u_alice"
                 and record is not None and record.title == "Replacement conference fixture"):
             assert app.conference_service.member_session_active(conference_id, actor, session_id)
             conference_leave_failures.append(conference_id)
@@ -199,7 +199,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     def fail_first_invitation_decline(actor, session_id, invitation_id, reason):
         invitation = app.state.conference_invitations.get(invitation_id)
         record = app.state.conferences.get(invitation.conference_id) if invitation else None
-        if (args.require_native_audio and not invitation_decline_failures and actor == "u_alice"
+        if (replacement_create_attempts and not invitation_decline_failures and actor == "u_alice"
                 and record is not None and record.title == "Invitation switch ringing fixture"):
             invitation_decline_failures.append(invitation_id)
             raise ServiceError(ErrorCode.UNKNOWN, "Could not decline the current call. Try again.")
@@ -447,15 +447,18 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     app.contacts_service.list = delayed_contacts
     server = ThreadedControlPlaneServer(("127.0.0.1", 0), app)
     dropped_call_replies = drop_first_call_reply(server)
-    dropped_end_replies = drop_first_call_reply(server, state="ended") if args.require_native_audio else []
-    deferred_join_replies = (defer_first_conference_reply(server, title="Replacement conference fixture")
-                             if args.require_native_audio else [])
-    dropped_conference_departures = (drop_first_conference_departure_reply(
-        server, actor_user_id="u_alice", title="Replacement conference fixture")
-        if args.require_native_audio else [])
-    dropped_invitation_declines = (drop_first_conference_decline_reply(
-        server, actor_user_id="u_alice", invitation_ids=invitation_decline_failures)
-                                  if args.require_native_audio else [])
+    # Install before TCP handlers are created. The optional flag requires support;
+    # the actual owned replacement flow determines when its faults are active.
+    dropped_end_replies = drop_first_call_reply(
+        server, state="ended", enabled=lambda: bool(replacement_create_attempts)
+    )
+    deferred_join_replies = defer_first_conference_reply(server, title="Replacement conference fixture")
+    dropped_conference_departures = drop_first_conference_departure_reply(
+        server, actor_user_id="u_alice", title="Replacement conference fixture"
+    )
+    dropped_invitation_declines = drop_first_conference_decline_reply(
+        server, actor_user_id="u_alice", invitation_ids=invitation_decline_failures
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     relay_thread = threading.Thread(target=relay.serve_forever, daemon=True)
     thread.start()
@@ -1084,7 +1087,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert recovered_call.request_id and recovered_call.state == "ended"
             assert sum(record.request_id == recovered_call.request_id for record in app.state.calls.values()) == 1
             print("[ok ] desktop recovered a committed outgoing call after its TCP reply was lost")
-            if args.require_native_audio:
+            if args.require_native_audio or native_audio:
                 assert call_membership and call_heartbeats and hidden_call_connected
                 assert call_replacement and replacement_create_attempts == [False, True, False, True, False]
                 assert replacement_end_failures == dropped_end_replies and len(dropped_end_replies) == 1
@@ -1117,6 +1120,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
 
                 assert any(actor == "u_alice" and app.state.calls[call_id].caller_session_id == session_id
                            for call_id, actor, session_id in call_heartbeats)
+            if args.require_native_audio:
                 assert native_audio, "Windows desktop audio support was required for this run"
                 assert conference_links and conference_create and conference_share, "Windows did not complete the conference entry workflows"
                 assert native_video, "Windows desktop video support was required for this run"

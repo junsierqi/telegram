@@ -244,6 +244,7 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_call_fixture_activation.py": "--evidence-dir",
     "validate_desktop_proxy_runtime.py": "--evidence-dir",
     "validate_business_bot_chats.py": "--evidence-dir",
     "validate_desktop_stars_history.py": "--evidence-dir",

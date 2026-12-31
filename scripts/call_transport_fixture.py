@@ -1,6 +1,7 @@
 """Drop one committed phone-call reply on an owned test server."""
 from __future__ import annotations
 
+from collections.abc import Callable
 import json
 import threading
 from typing import Any
@@ -8,8 +9,13 @@ from typing import Any
 from scripts.validate_connection_resume import drop_first_reply as _drop_first_reply
 
 
-def drop_first_call_reply(server: Any, *, state: str = "ringing") -> list[str]:
+def drop_first_call_reply(
+    server: Any, *, state: str = "ringing", enabled: Callable[[], bool] | None = None
+) -> list[str]:
+    """Drop once when enabled; an inactive gate never consumes the first reply."""
     def matches(envelope):
+        if enabled is not None and not enabled():
+            return False
         payload = envelope.get("payload", {})
         return (envelope.get("type") == "call_state"
                 and not envelope.get("correlation_id", "").startswith("push_")
