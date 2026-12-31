@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from base64 import b64decode
+from contextlib import ExitStack
 import hashlib
 import io
 import json
@@ -28,6 +29,7 @@ sys.path.insert(0, str(REPO))
 
 from scripts._desktop_runtime import require_qt_core
 from scripts.validate_connection_resume import Peer
+from scripts.validate_proxy_transport import relay as owned_proxy_relay
 from scripts.personal_channel_faults import personal_channel_faults
 from scripts.validate_sticker_library import DOCUMENT, WEBP, upload_sticker
 from scripts.validation_media import upload_document
@@ -374,7 +376,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         if (message.get("type") == "account_settings_update_request"
                 and message.get("actor_user_id") == "u_alice"
                 and message.get("payload", {}).get("proxy_host") == "127.0.0.1"
-                and message.get("payload", {}).get("proxy_port") == 1080):
+                and message.get("payload", {}).get("proxy_port") == owned_proxy_port):
             proxy_mode_frames.append((
                 str(message["payload"].get("proxy_mode", "")),
                 str(response.get("type", "")),
@@ -458,7 +460,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     relay_thread = threading.Thread(target=relay.serve_forever, daemon=True)
     thread.start()
     relay_thread.start()
+    proxy_context = ExitStack()
     try:
+        owned_proxy = proxy_context.enter_context(owned_proxy_relay(
+            server.server_address, "socks-auth-fragment", True))
+        owned_proxy_port = owned_proxy.server_address[1]
         audio_buffer = io.BytesIO()
         with wave.open(audio_buffer, "wb") as audio:
             audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
@@ -538,6 +544,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 if args.qt_bin:
                     env["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
                     env["QML_IMPORT_PATH"] = str(qt_bin.parent / "qml")
+            env["TELEGRAM_WORKFLOW_PROXY_PORT"] = str(owned_proxy_port)
             env["TELEGRAM_WORKFLOW_FACTOR"] = generate_totp_code(fixture_secret)
             env["TELEGRAM_WORKFLOW_FACTOR_SECRET"] = fixture_secret
             env["TELEGRAM_WORKFLOW_WRONG_FACTOR"] = next(
@@ -1243,7 +1250,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.account_settings["u_alice"]["group_invite_always_allow_user_ids"] == ["u_bob"]
         assert restored.account_settings["u_alice"]["proxy_mode"] == "custom"
         assert restored.account_settings["u_alice"]["proxy_host"] == "127.0.0.1"
-        assert restored.account_settings["u_alice"]["proxy_port"] == 1080
+        assert restored.account_settings["u_alice"]["proxy_port"] == owned_proxy_port
         assert restored.contact_aliases["u_alice"][friend_id] == "Personal contact alias"
         assert similar_contact_id not in restored.contacts["u_alice"]
         assert restored.contact_notes["u_alice"][friend_id]["text"] == "Private desktop contact note"
@@ -1582,12 +1589,15 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=3)
-        relay.shutdown()
-        relay.server_close()
-        relay_thread.join(timeout=3)
+        try:
+            proxy_context.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+            relay.shutdown()
+            relay.server_close()
+            relay_thread.join(timeout=3)
 
 
 if __name__ == "__main__":

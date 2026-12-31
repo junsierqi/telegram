@@ -38,6 +38,7 @@ SOURCE_REFERENCE = {
 REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
+    "validate_desktop_proxy_runtime.py": "app_desktop",
     "validate_desktop_story_album_sharing.py": "app_desktop",
     "validate_desktop_business_link_sharing.py": "app_desktop",
     "validate_desktop_invitation_link_sharing.py": "app_desktop",
@@ -181,6 +182,7 @@ SOURCE_MANIFEST_CONSUMERS = {
 
 # Named baseline variants; their other modes remain separate acceptance cases.
 EXTRA_ARGUMENTS = {
+    "validate_desktop_proxy_runtime.py": ["--expected-qt-version", "6.11.3"],
     "validate_desktop_story_management.py": ["--case", "delete", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_story_archive.py": ["--case", "post", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_story_recent.py": ["--case", "photo", "--storage", "sqlite", "--theme", "light"],
@@ -242,6 +244,7 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_desktop_proxy_runtime.py": "--evidence-dir",
     "validate_business_bot_chats.py": "--evidence-dir",
     "validate_desktop_stars_history.py": "--evidence-dir",
     "validate_desktop_join_requests.py": "--evidence-dir",
@@ -381,6 +384,7 @@ EVIDENCE_ARGUMENTS = {
 }
 
 REQUIRED_QT = {
+    "validate_desktop_proxy_runtime.py",
     "validate_desktop_stars_history.py",
     "validate_desktop_join_requests.py",
     "validate_desktop_story_album_sharing.py",
@@ -443,6 +447,7 @@ REQUIRED_QT = {
 }
 
 QT_ARGUMENTS = {
+    "validate_desktop_proxy_runtime.py",
     "validate_desktop_stars_history.py",
     "validate_desktop_join_requests.py",
     "validate_desktop_story_album_sharing.py",
@@ -532,6 +537,8 @@ QT_ARGUMENTS = {
 }
 
 COMMAND_TIMEOUTS = {
+    # Four owned service/proxy pairs, each with three desktop processes.
+    "validate_desktop_proxy_runtime.py": 600,
     # Two durable storage runs; each native child keeps its 120-second limit.
     "validate_desktop_join_requests.py": 300,
     # Portable matrices contain 66/444 storage-cases; SDK children keep their own 120-second limits.

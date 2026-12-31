@@ -58,6 +58,12 @@ public:
     }
     std::function<backend::AckResult(const std::string&, const std::string&, const std::string&)>
         draft_save_fixture;
+    backend::ConversationReadResult mark_read_with_state(const std::string& peer,
+            const std::string& message) override {
+        return read_fixture ? read_fixture(peer, message)
+            : transport::ControlPlaneClient::mark_read_with_state(peer, message);
+    }
+    std::function<backend::ConversationReadResult(const std::string&, const std::string&)> read_fixture;
     int disconnects = 0;
 
 private:
@@ -457,6 +463,119 @@ void draft_hook_self_reset() {
                 && !entry->session()->store().has_dirty_local_drafts(),
             "Self-reset hooks invalidated their running callback or the exact ACK");
 }
+void seed_pending_transport(desktop::AccountRuntimes& registry,
+        const std::shared_ptr<desktop::AccountRuntime>& entry, const std::shared_ptr<IdentityBackend>& api) {
+    backend::SyncResult snapshot;
+    snapshot.ok = true;
+    backend::SyncedConversation peer;
+    peer.conversation_id = "queued-peer";
+    peer.unread_count = 1;
+    backend::SyncedMessage message;
+    message.message_id = "queued-tail";
+    message.sender_user_id = "fixture-other-actor";
+    message.text = "Declared queued read target";
+    peer.messages.push_back(message);
+    snapshot.conversations.push_back(peer);
+    entry->session()->store().apply_sync(snapshot);
+    entry->setProperty("proxyReconnectWorking", true);
+    require(registry.queue_drafts(api, {{"queued-peer", {"queued-peer", "queued draft", "", 0, {}}}}),
+        "Paused transport did not retain a draft intent");
+    require(registry.queue_read(api, "queued-peer", "queued-tail"),
+        "Paused transport did not retain the observed read target");
+    require(entry->transport_idle() && !entry->drafts_idle() && !entry->reads_idle(),
+        "Queued intentions were confused with active transport workers");
+}
+
+void queued_same_session_replacement() {
+    desktop::AccountRuntimes registry;
+    const auto api = provider(0);
+    const auto entry = admit(registry, 0, api);
+    seed_pending_transport(registry, entry, api);
+    api->disconnect();
+    const auto incoming = provider(0);
+    std::atomic<int> drafts = 0;
+    std::atomic<int> reads = 0;
+    incoming->draft_save_fixture = [&](const auto& peer, const auto& value, const auto&) {
+        require(peer == "queued-peer" && value == "queued draft", "Replacement changed the queued draft");
+        ++drafts;
+        backend::AckResult result;
+        result.ok = true;
+        return result;
+    };
+    incoming->read_fixture = [&](const auto& peer, const auto& message) {
+        require(peer == "queued-peer" && message == "queued-tail", "Replacement changed the observed read target");
+        ++reads;
+        backend::ConversationReadResult result;
+        result.ok = true;
+        result.conversation_id = peer;
+        result.last_read_message_id = message;
+        result.unread_state = backend::ConversationUnreadState{peer, incoming->user_id(), 0, 1, message};
+        return result;
+    };
+    desktop::AccountActivation activation;
+    activation.provider = incoming;
+    activation.authentication = entry->session()->authentication();
+    activation.connection = entry->connection();
+    std::unique_ptr<desktop::PreparedAccountSession> prepared;
+    const auto replacement = registry.adopt(key(0), activation, entry->session()->fork_view(), prepared);
+    require(replacement && replacement != entry && wait_for_runtime([&] {
+        return replacement->drafts_idle() && replacement->reads_idle();
+    }) && drafts == 1 && reads == 1 && !replacement->session()->store().has_dirty_local_drafts(),
+        "Same-session offline replacement lost or duplicated queued drafts/reads");
+    require(!entry->session()->owns_identity() && replacement->session()->read_target("queued-peer").empty(),
+        "Replacement retained the old authority or did not settle its exact read receipt");
+}
+
+void queued_foreign_session_isolation() {
+    for (const bool foreign_actor : {false, true}) {
+        desktop::AccountRuntimes registry;
+        const auto api = provider(0);
+        const auto entry = admit(registry, 0, api);
+        seed_pending_transport(registry, entry, api);
+        api->disconnect();
+        const auto incoming = foreign_actor ? provider(1) : provider(0, 1);
+        std::atomic<int> writes = 0;
+        incoming->draft_save_fixture = [&](const auto&, const auto&, const auto&) {
+            ++writes;
+            return backend::AckResult{};
+        };
+        incoming->read_fixture = [&](const auto&, const auto&) {
+            ++writes;
+            return backend::ConversationReadResult{};
+        };
+        const auto replacement = admit(registry, 0, incoming);
+        require(replacement && replacement->drafts_idle() && replacement->reads_idle()
+            && !replacement->session()->store().has_dirty_local_drafts() && writes == 0,
+            "Queued intentions crossed an actor or saved-session boundary");
+    }
+}
+
+void in_flight_same_session_refusal() {
+    desktop::AccountRuntimes registry;
+    const auto api = provider(0);
+    const auto entry = admit(registry, 0, api);
+    const auto release = std::make_shared<std::atomic<bool>>(false);
+    const auto calls = std::make_shared<std::atomic<int>>(0);
+    api->draft_save_fixture = [release, calls](const auto&, const auto&, const auto&) {
+        ++*calls;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!release->load() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        backend::AckResult result;
+        result.ok = true;
+        return result;
+    };
+    require(registry.queue_drafts(api, {{"private", {"private", "active draft", "", 0, {}}}})
+        && wait_for_runtime([&] { return calls->load() == 1; }) && !entry->transport_idle(),
+        "Declared draft worker did not enter its active boundary");
+    const auto incoming = provider(0);
+    require(!admit(registry, 0, incoming) && registry.find(key(0)) == entry && entry->session()->valid()
+        && incoming->disconnects == 0, "In-flight replacement took ownership or retired the active worker");
+    release->store(true);
+    require(wait_for_runtime([&] { return entry->transport_idle(); })
+        && bool(admit(registry, 0, incoming)), "Settled worker permanently blocked same-session recovery");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -478,6 +597,10 @@ int main(int argc, char** argv) {
         draft_persist_replacement();
         draft_settled_owner_deletion();
         draft_hook_self_reset();
+        queued_same_session_replacement();
+        queued_foreign_session_isolation();
+        in_flight_same_session_refusal();
+        std::cout << "[ok] account runtime queued transport3/3; declared identity/read/draft fixtures only" << std::endl;
         std::cout << "[ok] account runtime admission/resource/drafts15/15; declared identity and draft ACK fixtures, no real service claim\n";
         return 0;
     } catch (const std::exception& error) {

@@ -339,7 +339,7 @@ jobs:
         run: |
           set -o pipefail
           cmake --build build-linux --parallel 2 --target \
-            app_desktop app_mobile mobile_request_lifecycle_test \
+            app_desktop app_mobile desktop_proxy_connections_test mobile_request_lifecycle_test \
             local_download_index_test file_launch_policy_test download_history_test download_tasks_test \
             client_core json_parser_test app_desktop_store_test service_commands_test \
             story_management_test story_albums_test business_links_test language_pack_sdk_test language_resources_test portable_tls_test \
@@ -705,7 +705,7 @@ jobs:
             story_management_test story_albums_test business_links_test language_pack_sdk_test language_resources_test portable_tls_test \
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke \
-            app_desktop app_mobile 2>&1 | tee platform-build.log
+            app_desktop app_mobile desktop_proxy_connections_test 2>&1 | tee platform-build.log
           cmake --build build-macos --parallel 2 2>&1 | tee platform-all-build.log
 
       - name: Verify native conference media transport
@@ -983,7 +983,7 @@ jobs:
         shell: cmd
         run: >-
           cmake --build build --config Release --target client_core mark_all_read_test chat_folder_membership_test notification_policy_test pin_notification_policy_test message_mentions_test message_mentions_transport_test conversation_preferences_test read_acknowledgement_queue_test snapshot_read_state_test account_session_test notification_tones_test reaction_notifications_test notification_activity_test session_end_test session_resume_test json_parser_test app_desktop_store_test
-          app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
+          app_chat telegram_like_client remote_session_smoke app_desktop app_mobile desktop_proxy_connections_test
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
           service_commands_test lottie_animation_test app_desktop_prepared_archive_test
           language_pack_sdk_test language_resources_test story_management_test story_albums_test business_links_test

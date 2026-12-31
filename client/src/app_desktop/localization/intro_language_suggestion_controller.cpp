@@ -2,6 +2,7 @@
 
 #include "app_desktop/accounts/authentication_controller.h"
 #include "backend/chat_backend.h"
+#include "app_desktop/proxy/connection_policy.h"
 
 #include <QDialog>
 #include <QEvent>
@@ -16,12 +17,10 @@
 namespace telegram_like::client::app_desktop {
 namespace {
 
-bool connect_public_provider(backend::ChatBackend& provider, const AccountConnection& connection) {
-    return provider.user_id().empty() && provider.session_id().empty()
-        && (provider.is_connected() || (connection.tls
-            ? provider.connect_tls(connection.host, connection.port,
-                connection.insecure_skip_verify, connection.server_name)
-            : provider.connect(connection.host, connection.port)));
+bool connect_public_provider(const std::shared_ptr<backend::ChatBackend>& provider,
+        const AccountConnection& connection) {
+    return provider && provider->user_id().empty() && provider->session_id().empty()
+        && (provider->is_connected() || proxy::connect_desktop_provider(provider, connection).ok);
 }
 
 } // namespace
@@ -121,7 +120,7 @@ void IntroLanguageSuggestionController::load_directory() {
     options_.requests->run([provider, connection, previous, publisher, token, cancelled, epoch, request, guard] {
         backend::LanguageDirectoryResult result;
         try {
-            if (!cancelled->load() && epoch->load() == request && connect_public_provider(*provider, connection)) {
+            if (!cancelled->load() && epoch->load() == request && connect_public_provider(provider, connection)) {
                 result = provider->public_language_suggestion();
             }
         } catch (const std::exception&) {
@@ -182,7 +181,7 @@ void IntroLanguageSuggestionController::activate_suggestion() {
             const auto stopped = [cancelled, epoch, request] {
                 return cancelled->load() || epoch->load() != request;
             };
-            if (!stopped() && connect_public_provider(*provider, connection)) {
+            if (!stopped() && connect_public_provider(provider, connection)) {
                 result = fetch_public_language_resources(*provider, directory, code, publisher, stopped, previous);
             } else {
                 result.error_code = "transport_error";

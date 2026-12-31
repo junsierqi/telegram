@@ -140,17 +140,48 @@ std::shared_ptr<AccountRuntime> AccountRuntimes::adopt(const QString& key,
             bound && QString::fromStdString(bound->session()->key()) != key) {
         return {};
     }
+    const bool preserve_pending = existing && activation.authentication.ok && activation.provider
+        && activation.provider->user_id() == activation.authentication.user_id
+        && activation.provider->session_id() == activation.authentication.session_id
+        && existing->session()->authentication().user_id == activation.authentication.user_id
+        && existing->session()->authentication().session_id == activation.authentication.session_id
+        && existing->session()->store().account_scope() == canonical_view.account_scope()
+        && existing->connection().provider == activation.connection.provider
+        && existing->connection().host == activation.connection.host
+        && existing->connection().port == activation.connection.port
+        && existing->connection().tls == activation.connection.tls
+        && existing->connection().insecure_skip_verify == activation.connection.insecure_skip_verify
+        && existing->connection().server_name == activation.connection.server_name;
+    if (preserve_pending && !existing->transport_idle()) {
+        return {};
+    }
+    if (preserve_pending) {
+        const auto local_drafts = existing->session()->store().local_drafts();
+        for (const auto& [peer, local] : local_drafts) {
+            if (local.dirty) {
+                (void)canonical_view.stage_local_draft(local.draft);
+            }
+        }
+    }
     auto session = accounts::AccountSession::adopt(key.toStdString(), activation.provider,
                                                   activation.authentication, std::move(canonical_view));
     if (!session) {
         return {};
     }
+    auto pending_reads = preserve_pending ? std::move(existing->reads_) : sync::ReadAcknowledgementQueue{};
+    auto desired_drafts = preserve_pending ? std::move(existing->desired_drafts_)
+        : QHash<QString, backend::ConversationDraft>{};
+    auto pending_drafts = preserve_pending ? std::move(existing->pending_drafts_)
+        : QHash<QString, chat::LocalDraftState>{};
     erase(key, AccountRetirement::TransportReplacement);
     if (!eviction_key->isEmpty()) {
         erase(*eviction_key, AccountRetirement::CapacityEviction);
     }
     auto runtime = std::shared_ptr<AccountRuntime>(new AccountRuntime(std::move(session),
         activation.connection, activation.identifier));
+    runtime->reads_ = std::move(pending_reads);
+    runtime->desired_drafts_ = std::move(desired_drafts);
+    runtime->pending_drafts_ = std::move(pending_drafts);
     runtime->last_used_ = ++sequence_;
     accounts_.insert(key, runtime);
     const QPointer<AccountRuntimes> owner(this);
@@ -182,6 +213,12 @@ std::shared_ptr<AccountRuntime> AccountRuntimes::adopt(const QString& key,
                                                                const std::string& envelope) {
             async::QtRequestContext::post(token, [forward, type, envelope] { forward(type, envelope); });
         });
+    }
+    if (preserve_pending) {
+        (void)retry_drafts(activation.provider);
+        if (owner && owner->find(key) == runtime) {
+            owner->drain_reads(runtime);
+        }
     }
     return runtime;
 }
@@ -313,7 +350,8 @@ bool AccountRuntimes::retry_drafts(const std::shared_ptr<backend::ChatBackend>& 
 }
 
 void AccountRuntimes::drain_drafts(const std::shared_ptr<AccountRuntime>& runtime) {
-    if (runtime->draft_worker_active_ || runtime->pending_drafts_.isEmpty() || !runtime->session()->valid()) {
+    if (runtime->draft_worker_active_ || runtime->property("proxyReconnectWorking").toBool()
+            || runtime->pending_drafts_.isEmpty() || !runtime->session()->valid()) {
         return;
     }
     runtime->draft_worker_active_ = true;
@@ -382,7 +420,7 @@ bool AccountRuntimes::queue_read(const std::shared_ptr<backend::ChatBackend>& pr
 }
 
 void AccountRuntimes::drain_reads(const std::shared_ptr<AccountRuntime>& runtime) {
-    if (runtime->read_worker_active_) {
+    if (runtime->read_worker_active_ || runtime->property("proxyReconnectWorking").toBool()) {
         return;
     }
     runtime->read_retry_timer_->stop();

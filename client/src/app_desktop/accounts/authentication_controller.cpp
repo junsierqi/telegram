@@ -1,5 +1,7 @@
 #include "app_desktop/accounts/authentication_controller.h"
 
+#include "app_desktop/proxy/connection_policy.h"
+
 #include <QPointer>
 #include <algorithm>
 #include <chrono>
@@ -187,14 +189,17 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
         try {
             const auto& connection = request.connection;
             const auto api = work->provider;
-            const bool connected =
-                !work->cancelled.load() &&
-                (connection.tls ? api->connect_tls(connection.host, connection.port, connection.insecure_skip_verify,
-                                                   connection.server_name)
-                                : api->connect(connection.host, connection.port));
-            if (!connected) {
-                error_code = "transport_error";
-                error = "Could not connect to the account server. Try again.";
+            if (work->cancelled.load()) {
+                return;
+            }
+            const auto connected = proxy::connect_desktop_provider(api, connection);
+            if (work->cancelled.load()) {
+                api->disconnect();
+                return;
+            }
+            if (!connected.ok) {
+                error_code = connected.error_code.toStdString();
+                error = connected.error_message.toStdString();
             } else {
                 authentication = work->owns_new_credential
                     ? api->login_with_two_factor(request.identifier, request.password, request.device_id,
@@ -336,11 +341,8 @@ void AccountSignOutController::sign_out(std::shared_ptr<backend::ChatBackend> pr
                         return;
                     }
                     const auto& endpoint = work->connection;
-                    const auto connected = endpoint.tls
-                                               ? api->connect_tls(endpoint.host, endpoint.port,
-                                                                  endpoint.insecure_skip_verify, endpoint.server_name)
-                                               : api->connect(endpoint.host, endpoint.port);
-                    if (connected && !work->cancelled.load()) {
+                    const auto connected = proxy::connect_desktop_provider(api, endpoint);
+                    if (connected.ok && !work->cancelled.load()) {
                         api->start_heartbeat(10000);
                     }
                 }

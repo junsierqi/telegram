@@ -98,6 +98,8 @@
 #include "app_desktop/media/native_photo_content.h"
 #include "app_desktop/media/native_attachment_content.h"
 #include "app_desktop/accounts/authentication_controller.h"
+#include "app_desktop/proxy/connection_policy.h"
+#include "app_desktop/tests/proxy_runtime_smoke.h"
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/accounts/account_runtime.h"
 #include "app_desktop/accounts/account_window_registry.h"
@@ -561,6 +563,7 @@ struct Args {
     bool ui_download_transfer_smoke = false;
     bool ui_account_recovery_smoke = false;
     bool ui_account_runtime_smoke = false;
+    bool ui_proxy_runtime_smoke = false;
     bool ui_text_outbox_smoke = false;
     bool ui_photo_album_outbox_smoke = false;
     bool ui_photo_album_forward_smoke = false;
@@ -3970,6 +3973,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-proxy-runtime-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_proxy_runtime_smoke = true;
         } else if (arg == "--ui-recurring-schedule-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_recurring_schedule_smoke = true;
@@ -10889,7 +10895,9 @@ public:
                 if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_drawer || args_.preview_downloads || args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_stickers || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
             } else if (args_.ui_workflow_smoke) {
                 QTimer::singleShot(250, this, [this] {
-                    if (args_.ui_download_transfer_smoke) {
+                    if (args_.ui_proxy_runtime_smoke) {
+                        run_proxy_runtime_workflow_smoke();
+                    } else if (args_.ui_download_transfer_smoke) {
                         run_real_download_transfer_workflow_smoke();
                     } else if (args_.ui_archive_windows_smoke) {
                         run_archive_windows_workflow_smoke();
@@ -12923,6 +12931,16 @@ private:
         return new desktop_ui::NativeStoryFeedbackToast(kind,count,parent,bounds);
     }
 
+    void show_proxy_error(const QString& text, QWidget* context = nullptr) {
+        if (shutting_down_ || local_desktop_locked_) {
+            return;
+        }
+        show_native_toast(text, context && context->isVisible() ? context : nullptr, 5000);
+        if (native_toast_ && native_toast_->isVisible()) {
+            native_toast_->setProperty("proxyConnectionError", true);
+        }
+    }
+
     void show_native_toast(const QString& text, QWidget* context = nullptr, int duration = 1500,
                            int preferred_width = 0) {
         if (shutting_down_ || local_desktop_locked_ || !native_toast_
@@ -12930,6 +12948,7 @@ private:
             return;
         }
         native_toast_->setProperty("textDraftPolicyRequestId", QVariant{});
+        native_toast_->setProperty("proxyConnectionError", false);
         auto* feedbackOwner=context?context->window():this;for(auto* widget:feedbackOwner->findChildren<QWidget*>("storyFeedbackToast",Qt::FindDirectChildrenOnly))if(auto* toast=dynamic_cast<desktop_ui::NativeStoryFeedbackToast*>(widget))toast->dismissAnimated();
         if(native_toast_context_) native_toast_context_->removeEventFilter(this);
         QObject::disconnect(native_toast_context_destroyed_); native_toast_context_=context;
@@ -21877,9 +21896,10 @@ protected:
                                          : provider->update_email_address(str(address), verification, newPassword, secondFactor);
                 } else if (const auto api = backend::make_backend("project")) {
                     api->set_timeout_ms(7000);
-                    const bool connected = tls ? api->connect_tls(str(host), port, insecure, serverName)
-                                               : api->connect(str(host), port);
-                    if (connected) {
+                    const desktop_ui::AccountConnection connection{
+                        "project", str(host), port, tls, insecure, serverName};
+                    const auto connected = desktop_ui::proxy::connect_desktop_provider(api, connection);
+                    if (connected.ok) {
                         result = requestCode ? api->request_email_password_reset_code(str(address))
                                              : api->reset_email_password(str(address), verification, newPassword, secondFactor);
                     }
@@ -22030,6 +22050,9 @@ protected:
                 activate_account_window(existing);
             }
             return activated;
+        }
+        if (const auto previous = account_runtimes().find(account_runtime_key(activation))) {
+            activation.selected_conversation = previous->view.selected_peer;
         }
         retire_archive_window();
         if (login_dialog_) {
@@ -22675,10 +22698,12 @@ protected:
                     backend::AckResult result;
                     if (api) {
                         api->set_timeout_ms(7000);
-                        const auto connected = useTls
-                            ? api->connect_tls(str(target), servicePort, skipVerification, serverName)
-                            : api->connect(str(target), servicePort);
-                        if (connected) result = api->request_email_registration_code(str(email));
+                        const desktop_ui::AccountConnection connection{
+                            "project", str(target), servicePort, useTls, skipVerification, serverName};
+                        const auto connected = desktop_ui::proxy::connect_desktop_provider(api, connection);
+                        if (connected.ok) {
+                            result = api->request_email_registration_code(str(email));
+                        }
                         api->disconnect();
                     }
                     QMetaObject::invokeMethod(qApp, [completed, result = std::move(result)] { completed(result); },
@@ -39448,9 +39473,7 @@ protected:
                 try {
                     if (!state->cancelled->load()) {
                         const auto connected = !public_access || owner->is_connected()
-                            || (connection.tls ? owner->connect_tls(connection.host, connection.port,
-                                    connection.insecure_skip_verify, connection.server_name)
-                                               : owner->connect(connection.host, connection.port));
+                            || desktop_ui::proxy::connect_desktop_provider(owner, connection).ok;
                         if (connected && !state->cancelled->load()) {
                             result = public_access ? owner->public_languages() : owner->available_languages();
                         } else {
@@ -40055,17 +40078,29 @@ protected:
         const auto host = str(prefs.value("proxy/host").toString());
         const int port = prefs.value("proxy/port", 0).toInt();
         const auto type = prefs.value("proxy/type", "socks5").toString();
-        const auto secret = str(proxy_session_credentials_.value(
-            type + "/" + qstr(host) + "/" + QString::number(port)));
-        auto client=client_; std::thread([this,guard=QPointer<DesktopWindow>(this),client,mode,host,port,secret] {
+        // SOCKS/HTTP credentials are device secrets, not account service fields.
+        auto client=client_; std::thread([this,guard=QPointer<DesktopWindow>(this),client,mode,host,port,type] {
+            std::string secret;
+            if (type == "mtproto" && port > 0 && port <= 65535) {
+                QSettings settings;
+                auto credential = desktop_ui::proxy::read_proxy_credential(settings,
+                    desktop_ui::proxy::proxy_credential_identity(type, qstr(host),
+                        static_cast<unsigned short>(port), {}));
+                if (credential.ok) {
+                    secret = str(credential.value);
+                }
+                credential.value.fill(QChar());
+                credential.value.clear();
+            }
             auto current=client->account_settings_get();
             if(current.ok) {
                 const auto retained_secret=!secret.empty() ? secret : current.proxy_host==host && current.proxy_port==port ? current.proxy_secret : std::string();
                 current=client->account_settings_update(current.notifications_enabled,current.message_preview_enabled,current.who_can_add_to_groups,current.phone_number_visibility,current.two_step_verification_enabled,current.passcode_lock_enabled,mode,host,port,retained_secret);
             }
+            std::fill(secret.begin(), secret.end(), '\0');
             QMetaObject::invokeMethod(qApp,[this,guard,client,current] {
                 if(!guard || shutting_down_ || client_!=client) return;
-                statusBar()->showMessage(current.ok ? "Connection preferences stored. This account does not support proxy connections yet." : "Preferences could not be saved: "+qstr(current.error_message),4000);
+                statusBar()->showMessage(current.ok ? "Connection preferences stored." : "Preferences could not be saved: "+qstr(current.error_message),4000);
             },Qt::QueuedConnection);
         }).detach();
     }
@@ -42658,6 +42693,147 @@ protected:
         dialog->refreshNativePalette(); present_dialog(dialog);
     }
 
+    void reconnect_device_proxy() {
+        auto* domain = account_domain();
+        if (domain != this) {
+            domain->reconnect_device_proxy();
+            return;
+        }
+        for (auto* window : account_primary_windows()) {
+            if (window->native_toast_ && window->native_toast_->property("proxyConnectionError").toBool()) {
+                window->native_toast_timer_->stop();
+                window->native_toast_fade_->stop();
+                window->native_toast_->hide();
+                window->native_toast_->setProperty("proxyConnectionError", false);
+            }
+        }
+        const auto generation = ++proxy_reconnect_generation_;
+        for (const auto& controller : proxy_reconnects_) {
+            controller->cancel();
+        }
+        proxy_reconnects_.clear();
+        continue_device_proxy_reconnect(generation, 0);
+    }
+
+    void continue_device_proxy_reconnect(std::uint64_t generation, int wait_count) {
+        if (generation != proxy_reconnect_generation_ || shutting_down_ || local_desktop_locked_) {
+            return;
+        }
+        for (auto* window : account_primary_windows()) {
+            window->flush_server_drafts();
+            window->capture_active_account_runtime();
+        }
+        const auto runtimes = account_runtimes().all();
+        const auto windows = account_primary_windows();
+        const bool connecting = std::any_of(windows.begin(), windows.end(), [](const auto* window) {
+            return window->connecting_ || (window->secondary_sign_in_ && window->secondary_sign_in_->pending() != 0);
+        });
+        const bool busy = connecting || account_sign_out_pending() || account_runtimes_->activating()
+            || std::any_of(runtimes.begin(), runtimes.end(), [](const auto& runtime) {
+                return !runtime->transport_idle()
+                    || runtime->property("logoutPending").toBool();
+            });
+        if (busy) {
+            if (wait_count == 100) {
+                const auto message = QStringLiteral("Accounts are busy. Close ongoing account operations and select the proxy again.");
+                statusBar()->showMessage(message, 6000);
+                for (auto* window : windows) {
+                    if (window->isVisible()) {
+                        window->show_proxy_error(message, window->modal_host_ ? window->modal_host_->activeDialog() : nullptr);
+                    }
+                }
+                return;
+            }
+            QTimer::singleShot(100, this, [this, generation, wait_count] {
+                continue_device_proxy_reconnect(generation, wait_count + 1);
+            });
+            return;
+        }
+        if (saved_account_recovery_) {
+            saved_account_recovery_->cancel();
+        }
+        for (const auto& runtime : runtimes) {
+            if (!runtime->session()->owns_local_identity()) {
+                continue;
+            }
+            const auto key = qstr(runtime->session()->key());
+            const auto old_provider = runtime->session()->provider();
+            const auto owner = QPointer<DesktopWindow>(this);
+            const auto current = [owner, runtime, key, generation] {
+                return owner && !owner->shutting_down_ && !owner->local_desktop_locked_
+                    && owner->proxy_reconnect_generation_ == generation && owner->account_runtimes_
+                    && owner->account_runtimes_->find(key) == runtime
+                    && !runtime->property("logoutPending").toBool();
+            };
+            auto controller = std::make_unique<desktop_ui::SecondarySignInController>();
+            const QPointer<desktop_ui::SecondarySignInController> worker(controller.get());
+            proxy_reconnects_.push_back(std::move(controller));
+            desktop_ui::AccountSignInRequest request;
+            request.connection = runtime->connection();
+            request.identifier = runtime->identifier();
+            request.saved_user_id = runtime->session()->authentication().user_id;
+            request.saved_session_id = runtime->session()->authentication().session_id;
+            desktop_ui::SecondarySignInUi ui;
+            ui.current = current;
+            ui.changed = [owner, current, runtime](const desktop_ui::AccountSignInProgress& progress) {
+                if (!current()) {
+                    return;
+                }
+                runtime->setProperty("proxyReconnectWorking", progress.working);
+                runtime->setProperty("proxyReconnectError", qstr(progress.error_code));
+                if (!progress.working && !progress.error.isEmpty()) {
+                    owner->statusBar()->showMessage(progress.error, 8000);
+                    if (auto* presenter = owner->runtime_presenter(runtime)) {
+                        presenter->show_proxy_error(progress.error,
+                            presenter->modal_host_ ? presenter->modal_host_->activeDialog() : nullptr);
+                    }
+                }
+            };
+            ui.ready = [owner, current, runtime, key](std::unique_ptr<desktop_ui::PreparedAccountSession> prepared) {
+                if (!current() || !prepared || !prepared->can_activate()) {
+                    return;
+                }
+                runtime->setProperty("proxyReconnectWorking", false);
+                if (auto* presenter = owner->runtime_presenter(runtime)) {
+                    (void)presenter->activate_secondary_account(std::move(prepared));
+                    return;
+                }
+                desktop_ui::AccountActivation activation;
+                activation.provider = prepared->provider();
+                activation.authentication = prepared->authentication();
+                activation.synchronization = prepared->synchronization();
+                activation.drafts = prepared->drafts();
+                activation.connection = prepared->connection();
+                activation.identifier = prepared->identifier();
+                auto canonical = runtime->session()->fork_view();
+                canonical.apply_sync(activation.synchronization);
+                if (activation.drafts.ok) {
+                    canonical.merge_cloud_drafts(activation.drafts.drafts);
+                }
+                const auto view = runtime->view;
+                const auto replacement = owner->account_runtimes_->adopt(key, activation,
+                    std::move(canonical), prepared);
+                if (replacement) {
+                    replacement->view = view;
+                    owner->refresh_account_notification_rules(replacement);
+                    owner->refresh_account_unread_badges();
+                }
+            };
+            runtime->setProperty("proxyReconnectWorking", true);
+            runtime->setProperty("proxyReconnectError", QString());
+            // Disconnect the old route before trying the new one. Failure leaves the
+            // account offline with its saved session, never silently on the old route.
+            std::thread([old_provider, current, worker, request = std::move(request), ui = std::move(ui)]() mutable {
+                old_provider->disconnect();
+                QMetaObject::invokeMethod(qApp, [current, worker, request = std::move(request), ui = std::move(ui)]() mutable {
+                    if (worker && current()) {
+                        worker->sign_in(std::move(request), std::move(ui));
+                    }
+                }, Qt::QueuedConnection);
+            }).detach();
+        }
+    }
+
     void show_proxy_settings_dialog() {
         auto* dlg = new QDialog(this);
         dlg->setObjectName("proxySettingsModal");
@@ -42690,7 +42866,19 @@ protected:
         auto* ipv6 = new NativeCheckBox("Try connecting through IPv6");
         ipv6->setObjectName("proxyCheck");
         ipv6->setChecked(QSettings().value("proxy/ipv6",false).toBool());
-        QObject::connect(ipv6,&QCheckBox::toggled,dlg,[](bool checked) { QSettings().setValue("proxy/ipv6",checked); });
+        QObject::connect(ipv6, &QCheckBox::toggled, dlg, [this, ipv6, dlg](bool checked) {
+            QSettings settings;
+            if (!desktop_ui::proxy::set_desktop_proxy_ipv6(settings, checked)) {
+                const QSignalBlocker blocker(ipv6);
+                ipv6->setChecked(!checked);
+                statusBar()->showMessage("Could not save the IPv6 preference.", 4000);
+                show_proxy_error("Could not save the IPv6 preference.", dlg);
+                return;
+            }
+            if (!args_.ui_preview) {
+                reconnect_device_proxy();
+            }
+        });
         add_option(ipv6,8,5);
         auto* disable = new NativeRadioButton("Disable proxy");
         disable->setObjectName("proxyRadio");
@@ -42704,8 +42892,33 @@ protected:
         auto* mode_group = new QButtonGroup(dlg);
         for (auto* mode : {disable, system, custom}) mode_group->addButton(mode);
         const auto mode = QSettings().value("proxy/mode", "system").toString();
-        (mode == "custom" ? custom : mode == "off" ? disable : system)->setChecked(true);
-        for(const auto& entry : {std::pair<QRadioButton*,QString>{disable,"off"},{system,"system"},{custom,"custom"}}) QObject::connect(entry.first,&QRadioButton::toggled,dlg,[this,key=entry.second](bool checked) { if(!checked) return; QSettings().setValue("proxy/mode",key); statusBar()->showMessage("Proxy preference saved. Transport activation requires provider support.",3500); });
+        if (mode == "custom") {
+            custom->setChecked(true);
+        } else if (mode == "off") {
+            disable->setChecked(true);
+        } else if (mode == "system") {
+            system->setChecked(true);
+        } else {
+            dlg->setAccessibleDescription("Choose a valid connection mode to replace the invalid saved preference.");
+        }
+        for (const auto& entry : {std::pair<QRadioButton*, QString>{disable, "off"},
+                {system, "system"}, {custom, "custom"}}) {
+            QObject::connect(entry.first, &QRadioButton::toggled, dlg, [this, dlg, key = entry.second](bool checked) {
+                if (!checked) {
+                    return;
+                }
+                QSettings settings;
+                if (!desktop_ui::proxy::set_desktop_proxy_mode(settings, key)) {
+                    statusBar()->showMessage("Could not save the proxy preference.", 4000);
+                    show_proxy_error("Could not save the proxy preference.", dlg);
+                    return;
+                }
+                if (!args_.ui_preview) {
+                    reconnect_device_proxy();
+                }
+                statusBar()->showMessage("Proxy preference saved. Reconnecting accounts...", 3500);
+            });
+        }
 
         auto* help = new QLabel("Proxy servers may be helpful in accessing Telegram\nif there is no connection in a specific region.");
         help->setObjectName("proxyHelp");
@@ -42722,27 +42935,73 @@ protected:
         auto* remove = new QPushButton("Delete proxy");
         remove->setObjectName("ghost");
         root->addWidget(remove);
-        const auto refresh_saved = [empty, remove] {
+        const auto refresh_saved = [this, empty, remove, disable, system, custom] {
             const QSettings settings;
+            const QSignalBlocker disable_guard(disable);
+            const QSignalBlocker system_guard(system);
+            const QSignalBlocker custom_guard(custom);
+            const auto saved_mode = settings.value("proxy/mode", "system").toString();
+            disable->setChecked(saved_mode == "off");
+            system->setChecked(saved_mode == "system");
+            custom->setChecked(saved_mode == "custom");
             const auto host = settings.value("proxy/host").toString();
             const bool saved = !host.isEmpty();
+            const auto route = desktop_ui::proxy::desktop_proxy_route(client_);
+            const bool active = route && route->via_proxy && route->mode == "custom"
+                && route->host.compare(host, Qt::CaseInsensitive) == 0
+                && route->port == settings.value("proxy/port").toUInt()
+                && route->type == settings.value("proxy/type", "socks5").toString();
             empty->setText(saved
-                ? QStringLiteral("%1 — %2:%3\nSaved (not activated)")
+                ? QStringLiteral("%1 — %2:%3\n%4")
                     .arg(settings.value("proxy/type", "socks5").toString().toUpper(), host,
-                         settings.value("proxy/port").toString())
+                         settings.value("proxy/port").toString(),
+                         active ? QStringLiteral("Connected") : QStringLiteral("Saved (not activated)"))
                 : QStringLiteral("Your saved proxy list will be here."));
             empty->setFixedHeight(saved ? 2 * empty->fontMetrics().lineSpacing() : 18);
             remove->setVisible(saved);
         };
         refresh_saved();
-        connect(remove, &QPushButton::clicked, dlg, [this, system, refresh_saved] {
-            QSettings settings;
-            for (const auto* key : {"proxy/host", "proxy/port", "proxy/username", "proxy/type"}) settings.remove(key);
-            settings.setValue("proxy/mode", "system");
-            proxy_session_credentials_.clear();
-            const QSignalBlocker blocker(system);
-            system->setChecked(true);
-            refresh_saved();
+        auto* refresh_timer = new QTimer(dlg);
+        connect(refresh_timer, &QTimer::timeout, dlg, refresh_saved);
+        refresh_timer->start(250);
+        connect(remove, &QPushButton::clicked, dlg, [this, dlg, system, remove, refresh_saved] {
+            if (dlg->property("proxySaveWorking").toBool()) {
+                return;
+            }
+            dlg->setProperty("proxySaveWorking", true);
+            remove->setEnabled(false);
+            std::thread([owner = QPointer<DesktopWindow>(this), page = QPointer<QDialog>(dlg),
+                         system = QPointer<QRadioButton>(system), remove = QPointer<QPushButton>(remove), refresh_saved] {
+                QSettings settings;
+                const auto result = desktop_ui::proxy::remove_desktop_proxy(settings);
+                QMetaObject::invokeMethod(qApp, [owner, page, system, remove, refresh_saved, result] {
+                    if (!owner) {
+                        return;
+                    }
+                    if (page) {
+                        page->setProperty("proxySaveWorking", false);
+                    }
+                    if (remove) {
+                        remove->setEnabled(true);
+                    }
+                    if (!result.ok) {
+                        const auto message = desktop_ui::proxy::desktop_proxy_error_message(result.error_code);
+                        owner->statusBar()->showMessage(message, 6000);
+                        owner->show_proxy_error(message, page.data());
+                        return;
+                    }
+                    if (system) {
+                        const QSignalBlocker blocker(system);
+                        system->setChecked(true);
+                    }
+                    if (page) {
+                        refresh_saved();
+                    }
+                    if (!owner->args_.ui_preview) {
+                        owner->reconnect_device_proxy();
+                    }
+                }, Qt::QueuedConnection);
+            }).detach();
         });
         const auto open_edit = [this, dlg, refresh_saved] {
             connect(show_proxy_edit_dialog(), &QDialog::accepted, dlg, refresh_saved);
@@ -42851,8 +43110,40 @@ protected:
             usernameField->setVisible(!checked); password->setVisible(!checked); secret->setVisible(checked); sponsorWrap->setShown(checked,false); creds->setText(checked ? "Credentials" : "Credentials (optional)");
         });
         const auto saved_type=prefs.value("proxy/type","socks5").toString(); http->setChecked(saved_type=="http"); mtproto->setChecked(saved_type=="mtproto"); if(saved_type=="socks5") socks->setChecked(true);
-        const auto storedPassword=proxy_session_credentials_.value(saved_type+"/"+host->text()+"/"+port->text());
-        password->setText(saved_type=="mtproto" ? QString() : storedPassword); secret->setText(saved_type=="mtproto" ? storedPassword : QString());
+        dlg->setProperty("proxyCredentialLoading", true);
+        for (auto* field : {host, port, password, secret}) {
+            connect(field, &QLineEdit::textEdited, dlg, [dlg] { dlg->setProperty("proxyCredentialEdited", true); });
+        }
+        connect(username, &NativeTaggedTextEdit::textChanged, dlg,
+            [dlg] { dlg->setProperty("proxyCredentialEdited", true); });
+        const auto identity = desktop_ui::proxy::proxy_credential_identity(saved_type, host->text(),
+            static_cast<unsigned short>(port->text().toUInt()), username->toPlainText());
+        std::thread([page = QPointer<QDialog>(dlg), host = QPointer<NativeFloatingLineEdit>(host),
+                     port = QPointer<NativeFloatingLineEdit>(port), password = QPointer<NativeFloatingLineEdit>(password),
+                     secret = QPointer<NativeFloatingLineEdit>(secret), username = QPointer<NativeTaggedTextEdit>(username),
+                     http = QPointer<QRadioButton>(http), mtproto = QPointer<QRadioButton>(mtproto), identity] {
+            QSettings settings;
+            auto result = desktop_ui::proxy::read_proxy_credential(settings, identity);
+            QMetaObject::invokeMethod(qApp, [page, host, port, password, secret, username, http, mtproto,
+                                           identity, result = std::move(result)]() mutable {
+                if (page) {
+                    page->setProperty("proxyCredentialLoading", false);
+                }
+                if (!page || page->property("proxyCredentialEdited").toBool()
+                        || !host || !port || !password || !secret || !username || !http || !mtproto
+                        || !password->text().isEmpty() || !secret->text().isEmpty()) {
+                    return;
+                }
+                const auto current = desktop_ui::proxy::proxy_credential_identity(
+                    mtproto->isChecked() ? "mtproto" : http->isChecked() ? "http" : "socks5",
+                    host->text(), static_cast<unsigned short>(port->text().toUInt()), username->toPlainText());
+                if (current == identity && result.ok) {
+                    (mtproto->isChecked() ? secret.data() : password.data())->setText(result.value);
+                }
+                result.value.fill(QChar());
+                result.value.clear();
+            }, Qt::QueuedConnection);
+        }).detach();
         root->addStretch(1);
         auto* footer=new QWidget(dlg); footer->setObjectName("proxyEditFooter"); footer->setFixedHeight(54);
         auto* buttons = new QHBoxLayout(footer); buttons->setContentsMargins(10,10,10,10); buttons->setSpacing(0);
@@ -42876,11 +43167,54 @@ protected:
             }
             if(!mtproto->isChecked() && !password->text().isEmpty() && username->toPlainText().isEmpty()) { dlg->setAccessibleDescription("Enter a username for these credentials."); usernameField->showError(); return; }
             if(mtproto->isChecked() && !valid_proxy_secret(secret->text())) { dlg->setAccessibleDescription("Enter a valid MTProto secret."); secret->showError(); return; }
-            QSettings settings; settings.setValue("proxy/host",host->text().trimmed()); settings.setValue("proxy/port",number);
-            settings.setValue("proxy/username",mtproto->isChecked() ? QString() : username->toPlainText()); settings.setValue("proxy/type",mtproto->isChecked() ? "mtproto" : http->isChecked() ? "http" : "socks5");
-            const auto proxy_key=settings.value("proxy/type").toString()+"/"+host->text().trimmed()+"/"+QString::number(number); proxy_session_credentials_[proxy_key]=mtproto->isChecked() ? secret->text() : password->text();
-            statusBar()->showMessage("Proxy saved. This account does not support proxy connections yet.",4000);
-            dlg->accept();
+            if (dlg->property("proxySaveWorking").toBool()) {
+                return;
+            }
+            if (dlg->property("proxyCredentialLoading").toBool()) {
+                const auto message = QStringLiteral("Wait for the saved proxy credential to load, then save again.");
+                dlg->setAccessibleDescription(message);
+                show_proxy_error(message, dlg);
+                return;
+            }
+            desktop_ui::proxy::DesktopProxySelection selection;
+            selection.type = mtproto->isChecked() ? "mtproto" : http->isChecked() ? "http" : "socks5";
+            selection.host = host->text().trimmed();
+            selection.port = static_cast<unsigned short>(number);
+            selection.username = mtproto->isChecked() ? QString() : username->toPlainText();
+            auto credential = mtproto->isChecked() ? secret->text() : password->text();
+            dlg->setProperty("proxySaveWorking", true);
+            dlg->setEnabled(false);
+            std::thread([owner = QPointer<DesktopWindow>(this), page = QPointer<QDialog>(dlg),
+                         selection, credential = std::move(credential)]() mutable {
+                QSettings settings;
+                const auto result = desktop_ui::proxy::save_desktop_proxy(settings, selection, credential);
+                credential.fill(QChar());
+                credential.clear();
+                QMetaObject::invokeMethod(qApp, [owner, page, selection, result] {
+                    if (!owner) {
+                        return;
+                    }
+                    if (page) {
+                        page->setProperty("proxySaveWorking", false);
+                        page->setEnabled(true);
+                    }
+                    if (!result.ok) {
+                        if (page) {
+                            page->setAccessibleDescription(desktop_ui::proxy::desktop_proxy_error_message(result.error_code));
+                        }
+                        owner->show_proxy_error(desktop_ui::proxy::desktop_proxy_error_message(result.error_code), page.data());
+                        return;
+                    }
+                    owner->statusBar()->showMessage("Proxy saved on this device.", 4000);
+                    if (page) {
+                        page->accept();
+                    }
+                    QSettings current;
+                    if (!owner->args_.ui_preview && current.value("proxy/mode", "system").toString() == "custom") {
+                        owner->reconnect_device_proxy();
+                    }
+                }, Qt::QueuedConnection);
+            }).detach();
         });
         QObject::connect(share,&QPushButton::clicked,dlg,[this,dlg,host,port,username,usernameField,password,secret,http,mtproto] {
             bool valid=false; const int number=port->text().toInt(&valid); const auto hostname=host->text().trimmed();
@@ -45294,7 +45628,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             proxyKey(inputs[0],Qt::Key_Return); require(inputs[1]->hasFocus(),"proxy host Return did not focus port"); proxyKey(inputs[1],Qt::Key_Return); require(proxyUser->hasFocus(),"proxy port Return did not focus username"); proxyKey(proxyUser,Qt::Key_Return); require(inputs[2]->hasFocus(),"proxy username Return did not focus password");
             inputs[2]->setText("needs-user"); proxyKey(inputs[2],Qt::Key_Return); require(proxy->isVisible() && proxyUser->hasFocus(),"password-only proxy credentials were accepted"); captureProxy(proxy,"proxy-credentials-error-runtime.png");
             const auto proxyEmoji=QString::fromUcs4(U"\U0001FAEA");proxyUser->setPlainText("proxy-"+proxyEmoji);inputs[2]->clear();button(proxy,"Share")->click();require(QApplication::clipboard()->text().contains(QString::fromUtf8(QUrl::toPercentEncoding("proxy-"+proxyEmoji))),"proxy share leaked native emoji marker instead of Unicode");
-            proxyUser->setPlainText("proxy-user"); inputs[2]->clear(); save->click(); qApp->processEvents();
+            proxyUser->setPlainText("proxy-user"); inputs[2]->clear(); save->click();
+            require(wait([&] { return !first_top_level("proxyEditModal"); }), "Protected proxy Save did not finish");
             require(QSettings().value("proxy/host").toString()=="127.0.0.1","valid proxy preference not saved");
             auto* saved_proxy = proxy_list->findChild<QLabel*>("proxyEmpty");
             auto* delete_proxy = button(proxy_list, "Delete proxy");
@@ -45303,7 +45638,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     && delete_proxy && delete_proxy->isVisible(), "proxy save did not refresh the open list");
             proxy_list->close();
             show_proxy_edit_dialog(); auto* http_proxy=first_top_level("proxyEditModal"); for(auto* radio:http_proxy->findChildren<QRadioButton*>()) if(radio->text()=="HTTP") radio->setChecked(true);
-            require(!button(http_proxy,"Share")->isVisible(),"HTTP proxy exposed a non-native Share action"); require(wait([&] { return http_proxy->height()==445; }),"HTTP proxy did not restore ordinary height"); captureProxy(http_proxy,"proxy-http-runtime.png"); button(http_proxy,"Save")->click(); require(QSettings().value("proxy/type").toString()=="http","HTTP proxy type was lost");
+            require(!button(http_proxy,"Share")->isVisible(),"HTTP proxy exposed a non-native Share action"); require(wait([&] { return http_proxy->height()==445; }),"HTTP proxy did not restore ordinary height"); captureProxy(http_proxy,"proxy-http-runtime.png"); require(wait([&] { return !http_proxy->property("proxyCredentialLoading").toBool(); }), "HTTP credential load did not finish"); button(http_proxy,"Save")->click(); require(wait([&] { return !first_top_level("proxyEditModal"); }), "HTTP protected Save did not finish"); require(QSettings().value("proxy/type").toString()=="http","HTTP proxy type was lost");
             show_proxy_edit_dialog(); auto* secret_proxy=first_top_level("proxyEditModal"); auto secret_inputs=secret_proxy->findChildren<QLineEdit*>("proxyInput"); secret_inputs[2]->setText("keep-password");
             QRadioButton* mtprotoRadio=nullptr; QRadioButton* socksRadio=nullptr; for(auto* radio:secret_proxy->findChildren<QRadioButton*>()) { if(radio->text()=="MTPROTO") mtprotoRadio=radio; if(radio->text()=="SOCKS5") socksRadio=radio; } require(mtprotoRadio && socksRadio,"proxy type controls missing"); mtprotoRadio->setChecked(true);
             auto* secret_field=secret_proxy->findChild<QLineEdit*>("proxySecretInput"); require(secret_field && secret_field->isVisible() && secret_field->echoMode()==QLineEdit::Normal && !secret_inputs[2]->isVisible(),"MTProto secret/password editors were conflated");require(!secret_proxy->findChild<QWidget*>("proxyUsernameField")->isVisible(),"MTProto left empty username wrapper in layout");
@@ -45313,13 +45648,41 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(proxyFooter->mapTo(secret_proxy,QPoint()).y()>=secret_field->mapTo(secret_proxy,QPoint(0,secret_field->height())).y(),"proxy footer overlaps secret");
             secret_field->setText(QString(32,QLatin1Char('z'))); socksRadio->setChecked(true); require(secret_inputs[2]->isVisible() && secret_inputs[2]->text()=="keep-password","proxy password draft was lost when switching type"); require(wait([&] { return !sponsor->isVisible() && secret_proxy->height()==445; }),"SOCKS did not collapse sponsored content and restore height"); mtprotoRadio->setChecked(true); require(secret_field->text()==QString(32,QLatin1Char('z')),"MTProto secret draft was lost when switching type");
             secret_inputs[1]->setFocus(); proxyKey(secret_inputs[1],Qt::Key_Return); require(secret_field->hasFocus(),"MTProto port Return did not focus secret");
-            button(secret_proxy,"Save")->click(); require(secret_proxy->isVisible(),"non-hex MTProto secret accepted"); require(wait([&] { return secret_proxy->height()==secret_proxy->property("proxyPreferredHeight").toInt(); }),"secret error changed native form height"); captureProxy(secret_proxy,"proxy-mtproto-error-runtime.png"); require(secret_field->hasFocus(),"deferred initial proxy focus stole the secret error focus"); secret_field->setText("00112233445566778899aabbccddeeff"); captureProxy(secret_proxy,"proxy-mtproto-runtime.png"); button(secret_proxy,"Save")->click(); require(QSettings().value("proxy/type").toString()=="mtproto" && QSettings().value("proxy/username").toString().isEmpty(),"MTProto proxy retained an unrelated username");
+            button(secret_proxy,"Save")->click(); require(secret_proxy->isVisible(),"non-hex MTProto secret accepted"); require(wait([&] { return secret_proxy->height()==secret_proxy->property("proxyPreferredHeight").toInt(); }),"secret error changed native form height"); captureProxy(secret_proxy,"proxy-mtproto-error-runtime.png"); require(secret_field->hasFocus(),"deferred initial proxy focus stole the secret error focus"); secret_field->setText("00112233445566778899aabbccddeeff"); captureProxy(secret_proxy,"proxy-mtproto-runtime.png"); button(secret_proxy,"Save")->click(); require(wait([&] { return !first_top_level("proxyEditModal"); }), "MTProto protected draft Save did not finish"); require(QSettings().value("proxy/type").toString()=="mtproto" && QSettings().value("proxy/username").toString().isEmpty(),"MTProto proxy retained an unrelated username");
             const QSize originalWindowSize=size(); resize(740,340); qApp->processEvents(); show_proxy_edit_dialog(); auto* shortProxy=first_top_level("proxyEditModal"); require(shortProxy,"short proxy missing");
             auto* proxyScroll=shortProxy->findChild<QScrollArea*>("proxyEditScroll"); auto* shortFooter=shortProxy->findChild<QWidget*>("proxyEditFooter"); auto* shortTitle=shortProxy->findChild<QLabel*>("proxyTitle");
             require(proxyScroll && shortFooter && shortTitle && wait([&] { return proxyScroll->verticalScrollBar()->maximum()>0; }),"short proxy fields do not scroll");
             const auto titlePosition=shortTitle->mapTo(shortProxy,QPoint()); proxyScroll->verticalScrollBar()->setValue(proxyScroll->verticalScrollBar()->maximum()); qApp->processEvents();
             require(shortTitle->mapTo(shortProxy,QPoint())==titlePosition && shortFooter->mapTo(shortProxy,QPoint(0,shortFooter->height())).y()<=shortProxy->height(),"short proxy lost fixed title/footer");
             captureProxy(shortProxy,"proxy-short-runtime.png"); button(shortProxy,"Cancel")->click(); resize(originalWindowSize); qApp->processEvents();
+            if (!args_.ui_preview) {
+                bool valid_port = false;
+                const auto owned_port = qEnvironmentVariable("TELEGRAM_WORKFLOW_PROXY_PORT").toUInt(&valid_port);
+                require(valid_port && owned_port > 0 && owned_port <= 65535, "Real workflow proxy fixture is missing");
+                show_proxy_edit_dialog();
+                auto* owned_editor = first_top_level("proxyEditModal");
+                require(owned_editor, "Real workflow proxy editor is missing");
+                require(wait([&] { return !owned_editor->property("proxyCredentialLoading").toBool(); }),
+                    "Real workflow protected credential load did not finish");
+                for (auto* choice : owned_editor->findChildren<QRadioButton*>()) {
+                    if (choice->text() == "SOCKS5") {
+                        choice->setChecked(true);
+                    }
+                }
+                const auto fields = owned_editor->findChildren<QLineEdit*>("proxyInput");
+                auto* owned_username = owned_editor->findChild<NativeTaggedTextEdit*>("proxyInput");
+                require(fields.size() == 3 && owned_username, "Real workflow proxy fields are missing");
+                fields[0]->setText("127.0.0.1");
+                fields[1]->setText(QString::number(owned_port));
+                owned_username->setPlainText("owned-user");
+                fields[2]->setText("owned-password");
+                button(owned_editor, "Save")->click();
+                require(wait([&] {
+                    const auto route = desktop_ui::proxy::desktop_proxy_route(client_);
+                    return !first_top_level("proxyEditModal") && route && route->via_proxy
+                        && route->port == owned_port && client_->profile_get().ok;
+                }), "Real workflow proxy did not restore the authenticated account");
+            }
             require(client_->account_settings_update(false,false,"nobody","everybody",true,false,"system","",0,"").ok,"settings sentinel seed failed"); sync_account_settings_to_backend("Connection");
             require(wait([this] { const auto value=client_->account_settings_get(); return value.ok && value.proxy_host=="127.0.0.1"; }),"connection preference merge did not complete");
             const auto preserved=client_->account_settings_get(); require(!preserved.notifications_enabled && !preserved.message_preview_enabled && preserved.who_can_add_to_groups=="nobody" && preserved.phone_number_visibility=="everybody" && preserved.two_step_verification_enabled && !preserved.passcode_lock_enabled,"connection Save overwrote privacy/security flags");
@@ -45348,6 +45711,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(preference_modes->checkedButton() == selected
                     && QSettings().value("proxy/mode").toString() == QLatin1String(entry.local_mode),
                     "Connection radio did not preserve its local mode");
+                if (!args_.ui_preview) {
+                    require(wait([&] {
+                        const auto route = desktop_ui::proxy::desktop_proxy_route(client_);
+                        return route && route->mode == QLatin1String(entry.local_mode) && client_->profile_get().ok;
+                    }), "Actual workflow mode did not reconnect before saving service preferences");
+                    if (!first_top_level("proxySettingsModal")) {
+                        show_proxy_settings_dialog();
+                    }
+                    proxy_list = first_top_level("proxySettingsModal");
+                    preference_modes = proxy_list ? proxy_list->findChild<QButtonGroup*>() : nullptr;
+                    require(preference_modes, "Proxy mode list did not restore after account activation");
+                }
                 sync_account_settings_to_backend("Connection");
                 require(wait([&] {
                     const auto value = client_->account_settings_get();
@@ -45371,7 +45746,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             proxy_list = first_top_level("proxySettingsModal");
             delete_proxy = button(proxy_list, "Delete proxy");
             require(delete_proxy && delete_proxy->isVisible(), "saved proxy did not restore its delete action");
+            const QPointer<QWidget> removal_page(proxy_list);
             delete_proxy->click();
+            require(wait([&] {
+                return !QSettings().contains("proxy/host")
+                    && (!removal_page || !removal_page->isVisible()
+                        || !removal_page->property("proxySaveWorking").toBool());
+            }), "Protected proxy Delete and its UI callback did not finish");
+            if (!removal_page || !removal_page->isVisible()) {
+                if (!args_.ui_preview) {
+                    require(wait([this] { return client_ && client_->is_connected() && client_->profile_get().ok; }),
+                        "System route did not recover before reopening the deleted proxy list");
+                }
+                show_proxy_settings_dialog();
+                proxy_list = first_top_level("proxySettingsModal");
+                delete_proxy = button(proxy_list, "Delete proxy");
+                require(proxy_list && delete_proxy, "Deleted proxy list did not reopen");
+            }
             auto* reopened_modes = proxy_list->findChild<QButtonGroup*>();
             const auto* checked_mode = reopened_modes ? reopened_modes->checkedButton() : nullptr;
             require(delete_proxy->isHidden() && !QSettings().contains("proxy/host")
@@ -45379,6 +45770,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     && checked_mode && checked_mode->text() == "Use system proxy settings",
                     "proxy removal did not restore the empty system mode");
             proxy_list->close();
+            if (!args_.ui_preview) {
+                require(wait([this] { return client_ && client_->is_connected() && client_->profile_get().ok; }),
+                    "System route did not recover after proxy deletion");
+            }
         std::cout << "[ok ] native proxy paste/keyboard/credentials/type drafts/sponsored reflow; transport activation unverified\n";
     }
 
@@ -54130,6 +54525,33 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             qApp->exit(0);
         } catch (const std::exception& error) {
             std::cerr << "Desktop GIF runtime failed: " << error.what() << std::endl;
+            qApp->exit(1);
+        }
+    }
+
+    void run_proxy_runtime_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            store_.set_selected_conversation("conv_alice_bob");
+            conversation_->setText("conv_alice_bob");
+            render_store();
+            composer_->setText("Owned proxy transition draft");
+            desktop_ui::ProxyRuntimeSmokeActions actions;
+            actions.window = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.provider = [this] { return client_; };
+            actions.open_settings = [this] { show_proxy_settings_dialog(); };
+            actions.open_editor = [this] { show_proxy_edit_dialog(); };
+            actions.composer_text = [this] { return composer_->text(); };
+            actions.host = args_.host;
+            actions.port = args_.port;
+            actions.set_composer_text = [this](const QString& value) { composer_->setText(value); };
+            actions.send_message = [this] { send_->click(); };
+            actions.store = [this]() -> const telegram_like::client::chat::ChatStore& { return store_; };
+            desktop_ui::verify_proxy_runtime(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Actual desktop proxy runtime failed: " << error.what() << std::endl;
             qApp->exit(1);
         }
     }
@@ -72161,11 +72583,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 fail("backend provider is not installed");
                 return;
             }
-            const bool connected = use_tls
-                ? next_client->connect_tls(host, port, tls_insecure, tls_server_name)
-                : next_client->connect(host, port);
-            if (!connected) {
-                fail("connect failed");
+            const desktop_ui::AccountConnection connection{
+                provider, host, port, use_tls, tls_insecure, tls_server_name};
+            desktop_ui::proxy::ProxyConnectionResult connected;
+            if (ui_preview) {
+                connected.ok = use_tls
+                    ? next_client->connect_tls(host, port, tls_insecure, tls_server_name)
+                    : next_client->connect(host, port);
+            } else {
+                connected = desktop_ui::proxy::connect_desktop_provider(next_client, connection);
+            }
+            if (!connected.ok) {
+                fail(connected.error_message.isEmpty() ? "connect failed"
+                                                       : connected.error_message.toStdString());
                 return;
             }
             const auto auth = create_account
@@ -81595,6 +82025,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (active_cache_owner_key_ == owner && store_.current_user_id() == identity.user_id) {
             return;
         }
+        const auto retained_runtime = account_runtimes_ ? account_runtimes_->find(owner) : nullptr;
+        if (retained_runtime && retained_runtime->session()->owns_local_identity()
+                && retained_runtime->session()->authentication().user_id == activation.authentication.user_id
+                && retained_runtime->session()->authentication().session_id == activation.authentication.session_id) {
+            set_cache_model_scope(retained_runtime->session()->store().account_scope());
+            static_cast<telegram_like::client::chat::ChatStore&>(store_) = retained_runtime->session()->fork_view();
+            active_cache_file_ = retained_runtime->view.cache_file;
+            active_cache_owner_key_ = retained_runtime->view.cache_owner;
+            cache_writes_blocked_ = retained_runtime->view.cache_write_blocked;
+            return;
+        }
         desktop_ui::AccountCacheRequest request;
         request.connection = activation.connection;
         request.user_id = activation.authentication.user_id;
@@ -81847,6 +82288,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::unique_ptr<desktop_ui::ReactionSettingsController> reaction_settings_controller_;
     std::unique_ptr<desktop_ui::ActivityNotificationController> activity_notifications_;
     std::unique_ptr<desktop_ui::SecondarySignInController> secondary_sign_in_;
+    std::vector<std::unique_ptr<desktop_ui::SecondarySignInController>> proxy_reconnects_;
+    std::uint64_t proxy_reconnect_generation_ = 0;
     std::unique_ptr<desktop_ui::AccountSignOutController> account_sign_out_;
     std::optional<desktop_ui::AccountConnection> active_account_connection_;
     desktop_ui::SavedAccountCatalogue saved_accounts_;
@@ -81875,7 +82318,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::string current_device_id_;
     QHash<QString,QString> native_setting_choices_;
     QPointer<desktop_ui::NativeMediaDevices> media_devices_;
-    QHash<QString,QString> proxy_session_credentials_;
     QHash<QString,QString> sender_names_;
     QSet<QString> public_name_ids_;
     QHash<QString,QString> private_contact_notes_;

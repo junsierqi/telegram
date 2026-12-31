@@ -640,6 +640,7 @@ target_link_libraries(contact_selection_widget_test PRIVATE Qt6::Widgets)
 target_compile_features(contact_selection_widget_test PRIVATE cxx_std_20)
 
 include("${CMAKE_CURRENT_LIST_DIR}/DesktopAccountCache.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/DesktopProxyConnections.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/DesktopAccountSessions.cmake")
 
 if(TARGET Qt6::Multimedia)
