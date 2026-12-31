@@ -721,7 +721,29 @@ void verify_business_bot_media(const BusinessBotsSmokeActions& actions, const QJ
             return recording && recording->isVisible() && recording->property("videoNoteCaptureFixture").toBool()
                 && send && send->isEnabled() && preview && !preview->pixmap().isNull();
         };
-        require(wait_for(recorder_ready), "Actual synthetic round recorder did not produce preview frames");
+        const auto recorder_ready_result = wait_for(recorder_ready);
+        if (!recorder_ready_result) {
+            const auto* status = recording ? recording->findChild<QLabel*>("videoNoteRecorderStatus") : nullptr;
+            const auto* send = recording ? recording->findChild<QPushButton*>("videoNoteSend") : nullptr;
+            const auto* preview = recording ? recording->findChild<QLabel*>("videoNotePreview") : nullptr;
+            const auto image_name = qualify("media-recording-not-ready") + ".png";
+            const auto image_saved = recording && recording->grab().save(directory.filePath(image_name));
+            const QJsonObject diagnostic{
+                {"diagnostic_only", true}, {"ready", recorder_ready_result},
+                {"recorder_present", bool(recording)}, {"recorder_visible", recording && recording->isVisible()},
+                {"fixture", recording && recording->property("videoNoteCaptureFixture").toBool()},
+                {"send_present", send != nullptr}, {"send_enabled", send && send->isEnabled()},
+                {"preview_present", preview != nullptr}, {"preview_has_image", preview && !preview->pixmap().isNull()},
+                {"status", status ? status->text() : QString()},
+                {"image", image_name}, {"image_saved", image_saved}, {"pixel_parity_accepted", false}};
+            const auto diagnostic_bytes = QJsonDocument(diagnostic).toJson(QJsonDocument::Compact);
+            std::cerr << "[video-note-readiness] " << diagnostic_bytes.constData() << std::endl;
+            QFile output(directory.filePath(image_name + ".json"));
+            if (output.open(QIODevice::WriteOnly)) {
+                output.write(diagnostic_bytes);
+            }
+        }
+        require(recorder_ready_result, "Actual synthetic round recorder did not produce preview frames");
         click(recording->findChild<QPushButton*>("videoNoteCancel"));
         require(wait_for([&] { return (!recording || !recording->isVisible()) && actions.compose_text() == draft; })
             && actions.recorded_video_note().isEmpty(), "Actual round Cancel changed draft or retained bytes");

@@ -44677,7 +44677,46 @@ protected:
         // Actual media context: rich tags must use the media palette, not editor colors.
         {namespace dt=desktop_ui::design;const auto initial=dt::active_theme_variant();const auto originalState=captionText->richState();const auto revision=captionText->richRevision();const auto documentRevision=captionText->document()->revision();const auto cursor=captionText->textCursor();const auto undo=captionText->document()->availableUndoSteps(),redo=captionText->document()->availableRedoSteps();const bool modified=captionText->document()->isModified();const auto refreshPalette=[&](dt::ThemeVariant variant){dt::set_active_theme(variant);QEvent palette(QEvent::PaletteChange);QApplication::sendEvent(captionText,&palette);captionController->sync();};const auto restore=qScopeGuard([&]{refreshPalette(initial);});
             for(const auto variant:{dt::ThemeVariant::Classic,dt::ThemeVariant::Day,dt::ThemeVariant::Tinted,dt::ThemeVariant::Night}){refreshPalette(variant);const auto ink=native_resolved_color("mediaviewTextLinkFg",QColor("#4db8ff"));bool found=false;for(const auto& selection:captionText->extraSelections())if(selection.cursor.selectedText()=="site"){found=true;require(selection.format.foreground().color()==ink,"actual rich caption link used generic editor color");}require(found&&captionText->anchorAt(captionText->cursorRect().center())=="https://t.me/xirmir","media palette lost rich link target");require(captionText->richState()==originalState&&captionText->richRevision()==revision&&captionText->document()->revision()==documentRevision&&captionText->document()->isModified()==modified&&captionText->document()->availableUndoSteps()==undo&&captionText->document()->availableRedoSteps()==redo&&captionText->textCursor().position()==cursor.position()&&captionText->textCursor().anchor()==cursor.anchor(),"media palette changed text/entities/revision/undo/cursor");
-                const auto frame=captionViewer->grab().toImage();const auto ratio=frame.devicePixelRatio();if(QApplication::platformName()=="offscreen"&&qFuzzyCompare(ratio,1.)){const auto origin=captionText->viewport()->mapTo(captionViewer,QPoint(0,0));const auto area=QRect(origin,QSize(qCeil(QFontMetricsF(captionText->font()).horizontalAdvance("site"))+1,QFontMetrics(captionText->font()).height()+1)).intersected(frame.rect());int mediaPixels=0,editorPixels=0;const auto generic=native_resolved_color("windowActiveTextFg",QColor("#168acd"));for(int y=area.top();y<=area.bottom();++y)for(int x=area.left();x<=area.right();++x){const auto color=frame.pixelColor(x,y);mediaPixels+=color==ink;editorPixels+=color==generic;}require(mediaPixels>0&&editorPixels==0,"actual caption pixels did not use media link role");}capture(captionViewer,"own-story-caption-palette-"+dt::theme_name(variant).toLower());}
+                const auto frame = captionViewer->grab().toImage();
+                const auto ratio = frame.devicePixelRatio();
+                const auto compare_pixels = QApplication::platformName() == "offscreen" && qFuzzyCompare(ratio, 1.);
+                const auto generic = native_resolved_color("windowActiveTextFg", QColor("#168acd"));
+                QRect area;
+                int mediaPixels = 0, editorPixels = 0;
+                if (compare_pixels) {
+                    const auto origin = captionText->viewport()->mapTo(captionViewer, QPoint(0, 0));
+                    area = QRect(origin, QSize(qCeil(QFontMetricsF(captionText->font()).horizontalAdvance("site")) + 1,
+                        QFontMetrics(captionText->font()).height() + 1)).intersected(frame.rect());
+                    for (int y = area.top(); y <= area.bottom(); ++y) {
+                        for (int x = area.left(); x <= area.right(); ++x) {
+                            const auto color = frame.pixelColor(x, y);
+                            mediaPixels += color == ink;
+                            editorPixels += color == generic;
+                        }
+                    }
+                }
+                const auto evidence_name = "own-story-caption-palette-" + dt::theme_name(variant).toLower() + "-evaluated";
+                const auto image_saved = !args_.smoke_save_dir.empty()
+                    && frame.save(QDir(qstr(args_.smoke_save_dir)).filePath(evidence_name + ".png"));
+                const QJsonObject diagnostic{
+                    {"diagnostic_only", true}, {"theme", dt::theme_name(variant)},
+                    {"image", evidence_name + ".png"}, {"image_saved", image_saved},
+                    {"platform", QApplication::platformName()}, {"device_pixel_ratio", ratio},
+                    {"pixel_check_applicable", compare_pixels}, {"media_pixels", mediaPixels},
+                    {"editor_pixels", editorPixels}, {"media_color", ink.name(QColor::HexArgb)},
+                    {"editor_color", generic.name(QColor::HexArgb)},
+                    {"requested_font", captionText->font().toString()},
+                    {"resolved_font_family", QFontInfo(captionText->font()).family()},
+                    {"area", QJsonObject{{"x", area.x()}, {"y", area.y()},
+                        {"width", area.width()}, {"height", area.height()}}},
+                    {"pixel_parity_accepted", false}};
+                const auto diagnostic_bytes = QJsonDocument(diagnostic).toJson(QJsonDocument::Compact);
+                std::cerr << "[story-caption-evaluated] " << diagnostic_bytes.constData() << std::endl;
+                if (compare_pixels) {
+                    require(mediaPixels > 0 && editorPixels == 0, "actual caption pixels did not use media link role");
+                }
+                capture(captionViewer, "own-story-caption-palette-" + dt::theme_name(variant).toLower());
+            }
         }
         const auto captionMenu=[&](const std::function<void(QMenu*)>& inspect){bool reached=false;std::exception_ptr failure;QTimer probe,watchdog;probe.setInterval(1);watchdog.setSingleShot(true);watchdog.setInterval(2000);QObject::connect(&probe,&QTimer::timeout,this,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu||menu->objectName()!="profileBioContextMenu")return;probe.stop();reached=true;QPointer<QMenu> live(menu);try{inspect(menu);}catch(...){failure=std::current_exception();}if(live)live->close();});QObject::connect(&watchdog,&QTimer::timeout,this,[&]{if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget()))menu->close();});probe.start();watchdog.start();QTextCursor target(captionText->document());target.setPosition(1);captionText->setTextCursor(target);captionText->verticalScrollBar()->setValue(0);const auto point=captionText->cursorRect().center();QContextMenuEvent event(QContextMenuEvent::Mouse,point,captionText->viewport()->mapToGlobal(point));QApplication::sendEvent(captionText->viewport(),&event);probe.stop();watchdog.stop();if(failure)std::rethrow_exception(failure);require(reached,"actual caption context menu missing");};
         captionMenu([&](QMenu* menu){require(menu->actions().size()==1&&menu->actions().front()->text()=="Copy Link","caption link menu included profile-only Copy Text");namespace dt=desktop_ui::design;const auto initial=dt::active_theme_variant();const auto revision=captionText->richRevision();const auto restore=qScopeGuard([&]{dt::set_active_theme(initial);QEvent palette(QEvent::PaletteChange);QApplication::sendEvent(captionText,&palette);captionController->sync();});dt::set_active_theme(initial==dt::ThemeVariant::Night?dt::ThemeVariant::Classic:dt::ThemeVariant::Night);QEvent palette(QEvent::PaletteChange);QApplication::sendEvent(captionText,&palette);captionController->sync();require(captionText->richRevision()==revision&&menu->isVisible(),"palette invalidated owned link menu or document generation");action(menu,"Copy Link")->trigger();});require(QApplication::clipboard()->text()=="https://t.me/xirmir","caption link copy drifted");capture(captionViewer,"own-story-caption-collapsed-runtime");
