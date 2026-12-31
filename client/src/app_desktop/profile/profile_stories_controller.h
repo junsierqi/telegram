@@ -52,6 +52,7 @@ protected:
 
 private:
     void load(bool append);
+    void set_empty_album_visible(bool visible);
     void update_geometry();
     [[nodiscard]] bool can_manage() const;
     [[nodiscard]] bool belongs_to_collection(const backend::StoryItem& item) const;
@@ -64,6 +65,7 @@ private:
 
     QPointer<QDialog> page_;
     QPointer<QWidget> section_;
+    QPointer<QWidget> album_empty_;
     QPointer<NativeStoriesPhotoGrid> grid_;
     QPointer<NativeStorySelectionBar> selection_bar_;
     QPointer<QLabel> status_;

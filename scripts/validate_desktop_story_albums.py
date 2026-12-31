@@ -42,8 +42,9 @@ MEMBER_CASES = ("members-basic", "members-empty", "members-noop", "members-cance
                 "members-covered", "members-switch", "members-read-close", "members-read-covered",
                 "members-read-switch", "members-video-failure", "members-video-gesture",
                 "members-video-close", "members-video-switch", "members-video-quit")
+EMPTY_CASES = ("empty-add", "empty-close", "empty-covered", "empty-switch")
 CASES = ("tabs", "empty", "reorder", "cancel", "rollback", "conflict", "drop", "load-failure",
-         "refresh", "close", "covered", "switch") + CRUD_CASES + MEMBER_CASES
+         "refresh", "close", "covered", "switch") + CRUD_CASES + MEMBER_CASES + EMPTY_CASES
 
 
 def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mode: str) -> dict:
@@ -115,7 +116,7 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                 mutations.append(dict(actor=message.get("actor_user_id"), payload=payload,
                     response_type=response.get("type"), revision=response.get("payload", {}).get("revision"),
                     error=response.get("payload", {}).get("code")))
-            if (listing and own and mode in ("close", "covered", "switch") and not held
+            if (listing and own and mode in ("close", "covered", "switch", "empty-switch") and not held
                     and (evidence / "album-refresh-ready").is_file()):
                 held.append(True)
                 (evidence / "album-read-held").write_text("ready", encoding="utf-8")
@@ -273,10 +274,12 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
                 assert len(mutations) == expected_requests
                 assert len(failures) == int(mode in ("load-failure", "rollback"))
                 assert len(conflicts) == int(mode == "conflict") and len(dropped) == int(mode == "drop")
-                assert len(held) == int(mode in ("close", "covered", "switch"))
+                assert len(held) == int(mode in ("close", "covered", "switch", "empty-switch"))
             with Peer(endpoint) as alice:
                 alice.login("alice")
                 final = albums(alice)
+                empty_candidate_ids = ([row["story_id"] for row in candidate_rows(alice)]
+                                       if mode == "empty-add" else [])
             if crud_mode:
                 assert not mutations
                 assert all(row["actor"] == "u_alice" and row["payload"].get("owner_user_id") == "u_alice"
@@ -350,10 +353,31 @@ def run_case(args: argparse.Namespace, evidence: Path, kind: str, theme: str, mo
             else:
                 assert all(set(item["payload"]["album_ids"]) == {row["album_id"] for row in initial["albums"]}
                            for item in mutations)
-                expected_revision = 5 if mode == "conflict" else 4 if mode in ("reorder", "drop", "rollback", "refresh") else 3
+                expected_revision = (5 if mode == "conflict" else 4
+                    if mode in ("reorder", "drop", "rollback", "refresh", "empty-add") else 3)
                 assert final["revision"] == expected_revision
-                if not mutations and mode != "refresh":
+                if not mutations and mode not in ("refresh", "empty-add"):
                     assert final == initial
+                if mode == "empty-add":
+                    expected_id = empty_candidate_ids[0]
+                    assert len(crud_mutations) == 1
+                    write = crud_mutations[0]
+                    assert write["actor"] == "u_alice"
+                    assert write["response_type"] == T.STORY_ALBUMS_RESPONSE.value
+                    assert write["payload"]["owner_user_id"] == "u_alice"
+                    assert write["payload"]["operation"] == "update"
+                    assert write["payload"]["revision"] == initial["revision"]
+                    assert write["payload"]["album_id"] == initial["albums"][-1]["album_id"]
+                    assert write["payload"]["story_ids"] == [expected_id]
+                    assert write["payload"]["title"] == "Empty"
+                    assert final["albums"][:-1] == initial["albums"][:-1]
+                    assert final["albums"][-1]["album_id"] == initial["albums"][-1]["album_id"]
+                    assert [row["story_id"] for row in final["albums"][-1]["stories"]] == [expected_id]
+                    observed = json.loads((evidence / "album-source-empty-added.json")
+                                          .read_text(encoding="utf-8"))
+                    assert observed == [expected_id]
+                elif mode in EMPTY_CASES or mode == "empty":
+                    assert not crud_mutations
                 if mode in ("tabs", "refresh", "load-failure"):
                     assert json.loads((evidence / "album-source-before.json").read_text()) == [own[1], own[0], own[2]]
                 if mode == "refresh":

@@ -1031,7 +1031,7 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
             } else if (label == "members") {
                 revealed = grid;
             } else if (label == "empty") {
-                revealed = page->findChild<QLabel*>("profileModalStoriesEmpty");
+                revealed = page->findChild<QWidget*>("storyAlbumEmpty");
             }
             require(revealed, "Album capture target was missing");
             scroll->ensureWidgetVisible(revealed, 0, 20);
@@ -2016,13 +2016,112 @@ void verify_story_albums(const ProfileStoriesSmokeActions& actions) {
         return;
     }
 
-    if (mode == "empty") {
+    if (mode == "empty" || mode.startsWith("empty-")) {
         activate(initial.albums.back().id);
         auto* empty = page->findChild<QLabel*>("profileModalStoriesEmpty");
         require(wait([&] { return controller->selected_album() == initial.albums.back().id
             && controller->stories_snapshot().empty() && grid->photoCount() == 0
             && empty->text() == "Add some of your stories to this album."; }), "Actual empty album source missing");
+        auto* card = page->findChild<QWidget*>("storyAlbumEmpty");
+        auto* title = page->findChild<QLabel*>("storyAlbumEmptyTitle");
+        auto* help = page->findChild<QLabel*>("storyAlbumEmptyText");
+        const QPointer<QPushButton> add(page->findChild<QPushButton*>("storyAlbumEmptyAdd"));
+        require(card && title && help && add && wait([&] { return card->isVisible() && add->isEnabled(); }),
+            "Authenticated empty album card/action missing");
+        require(title->text() == "Organize Your Stories" && title->font().pixelSize() == 16
+            && title->font().weight() == QFont::DemiBold
+            && help->text() == "Add some of your stories to this album."
+            && add->text() == "Add Stories" && add->height() == 34,
+            "Authenticated empty album source presentation changed");
         capture("empty");
+        require(wait([&] {
+            scroll->ensureWidgetVisible(add, 0, 20);
+            return add->visibleRegion().contains(add->rect());
+        }), "Authenticated empty album action was clipped");
+        if (mode == "empty-close" || mode == "empty-covered" || mode == "empty-switch") {
+            if (mode == "empty-switch") {
+                signal("album-refresh-ready");
+                albums->refresh();
+                require(wait([&] { return exists("album-read-held"); }), "Empty action source read was not held");
+            }
+            QPointer<QDialog> cover;
+            QPointer<QDialog> replacement;
+            if (mode == "empty-close") {
+                page->reject();
+            } else if (mode == "empty-covered") {
+                cover = actions.cover();
+                require(cover && actions.active() == cover, "Empty action cover missing");
+            } else {
+                actions.switch_account();
+                replacement = actions.open_profile();
+                require(replacement && replacement != page, "Empty action account replacement missing");
+            }
+            if (add) {
+                require(QMetaObject::invokeMethod(add, "clicked", Qt::DirectConnection, Q_ARG(bool, false)),
+                    "Retired empty action callback could not be exercised");
+            }
+            if (mode == "empty-switch") {
+                signal("album-read-release");
+                require(wait([&] { return exists("album-read-released"); }), "Empty action source read not released");
+            }
+            settle(80);
+            require(!actions.active() || actions.active()->objectName() != "projectStoryAlbumMembersModal",
+                "Retired or covered empty action opened member editor");
+            if (cover) {
+                require(actions.active() == cover, "Empty action dismissed unrelated cover");
+                capture("empty-covered", cover);
+                cover->reject();
+            } else {
+                require(!albums || !albums->snapshot().ok, "Retired empty source remained available");
+                if (replacement) {
+                    const auto* target = dynamic_cast<ProfileStoryAlbumsController*>(
+                        replacement->findChild<QObject*>("projectStoryAlbumsController"));
+                    require(target && wait([&] { return target->snapshot().ok; })
+                        && target->snapshot().owner_user_id == "u_bob", "Old empty action crossed account");
+                    capture("empty-switched", replacement);
+                    replacement->reject();
+                } else {
+                    capture("empty-closed", actions.host);
+                }
+                std::cout << "[ok] actual native Story albums " << mode.toStdString() << '\n';
+                return;
+            }
+        } else {
+            add->click();
+            QPointer<QDialog> form(actions.active());
+            require(form && form->objectName() == "projectStoryAlbumMembersModal",
+                "Empty action did not open real member editor");
+            auto* members = dynamic_cast<NativeStoriesPhotoGrid*>(form->findChild<QWidget*>("storyAlbumSelectionGrid"));
+            auto* save = form->findChild<QPushButton*>("storyAlbumSelectionSave");
+            require(members && save && wait([&] {
+                return form->property("projectStoryAlbumCandidatesLoaded").toBool() && save->isEnabled();
+            }) && form->property("projectStoryAlbumSelectedCount").toInt() == 0,
+                "Empty action did not load real unselected candidates");
+            capture("empty-editor", form);
+            if (mode == "empty-add") {
+                require(members->photoCount() > 0, "Empty action candidate source missing");
+                members->photoActivated(0);
+                require(form->property("projectStoryAlbumSelectedCount").toInt() == 1,
+                    "Empty action candidate selection failed");
+                require(save->isEnabled() && save->visibleRegion().contains(save->rect().center()),
+                    "Empty action Save point was not reachable");
+                save->click();
+                require(wait([&] { return (!form || !form->isVisible()) && !albums->pending()
+                    && albums->snapshot().revision == initial.revision + 1
+                    && controller->stories_snapshot().size() == 1 && grid->photoCount() == 1; }),
+                    "Empty action did not apply canonical member Save");
+                require(card->isHidden() && controller->selected_album() == initial.albums.back().id,
+                    "Successful empty action retained empty card or changed album");
+                save_source("empty-added");
+                capture("empty-added");
+            } else {
+                key(form, Qt::Key_Escape);
+                require(wait([&] { return !form || !form->isVisible(); })
+                    && albums->snapshot().revision == initial.revision
+                    && controller->stories_snapshot().empty() && card->isVisible(),
+                    "Empty action Cancel changed canonical album");
+            }
+        }
     } else if (mode == "reorder" || mode == "cancel" || mode == "rollback" || mode == "conflict" || mode == "drop") {
         drag();
         if (mode == "cancel") {

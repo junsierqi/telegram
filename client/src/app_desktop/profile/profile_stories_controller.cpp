@@ -35,6 +35,7 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
       context_valid_(std::move(context_valid)), collection_(collection) {
     setObjectName("projectProfileStoriesController");
     section_ = page->findChild<QWidget*>("profileModalStories");
+    album_empty_ = page->findChild<QWidget*>("storyAlbumEmpty");
     grid_ = dynamic_cast<NativeStoriesPhotoGrid*>(page->findChild<QWidget*>("profileModalStoriesGrid"));
     status_ = page->findChild<QLabel*>("profileModalStoriesEmpty");
     scroll_ = collection_ == Collection::Archive ? page->findChild<QScrollArea*>()
@@ -141,6 +142,7 @@ void ProfileStoriesController::select_album(std::string album_id) {
         return;
     }
     album_id_ = std::move(album_id);
+    set_empty_album_visible(false);
     video_thumbnails_->cancel();
     ++source_generation_;
     stories_.clear();
@@ -402,10 +404,31 @@ bool ProfileStoriesController::eventFilter(QObject* watched, QEvent* event) {
     return QObject::eventFilter(watched, event);
 }
 
+void ProfileStoriesController::set_empty_album_visible(bool visible) {
+    if (album_empty_) {
+        album_empty_->setVisible(visible);
+        if (auto* layout = qobject_cast<QVBoxLayout*>(section_->layout())) {
+            layout->setContentsMargins(12, 24, 12, visible ? 24 : 0);
+        }
+        if (visible) {
+            status_->hide();
+        }
+    }
+    update_geometry();
+}
+
 void ProfileStoriesController::update_geometry() {
     const int grid_height = photos_.empty() ? 0 : grid_->heightForWidth(section_->width() - 24);
-    section_->setMinimumHeight((std::max)(77, grid_height + 24
-        + (status_->isHidden() ? 0 : status_->height())
+    const bool empty_visible = album_empty_ && !album_empty_->isHidden();
+    int empty_height = 0;
+    if (empty_visible) {
+        auto* layout = album_empty_->layout();
+        const int width = (std::max)(1, section_->width() - 24);
+        empty_height = layout && layout->hasHeightForWidth()
+            ? layout->totalHeightForWidth(width) : album_empty_->sizeHint().height();
+    }
+    section_->setMinimumHeight((std::max)(77, grid_height + 24 + empty_height
+        + (empty_visible ? 24 : 0) + (status_->isHidden() ? 0 : status_->height())
         + (more_->isHidden() ? 0 : more_->sizeHint().height())));
     section_->updateGeometry();
 }
@@ -416,6 +439,7 @@ void ProfileStoriesController::load(bool append) {
         return;
     }
     pending_ = true;
+    set_empty_album_visible(false);
     refresh_selection();
     retry_append_ = append;
     more_->setEnabled(false);
@@ -603,7 +627,9 @@ void ProfileStoriesController::load(bool append) {
             owner->more_->setText(failed_media || failed_capability ? "Retry" : "Show more");
             owner->more_->setEnabled(true);
             owner->more_->setVisible(failed_media || failed_capability || !owner->next_before_.empty());
-            owner->update_geometry();
+            owner->set_empty_album_visible(owner->collection_ == Collection::Profile
+                && owner->owner_ == owner->actor_ && !owner->album_id_.empty()
+                && owner->stories_.empty());
         }, Qt::QueuedConnection);
     }).detach();
 }

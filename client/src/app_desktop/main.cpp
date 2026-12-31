@@ -24929,14 +24929,39 @@ protected:
         const bool hasImages=!images.empty();
         const bool known=(!albumId||(album&&album->count&&(*album->count==0||!images.empty())))&&metadata.state!=desktop_ui::PreviewOwnStoriesEmptyState::Loading&&(!archived||(metadata.archive_count&&(*metadata.archive_count==0||!images.empty())));
         stories->setProperty("nativeStoriesCountKnown",known);page->setProperty("nativeStoriesAppliedRevision",QVariant::fromValue<qulonglong>(metadata.revision));page->setProperty("nativeProfileStoryIds",ids);
-        if(known&&!images.empty()){
+        auto* album_empty = page->findChild<QWidget*>("storyAlbumEmpty");
+        const bool show_album_empty = album_empty && album && known && !hasImages
+            && metadata.albums && metadata.albums->can_manage;
+        if (album_empty && !show_album_empty) {
+            album_empty->hide();
+        }
+        if (show_album_empty) {
+            page->setProperty("nativeStoryGridSignature", QByteArray());
+            grid->setPhotos({});
+            grid->hide();
+            empty->setText("Your stories will be here.");
+            empty->hide();
+            layout->setContentsMargins(12, 24, 12, 24);
+            if (auto* button = album_empty->findChild<QPushButton*>("storyAlbumEmptyAdd")) {
+                button->setFixedWidth(qCeil(QFontMetricsF(button->font()).horizontalAdvance(button->text()))
+                    + 25 + 96);
+            }
+            auto* empty_layout = album_empty->layout();
+            const auto margins = layout->contentsMargins();
+            const int empty_width = (std::max)(1, stories->width() - margins.left() - margins.right());
+            const int empty_height = empty_layout && empty_layout->hasHeightForWidth()
+                ? empty_layout->totalHeightForWidth(empty_width) : album_empty->sizeHint().height();
+            stories->setMaximumHeight(QWIDGETSIZE_MAX);
+            stories->setMinimumHeight((std::max)(0, empty_height) + margins.top() + margins.bottom());
+            stories->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+            album_empty->show();
+        } else if(known&&!images.empty()){
             const bool ready=own_story_player_items(metadata,archived?OwnStoryCollection::Archive:albumId?OwnStoryCollection::Album:OwnStoryCollection::Profile,albumId).size()==images.size();layout->setContentsMargins(0,archived?6:0,0,archived?2:0);empty->hide();
             QJsonArray thumbnails;for(const auto& image:images)thumbnails.push_back(QString::number(image.cacheKey()));const auto signature=QJsonDocument(QJsonObject{{"ids",QJsonArray::fromStringList(ids)},{"thumbnails",thumbnails},{"openable",ready}}).toJson(QJsonDocument::Compact);
             if(page->property("nativeStoryGridSignature").toByteArray()!=signature){page->setProperty("nativeStoryGridSignature",signature);grid->setPhotos(std::move(images),std::vector<bool>(ids.size(),ready));}grid->setDecorations(std::move(hidden),std::move(pinned));grid->setVideoDurations(std::move(videoDurations));grid->show();stories->setMinimumHeight(0);stories->setMaximumHeight(QWIDGETSIZE_MAX);stories->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Minimum);
         }else{
             page->setProperty("nativeStoryGridSignature",QByteArray());grid->setPhotos({});grid->hide();empty->setText(known?"Your stories will be here.":"Loading...");empty->show();layout->setContentsMargins(12,24,12,0);stories->setFixedHeight(77);
         }
-        if(auto* albumEmpty=page->findChild<QWidget*>("storyAlbumEmpty")){const bool show=album&&known&&!hasImages&&metadata.albums&&metadata.albums->can_manage;albumEmpty->setVisible(show);if(show){empty->hide();grid->hide();layout->setContentsMargins(12,24,12,24);stories->setMinimumHeight(0);stories->setMaximumHeight(QWIDGETSIZE_MAX);stories->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Minimum);if(auto* button=albumEmpty->findChild<QPushButton*>("storyAlbumEmptyAdd"))button->setFixedWidth(qCeil(QFontMetricsF(button->font()).horizontalAdvance(button->text()))+25+96);}}
         refresh_own_story_grid_selection(page,metadata);
         stories->updateGeometry();
     }
@@ -25915,8 +25940,49 @@ protected:
         auto* storiesEmpty=new QLabel("Loading...");storiesEmpty->setObjectName("profileModalStoriesEmpty");storiesEmpty->setTextFormat(Qt::PlainText);storiesEmpty->setAlignment(Qt::AlignCenter);storiesEmpty->setFixedHeight(22);storiesLayout->addWidget(storiesEmpty);storiesLayout->addStretch();
         stories->setProperty("nativeStoriesCountKnown",false);
         auto* storiesGrid=new desktop_ui::NativeStoriesPhotoGrid(stories);storiesGrid->setObjectName("profileModalStoriesGrid");storiesGrid->hide();storiesLayout->insertWidget(0,storiesGrid);
-        auto* albumEmpty=new QWidget(stories);albumEmpty->setObjectName("storyAlbumEmpty");auto* albumEmptyLayout=new QVBoxLayout(albumEmpty);albumEmptyLayout->setContentsMargins(10,24,10,24);albumEmptyLayout->setSpacing(0);auto* albumEmptyTitle=new QLabel("Organize Your Stories",albumEmpty);albumEmptyTitle->setTextFormat(Qt::PlainText);albumEmptyTitle->setMaximumHeight(24);albumEmptyTitle->setObjectName("storyAlbumEmptyTitle");albumEmptyTitle->setAlignment(Qt::AlignCenter);albumEmptyLayout->addWidget(albumEmptyTitle);albumEmptyLayout->addSpacing(8);auto* albumEmptyText=new QLabel("Add some of your stories to this album.",albumEmpty);albumEmptyText->setObjectName("storyAlbumEmptyText");albumEmptyText->setWordWrap(true);albumEmptyText->setAlignment(Qt::AlignCenter);albumEmptyLayout->addWidget(albumEmptyText);albumEmptyLayout->addSpacing(24);auto* albumEmptyAdd=new NativeRoundButton("Add Stories",8,3,true,albumEmpty);albumEmptyAdd->setObjectName("storyAlbumEmptyAdd");albumEmptyAdd->setProperty("nativeRoundLeadingIcon","story_album_add");albumEmptyAdd->setProperty("nativeRoundLeadingSize",24);albumEmptyAdd->setProperty("nativeRoundLeadingInset",1);albumEmptyAdd->setProperty("nativeRoundLeadingSpace",25);albumEmptyAdd->setProperty("nativeRoundLeadingTop",3);albumEmptyAdd->setFixedHeight(34);style_story_album_button(albumEmptyAdd);albumEmptyLayout->addWidget(albumEmptyAdd,0,Qt::AlignHCenter);albumEmpty->hide();storiesLayout->insertWidget(0,albumEmpty);const auto albumState=own_story_album_context(dlg);QObject::connect(albumEmptyAdd,&QPushButton::clicked,dlg,[this,albumState]{if(albumState->page&&albumState->valid())show_story_album_editor(albumState,albumState->page->property("nativeStoryAlbumId").toInt());});
+        auto* albumEmpty = new QWidget(stories);
+        albumEmpty->setObjectName("storyAlbumEmpty");
+        auto* albumEmptyLayout = new QVBoxLayout(albumEmpty);
+        albumEmptyLayout->setContentsMargins(10, 24, 10, 24);
+        albumEmptyLayout->setSpacing(0);
+        auto* albumEmptyTitle = new QLabel("Organize Your Stories", albumEmpty);
+        albumEmptyTitle->setTextFormat(Qt::PlainText);
+        albumEmptyTitle->setMaximumHeight(24);
+        albumEmptyTitle->setObjectName("storyAlbumEmptyTitle");
+        albumEmptyTitle->setAlignment(Qt::AlignCenter);
+        albumEmptyLayout->addWidget(albumEmptyTitle);
+        albumEmptyLayout->addSpacing(8);
+        auto* albumEmptyText = new QLabel("Add some of your stories to this album.", albumEmpty);
+        albumEmptyText->setObjectName("storyAlbumEmptyText");
+        albumEmptyText->setWordWrap(true);
+        albumEmptyText->setAlignment(Qt::AlignCenter);
+        albumEmptyLayout->addWidget(albumEmptyText);
+        albumEmptyLayout->addSpacing(24);
+        auto* albumEmptyAdd = new NativeRoundButton("Add Stories", 8, 3, true, albumEmpty);
+        albumEmptyAdd->setObjectName("storyAlbumEmptyAdd");
+        albumEmptyAdd->setProperty("nativeRoundLeadingIcon", "story_album_add");
+        albumEmptyAdd->setProperty("nativeRoundLeadingSize", 24);
+        albumEmptyAdd->setProperty("nativeRoundLeadingInset", 1);
+        albumEmptyAdd->setProperty("nativeRoundLeadingSpace", 25);
+        albumEmptyAdd->setProperty("nativeRoundLeadingTop", 3);
+        albumEmptyAdd->setFixedHeight(34);
+        style_story_album_button(albumEmptyAdd);
+        albumEmptyLayout->addWidget(albumEmptyAdd, 0, Qt::AlignHCenter);
+        albumEmpty->hide();
+        storiesLayout->insertWidget(0, albumEmpty);
+        const auto albumState = own_story_album_context(dlg);
+        albumEmptyAdd->setFixedWidth(qCeil(QFontMetricsF(albumEmptyAdd->font())
+            .horizontalAdvance(albumEmptyAdd->text())) + 25 + 96);
+        QObject::connect(albumEmptyAdd, &QPushButton::clicked, dlg, [this, albumState] {
+            if (uses_project_backend()) {
+                return;
+            }
+            if (albumState->page && albumState->valid()) {
+                show_story_album_editor(albumState, albumState->page->property("nativeStoryAlbumId").toInt());
+            }
+        });
         setup_profile_stories(dlg);
+        refresh_own_story_album_palette(dlg);
         dlg->setStyleSheet(QStringLiteral(
             "QDialog#profileModal { background:#ffffff; border-radius:8px; }"
             "QWidget#profileModalHero { background:#f1f1f1; }"

@@ -127,6 +127,14 @@ ProfileStoryAlbumsController::ProfileStoryAlbumsController(QDialog* page, Profil
         }
         render();
     };
+    if (auto* button = page->findChild<QPushButton*>("storyAlbumEmptyAdd")) {
+        connect(button, &QPushButton::clicked, this, [this, button = QPointer<QPushButton>(button)] {
+            if (valid() && button && button->isVisible() && button->isEnabled()
+                && !write_uncertain_ && error_.isEmpty()) {
+                request_members(QString::fromStdString(grid_->selected_album()));
+            }
+        });
+    }
     tabs_->contextMenuRequested = [this](const QString& id, QPoint point) { show_menu(id, point); };
     tabs_->reordered = [this](const QStringList& ids) {
         if (!valid() || !interaction_valid_() || pending_ || !tabs_->reorderEnabled()) {
@@ -238,6 +246,14 @@ void ProfileStoryAlbumsController::render() {
     status_->setVisible(valid() && !error_.isEmpty());
     retry_->setVisible(valid() && !error_.isEmpty());
     retry_->setEnabled(!pending_);
+    if (auto* button = page_ ? page_->findChild<QPushButton*>("storyAlbumEmptyAdd") : nullptr) {
+        const auto selected = grid_ ? grid_->selected_album() : std::string{};
+        const bool exists = std::any_of(snapshot_.albums.begin(), snapshot_.albums.end(),
+            [&](const auto& album) { return album.id == selected; });
+        button->setEnabled(valid() && owner_ == actor_ && snapshot_.ok && snapshot_.can_edit
+            && exists && !pending_ && !write_uncertain_ && error_.isEmpty()
+            && !tabs_->reorderEnabled() && !grid_->management_pending());
+    }
 }
 
 void ProfileStoryAlbumsController::show_menu(const QString& id, QPoint position) {
