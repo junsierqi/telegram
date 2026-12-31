@@ -109,7 +109,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     )["user_id"]
     # Populate a multi-page history within a single test run.
     app.rate_limiter.configure("message_send", rate=5.0, burst=80)
-    relay.call_grant = _build_call_media_grant(app.state)
+    relay.call_grant = _build_call_media_grant(app.state,
+        session_resolver=app.auth_service.resolve_session, state_access=app._access_state)
     create_conference = app.conference_service.create
     conference_create_attempts = []
     replacement_create_attempts = []

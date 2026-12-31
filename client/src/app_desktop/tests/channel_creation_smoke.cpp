@@ -3,6 +3,9 @@
 #include "app_desktop/design_tokens.h"
 
 #include <QApplication>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include <QClipboard>
 #include <QDialog>
 #include <QDir>
@@ -111,7 +114,24 @@ void verify_channel_creation(const ChannelCreationSmokeActions& actions) {
     require(QStringList{"light", "dark"}.contains(theme) && (scale == 1 || scale == 2),
         "Owned channel theme/scale parameters missing");
     require(design::is_dark_theme() == (theme == "dark"), "Actual channel theme differs from request");
-    require(actions.host && qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(scale)),
+    require(actions.host, "Actual channel owner is missing");
+    qreal native_scale = 1.;
+#ifdef Q_OS_WIN
+    if (QApplication::platformName() == "windows") {
+        using WindowDpi = UINT (WINAPI *)(HWND);
+        const auto get_dpi = reinterpret_cast<WindowDpi>(
+            GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+        require(get_dpi, "Native channel DPI query is unavailable");
+        const auto dpi = get_dpi(reinterpret_cast<HWND>(actions.host->winId()));
+        require(dpi > 0, "Native channel DPI query failed");
+        native_scale = qreal(dpi) / 96.;
+    }
+#endif
+    std::cerr << "[owned-channel-dpi] requested=" << scale
+        << " native_base=" << native_scale
+        << " actual=" << actions.host->devicePixelRatioF()
+        << " expected=" << qreal(scale) * native_scale << std::endl;
+    require(qFuzzyCompare(actions.host->devicePixelRatioF(), qreal(scale) * native_scale),
         "Actual channel device scale differs from request");
     require(QStringList{"private", "public", "skip", "create-failure", "member-failure", "late-member", "close", "retired", "join"}.contains(scenario),
         "Unknown owned channel creation case");

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import os
 import time
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Callable
 
@@ -18,41 +19,76 @@ from .server.services.business_bots import read_business_bot_registrations
 from .server.services.language_packs import LanguagePacksService, read_language_packs
 from .server.services.conference import conference_media_grant
 from .server.services.call_session import call_sessions_active
-from .server.state import InMemoryState
+from .server.protocol import ServiceError
+from .server.state import InMemoryState, SessionRecord
 from .server.web_bridge import serve_web_bridge_in_thread
 
 
 _ACTIVE_REMOTE_STATES = {"approved", "negotiating", "connecting", "streaming", "controlling"}
-def _build_session_authorizer(state: InMemoryState):
-    """Authorize the existing remote-control media transport."""
+def _resolve_media_session(
+    state: InMemoryState,
+    session_id: str,
+    session_resolver: Callable[[str], SessionRecord] | None,
+) -> SessionRecord | None:
+    try:
+        return session_resolver(session_id) if session_resolver else state.sessions.get(session_id)
+    except ServiceError:
+        return None
+
+
+def _build_session_authorizer(
+    state: InMemoryState, *,
+    session_resolver: Callable[[str], SessionRecord] | None = None,
+    state_access: Callable[[], AbstractContextManager] = nullcontext,
+) -> Callable[[str], bool]:
+    """Authorize remote media using the configured control-plane authority."""
 
     def authorize(session_id: str) -> bool:
-        record = state.sessions.get(session_id)
-        if record is None:
+        with state_access():
+            record = _resolve_media_session(state, session_id, session_resolver)
+            if record is None:
+                return False
+            for remote in state.remote_sessions.values():
+                if remote.state not in _ACTIVE_REMOTE_STATES:
+                    continue
+                if record.user_id in (remote.requester_user_id, remote.target_user_id):
+                    return True
             return False
-        for remote in state.remote_sessions.values():
-            if remote.state not in _ACTIVE_REMOTE_STATES:
-                continue
-            if record.user_id in (remote.requester_user_id, remote.target_user_id):
-                return True
-        return False
 
     return authorize
 
 
-def _build_call_media_grant(state: InMemoryState, *, membership_clock: Callable[[], float] = time.monotonic):
+def _build_call_media_grant(
+    state: InMemoryState, *,
+    membership_clock: Callable[[], float] = time.monotonic,
+    session_resolver: Callable[[str], SessionRecord] | None = None,
+    state_access: Callable[[], AbstractContextManager] = nullcontext,
+) -> Callable[[str], tuple[str, str] | None]:
     def grant(sender: str) -> tuple[str, str] | None:
         if not sender.startswith(CALL_MEDIA_PREFIX):
             return None
         call_id, _, side = sender.removeprefix(CALL_MEDIA_PREFIX).rpartition("-")
         if side not in ("a", "b"):
             return None
-        with state.calls_lock:
+        # Permission writers use this same outer guard before domain locks.
+        # A relay must wait for a revocation to commit or roll back as well.
+        with state_access(), state.calls_lock:
             if call_id.startswith("conference_"):
-                return conference_media_grant(state, call_id, side, now_ms=int(membership_clock() * 1000))
+                route = state.conference_media_routes.get(call_id)
+                if route is None:
+                    return None
+                for member in (route.first, route.second):
+                    if _resolve_media_session(state, member.session_id, session_resolver) is None:
+                        return None
+                return conference_media_grant(state, call_id, side,
+                    now_ms=int(membership_clock() * 1000))
             call = state.calls.get(call_id)
-            if (call is None or call.state != "accepted"
-                    or not call_sessions_active(state, call, now_ms=int(membership_clock() * 1000))):
+            if call is None or call.state != "accepted":
+                return None
+            for session_id in (call.caller_session_id, call.callee_session_id):
+                if _resolve_media_session(state, session_id, session_resolver) is None:
+                    return None
+            if not call_sessions_active(state, call, now_ms=int(membership_clock() * 1000)):
                 return None
             if side == "a":
                 return f"{CALL_MEDIA_PREFIX}{call_id}-b", call.caller_media_registration
@@ -336,8 +372,10 @@ def main() -> None:
         serve_udp_in_thread(
             args.host,
             args.udp_port,
-            call_grant=_build_call_media_grant(app.state),
-            authorizer=_build_session_authorizer(app.state),
+            call_grant=_build_call_media_grant(app.state,
+                session_resolver=app.auth_service.resolve_session, state_access=app._access_state),
+            authorizer=_build_session_authorizer(app.state,
+                session_resolver=app.auth_service.resolve_session, state_access=app._access_state),
             screen_source=screen_source,
         )
 

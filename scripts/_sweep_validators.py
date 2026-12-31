@@ -37,6 +37,11 @@ SOURCE_REFERENCE = {
 
 REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
+ASSET_RENDERER_CONSUMERS = {
+    "validate_desktop_business_catalog.py",
+    "validate_desktop_business_hours.py",
+}
+
 BINARY_ARGUMENTS = {
     "validate_desktop_proxy_runtime.py": "app_desktop",
     "validate_desktop_story_album_sharing.py": "app_desktop",
@@ -244,6 +249,9 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_redis_http.py": "--evidence-dir",
+    "validate_media_session_authority.py": "--evidence-dir",
+    "validate_server_listener_ownership.py": "--evidence-dir",
     "validate_call_fixture_activation.py": "--evidence-dir",
     "validate_desktop_proxy_runtime.py": "--evidence-dir",
     "validate_desktop_preview_ui.py": "--output-dir",
@@ -689,6 +697,13 @@ def plan_validator(
         if not args.reference_root:
             return ValidationPlan(name, skip="SKIP_NO_REFERENCE (use --reference-root)")
         command.extend(("--reference-root", str(args.reference_root)))
+    if name in ASSET_RENDERER_CONSUMERS:
+        asset_renderer = getattr(args, "asset_renderer", None)
+        asset_renderer_repo = getattr(args, "asset_renderer_repo", None)
+        if asset_renderer:
+            command.extend(("--renderer", str(asset_renderer)))
+        if asset_renderer_repo:
+            command.extend(("--renderer-repo", str(asset_renderer_repo)))
     if name == REFERENCE_RENDERER:
         if not args.typing_renderer:
             return ValidationPlan(name, skip="SKIP_REFERENCE_RENDERER (use --typing-renderer)")
@@ -848,6 +863,10 @@ def main(argv: list[str] | None = None) -> int:
                         default=os.environ.get("TELEGRAM_QT_BIN") or None)
     parser.add_argument("--reference-root", type=Path)
     parser.add_argument("--typing-renderer", type=Path)
+    parser.add_argument("--asset-renderer", type=Path,
+                        help="Pinned local renderer for Business source asset checks")
+    parser.add_argument("--asset-renderer-repo", type=Path,
+                        help="Pinned local renderer source repository for asset checks")
     parser.add_argument("--source-manifest", type=Path,
                         help="Explicit frozen source manifest for consumers that verify its hashes")
     parser.add_argument("--only", action="append", default=[], metavar="VALIDATOR.py",

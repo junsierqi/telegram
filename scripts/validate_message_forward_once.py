@@ -369,7 +369,7 @@ def verify(args: argparse.Namespace) -> dict:
                     original_message = first["observed"]["responses"][0]["payload"]["message_id"]
                     state = ServerApplication(**storage)
                     assert state.state.message_send_receipts.get(("u_alice", key))
-                    with service(storage, first["port"]) as restored:
+                    with service(storage) as restored:
                         restored["evidence"] = folder / "restore-service.json"
                         with Peer(("127.0.0.1", restored["port"])) as actor:
                             actor.login("alice")

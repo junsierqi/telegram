@@ -558,7 +558,7 @@ def verify(args: argparse.Namespace) -> dict:
                         assert len(first["observed"]["requests"]) == 1
                         assert first["observed"]["requests"][0]["request_id"] == original_key
                         target_message = state.state.message_send_receipts[("u_alice", original_key)].message_id
-                    with service(storage, first["port"]) as restored:
+                    with service(storage) as restored:
                         restored["evidence"] = folder / "restore-service.json"
                         with Peer(("127.0.0.1", restored["port"])) as actor:
                             actor.login("alice")
