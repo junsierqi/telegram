@@ -108,6 +108,8 @@ public:
     ControlPlaneClient(const ControlPlaneClient&) = delete;
     ControlPlaneClient& operator=(const ControlPlaneClient&) = delete;
 
+    [[nodiscard]] AckResult configure_connection(const net::ConnectionOptions& options) override;
+
     [[nodiscard]] bool connect(const std::string& host, unsigned short port);
     [[nodiscard]] bool connect_tls(const std::string& host,
                                    unsigned short port,

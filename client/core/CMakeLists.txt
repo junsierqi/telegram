@@ -44,6 +44,9 @@ add_library(client_core STATIC
     "${core_sources}/remote_control/remote_session_controller.cpp"
     "${core_sources}/net/socket_error.cpp"
     "${core_sources}/net/socket_subsystem.cpp"
+    "${core_sources}/net/proxy_settings.h"
+    "${core_sources}/net/proxy_connection.h"
+    "${core_sources}/net/proxy_connection.cpp"
     "${core_sources}/net/tcp_line_client.cpp"
     "${core_sources}/net/posix_tls_stream.cpp"
     "${core_sources}/transport/control_plane_client.cpp"
@@ -99,6 +102,9 @@ endif()
 
 # Portable optional audio processing remains separate from the protocol core.
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../audio" "${CMAKE_CURRENT_BINARY_DIR}/audio")
+
+add_executable(proxy_transport_test "${core_sources}/net/proxy_transport_test.cpp")
+target_link_libraries(proxy_transport_test PRIVATE client_core)
 
 add_executable(attachment_download_test "${core_sources}/transfers/attachment_download_test.cpp")
 target_link_libraries(attachment_download_test PRIVATE client_core)

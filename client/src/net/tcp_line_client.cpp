@@ -1,4 +1,5 @@
 #include "net/tcp_line_client.h"
+#include "net/proxy_connection.h"
 
 #if !defined(_WIN32)
 #include "net/posix_tls_stream.h"
@@ -16,6 +17,14 @@ TcpLineClient::TcpLineClient() = default;
 
 TcpLineClient::~TcpLineClient() {
     disconnect();
+}
+
+bool TcpLineClient::configure_connection(const ConnectionOptions& options) {
+    if (running_.load() || reader_.joinable() || socket_.valid() || !valid_connection_options(options)) {
+        return false;
+    }
+    connection_options_ = options;
+    return true;
 }
 
 bool TcpLineClient::connect(const std::string& host, unsigned short port) {
@@ -77,6 +86,11 @@ bool TcpLineClient::connect_tls(const std::string& host,
 }
 
 bool TcpLineClient::connect_socket(const std::string& host, unsigned short port) {
+    if (connection_options_.proxy.type != ProxyType::Direct || connection_options_.try_ipv6) {
+        const auto error = connect_configured_socket(socket_, host, port, connection_options_);
+        last_error_.store(error);
+        return error == NetErrorCode::kOk;
+    }
     addrinfo hints {};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
@@ -263,7 +277,7 @@ long long TcpLineClient::transport_send(const void* data, std::size_t size) {
         return tls_stream_->send(data, size);
     }
 #endif
-    return native_send(socket_.get(), data, size);
+    return send_without_signal(socket_.get(), data, size);
 }
 
 long long TcpLineClient::transport_recv(void* data, std::size_t size) {

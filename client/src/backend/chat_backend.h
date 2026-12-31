@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/backend_models.h"
+#include "net/proxy_settings.h"
 #include "backend/stars_history.h"
 #include "backend/push_subscriptions.h"
 #include "privacy/account_inactivity.h"
@@ -68,6 +69,12 @@ public:
     [[nodiscard]] virtual std::uint64_t story_feed_change_sequence() const noexcept { return 0; }
     [[nodiscard]] virtual std::uint64_t gif_catalog_change_sequence() const noexcept { return 0; }
     [[nodiscard]] virtual BackendCapabilities capabilities() const noexcept = 0;
+    virtual AckResult configure_connection(const net::ConnectionOptions& options) {
+        if (options == net::ConnectionOptions{}) {
+            return {true, {}, {}};
+        }
+        return {false, "unsupported_provider", "Configured connection routing is unavailable."};
+    }
     virtual bool connect(const std::string& host, unsigned short port) = 0;
     virtual bool connect_tls(const std::string& host, unsigned short port, bool insecure_skip_verify = false, const std::string& server_name = {}) = 0;
     virtual void disconnect() = 0;

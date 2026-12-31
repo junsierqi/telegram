@@ -711,6 +711,17 @@ ControlPlaneClient::~ControlPlaneClient() {
     disconnect();
 }
 
+AckResult ControlPlaneClient::configure_connection(const net::ConnectionOptions& options) {
+    std::lock_guard lifecycle_lock(connection_lifecycle_mutex_);
+    if (running_.load() || dispatcher_.joinable() || heartbeat_.joinable()) {
+        return {false, "transport_busy", "Disconnect before changing the connection route."};
+    }
+    if (!tcp_.configure_connection(options)) {
+        return {false, "invalid_connection_options", "The connection route configuration is invalid."};
+    }
+    return {true, {}, {}};
+}
+
 bool ControlPlaneClient::connect(const std::string& host, unsigned short port) {
     std::lock_guard lifecycle_lock(connection_lifecycle_mutex_);
     if (!tcp_.connect(host, port)) {

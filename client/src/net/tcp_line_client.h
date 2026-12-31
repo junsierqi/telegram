@@ -10,6 +10,7 @@
 // or "always true" to drain pushes).
 
 #include "net/platform.h"
+#include "net/proxy_settings.h"
 #include "net/socket_error.h"
 #include "net/socket_raii.h"
 #include "net/socket_subsystem.h"
@@ -55,6 +56,8 @@ public:
     TcpLineClient(const TcpLineClient&) = delete;
     TcpLineClient& operator=(const TcpLineClient&) = delete;
 
+    [[nodiscard]] bool configure_connection(const ConnectionOptions& options);
+
     [[nodiscard]] bool connect(const std::string& host, unsigned short port);
     [[nodiscard]] bool connect_tls(const std::string& host,
                                    unsigned short port,
@@ -95,6 +98,7 @@ private:
     [[nodiscard]] bool send_all_native(const void* data, std::size_t size);
 #endif
 
+    ConnectionOptions connection_options_;
     SocketSubsystem subsystem_;
     Socket socket_;
     std::atomic<bool> running_ {false};
