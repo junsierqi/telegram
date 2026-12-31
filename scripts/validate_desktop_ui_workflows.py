@@ -352,6 +352,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     unscoped_contact_reads: list[str] = []
     photo_upload_receipts: list[tuple[str, str, bool]] = []
     file_upload_receipts: list[tuple[str, str, bool]] = []
+    proxy_mode_frames: list[tuple[str, str, str]] = []
     dispatch = app.dispatch
 
     def dispatch_with_contact_observation(message: dict[str, object], **kwargs: object) -> dict[str, object]:
@@ -370,6 +371,15 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 "personal_channel": payload.get("personal_channel"),
                 "avatar_attachment_id": payload.get("avatar_attachment_id", ""),
             })
+        if (message.get("type") == "account_settings_update_request"
+                and message.get("actor_user_id") == "u_alice"
+                and message.get("payload", {}).get("proxy_host") == "127.0.0.1"
+                and message.get("payload", {}).get("proxy_port") == 1080):
+            proxy_mode_frames.append((
+                str(message["payload"].get("proxy_mode", "")),
+                str(response.get("type", "")),
+                str(response.get("payload", {}).get("proxy_mode", "")),
+            ))
         contact_frames.append((
             str(message.get("actor_user_id", "")),
             str(response.get("type", "")),
@@ -559,6 +569,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 (args.evidence_dir / "emoji-status-custom-attempts.json").write_text(
                     json.dumps(status_attempts, indent=2) + "\n", encoding="utf-8"
                 )
+                (args.evidence_dir / "proxy-mode-frames.json").write_text(
+                    json.dumps(proxy_mode_frames, indent=2) + "\n", encoding="utf-8"
+                )
                 (args.evidence_dir / "personal-channel-faults.json").write_text(
                     json.dumps(personal_clear_faults, indent=2) + "\n", encoding="utf-8"
                 )
@@ -571,6 +584,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                         if source.is_file() and source.suffix in (".png", ".json"):
                             shutil.copy2(source, args.evidence_dir / source.name)
                 for name in ("group-count-runtime.png", "channel-singular-runtime.png",
+                             "proxy-disabled-saved-runtime.png", "proxy-system-saved-runtime.png",
+                             "proxy-custom-saved-runtime.png",
                              "profile-avatar-cache-invalidated.png", "profile-avatar-cache-revalidated.png",
                              "real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "profile-recent-direct.png",
@@ -1107,6 +1122,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                        for message in channel.messages), "desktop broadcast was not saved by the service"
             joined_fixture, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_lookup_feed"]
             assert joined_fixture.participant_user_ids == ["u_bob"], "leaving from the desktop did not update membership"
+            assert "native proxy preference modes used canonical none/system/custom and retained service settings" in result.stdout
+            assert proxy_mode_frames == [
+                (mode, "account_settings_response", mode)
+                for mode in ("custom", "none", "system", "custom", "custom")
+            ], "Desktop connection mode requests/responses differed from canonical preferences"
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
@@ -1221,6 +1241,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.users[created_account.user_id].email == updated_address
         assert restored.users[created_account.user_id].public_username == "public_desktop_account"
         assert restored.account_settings["u_alice"]["group_invite_always_allow_user_ids"] == ["u_bob"]
+        assert restored.account_settings["u_alice"]["proxy_mode"] == "custom"
+        assert restored.account_settings["u_alice"]["proxy_host"] == "127.0.0.1"
+        assert restored.account_settings["u_alice"]["proxy_port"] == 1080
         assert restored.contact_aliases["u_alice"][friend_id] == "Personal contact alias"
         assert similar_contact_id not in restored.contacts["u_alice"]
         assert restored.contact_notes["u_alice"][friend_id]["text"] == "Private desktop contact note"

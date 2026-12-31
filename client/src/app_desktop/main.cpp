@@ -40049,7 +40049,14 @@ protected:
         if(source=="Privacy") { show_native_privacy_page(); return; }
         if(source!="Connection") { statusBar()->showMessage("These preferences are saved on this device",3000); return; }
         if(!client_) { statusBar()->showMessage("Connect before saving account preferences",3000); return; }
-        QSettings prefs; const auto mode=str(prefs.value("proxy/mode","system").toString()); const auto host=str(prefs.value("proxy/host").toString()); const int port=prefs.value("proxy/port",0).toInt(); const auto type=prefs.value("proxy/type","socks5").toString(); const auto secret=str(proxy_session_credentials_.value(type+"/"+qstr(host)+"/"+QString::number(port)));
+        QSettings prefs;
+        const auto local_mode = prefs.value("proxy/mode", "system").toString();
+        const auto mode = local_mode == "off" ? std::string("none") : str(local_mode);
+        const auto host = str(prefs.value("proxy/host").toString());
+        const int port = prefs.value("proxy/port", 0).toInt();
+        const auto type = prefs.value("proxy/type", "socks5").toString();
+        const auto secret = str(proxy_session_credentials_.value(
+            type + "/" + qstr(host) + "/" + QString::number(port)));
         auto client=client_; std::thread([this,guard=QPointer<DesktopWindow>(this),client,mode,host,port,secret] {
             auto current=client->account_settings_get();
             if(current.ok) {
@@ -45316,6 +45323,50 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(client_->account_settings_update(false,false,"nobody","everybody",true,false,"system","",0,"").ok,"settings sentinel seed failed"); sync_account_settings_to_backend("Connection");
             require(wait([this] { const auto value=client_->account_settings_get(); return value.ok && value.proxy_host=="127.0.0.1"; }),"connection preference merge did not complete");
             const auto preserved=client_->account_settings_get(); require(!preserved.notifications_enabled && !preserved.message_preview_enabled && preserved.who_can_add_to_groups=="nobody" && preserved.phone_number_visibility=="everybody" && preserved.two_step_verification_enabled && !preserved.passcode_lock_enabled,"connection Save overwrote privacy/security flags");
+            show_proxy_settings_dialog();
+            proxy_list = first_top_level("proxySettingsModal");
+            auto* preference_modes = proxy_list ? proxy_list->findChild<QButtonGroup*>() : nullptr;
+            require(preference_modes, "Connection preference mode group missing");
+            struct ProxyModeCase {
+                const char* label;
+                const char* local_mode;
+                const char* canonical_mode;
+                const char* capture;
+            };
+            for (const auto& entry : {
+                    ProxyModeCase{"Disable proxy", "off", "none", "proxy-disabled-saved-runtime.png"},
+                    ProxyModeCase{"Use system proxy settings", "system", "system", "proxy-system-saved-runtime.png"},
+                    ProxyModeCase{"Use custom proxy", "custom", "custom", "proxy-custom-saved-runtime.png"}}) {
+                QAbstractButton* selected = nullptr;
+                for (auto* candidate : preference_modes->buttons()) {
+                    if (candidate->text() == QLatin1String(entry.label)) {
+                        selected = candidate;
+                    }
+                }
+                require(selected, "Connection preference radio missing");
+                selected->click();
+                require(preference_modes->checkedButton() == selected
+                    && QSettings().value("proxy/mode").toString() == QLatin1String(entry.local_mode),
+                    "Connection radio did not preserve its local mode");
+                sync_account_settings_to_backend("Connection");
+                require(wait([&] {
+                    const auto value = client_->account_settings_get();
+                    return value.ok && value.proxy_mode == entry.canonical_mode;
+                }), "Connection preference did not reach its canonical service mode");
+                const auto saved = client_->account_settings_get();
+                require(saved.notifications_enabled == preserved.notifications_enabled
+                    && saved.message_preview_enabled == preserved.message_preview_enabled
+                    && saved.who_can_add_to_groups == preserved.who_can_add_to_groups
+                    && saved.phone_number_visibility == preserved.phone_number_visibility
+                    && saved.two_step_verification_enabled == preserved.two_step_verification_enabled
+                    && saved.passcode_lock_enabled == preserved.passcode_lock_enabled
+                    && saved.proxy_host == preserved.proxy_host && saved.proxy_port == preserved.proxy_port
+                    && saved.proxy_secret == preserved.proxy_secret,
+                    "Connection mode Save changed unrelated settings or credentials");
+                captureProxy(proxy_list, entry.capture);
+            }
+            proxy_list->close();
+            std::cout << "[ok ] native proxy preference modes used canonical none/system/custom and retained service settings\n";
             show_proxy_settings_dialog();
             proxy_list = first_top_level("proxySettingsModal");
             delete_proxy = button(proxy_list, "Delete proxy");
@@ -60252,6 +60303,32 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 };
                 desktop_ui::run_real_media_workflow(media_actions);
             }
+            const auto proxy_before = client_->account_settings_get();
+            require(proxy_before.ok, "Proxy workflow could not snapshot account preferences");
+            check_preview_proxy();
+            const auto proxy_after = client_->account_settings_get();
+            require(proxy_after.ok, "Proxy workflow could not read its saved preferences");
+            const auto proxy_restored = client_->account_settings_update(
+                proxy_before.notifications_enabled,
+                proxy_before.message_preview_enabled,
+                proxy_before.who_can_add_to_groups,
+                proxy_before.phone_number_visibility,
+                proxy_before.two_step_verification_enabled,
+                proxy_before.passcode_lock_enabled,
+                proxy_after.proxy_mode, proxy_after.proxy_host,
+                proxy_after.proxy_port, proxy_after.proxy_secret);
+            require(proxy_restored.ok
+                && proxy_restored.notifications_enabled == proxy_before.notifications_enabled
+                && proxy_restored.message_preview_enabled == proxy_before.message_preview_enabled
+                && proxy_restored.who_can_add_to_groups == proxy_before.who_can_add_to_groups
+                && proxy_restored.phone_number_visibility == proxy_before.phone_number_visibility
+                && proxy_restored.two_step_verification_enabled == proxy_before.two_step_verification_enabled
+                && proxy_restored.passcode_lock_enabled == proxy_before.passcode_lock_enabled
+                && proxy_restored.proxy_mode == proxy_after.proxy_mode
+                && proxy_restored.proxy_host == proxy_after.proxy_host
+                && proxy_restored.proxy_port == proxy_after.proxy_port
+                && proxy_restored.proxy_secret == proxy_after.proxy_secret,
+                "Proxy workflow did not restore unrelated account preferences");
             show_native_privacy_page();
             auto* privacy = first_top_level("privacySettingsModal");
             require(privacy, "privacy settings did not open");
