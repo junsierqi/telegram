@@ -43,6 +43,8 @@ ASSET_RENDERER_CONSUMERS = {
 }
 
 BINARY_ARGUMENTS = {
+    "validate_phone_sign_in_sdk.py": "phone_sign_in_test",
+    "validate_desktop_phone_sign_in.py": "app_desktop",
     "validate_desktop_proxy_runtime.py": "app_desktop",
     "validate_desktop_story_album_sharing.py": "app_desktop",
     "validate_desktop_business_link_sharing.py": "app_desktop",
@@ -249,6 +251,9 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_phone_sign_in_sdk.py": "--evidence-dir",
+    "validate_phone_auth_persistence.py": "--evidence-dir",
+    "validate_desktop_phone_sign_in.py": "--evidence-dir",
     "validate_linux_media_runtime.py": "--evidence-dir",
     "validate_redis_http.py": "--evidence-dir",
     "validate_media_session_authority.py": "--evidence-dir",
@@ -395,6 +400,7 @@ EVIDENCE_ARGUMENTS = {
 }
 
 REQUIRED_QT = {
+    "validate_desktop_phone_sign_in.py",
     "validate_desktop_proxy_runtime.py",
     "validate_desktop_stars_history.py",
     "validate_desktop_join_requests.py",
@@ -458,6 +464,7 @@ REQUIRED_QT = {
 }
 
 QT_ARGUMENTS = {
+    "validate_desktop_phone_sign_in.py",
     "validate_desktop_proxy_runtime.py",
     "validate_desktop_stars_history.py",
     "validate_desktop_join_requests.py",
@@ -548,6 +555,10 @@ QT_ARGUMENTS = {
 }
 
 COMMAND_TIMEOUTS = {
+    # Dedicated real phone UI matrix; native children keep their 90/60-second bounds.
+    "validate_desktop_phone_sign_in.py": 1200,
+    "validate_phone_sign_in_sdk.py": 300,
+    "validate_phone_auth_persistence.py": 300,
     # Four owned service/proxy pairs, each with three desktop processes.
     "validate_desktop_proxy_runtime.py": 600,
     # Two durable storage runs; each native child keeps its 120-second limit.

@@ -22,6 +22,11 @@ struct AccountConnection {
     std::string server_name;
 };
 
+enum class AccountAuthenticationKind {
+    Password,
+    PhoneOtp,
+};
+
 struct AccountSignInRequest {
     AccountConnection connection;
     std::string identifier;
@@ -30,6 +35,8 @@ struct AccountSignInRequest {
     std::string two_factor_code;
     std::string saved_session_id;
     std::string saved_user_id;
+    AccountAuthenticationKind authentication_kind = AccountAuthenticationKind::Password;
+    std::string phone_code;
 };
 
 struct AccountSignInProgress {

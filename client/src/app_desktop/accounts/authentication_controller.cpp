@@ -156,10 +156,14 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
         return;
     }
     const bool restoring = !request.saved_session_id.empty() || !request.saved_user_id.empty();
-    if (restoring ? (request.saved_session_id.empty() || request.saved_user_id.empty())
-                  : (request.identifier.empty() || request.password.empty() || request.device_id.empty())) {
+    const bool phone = request.authentication_kind == AccountAuthenticationKind::PhoneOtp;
+    if ((restoring && phone)
+            || (restoring ? (request.saved_session_id.empty() || request.saved_user_id.empty())
+                          : (request.identifier.empty() || request.device_id.empty()
+                              || (phone ? request.phone_code.empty() : request.password.empty())))) {
         progress_.error_code = "invalid_credentials";
-        progress_.error = "Enter your email or existing username and password.";
+        progress_.error = phone ? "Enter your phone number and sign-in code."
+                                : "Enter your email or existing username and password.";
         publish();
         return;
     }
@@ -201,10 +205,15 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
                 error_code = connected.error_code.toStdString();
                 error = connected.error_message.toStdString();
             } else {
-                authentication = work->owns_new_credential
-                    ? api->login_with_two_factor(request.identifier, request.password, request.device_id,
-                                                 request.two_factor_code)
-                    : api->resume_session(request.saved_session_id, request.saved_user_id);
+                if (!work->owns_new_credential) {
+                    authentication = api->resume_session(request.saved_session_id, request.saved_user_id);
+                } else if (request.authentication_kind == AccountAuthenticationKind::PhoneOtp) {
+                    authentication = api->phone_otp_verify_with_two_factor(
+                        request.identifier, request.phone_code, request.device_id, {}, request.two_factor_code);
+                } else {
+                    authentication = api->login_with_two_factor(
+                        request.identifier, request.password, request.device_id, request.two_factor_code);
+                }
                 work->authenticated.store(authentication.ok);
                 if (!authentication.ok) {
                     error_code = authentication.error_code;
@@ -226,6 +235,7 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
         }
         std::fill(request.saved_session_id.begin(), request.saved_session_id.end(), '\0');
         std::fill(request.password.begin(), request.password.end(), '\0');
+        std::fill(request.phone_code.begin(), request.phone_code.end(), '\0');
         std::fill(request.two_factor_code.begin(), request.two_factor_code.end(), '\0');
         if (work->cancelled.load()) {
             return;

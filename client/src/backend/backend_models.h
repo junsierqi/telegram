@@ -724,6 +724,12 @@ struct AckResult {
     std::optional<ConversationPreferencesState> preferences_state;
 };
 
+struct PhoneOtpChallengeResult : AckResult {
+    std::string phone_number;
+    int code_length = 0;
+    int expires_in_seconds = 0;
+};
+
 struct TextSendTarget {
     std::string conversation_id;
     std::string target_user_id;

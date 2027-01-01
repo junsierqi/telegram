@@ -92,6 +92,7 @@ public:
     [[nodiscard]] backend::BackendCapabilities capabilities() const noexcept override {
         return {
             .account_password = true,
+            .phone_login = true,
             .broadcast_channels = true,
             .remote_control = true,
             .document_media_upload = true,
@@ -396,6 +397,8 @@ public:
     // RC-005: server-backed account, privacy, draft, chat-state, avatar,
     // OTP/2FA and poll primitives exposed for desktop wrappers.
     [[nodiscard]] AckResult phone_otp_request(const std::string& phone_number);
+    [[nodiscard]] backend::PhoneOtpChallengeResult phone_otp_challenge(
+        const std::string& phone_number) override;
     [[nodiscard]] LoginResult phone_otp_verify(const std::string& phone_number,
                                                const std::string& code,
                                                const std::string& device_id,

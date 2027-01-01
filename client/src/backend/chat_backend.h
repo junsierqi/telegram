@@ -484,6 +484,12 @@ public:
     virtual PresenceResult presence_query(const std::vector<std::string>& user_ids) = 0;
     virtual AckResult heartbeat_ping() = 0;
     virtual AckResult phone_otp_request(const std::string& phone_number) = 0;
+    virtual PhoneOtpChallengeResult phone_otp_challenge(const std::string&) {
+        PhoneOtpChallengeResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Phone sign-in is unavailable for this provider.";
+        return result;
+    }
     virtual LoginResult phone_otp_verify(const std::string& phone_number, const std::string& code, const std::string& device_id, const std::string& display_name = {}) = 0;
     virtual LoginResult phone_otp_verify_with_two_factor(const std::string& phone_number, const std::string& code,
                                                         const std::string& device_id, const std::string& display_name,

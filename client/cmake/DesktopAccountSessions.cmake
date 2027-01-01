@@ -7,7 +7,9 @@ add_library(chat_desktop_account_sessions STATIC
     app_desktop/accounts/saved_account_recovery.h
     app_desktop/accounts/saved_account_recovery.cpp
     app_desktop/accounts/authentication_controller.h
-    app_desktop/accounts/authentication_controller.cpp)
+    app_desktop/accounts/authentication_controller.cpp
+    app_desktop/accounts/phone_sign_in_controller.h
+    app_desktop/accounts/phone_sign_in_controller.cpp)
 target_include_directories(chat_desktop_account_sessions PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(chat_desktop_account_sessions PUBLIC cxx_std_20)
 target_link_libraries(chat_desktop_account_sessions PUBLIC client_core chat_desktop_account_storage Qt6::Core)

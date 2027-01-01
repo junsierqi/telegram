@@ -231,18 +231,33 @@ class PhoneOtpService:
 
             session_id = new_session_id(self._state)
             new_account = user is None
-            if user is None:
-                user = self._create_phone_user(phone_number, display_name)
-            self._codes.pop(phone_number, None)
-            device = self._upsert_device(user.user_id, device_id)
-            self._state.sessions[session_id] = SessionRecord(
-                session_id=session_id,
-                user_id=user.user_id,
-                device_id=device.device_id,
-                last_seen_at=now,
-            )
-            self._state.save_runtime_state()
-            return user, session_id, new_account
+            # Keep staged authentication private from every whole-state save
+            # until it is durable or restored, following the state's lock order.
+            with self._state.persistence_guard():
+                if user is None:
+                    user = self._create_phone_user(phone_number, display_name)
+                device = None
+                try:
+                    device = self._upsert_device(user.user_id, device_id)
+                    self._state.sessions[session_id] = SessionRecord(
+                        session_id=session_id,
+                        user_id=user.user_id,
+                        device_id=device.device_id,
+                        last_seen_at=now,
+                    )
+                    self._state.save_runtime_state()
+                except Exception:
+                    self._state.sessions.pop(session_id, None)
+                    if existing_device is None and device is not None:
+                        self._state.devices.pop(device.device_id, None)
+                    if new_account:
+                        self._state.users.pop(user.user_id, None)
+                    raise ServiceError(
+                        ErrorCode.UNKNOWN, "Could not save the sign-in session. Try again."
+                    ) from None
+                # A failed write leaves the delivered code valid for a retry.
+                self._codes.pop(phone_number, None)
+                return user, session_id, new_account
 
     # ---- helpers ----
 

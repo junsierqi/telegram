@@ -4991,6 +4991,59 @@ AckResult ControlPlaneClient::phone_otp_request(const std::string& phone_number)
         "phone_otp_request_response");
 }
 
+backend::PhoneOtpChallengeResult ControlPlaneClient::phone_otp_challenge(
+        const std::string& phone_number) {
+    const auto response = send_and_wait("phone_otp_request", "{\"phone_number\":" + quote(phone_number) + "}");
+    backend::PhoneOtpChallengeResult result;
+    static_cast<AckResult&>(result) = parse_ack_response(response, "phone_otp_request_response");
+    if (!result.ok) {
+        if (result.error_code.empty() || (response && extract_type(*response) != "error"
+                && extract_type(*response) != "phone_otp_request_response")) {
+            result.error_code = "bad_response";
+            result.error_message = "The server returned an invalid phone sign-in challenge.";
+        }
+        return result;
+    }
+    result.ok = false;
+    result.error_code = "bad_response";
+    result.error_message = "The server returned an invalid phone sign-in challenge.";
+    JsonValue envelope;
+    if (!response || !JsonParser(*response).parse(envelope) || !envelope.is_object()) {
+        return result;
+    }
+    const auto& fields = *envelope.as_object();
+    for (const auto* key : {"session_id", "actor_user_id"}) {
+        const auto* value = find_member(fields, key);
+        const auto* text = value ? std::get_if<std::string>(&value->storage) : nullptr;
+        if (!text || !text->empty()) {
+            return result;
+        }
+    }
+    const auto* payload = find_member(fields, "payload");
+    if (!payload || !payload->is_object()) {
+        return result;
+    }
+    const auto& body = *payload->as_object();
+    const auto* value = find_member(body, "phone_number");
+    const auto* phone = value ? std::get_if<std::string>(&value->storage) : nullptr;
+    const auto length = read_nonnegative_integer(body, "code_length", 32);
+    const auto expiry = read_nonnegative_integer(body, "expires_in_seconds", (std::numeric_limits<int>::max)());
+    if (!phone || *phone != phone_number || phone->size() < 8 || phone->size() > 16
+            || phone->front() != '+' || (*phone)[1] < '1' || (*phone)[1] > '9'
+            || !std::all_of(phone->begin() + 1, phone->end(), [](char digit) {
+                return digit >= '0' && digit <= '9';
+            }) || !length || *length == 0 || !expiry || *expiry == 0) {
+        return result;
+    }
+    result.phone_number = *phone;
+    result.code_length = static_cast<int>(*length);
+    result.expires_in_seconds = static_cast<int>(*expiry);
+    result.error_code.clear();
+    result.error_message.clear();
+    result.ok = true;
+    return result;
+}
+
 LoginResult ControlPlaneClient::phone_otp_verify(const std::string& phone_number,
                                                  const std::string& code,
                                                  const std::string& device_id,

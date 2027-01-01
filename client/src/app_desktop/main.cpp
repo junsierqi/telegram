@@ -64,6 +64,7 @@
 #include "app_desktop/notifications/activity_notifications.h"
 #include "app_desktop/tests/notification_activity_smoke.h"
 #include "app_desktop/tests/secondary_sign_in_smoke.h"
+#include "app_desktop/tests/phone_sign_in_smoke.h"
 #include "app_desktop/tests/account_sign_out_smoke.h"
 #include "app_desktop/tests/account_recovery_smoke.h"
 #include "app_desktop/tests/text_outbox_smoke.h"
@@ -100,6 +101,7 @@
 #include "app_desktop/media/native_photo_content.h"
 #include "app_desktop/media/native_attachment_content.h"
 #include "app_desktop/accounts/authentication_controller.h"
+#include "app_desktop/accounts/phone_sign_in_controller.h"
 #include "app_desktop/proxy/connection_policy.h"
 #include "app_desktop/tests/proxy_runtime_smoke.h"
 #include "app_desktop/accounts/account_registry.h"
@@ -560,6 +562,7 @@ struct Args {
     bool ui_language_packs_smoke = false;
     bool ui_notification_activity_smoke = false;
     bool ui_secondary_sign_in_smoke = false;
+    bool ui_phone_sign_in_smoke = false;
     bool ui_account_sign_out_smoke = false;
     bool ui_archive_windows_smoke = false;
     bool ui_download_transfer_smoke = false;
@@ -4053,6 +4056,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-account-sign-out-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_account_sign_out_smoke = true;
+        } else if (arg == "--ui-phone-sign-in-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_phone_sign_in_smoke = true;
         } else if (arg == "--ui-secondary-sign-in-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_secondary_sign_in_smoke = true;
@@ -10897,7 +10903,9 @@ public:
                 if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_drawer || args_.preview_downloads || args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_stickers || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
             } else if (args_.ui_workflow_smoke) {
                 QTimer::singleShot(250, this, [this] {
-                    if (args_.ui_proxy_runtime_smoke) {
+                    if (args_.ui_phone_sign_in_smoke) {
+                        run_phone_sign_in_workflow_smoke();
+                    } else if (args_.ui_proxy_runtime_smoke) {
                         run_proxy_runtime_workflow_smoke();
                     } else if (args_.ui_download_transfer_smoke) {
                         run_real_download_transfer_workflow_smoke();
@@ -17552,9 +17560,9 @@ private:
             QPushButton { background:{surface}; border:1px solid {border_input}; border-radius:8px; padding:6px 14px; color:{text_primary}; }
             QPushButton:hover { background:{hover}; }
             QPushButton:disabled { color:{text_disabled}; background:{secondary_header_tint}; border:1px solid {border}; }
-            QPushButton#primary, QPushButton#loginAccountNext { background:{primary}; color:#ffffff; border:1px solid {primary}; font-weight:600; }
-            QPushButton#primary:hover, QPushButton#loginAccountNext:hover { background:{primary_hover}; border:1px solid {primary_hover}; }
-            QPushButton#primary:disabled, QPushButton#loginAccountNext:disabled { background:{primary_disabled}; color:#ffffff; border:1px solid {primary_disabled}; }
+            QPushButton#primary, QPushButton#loginAccountNext, QPushButton#projectPhoneRequest, QPushButton#projectPhoneVerify, QPushButton#projectPhoneFactorVerify { background:{primary}; color:#ffffff; border:1px solid {primary}; font-weight:600; }
+            QPushButton#primary:hover, QPushButton#loginAccountNext:hover, QPushButton#projectPhoneRequest:hover, QPushButton#projectPhoneVerify:hover, QPushButton#projectPhoneFactorVerify:hover { background:{primary_hover}; border:1px solid {primary_hover}; }
+            QPushButton#primary:disabled, QPushButton#loginAccountNext:disabled, QPushButton#projectPhoneRequest:disabled, QPushButton#projectPhoneVerify:disabled, QPushButton#projectPhoneFactorVerify:disabled { background:{primary_disabled}; color:#ffffff; border:1px solid {primary_disabled}; }
             QPushButton#ghost { background:transparent; border:none; color:{link}; padding:4px 8px; }
             QPushButton#ghost:hover { background:{primary_ghost_hover}; }
             QPushButton#dangerActionButton { color:{danger}; border-color:{danger}; }
@@ -17617,7 +17625,7 @@ private:
             QLabel#loginTitle[welcomeTitle="true"] { font-size:22px; }
             QLabel#loginQrTitle {color:{intro_title};font-size:20px;font-weight:600;}
             QPushButton#loginPhoneQrLink, QPushButton#loginQrPhoneLink, QPushButton#loginLanguageLink, QPushButton#loginDefaultLanguageLink, QPushButton#loginSuggestedLanguageLink {background:transparent;border:none;padding:0;min-height:20px;max-height:20px;font-size:13px;color:{link};}
-            QDialog#loginModal QPushButton#primary, QDialog#loginModal QPushButton#loginAccountNext { min-height:42px; max-height:42px; padding:0; font-size:14px; border-radius:6px; background:{primary}; border:none; }
+            QDialog#loginModal QPushButton#primary, QDialog#loginModal QPushButton#loginAccountNext, QDialog#loginModal QPushButton#projectPhoneRequest, QDialog#loginModal QPushButton#projectPhoneVerify, QDialog#loginModal QPushButton#projectPhoneFactorVerify { min-height:42px; max-height:42px; padding:0; font-size:14px; border-radius:6px; background:{primary}; border:none; }
             QDialog#loginModal QPushButton#ghost { font-size:13px; }
             QLabel#loginSubtitle, QLabel#loginPhoneError { color:{intro_description}; font-size:13px; }
             QLabel#loginStatus { color:{text_muted}; font-size:13px; }
@@ -17628,8 +17636,8 @@ private:
             QLabel#loginStepText { color:{text_primary}; font-size:13px; }
             QWidget#loginAdvancedFields { background:{surface}; border-top:1px solid {border_subtle}; }
             QLineEdit#loginInput, QLineEdit#loginAccountUsername, QLineEdit#loginAccountPassword { background:{surface}; border:none; border-bottom:1px solid {border}; border-radius:0; padding:10px 4px; font-size:15px; }
-            QLineEdit#loginPhoneInput, QLineEdit#loginPhoneCodeInput { background:{surface}; border:none; border-bottom:1px solid {border_input}; border-radius:0; padding:27px 12px 6px; font-size:16px; }
-            QLineEdit#loginPhoneInput:focus, QLineEdit#loginPhoneCodeInput:focus {border-bottom:2px solid {primary};}
+            QLineEdit#loginPhoneInput, QLineEdit#loginPhoneCodeInput, QLineEdit#projectPhoneNumber, QLineEdit#projectPhoneCallingCode { background:{surface}; border:none; border-bottom:1px solid {border_input}; border-radius:0; padding:27px 12px 6px; font-size:16px; }
+            QLineEdit#loginPhoneInput:focus, QLineEdit#loginPhoneCodeInput:focus, QLineEdit#projectPhoneNumber:focus, QLineEdit#projectPhoneCallingCode:focus {border-bottom:2px solid {primary};}
             QSpinBox#loginPort { background:{surface}; border:1px solid {border}; border-radius:8px; padding:8px; font-size:14px; }
             QWidget#settingsModalHeader { background:{surface}; }
             QWidget#settingsModalHeader QLabel { background:transparent; }
@@ -22082,6 +22090,481 @@ protected:
         return true;
     }
 
+    void connect_intro_country_picker(QPushButton* country, QLineEdit* calling_code, QLineEdit* number,
+                                      QObject* context) {
+        connect(country, &QPushButton::clicked, context,
+                [this, country = QPointer<QPushButton>(country), calling_code = QPointer<QLineEdit>(calling_code),
+                 number = QPointer<QLineEdit>(number)] {
+                    auto sheet = native_settings_sheet("Choose Your Country", "countryPickerModal", 600);
+                    auto* search_row = new QWidget();
+                    auto* search_layout = new QHBoxLayout(search_row);
+                    search_layout->setContentsMargins(22, 4, 22, 8);
+                    auto* search = new QLineEdit();
+                    search->setObjectName("countrySearchInput");
+                    search->setPlaceholderText("Search");
+                    search->setClearButtonEnabled(true);
+                    search_layout->addWidget(search);
+                    qobject_cast<QVBoxLayout*>(sheet.dialog->layout())->insertWidget(1, search_row);
+                    QVector<QPair<QPointer<NativeSettingsRow>, QString>> rows;
+                    for (const auto& entry : desktop_assets::native_countries()) {
+                        auto* row = native_settings_row(sheet.body, entry.name, "+" + entry.calling_code);
+                        rows.push_back({row, entry.name + " " + entry.iso2 + " " + entry.calling_code});
+                        row->setProperty("countryIso2", entry.iso2);
+                        connect(row, &QPushButton::clicked, sheet.dialog,
+                                [dialog = sheet.dialog, country, calling_code, number, entry] {
+                                    if (country && calling_code) {
+                                        country->setText(entry.name);
+                                        calling_code->setText("+" + entry.calling_code);
+                                    }
+                                    dialog->accept();
+                                    if (number) {
+                                        QTimer::singleShot(0, number, [number] {
+                                            if (number) {
+                                                number->setFocus();
+                                            }
+                                        });
+                                    }
+                                });
+                    }
+                    connect(search, &QLineEdit::textChanged, sheet.dialog, [rows](QString text) {
+                        text = text.trimmed();
+                        if (text.startsWith('+')) {
+                            text.remove(0, 1);
+                        }
+                        for (const auto& row : rows) {
+                            if (row.first) {
+                                row.first->setVisible(row.second.contains(text, Qt::CaseInsensitive));
+                            }
+                        }
+                    });
+                    connect(search, &QLineEdit::returnPressed, sheet.dialog, [rows] {
+                        for (const auto& row : rows) {
+                            if (row.first && row.first->isVisible()) {
+                                row.first->click();
+                                break;
+                            }
+                        }
+                    });
+                    sheet.body->addStretch();
+                    present_dialog(sheet.dialog);
+                    search->setFocus();
+                });
+    }
+
+    void install_project_phone_sign_in(AuthSurface* dialog, NativeIntroHistoryTabs* tabs, QPushButton* entry,
+                                       QLineEdit* host, QSpinBox* port, QLineEdit* device, QLabel* account_status,
+                                       std::function<bool()> context_current) {
+        struct PhoneSurface {
+            QPointer<AuthSurface> dialog;
+            QPointer<NativeIntroHistoryTabs> tabs;
+            QPointer<desktop_ui::PhoneSignInController> controller;
+            QPointer<NativeIntroStepPage> phone_page, code_page, factor_page;
+            QPointer<NativeCountryButton> country;
+            QPointer<QLineEdit> calling_code;
+            QPointer<NativePhonePartInput> number;
+            QPointer<NativeCodeInput> code;
+            QPointer<NativeFloatingLineEdit> factor;
+            QPointer<QLabel> code_heading, countdown;
+            QPointer<QPushButton> request, verify, factor_verify, resend;
+            int phone_index = 0, code_index = 0, factor_index = 0;
+        };
+        auto state = std::make_shared<PhoneSurface>();
+        state->dialog = dialog;
+        state->tabs = tabs;
+        state->controller = new desktop_ui::PhoneSignInController(dialog);
+        state->controller->setObjectName("projectPhoneSignInController");
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto link_style = "QPushButton {background:transparent;border:0;padding:0;font-size:13px;color:" +
+                                native_resolved_color("windowActiveTextFg", QColor("#168acd")).name() + ";}";
+        const auto error_style = "background:transparent;font-size:13px;color:" +
+                                 native_resolved_color("boxTextFgError", QColor("#d14e4e")).name() + ";";
+        struct IntroPageControls {
+            NativeIntroStepPage* page;
+            QLabel* heading;
+            QLabel* description;
+        };
+        const auto make_page = [&](const char* name, const QString& title, const QString& description) {
+            auto* page = new NativeIntroStepPage(300);
+            page->setObjectName(name);
+            page->setProperty("projectPhoneRoute", true);
+            auto* layout = new QVBoxLayout(page);
+            layout->addStretch();
+            auto* heading = new NativeIntroCoverLabel(title, 20, false);
+            heading->setParent(page);
+            heading->setObjectName("loginTitle");
+            heading->setTextFormat(Qt::PlainText);
+            auto* copy = new NativeIntroCoverLabel(description, 20, false);
+            copy->setParent(page);
+            copy->setObjectName("loginSubtitle");
+            copy->setTextFormat(Qt::PlainText);
+            copy->setWordWrap(true);
+            auto* error = new NativeIntroCoverLabel({}, 20, false);
+            error->setObjectName("projectPhoneError");
+            error->setTextFormat(Qt::PlainText);
+            error->setWordWrap(true);
+            error->setStyleSheet(error_style);
+            page->setErrorLabel(error);
+            return IntroPageControls{page, heading, copy};
+        };
+        auto [phone_page, phone_title, phone_copy] = make_page(
+            "projectPhonePage", "Your Phone Number", "Please confirm your country code\nand enter your phone number.");
+        state->phone_page = phone_page;
+        auto* country = new NativeCountryButton();
+        country->setParent(phone_page);
+        country->setObjectName("projectPhoneCountry");
+        country->setAccessibleName("Country");
+        state->country = country;
+        auto* calling_code = new QLineEdit("+1", phone_page);
+        calling_code->setObjectName("projectPhoneCallingCode");
+        calling_code->setAccessibleName("Country calling code");
+        calling_code->setMaxLength(5);
+        calling_code->setValidator(new QRegularExpressionValidator(QRegularExpression("\\+?[0-9]{0,4}"), calling_code));
+        state->calling_code = calling_code;
+        auto* number = new NativePhonePartInput(true, phone_page);
+        number->setObjectName("projectPhoneNumber");
+        number->setAccessibleName("Phone number");
+        number->setValidator(new QRegularExpressionValidator(QRegularExpression("[0-9 ()-]{0,40}"), number));
+        number->setCallingCode(calling_code->text());
+        state->number = number;
+        connect(calling_code, &QLineEdit::textChanged, number, &NativePhonePartInput::setCallingCode);
+        connect_intro_country_picker(country, calling_code, number, dialog);
+        connect(calling_code, &QLineEdit::textEdited, dialog, [country, calling_code](QString text) {
+            text.remove('+');
+            for (const auto& item : desktop_assets::native_countries()) {
+                if (item.name == country->text() && item.calling_code == text) {
+                    return;
+                }
+            }
+            for (const auto& item : desktop_assets::native_countries()) {
+                if (item.calling_code == text) {
+                    country->setText(item.name);
+                    return;
+                }
+            }
+            country->setText("Choose a country");
+        });
+        auto* request = new NativeIntroNextButton("Next", phone_page);
+        request->setObjectName("projectPhoneRequest");
+        state->request = request;
+        phone_page->setContentGeometryHandler(
+            [phone_title, phone_copy, country, calling_code, number, request](int left, int top) {
+                phone_title->setGeometry(left + 6, top + 1, 300, 24);
+                phone_copy->setGeometry(left + 6, top + 35, 300, 40);
+                country->setGeometry(left, top + 96, 300, 61);
+                calling_code->setGeometry(left, top + 163, 64, 61);
+                number->setGeometry(left + 75, top + 163, 225, 61);
+                request->setGeometry(left, top + 266, 300, 42);
+            },
+            220);
+        state->phone_index = tabs->addTab(phone_page, "Phone number");
+        auto [code_page, code_heading, code_copy] =
+            make_page("projectPhoneCodePage", "Code", "Enter the sign-in code sent\nto your phone number.");
+        state->code_page = code_page;
+        state->code_heading = code_heading;
+        auto* code = new NativeCodeInput(code_page);
+        code->setObjectName("projectPhoneCode");
+        code->setAccessibleName("Sign-in code");
+        state->code = code;
+        connect(code, &NativeCodeInput::menuCreated, this, [this](QMenu* menu) { configure_telegram_menu(menu); });
+        auto* countdown = new NativeIntroCoverLabel({}, 20, false);
+        countdown->setParent(code_page);
+        countdown->setObjectName("projectPhoneExpiry");
+        state->countdown = countdown;
+        auto* resend = new QPushButton("Resend code", code_page);
+        resend->setObjectName("projectPhoneResend");
+        resend->setCursor(Qt::PointingHandCursor);
+        resend->setStyleSheet(link_style);
+        state->resend = resend;
+        auto* verify = new NativeIntroNextButton("Next", code_page);
+        verify->setObjectName("projectPhoneVerify");
+        state->verify = verify;
+        code_page->setContentGeometryHandler(
+            [code_heading, code_copy, code, countdown, resend, verify](int left, int top) {
+                code_heading->setGeometry(left + 6, top + 1, 300, 24);
+                code_copy->setGeometry(left + 6, top + 34, 300, 40);
+                code->move(left - 5, top + 114);
+                countdown->setGeometry(left + 6, top + 188, 200, 20);
+                resend->setGeometry(left + 210, top + 188, 90, 20);
+                verify->setGeometry(left, top + 266, 300, 42);
+            },
+            220);
+        state->code_index = tabs->addTab(code_page, "Sign-in code");
+        auto [factor_page, factor_heading, factor_copy] = make_page(
+            "projectPhoneFactorPage", "Two-Step Verification", "Enter the six-digit code\nfrom your authenticator.");
+        state->factor_page = factor_page;
+        auto* factor = new NativeFloatingLineEdit(factor_page);
+        factor->setObjectName("projectPhoneSecondFactor");
+        factor->setPlaceholderText("Authenticator code");
+        factor->setIntroPasswordMode();
+        factor->setMaxLength(6);
+        factor->setValidator(new QRegularExpressionValidator(QRegularExpression("[0-9]{6}"), factor));
+        factor->setInputMethodHints(Qt::ImhDigitsOnly | Qt::ImhSensitiveData);
+        state->factor = factor;
+        auto* factor_verify = new NativeIntroNextButton("Next", factor_page);
+        factor_verify->setObjectName("projectPhoneFactorVerify");
+        state->factor_verify = factor_verify;
+        factor_page->setContentGeometryHandler(
+            [factor_heading, factor_copy, factor, factor_verify](int left, int top) {
+                factor_heading->setGeometry(left + 6, top + 1, 300, 24);
+                factor_copy->setGeometry(left + 6, top + 34, 300, 40);
+                factor->move(left, top + 74);
+                factor_verify->setGeometry(left, top + 266, 300, 42);
+            },
+            220);
+        state->factor_index = tabs->addTab(factor_page, "Authenticator");
+        const auto is_phone_route = [state] {
+            if (!state->tabs) {
+                return false;
+            }
+            const auto index = state->tabs->currentIndex();
+            return index == state->phone_index || index == state->code_index || index == state->factor_index;
+        };
+        const auto canonical_phone = [state] {
+            if (!state->calling_code || !state->number) {
+                return QString();
+            }
+            auto digits = state->calling_code->text() + state->number->text();
+            digits.remove(QRegularExpression("[^0-9]"));
+            return "+" + digits;
+        };
+        const auto set_enabled = [state](bool enabled) {
+            for (auto* widget :
+                 QList<QWidget*>{state->country.data(), state->calling_code.data(), state->number.data(),
+                                 state->request.data(), state->code.data(), state->verify.data(), state->factor.data(),
+                                 state->factor_verify.data(), state->resend.data()}) {
+                if (widget) {
+                    widget->setEnabled(enabled);
+                }
+            }
+        };
+        const auto reset = [state, is_phone_route, set_enabled] {
+            if (state->controller) {
+                state->controller->cancel();
+            }
+            set_enabled(true);
+            if (state->number) {
+                state->number->setErrorShown(false);
+            }
+            for (auto* page : {state->phone_page.data(), state->code_page.data(), state->factor_page.data()}) {
+                if (page) {
+                    page->hideError();
+                }
+            }
+            if (state->code) {
+                state->code->clear();
+            }
+            if (state->factor) {
+                state->factor->clear();
+            }
+            if (state->dialog) {
+                state->dialog->setProperty("phoneSignInWorking", false);
+                state->dialog->setProperty("phoneSignInError", QString());
+            }
+            if (is_phone_route() && state->tabs->currentIndex() != state->phone_index) {
+                state->tabs->goReplace(state->phone_index);
+            }
+        };
+        const auto request_code = [this, owner, state, host = QPointer<QLineEdit>(host),
+                                   port = QPointer<QSpinBox>(port), device = QPointer<QLineEdit>(device),
+                                   canonical_phone, context_current, is_phone_route, set_enabled] {
+            if (!owner || !state->dialog || !state->controller || !host || !port || !device || !context_current() ||
+                !is_phone_route() || connecting_ || local_desktop_locked_ || !modal_host_ ||
+                modal_host_->activeDialog() != state->dialog) {
+                return;
+            }
+            const auto phone = canonical_phone();
+            if (!QRegularExpression("^\\+[1-9][0-9]{6,14}$").match(phone).hasMatch()) {
+                state->phone_page->showError("Invalid phone number. Please try again.");
+                state->number->setErrorShown(true);
+                state->number->setFocus();
+                return;
+            }
+            const auto expected_host = host->text().trimmed();
+            const auto expected_port = port->value();
+            const auto expected_device = device->text();
+            const auto expected_tls = tls_->isChecked();
+            const auto expected_insecure = tls_insecure_->isChecked();
+            const auto proxy_generation = account_domain()->proxy_reconnect_generation_;
+            desktop_ui::AccountSignInRequest request;
+            request.connection = {
+                args_.backend_provider, str(expected_host), static_cast<unsigned short>(expected_port),
+                expected_tls,           expected_insecure,  args_.tls_server_name};
+            request.identifier = str(phone);
+            request.device_id = account_device_id(phone, str(expected_device), true);
+            request.authentication_kind = desktop_ui::AccountAuthenticationKind::PhoneOtp;
+            desktop_ui::PhoneSignInUi ui;
+            ui.current = [owner, state, host, port, device, phone, canonical_phone, context_current, expected_host,
+                          expected_port, expected_device, expected_tls, expected_insecure, proxy_generation,
+                          is_phone_route] {
+                return owner && !owner->shutting_down_ && !owner->connecting_ && !owner->local_desktop_locked_ &&
+                       state->dialog && state->dialog->isVisible() && state->controller &&
+                       owner->login_dialog_ == state->dialog && context_current() && is_phone_route() &&
+                       owner->modal_host_ && owner->modal_host_->activeDialog() == state->dialog && host && port &&
+                       device && host->text().trimmed() == expected_host && port->value() == expected_port &&
+                       device->text() == expected_device && owner->tls_->isChecked() == expected_tls &&
+                       owner->tls_insecure_->isChecked() == expected_insecure &&
+                       owner->account_domain()->proxy_reconnect_generation_ == proxy_generation &&
+                       canonical_phone() == phone;
+            };
+            ui.changed = [state, current = ui.current, set_enabled](const desktop_ui::PhoneSignInProgress& progress) {
+                if (!current()) {
+                    return;
+                }
+                state->dialog->setProperty("phoneSignInWorking", progress.working);
+                state->dialog->setProperty("phoneSignInError", qstr(progress.error_code));
+                state->dialog->setProperty("phoneSignInStep", static_cast<int>(progress.step));
+                set_enabled(!progress.working);
+                if (progress.code_length > 0 && state->code->digitsCountMax() != progress.code_length) {
+                    state->code->setDigitsCountMax(progress.code_length);
+                }
+                state->code_heading->setText(qstr(progress.phone_number));
+                const auto index = progress.step == desktop_ui::PhoneSignInStep::Phone  ? state->phone_index
+                                   : progress.step == desktop_ui::PhoneSignInStep::Code ? state->code_index
+                                                                                        : state->factor_index;
+                state->tabs->goReplace(index);
+                for (auto* page : {state->phone_page.data(), state->code_page.data(), state->factor_page.data()}) {
+                    if (page) {
+                        page->hideError();
+                    }
+                }
+                auto* page = static_cast<NativeIntroStepPage*>(state->tabs->widget(index));
+                if (!progress.error.isEmpty()) {
+                    page->showError(progress.error);
+                    if (index == state->code_index) {
+                        state->code->showError();
+                    }
+                    if (index == state->factor_index) {
+                        state->factor->showError();
+                    }
+                }
+                if (!progress.working) {
+                    state->tabs->focusWhenReady(index == state->phone_index
+                                                    ? static_cast<QWidget*>(state->number.data())
+                                                : index == state->code_index ? static_cast<QWidget*>(state->code.data())
+                                                                             : state->factor.data());
+                }
+            };
+            ui.ready = [owner, state,
+                        current = ui.current](std::unique_ptr<desktop_ui::PreparedAccountSession> prepared) {
+                if (!owner || !current() || !prepared || !prepared->can_activate()) {
+                    return;
+                }
+                const auto& connection = prepared->connection();
+                const desktop_ui::SavedAccount identity{
+                    connection, prepared->authentication().user_id, {}, {}, prepared->identifier(), {}};
+                const auto existing = owner->account_runtimes_
+                                          ? owner->account_runtimes_->find(desktop_ui::saved_account_key(identity))
+                                          : nullptr;
+                if (existing && existing->session()->valid()) {
+                    state->dialog->setProperty("phoneSignInError", "account_already_active");
+                    auto* page = static_cast<NativeIntroStepPage*>(state->tabs->currentWidget());
+                    page->showError("This account is already signed in. Choose it from the menu.");
+                    return;
+                }
+                if (!owner->activate_secondary_account(std::move(prepared)) && state->dialog) {
+                    state->dialog->setProperty("phoneSignInError", "account_capacity_busy");
+                    auto* page = static_cast<NativeIntroStepPage*>(state->tabs->currentWidget());
+                    page->showError("Accounts are busy. Wait for a logout to finish, then try again.");
+                }
+            };
+            state->code->clear();
+            state->factor->clear();
+            state->controller->request_code(std::move(request), std::move(ui));
+        };
+        connect(entry, &QPushButton::clicked, dialog, [owner, state, account_status, context_current] {
+            if (!owner || owner->connecting_ || !context_current()) {
+                return;
+            }
+            if (owner->secondary_sign_in_) {
+                owner->secondary_sign_in_->cancel();
+            }
+            account_status->clear();
+            state->tabs->goForward(state->phone_index);
+            state->tabs->focusWhenReady(state->number);
+        });
+        connect(request, &QPushButton::clicked, dialog, request_code);
+        connect(resend, &QPushButton::clicked, dialog, request_code);
+        connect(number, &QLineEdit::returnPressed, request, &QPushButton::click);
+        connect(verify, &QPushButton::clicked, code, &NativeCodeInput::requestCode);
+        connect(code, &NativeCodeInput::codeCollected, dialog, [state](const QString& value) {
+            if (state->controller && state->tabs->currentIndex() == state->code_index && state->code->isEnabled() &&
+                state->code->code() == value) {
+                state->controller->verify_code(str(value));
+            }
+        });
+        connect(factor_verify, &QPushButton::clicked, dialog, [state] {
+            if (!state->controller || state->tabs->currentIndex() != state->factor_index) {
+                return;
+            }
+            if (!state->factor->hasAcceptableInput()) {
+                state->factor_page->showError("Enter the six-digit code from your authenticator.");
+                state->factor->showError();
+                return;
+            }
+            state->controller->verify_code(str(state->code->code()), str(state->factor->text()));
+        });
+        connect(factor, &QLineEdit::returnPressed, factor_verify, &QPushButton::click);
+        for (auto* field : {static_cast<QLineEdit*>(number), calling_code, host, device}) {
+            connect(field, &QLineEdit::textChanged, dialog, reset);
+        }
+        connect(port, &QSpinBox::valueChanged, dialog, reset);
+        connect(tls_, &QCheckBox::toggled, dialog, reset);
+        connect(tls_insecure_, &QCheckBox::toggled, dialog, reset);
+        connect(tabs, &QTabWidget::currentChanged, dialog, [state, is_phone_route] {
+            if (!is_phone_route()) {
+                if (state->controller) {
+                    state->controller->cancel();
+                }
+                state->code->clear();
+                state->factor->clear();
+            }
+        });
+        const auto original_back = dialog->back;
+        dialog->back = [state, is_phone_route, original_back, reset] {
+            if (!is_phone_route()) {
+                original_back();
+                return;
+            }
+            if (state->tabs->isAnimating()) {
+                return;
+            }
+            const bool was_phone = state->tabs->currentIndex() == state->phone_index;
+            reset();
+            if (was_phone) {
+                state->tabs->goBack();
+            }
+        };
+        connect(dialog, &QDialog::finished, dialog, [state] {
+            if (state->controller) {
+                state->controller->cancel();
+            }
+            if (state->code) {
+                state->code->clear();
+            }
+            if (state->factor) {
+                state->factor->clear();
+            }
+        });
+        auto* timer = new QTimer(dialog);
+        timer->setInterval(250);
+        connect(timer, &QTimer::timeout, dialog, [owner, state, reset] {
+            if (!owner || !state->dialog || !state->controller) {
+                return;
+            }
+            if (state->controller->progress().working && (owner->local_desktop_locked_ || !owner->modal_host_ ||
+                                                          owner->modal_host_->activeDialog() != state->dialog)) {
+                reset();
+                return;
+            }
+            const auto seconds = state->controller->remaining_seconds();
+            state->countdown->setText(
+                seconds > 0
+                    ? QString("Code expires in %1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'))
+                    : QStringLiteral("You can request a new code."));
+        });
+        timer->start();
+    }
+
     void show_login_dialog() { show_login_dialog(false); }
 
     void show_login_dialog(bool secondary) {
@@ -22201,12 +22684,7 @@ protected:
         phone_input->setCallingCode(phone_code->text());
         phone_number_row->addWidget(phone_input, 1);
         phone_input->setValidator(new QRegularExpressionValidator(QRegularExpression(QStringLiteral("[0-9 ()-]{0,40}")),phone_input));
-        QObject::connect(country,&QPushButton::clicked,dlg,[this,country=QPointer<QPushButton>(country),phone_code=QPointer<QLineEdit>(phone_code),phone_input=QPointer<QLineEdit>(phone_input)] {
-            auto sheet=native_settings_sheet("Choose Your Country","countryPickerModal",600); auto* search_row=new QWidget(); auto* search_layout=new QHBoxLayout(search_row); search_layout->setContentsMargins(22,4,22,8); auto* search=new QLineEdit(); search->setObjectName("countrySearchInput"); search->setPlaceholderText("Search"); search->setClearButtonEnabled(true); search_layout->addWidget(search); qobject_cast<QVBoxLayout*>(sheet.dialog->layout())->insertWidget(1,search_row);
-            QVector<QPair<QPointer<NativeSettingsRow>,QString>> rows;
-            for(const auto& entry:desktop_assets::native_countries()) { auto* row=native_settings_row(sheet.body,entry.name,"+"+entry.calling_code); rows.push_back({row,entry.name+" "+entry.iso2+" "+entry.calling_code}); row->setProperty("countryIso2",entry.iso2); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[dialog=sheet.dialog,country,phone_code,phone_input,entry] { if(country && phone_code) { country->setText(entry.name); phone_code->setText("+"+entry.calling_code); } dialog->accept(); if(phone_input) QTimer::singleShot(0,phone_input,[phone_input] { if(phone_input) phone_input->setFocus(); }); }); }
-            QObject::connect(search,&QLineEdit::textChanged,sheet.dialog,[rows](QString text) { text=text.trimmed(); if(text.startsWith('+')) text.remove(0,1); for(const auto& row:rows) if(row.first) row.first->setVisible(row.second.contains(text,Qt::CaseInsensitive)); }); QObject::connect(search,&QLineEdit::returnPressed,sheet.dialog,[rows] { for(const auto& row:rows) if(row.first && row.first->isVisible()) { row.first->click(); break; } }); sheet.body->addStretch(); present_dialog(sheet.dialog); search->setFocus();
-        });
+        connect_intro_country_picker(country, phone_code, phone_input, dlg);
         QObject::connect(phone_code,&QLineEdit::textEdited,dlg,[country,phone_code](QString text) { text.remove('+'); for(const auto& entry:desktop_assets::native_countries()) if(entry.name==country->text() && entry.calling_code==text) return; for(const auto& entry:desktop_assets::native_countries()) if(entry.calling_code==text) { country->setText(entry.name); return; } country->setText("Choose a country"); });
 
         phone_layout->addLayout(phone_number_row); if(native_phone) { phone_code->setFixedHeight(61); phone_input->setFixedHeight(61); }
@@ -22543,6 +23021,7 @@ protected:
             port_->setValue(port->value());
         };
         QObject::connect(login, &QPushButton::clicked, dlg, [this, dlg, status, apply_fields, phone_next, login_modes, user, phone_input,phone_code,country,phone_step,secondary,context_current,host,port,device,pass] {
+            if (login_modes->currentWidget()->property("projectPhoneRoute").toBool()) return;
             if (secondary && !context_current()) { dlg->reject(); return; }
             if(args_.ui_preview && login_modes->currentIndex()==0) { login_modes->goForward(2); return; }
             if(args_.ui_preview && login_modes->currentIndex()==1) {
@@ -22807,6 +23286,15 @@ protected:
             });
         }
         QObject::connect(pass, &QLineEdit::returnPressed, login, &QPushButton::click);
+        if (!native_phone && args_.backend_provider == "project") {
+            auto* phone_entry = new QPushButton("Log in by phone number", phone_page);
+            phone_entry->setObjectName("projectPhoneSignInEntry");
+            phone_entry->setCursor(Qt::PointingHandCursor);
+            phone_entry->setStyleSheet("QPushButton {background:transparent;border:0;padding:0;font-size:13px;color:"
+                + native_resolved_color("windowActiveTextFg", QColor("#168acd")).name() + ";}");
+            phone_layout->insertWidget(phone_layout->count() - 1, phone_entry, 0, Qt::AlignHCenter);
+            install_project_phone_sign_in(dlg, login_modes, phone_entry, host, port, device, status, context_current);
+        }
         present_dialog(dlg);
         login->setFocus();
     }
@@ -58954,6 +59442,72 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             qApp->exit(0);
         } catch (const std::exception& error) {
             std::cerr << "Desktop account logout failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
+    void run_phone_sign_in_workflow_smoke() {
+        try {
+            if (args_.backend_provider != "project" || (client_ && desktop_ui::is_preview_backend(*client_))) {
+                throw std::runtime_error("Phone sign-in requires the actual project service");
+            }
+            desktop_ui::PhoneSignInSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.connect_primary = [this] { connect_for_direct_workflow_smoke(); };
+            actions.open_primary = [this] {
+                show_login_dialog();
+                return login_dialog_.data();
+            };
+            actions.open_secondary = [this] {
+                drawer_accounts_expanded_ = true;
+                show_account_drawer();
+                auto* add = account_drawer_->findChild<QPushButton*>("drawerAddAccountButton");
+                if (!add) {
+                    throw std::runtime_error("Actual Add Account action is missing");
+                }
+                if (!add->isVisibleTo(account_drawer_)) {
+                    auto* toggle = account_drawer_->findChild<QPushButton*>("drawerAccountSwitchRow");
+                    if (!toggle) {
+                        throw std::runtime_error("Actual account expander is missing");
+                    }
+                    toggle->click();
+                }
+                add->click();
+                return login_dialog_.data();
+            };
+            actions.active_dialog = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+            actions.current_user = [this] { return store_.current_user_id(); };
+            actions.client = [this] { return client_; };
+            actions.invalidate = [this] { ++session_generation_; };
+            actions.cover = [this] {
+                auto* cover = new QDialog(this);
+                cover->setAttribute(Qt::WA_DeleteOnClose);
+                cover->setObjectName("phoneSignInCover");
+                auto* layout = new QVBoxLayout(cover);
+                layout->addWidget(new QLabel("Owned phone sign-in layer", cover));
+                auto* close = new QPushButton("Close", cover);
+                layout->addWidget(close);
+                connect(close, &QPushButton::clicked, cover, &QDialog::reject);
+                present_dialog(cover);
+                return cover;
+            };
+            // Explicit component guard fixture; this does not lock the host or
+            // claim platform passcode storage/OS-lock acceptance.
+            actions.set_locked = [this](bool value) { local_desktop_locked_ = value; };
+            actions.restore_saved = [this] { start_saved_account_or_login(); };
+            actions.native_phone_error = [](QWidget* widget) {
+                auto* number = dynamic_cast<NativePhonePartInput*>(widget);
+                if (!number) {
+                    throw std::runtime_error("Actual native phone field is missing");
+                }
+                return number->errorShown();
+            };
+            desktop_ui::verify_phone_sign_in(actions);
+            std::cout << "[ok ] real native phone sign-in workflow and server authority\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Native phone sign-in workflow failed: " << error.what() << '\n';
             qApp->exit(1);
         }
     }
