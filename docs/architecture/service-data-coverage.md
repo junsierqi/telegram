@@ -2731,3 +2731,28 @@ processes and actual Core/native integration require separate current evidence.
 No generic transaction framework, new API/schema/privacy policy or UI change is
 introduced. Other save sites require individual investigation, and complete
 platform/system/install and first-two-stage acceptance remain separate.
+
+
+## Archive settings snapshot isolation
+
+Archive rule updates hold the existing `state.persistence_guard()` inside the
+account settings lock while snapshotting, staging, saving and rolling back.
+Default policies, validation, revision conflicts/no-op responses and successful
+publication remain unchanged. The existing `incoming_message` transaction and
+its contact/folder/mute/invite rules retain their original body and lock order.
+
+`validate_archive_settings.py` keeps its original real archive checks and adds
+eight authenticated TCP JSON/SQLite policy/automatic serial/concurrent failure
+cases with `--evidence-dir`. An owned pre-write fault/barrier exposes staged
+settings to an independent original snapshot, which must wait through rollback.
+Failed settings/revision and other-owner data remain unchanged on durable reopen,
+and companion sessions receive no failed update. The same revision retries
+successfully, the old revision conflicts, no-op requests save/publish nothing,
+and only committed changes reach companion sessions.
+
+Faults and scheduling controls are explicit fixtures. These local durable reopens
+share the validation process; physical PostgreSQL, distinct service processes,
+Qt-free Core and current native integration require separate evidence. No new
+policy/schema/API/framework or UI is introduced. Other save sites need individual
+investigation; complete platform/system/install and first-two-stage acceptance
+remain separate.

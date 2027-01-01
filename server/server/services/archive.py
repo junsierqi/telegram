@@ -37,7 +37,10 @@ class ArchiveService:
     def update(self, user_id: str, revision: int, policy: str, auto_archive: bool) -> tuple[ArchiveSettingsResponsePayload, bool]:
         if type(revision) is not int or revision < 0 or policy not in _POLICIES or type(auto_archive) is not bool:
             raise ServiceError(ErrorCode.INVALID_ARCHIVE_SETTINGS)
-        with self._state.account_settings_lock:
+        with (
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             previous = self._state.account_settings.get(user_id)
             settings = dict(previous or {})
             current = self._settings(settings)
@@ -51,13 +54,14 @@ class ArchiveService:
             self._state.account_settings[user_id] = settings
             try:
                 self._state.save_runtime_state()
-            except Exception:
+            except Exception:  # noqa: BLE001 - Restore staged settings for any save failure.
                 if previous is None:
                     self._state.account_settings.pop(user_id, None)
                 else:
                     self._state.account_settings[user_id] = previous
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save archive settings. Try again.") from None
             return self._settings(settings), True
+
 
     @contextmanager
     def incoming_message(
