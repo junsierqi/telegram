@@ -500,9 +500,13 @@ int main(int argc, char** argv) {
         require(engines[0]->update_peers(renewed), "Native media could not replace its UDP sockets");
         for (int index = 1; index < 3; ++index) {
             const auto update = clients[index]->conference_media_rendezvous(conference.conference_id);
+            connected[index].erase(users[0]);
             require(update.ok && engines[index]->update_peers(update), "The remote peer could not restart its media stream");
         }
-        wait_until([&] { return connected[0].size() == 2; }, "Renewed native routes could not register");
+        wait_until([&] {
+            return connected[0].size() == 2
+                && connected[1].size() == 2 && connected[2].size() == 2;
+        }, "Renewed native routes could not register");
         received[0].clear();
         received[1].clear();
         engines[0]->set_muted(false);
