@@ -2706,3 +2706,28 @@ The account SDK keeps its 3000ms response deadline. The owned regression can app
 an explicit post-startup schema delay to detect accidental request-time DDL; this
 fixture does not measure natural latency or establish that all login delays are
 resolved. JSON and PostgreSQL persistence retain their existing boundaries.
+
+
+## Birthday mutation snapshot isolation
+
+Canonical birthday date/privacy updates now hold the existing
+`state.persistence_guard()` while snapshotting prior account settings, staging,
+saving and rolling back on failure, inside the existing account settings lock.
+Admission, optional-year/date checks, audience/exceptions, revisions/no-op/conflict
+semantics and actor visibility remain unchanged. The existing application emits
+`birthday_changed` only after the service returns successful durable change.
+
+`validate_birthdays.py` retains its original live birthday checks and additionally
+records eight actual TCP JSON/SQLite date/privacy serial/concurrent failure cases
+with `--evidence-dir`. An owned pre-write fault/barrier exposes staged data; an
+independent original snapshot must wait through rollback. Failed settings and
+revision remain unchanged in memory and durable reopen, another owner is retained,
+and no changed hint is published. The same revision retries successfully; the old
+revision then conflicts and ordinary peer visibility applies to committed data.
+
+The injected failure and scheduling controls are explicit fixtures. These local
+reopens share the validation process; physical PostgreSQL, distinct service
+processes and actual Core/native integration require separate current evidence.
+No generic transaction framework, new API/schema/privacy policy or UI change is
+introduced. Other save sites require individual investigation, and complete
+platform/system/install and first-two-stage acceptance remain separate.

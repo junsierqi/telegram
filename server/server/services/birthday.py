@@ -73,17 +73,19 @@ class BirthdayService:
             if updated == current:
                 return current, False
             updated["revision"] += 1
-            previous = self._state.account_settings.get(actor)
-            self._state.account_settings[actor] = {**(previous or {}), "birthday": updated}
-            try:
-                self._state.save_runtime_state()
-            except Exception:
-                if previous is None:
-                    self._state.account_settings.pop(actor, None)
-                else:
-                    self._state.account_settings[actor] = previous
-                raise ServiceError(ErrorCode.UNKNOWN, "The birthday settings could not be saved.") from None
-            return updated, True
+            with self._state.persistence_guard():
+                previous = self._state.account_settings.get(actor)
+                self._state.account_settings[actor] = {**(previous or {}), "birthday": updated}
+                try:
+                    self._state.save_runtime_state()
+                except Exception:  # noqa: BLE001 - Roll back staged state for any persistence failure.
+                    if previous is None:
+                        self._state.account_settings.pop(actor, None)
+                    else:
+                        self._state.account_settings[actor] = previous
+                    raise ServiceError(ErrorCode.UNKNOWN, "The birthday settings could not be saved.") from None
+                return updated, True
+
 
     def published(self, actor: str, viewer: str) -> dict | None:
         settings = self.get(actor)
