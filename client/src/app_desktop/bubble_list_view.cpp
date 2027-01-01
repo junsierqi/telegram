@@ -3281,6 +3281,9 @@ QSet<QString> BubbleListView::visible_contact_users() const {
     const auto visible = viewport()->rect();
     for (int row = 0; row < model_->rowCount(); ++row) {
         const auto index = model_->index(row, 0);
+        if (!index.data(BubbleMessageModel::ContactProfileRole).toBool()) {
+            continue;
+        }
         if (visible.intersects(visualRect(index))) {
             const auto body = index.data(BubbleMessageModel::ContactBodyRole).toMap();
             const auto user = body.value("user_id").toString();
