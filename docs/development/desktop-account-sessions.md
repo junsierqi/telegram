@@ -344,3 +344,30 @@ physical PostgreSQL and distinct Python processes need their own evidence. These
 guards do not create general isolation for every volatile read, new protocol or
 new transaction/cache framework. Full native/Core/current-service regressions,
 platform/system/install and first-two-stage acceptance remain separate.
+
+
+## Desktop authenticator instructions
+
+Secondary account sign-in and the verified-email reset/update form use the
+existing primary-login wording for `two_fa_required` and `invalid_two_fa_code`.
+A small desktop-only presentation helper maps those two machine codes and returns
+the caller's original fallback for every other error. It does not change backend
+messages, required factors, error codes, Core interfaces or account authority.
+Primary login and the dedicated phone controller retain their existing behavior.
+
+The original secondary native two-factor scenario verifies the missing-factor
+code, visible human instruction, actual invalid-factor rejection and unchanged
+active account, then completes with the correct code. It captures the original
+rejected-factor frame. Existing real full-workflow email reset/update steps also
+assert their required-factor labels and capture the native forms without adding
+RPCs or changing deadlines. These are real local service paths with explicitly
+owned outbox/factor inputs, not simulated authentication success.
+
+Run existing secondary and phone validators in light/dark, plus original full
+desktop workflows/recovery on each current source context/platform. Preserve raw
+email child PNGs before the original validator's temporary cleanup using the
+owned evidence wrapper; byte-copying a frame is not new rendering or independent
+verification. Changes to Main/controller/tests require true current Qt6.11.3
+compilation in separate outputs. Unchanged Python/Core service/storage/process
+evidence must be labelled as carried, while full stage/system/install/platform
+acceptance remains separate.

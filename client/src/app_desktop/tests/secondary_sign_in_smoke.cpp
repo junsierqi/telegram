@@ -129,6 +129,10 @@ void verify_secondary_sign_in(const SecondarySignInSmokeActions& actions) {
             return;
         }
         if (scenario == "two-factor") {
+            require(form.page->property("secondarySignInError").toString() == "two_fa_required",
+                    "Required factor changed the machine error code");
+            require(form.status->text() == "Enter the code from your authenticator.",
+                    "Secondary sign-in exposed an API factor instruction");
             auto* factor = form.page->findChild<QLineEdit*>("loginTwoFactorCode");
             require(factor && factor->isVisible(), "Actual two-factor input did not open");
             factor->setText(config["invalid_factor"].toString());
@@ -138,6 +142,9 @@ void verify_secondary_sign_in(const SecondarySignInSmokeActions& actions) {
                     }),
                     "Invalid authenticator code was not rejected");
             require(actions.current_unchanged(), "Wrong second factor changed the active account");
+            require(form.status->text() == "The authenticator code was rejected. Try a new code.",
+                    "Rejected factor did not show the native instruction");
+            capture(form.page, "secondary-invalid-factor");
             factor->setText(config["factor"].toString());
         }
         if (scenario == "connect-failure") {

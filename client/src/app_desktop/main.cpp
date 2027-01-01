@@ -21868,8 +21868,9 @@ protected:
                         factor->show();
                         factor->setFocus();
                     }
-                    status->setText(result.error_message.empty() ? "Could not contact the account service."
-                                                                 : qstr(result.error_message));
+                    status->setText(desktop_ui::account_factor_error_message(
+                        result.error_code, result.error_message.empty()
+                            ? QStringLiteral("Could not contact the account service.") : qstr(result.error_message)));
                     return;
                 }
                 if (requestCode) {
@@ -61377,6 +61378,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 newPassword->setText(qstr(args_.password));
                 submit->click();
                 require(wait_for([&] { return factor->isVisible() && submit->isEnabled(); }), "password recovery did not require 2FA");
+                auto* recoveryStatus = recovery->findChild<QLabel*>("emailResetStatus");
+                require(recoveryStatus && recoveryStatus->text() == "Enter the code from your authenticator.",
+                        "Password recovery exposed an API factor instruction");
                 recovery->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("email-password-reset.png"));
                 factor->setText(qEnvironmentVariable("TELEGRAM_WORKFLOW_RESET_FACTOR"));
                 submit->click();
@@ -61422,6 +61426,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     currentPassword->setText(qstr(args_.password));
                     save->click();
                     require(wait_for([&] { return secondFactor->isVisible() && save->isEnabled(); }), "email change did not require 2FA");
+                    auto* updateStatus = update->findChild<QLabel*>("emailResetStatus");
+                    require(updateStatus && updateStatus->text() == "Enter the code from your authenticator.",
+                            "Email update exposed an API factor instruction");
+                    update->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("email-address-update-required.png"));
                     secondFactor->setText(qEnvironmentVariable("TELEGRAM_WORKFLOW_RESET_FACTOR"));
                     save->click();
                     require(wait_for([&] { return emailRow->value() == newEmail; }), "account editor did not refresh the changed email");

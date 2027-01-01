@@ -10,6 +10,16 @@
 #include <thread>
 
 namespace telegram_like::client::app_desktop {
+QString account_factor_error_message(const std::string& error_code, const QString& fallback) {
+    if (error_code == "two_fa_required") {
+        return QStringLiteral("Enter the code from your authenticator.");
+    }
+    if (error_code == "invalid_two_fa_code") {
+        return QStringLiteral("The authenticator code was rejected. Try a new code.");
+    }
+    return fallback;
+}
+
 struct PreparedAccountWork {
     std::shared_ptr<backend::ChatBackend> provider;
     std::shared_ptr<std::atomic<unsigned>> cleanups;
@@ -256,7 +266,9 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
             progress_.working = false;
             if (!error_code.empty() || !authentication.ok || !synchronization.ok) {
                 progress_.error_code = error_code.empty() ? "bad_response" : error_code;
-                progress_.error = error.empty() ? "Could not sign in. Try again." : QString::fromStdString(error);
+                progress_.error = account_factor_error_message(
+                    progress_.error_code,
+                    error.empty() ? QStringLiteral("Could not sign in. Try again.") : QString::fromStdString(error));
                 progress_.needs_two_factor = error_code == "two_fa_required" || error_code == "invalid_two_fa_code";
                 candidate_.reset();
                 publish();

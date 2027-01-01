@@ -13,6 +13,8 @@
 #include <vector>
 
 namespace telegram_like::client::app_desktop {
+QString account_factor_error_message(const std::string& error_code, const QString& fallback);
+
 struct AccountConnection {
     std::string provider = "project";
     std::string host;
