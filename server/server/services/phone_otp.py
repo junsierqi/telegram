@@ -256,8 +256,11 @@ class PhoneOtpService:
                 if user is None:
                     user = self._create_phone_user(phone_number, display_name, name_parts=name_parts)
                 device = None
+                reactivating = existing_device is not None and not existing_device.active
                 try:
                     device = self._upsert_device(user.user_id, device_id)
+                    if reactivating:
+                        device.active = True
                     self._state.sessions[session_id] = SessionRecord(
                         session_id=session_id,
                         user_id=user.user_id,
@@ -269,6 +272,8 @@ class PhoneOtpService:
                     self._state.sessions.pop(session_id, None)
                     if existing_device is None and device is not None:
                         self._state.devices.pop(device.device_id, None)
+                    elif reactivating:
+                        existing_device.active = False
                     if new_account:
                         self._state.users.pop(user.user_id, None)
                     raise ServiceError(

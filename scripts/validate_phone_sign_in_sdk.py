@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from copy import deepcopy
+from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
@@ -18,9 +19,10 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.validate_connection_resume import local_server
+from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_phone_auth_persistence import revoke_phone_device
 from server.server.app import ServerApplication
-from server.server.protocol import ErrorCode, ServiceError
+from server.server.protocol import ErrorCode, MessageType, ServiceError
 from server.server.services.phone_otp import DisabledSender, MockSender
 from server.server.services.two_fa import generate_totp_code
 
@@ -33,7 +35,7 @@ MALFORMED = (
     "signup-support-type", "signup-support-null",
 )
 CASES = ("new", "existing", "two-factor", "expired", "unavailable", "delivery-failed", "legacy",
-         "signup", "signup-existing", "signup-two-factor", "signup-legacy-server", "signup-disabled", *MALFORMED)
+         "signup", "signup-existing", "signup-two-factor", "signup-legacy-server", "signup-disabled", "reactivated", "reactivated-two-factor", *MALFORMED)
 
 
 def mutate(response: dict, scenario: str) -> dict:
@@ -110,7 +112,8 @@ def verify(binary: Path, evidence: Path, storage_kind: str, scenario: str) -> di
         storage = {"db_file" if storage_kind == "sqlite" else "state_file": str(temporary / "service")}
         app = ServerApplication(**storage, phone_otp_sender=sender, clock=lambda: clock[0])
         expected_user = ""
-        if scenario in ("existing", "two-factor", "signup-existing", "signup-two-factor"):
+        if scenario in ("existing", "two-factor", "signup-existing", "signup-two-factor",
+                        "reactivated", "reactivated-two-factor"):
             app.phone_otp_service.request_code(PHONE)
             issued = sender.latest_for(PHONE)
             assert issued is not None
@@ -120,14 +123,23 @@ def verify(binary: Path, evidence: Path, storage_kind: str, scenario: str) -> di
             assert created
             expected_user = user.user_id
             app.auth_service.end_session(sid)
-            if scenario in ("two-factor", "signup-two-factor"):
+            if scenario in ("two-factor", "signup-two-factor", "reactivated-two-factor"):
                 secret, _ = app.two_fa_service.begin_enable(expected_user)
                 factor = generate_totp_code(secret, at=clock[0])
                 app.two_fa_service.confirm_enable(expected_user, factor)
                 factor_path.write_text(factor, encoding="ascii")
             clock[0] += 31
-            if scenario in ("two-factor", "signup-two-factor"):
+            if scenario in ("two-factor", "signup-two-factor", "reactivated-two-factor"):
                 factor_path.write_text(generate_totp_code(secret, at=clock[0]), encoding="ascii")
+        revoked_session = ""
+        device_before = None
+        if scenario in ("reactivated", "reactivated-two-factor"):
+            with local_server(app) as bootstrap:
+                revoked_session, device_before = revoke_phone_device(
+                    app, bootstrap, "phone-sdk-device",
+                    two_fa_secret=secret if scenario == "reactivated-two-factor" else None,
+                    clock=lambda: clock[0],
+                )
         initial_sessions = set(app.state.sessions)
         before = deepcopy(app.state._runtime_payload())
         signup_required = []
@@ -166,12 +178,13 @@ def verify(binary: Path, evidence: Path, storage_kind: str, scenario: str) -> di
                 config["verify_error"] = "otp_expired"
             elif scenario == "legacy":
                 config["operation"] = "legacy"
-            if scenario in ("two-factor", "signup-two-factor"):
+            if scenario in ("two-factor", "signup-two-factor", "reactivated-two-factor"):
                 config["factor_path"] = str(factor_path)
             run_sdk(binary, config, temporary, evidence, "sdk")
         created_sessions = set(app.state.sessions) - initial_sessions
         authenticated = scenario in ("new", "existing", "two-factor", "signup", "signup-existing",
-                                     "signup-two-factor", "signup-legacy-server", "signup-disabled")
+                                     "signup-two-factor", "signup-legacy-server", "signup-disabled", "reactivated",
+                                     "reactivated-two-factor")
         assert bool(signup_required) == (scenario == "signup")
         assert len(created_sessions) == int(authenticated)
         if authenticated:
@@ -187,12 +200,22 @@ def verify(binary: Path, evidence: Path, storage_kind: str, scenario: str) -> di
             restarted = ServerApplication(**storage, phone_otp_sender=MockSender(), clock=lambda: clock[0])
             assert restarted.state.sessions[session_id].user_id == owner
             assert restarted.state.devices[session.device_id].user_id == owner
+            assert restarted.auth_service.session_info(session_id)["user_id"] == owner
+            if device_before is not None:
+                assert asdict(app.state.devices[session.device_id]) == dict(device_before, active=True)
+                assert asdict(restarted.state.devices[session.device_id]) == dict(device_before, active=True)
+                assert revoked_session not in restarted.state.sessions
             with local_server(restarted) as address:
                 resume = {"host": address[0], "port": address[1], "operation": "resume",
                           "session_id": session_id, "user_id": owner}
                 run_sdk(binary, resume, temporary, evidence, "durable-resume")
                 wrong_owner = dict(resume, user_id="u_bob", expected_error="session_actor_mismatch")
                 run_sdk(binary, wrong_owner, temporary, evidence, "wrong-owner-resume")
+                if revoked_session:
+                    with Peer(address) as denied:
+                        denied.credential, denied.actor = revoked_session, owner
+                        response = denied.request(MessageType.SESSION_INFO_REQUEST, {})
+                    assert response["type"] == "error" and response["payload"]["code"] == "invalid_session"
         else:
             assert not created_sessions
         summary = {

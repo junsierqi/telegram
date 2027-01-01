@@ -108,3 +108,26 @@ uploads after creation. This project implements the real chosen-image outcome
 through its existing authenticated API; it does not claim the omitted pinned
 call already implements that outcome. Current source-bound runtime, lifecycle,
 durability, original regression and page evidence are required separately.
+
+
+## Reauthentication of revoked devices
+
+A fresh delivered-code sign-in may reactivate an existing device belonging to
+the authenticated account, following the existing password-login policy. OTP,
+second-factor and device-owner checks precede the change. Reactivation and the
+new session are saved inside the existing persistence guard. A failed save
+restores the original inactive flag and authentication state and retains the
+delivered challenge for retry. Success consumes the challenge only after the
+durable write. Previously revoked credentials and push tokens remain revoked;
+device identity, trust and metadata are preserved.
+
+The authoritative check is session inspection and saved-account restoration,
+not only conversation synchronization. The real TCP persistence fixture adds
+revoked-device serial/concurrent failure and retry cases without removing the
+original twelve cases. SDK and desktop fixtures authenticate two actual device
+IDs and revoke the target through the service API before re-login. The desktop
+case uses a private installation setting in its owned preference directory to
+match the actual scoped device ID; it does not alter user preferences. Delivery,
+clock and write/concurrency faults remain explicit fixtures. JSON/SQLite,
+physical PostgreSQL, separate-process reload, Qt-free SDK, native UI and original
+overall regressions require their own source-bound results.

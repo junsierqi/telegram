@@ -11,6 +11,7 @@ import argparse
 import base64
 import multiprocessing
 from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import asdict
 import hashlib
 import json
 import os
@@ -29,12 +30,14 @@ sys.path.insert(0, str(ROOT))
 
 from scripts._desktop_runtime import require_qt_core
 from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_phone_auth_persistence import revoke_phone_device
 from server.server.app import ServerApplication
 from server.server.protocol import ErrorCode, MessageType, ServiceError
 from server.server.services.phone_otp import DisabledSender, MockSender
 from server.server.services.two_fa import generate_totp_code
 
 PHONE = "+15550000101"
+REACTIVATION_CASES = ("reactivated", "reactivated-two-factor")
 PHOTO_CASES = (
     "signup-photo", "signup-photo-add-account", "signup-photo-source-cancel",
     "signup-photo-editor-cancel", "signup-photo-color", "signup-photo-close",
@@ -53,12 +56,12 @@ CASES = (
     "close-verify", "stale", "covered", "endpoint-change", "lock", "controller-closed", "sync-failure",
     "signup-invalid", "signup-unicode", "signup-expired", "signup-close", "signup-back",
     "signup-stale", "signup-endpoint", "signup-covered", "signup-lock", "signup-controller-closed",
-    *PHOTO_CASES,
+    *PHOTO_CASES, *REACTIVATION_CASES,
 )
 INTERRUPTED = {"close-verify", "stale", "covered", "endpoint-change", "lock", "controller-closed"}
 SUCCESSES = {"primary", "existing", "add-account", "two-factor", "wrong-code", "resend", "already-active", "slow-delivery", "invalid-number", "persistence-failure", "signup-invalid", "signup-unicode"}
 
-SUCCESSES |= PHOTO_SUCCESS
+SUCCESSES |= PHOTO_SUCCESS | set(REACTIVATION_CASES)
 
 
 def _photo_process(pipe, storage: dict[str, str]) -> None:
@@ -145,7 +148,9 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
         preferences.mkdir(parents=True)
         (preferences / "app_desktop_workflow_test.ini").write_text(
             "[appearance]\ntheme_name=" + ("Tinted" if theme == "dark" else "Classic")
-            + "\n[proxy]\nmode=off\n", encoding="utf-8")
+            + "\n[proxy]\nmode=off\n"
+            + ("[desktop]\nemail-installation=owned-phone-reactivation-v1\n"
+               if scenario in REACTIVATION_CASES else ""), encoding="utf-8")
         code_path = temporary / "issued-code.txt"
         factor_path = temporary / "factor.txt"
         wrong_factor_path = temporary / "wrong-factor.txt"
@@ -158,7 +163,7 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
         stack.enter_context(expiry_context)
         app = ServerApplication(**storage, phone_otp_sender=sender, clock=clock)
         expected_user = ""
-        if scenario in ("existing", "two-factor"):
+        if scenario in ("existing", "two-factor", *REACTIVATION_CASES):
             app.phone_otp_service.request_code(PHONE)
             receipt = sender.latest_for(PHONE)
             assert receipt is not None
@@ -167,16 +172,29 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
             assert created
             expected_user = user.user_id
             app.auth_service.end_session(sid)
-            if scenario == "two-factor":
+            if scenario in ("two-factor", "reactivated-two-factor"):
                 secret, _ = app.two_fa_service.begin_enable(expected_user)
                 factor = generate_totp_code(secret, at=clock())
                 app.two_fa_service.confirm_enable(expected_user, factor)
                 factor_path.write_text(factor, encoding="ascii")
-        add_account = scenario not in ("primary", "existing", "two-factor", "already-active", "slow-delivery", "signup-photo")
+        revoked_session = ""
+        device_before = None
+        if scenario in REACTIVATION_CASES:
+            actual_device = "desktop-" + hashlib.sha256(
+                b"owned-phone-reactivation-v1\n" + PHONE.encode("utf-8")
+            ).hexdigest()
+            with local_server(app) as bootstrap:
+                revoked_session, device_before = revoke_phone_device(
+                    app, bootstrap, actual_device,
+                    two_fa_secret=secret if scenario == "reactivated-two-factor" else None,
+                    clock=clock,
+                )
+        add_account = scenario not in ("primary", "existing", "two-factor", "already-active", "slow-delivery", "signup-photo", *REACTIVATION_CASES)
         config = {"case": scenario, "add_account": add_account, "calling_code": "+1",
                   "number": "5550000101", "code_path": str(code_path),
                   "factor_path": str(factor_path), "wrong_factor_path": str(wrong_factor_path), "expected_user": expected_user}
-        config["signup_expected"] = scenario not in ("existing", "two-factor")
+        config["case"] = {"reactivated": "existing", "reactivated-two-factor": "two-factor"}.get(scenario, scenario)
+        config["signup_expected"] = scenario not in ("existing", "two-factor", *REACTIVATION_CASES)
         config["choose_photo"] = scenario in PHOTO_CASES or scenario in (
             "signup-back", "signup-stale", "signup-lock", "signup-expired")
         config["photo_expected"] = scenario in PHOTO_SAVED
@@ -263,7 +281,7 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                     worker = threading.Thread(target=expire_signup, daemon=True)
                     worker.start()
                     stack.callback(lambda: worker.join(3))
-            if scenario == "two-factor" and response.get("payload", {}).get("code") == "two_fa_required":
+            if scenario in ("two-factor", "reactivated-two-factor") and response.get("payload", {}).get("code") == "two_fa_required":
                 factor_path.write_text(generate_totp_code(secret, at=clock()), encoding="ascii")
                 accepted = {generate_totp_code(secret, at=clock() + delta) for delta in (-30, 0, 30)}
                 wrong = next(value for value in ("000000", "111111", "222222", "333333") if value not in accepted)
@@ -273,7 +291,7 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                 issued_sessions[payload["session_id"]] = payload["user_id"]
                 if scenario == "already-active":
                     offset[0] += 31
-                if scenario == "two-factor":
+                if scenario in ("two-factor", "reactivated-two-factor"):
                     factor_path.write_text(generate_totp_code(secret, at=clock()), encoding="ascii")
                 if scenario in INTERRUPTED:
                     held.append("verify-after-real-durable-commit")
@@ -336,12 +354,27 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                 assert app.state.users[owner].username == "phone:" + PHONE
                 expected_names = (("\U0001f642" * 64, "\U0001f680" * 64) if scenario == "signup-unicode"
                                   else ("Phone", "Owner"))
-                if scenario not in ("existing", "two-factor"):
+                if scenario not in ("existing", "two-factor", *REACTIVATION_CASES):
                     assert (app.state.users[owner].first_name, app.state.users[owner].last_name) == expected_names
                 assert not expected_user or owner == expected_user
                 fresh = ServerApplication(**storage, phone_otp_sender=MockSender(), clock=clock)
                 assert fresh.state.sessions[session_id].user_id == owner
                 assert fresh.state.devices[fresh.state.sessions[session_id].device_id].user_id == owner
+                assert fresh.auth_service.session_info(session_id)["user_id"] == owner
+                if device_before is not None:
+                    device_id = fresh.state.sessions[session_id].device_id
+                    assert device_id == actual_device
+                    assert asdict(app.state.devices[device_id]) == dict(device_before, active=True)
+                    assert asdict(fresh.state.devices[device_id]) == dict(device_before, active=True)
+                    with Peer(address) as denied:
+                        denied.credential, denied.actor = revoked_session, owner
+                        response = denied.request(MessageType.SESSION_INFO_REQUEST, {})
+                    assert response["type"] == "error" and response["payload"]["code"] == "invalid_session"
+                    with photo_process(storage) as endpoint, Peer(endpoint) as inspected:
+                        inspected.credential, inspected.actor = session_id, owner
+                        response = inspected.request(MessageType.SESSION_INFO_REQUEST, {})
+                    assert response["type"] == "session_info_response"
+                    assert response["payload"]["device_id"] == actual_device
                 if scenario in PHOTO_SUCCESS:
                     avatar = app.state.users[owner].avatar_attachment_id
                     assert bool(avatar) == config["photo_expected"]
