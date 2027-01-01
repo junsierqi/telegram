@@ -29,7 +29,10 @@ class VoicePrivacyService:
         if len(set(always) | set(never)) != len(always) + len(never):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Each account can appear in one exception list.")
 
-        with self._state.account_settings_lock:
+        with (
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             original = self.get(actor)
             if not original["premium"]:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Changing voice message privacy requires Premium.")

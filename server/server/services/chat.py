@@ -3058,7 +3058,11 @@ class ChatService:
             return self.profile_photo_privacy.update(actor, request)
         content = request["public_photo_content_b64"]
         self._validate_avatar_image(content)
-        with self._membership_lock, self._state.account_settings_lock:
+        with (
+            self._membership_lock,
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             previous = self.profile_photo_privacy.get(actor)["public_avatar_attachment_id"]
             replacement = "photo_" + secrets.token_hex(16) if content else ""
             previous_blob = self._remove_bound_avatar(previous, actor, None)

@@ -2808,3 +2808,36 @@ share a process; physical PostgreSQL, distinct service processes, Qt-free Core
 and current native desktop require separate evidence. No production transaction
 framework, policy/schema/API/UI or payment behavior is introduced. Other sites
 and full platform/system/install/first-two-stage acceptance remain separate.
+
+
+## Privacy rule and public-avatar snapshot boundaries
+
+Message, voice and shared people-privacy updates acquire the existing account
+settings lock followed by `state.persistence_guard()` across the original staged
+update/save/rollback bodies. Public-photo replacement additionally holds that
+guard in the existing outer membership/account context before old/new avatar
+staging and through outer rollback. Its nested parent guard is reentrant. A
+parent-only guard does not protect the already staged avatar dependency.
+
+Existing privacy-effect programs remain unchanged. The specific standalone
+`validate_privacy_snapshot_transactions.py` adds 64 real authenticated TCP
+JSON/SQLite cases: message, voice, presence, calls, forward, photo, bio and outer
+public-photo, each restricting/relaxing serially and concurrently. Photo/bio
+default audiences, contact/Premium admission, actor/revision/no-op/conflict,
+exceptions/group/self/block/reciprocity and delivery/publication rules stay intact.
+
+Owned original-style eligibility/fixed-clock/image and failure/barrier controls
+check complete settings/features/avatar maps, another rule/account, durable
+failure/reopen/retry, stale revision, no-op without save/event and one committed
+hint. The public-photo barrier pauses after the wrapper stages blobs but before
+the parent guard; this deterministically detects an insufficient parent-only
+fix. A true photo no-op omits content, since content deliberately replaces an
+avatar. Old blob identity and all unrelated dependencies must survive failure.
+
+These local reopens share one process. Original effect/group tests, physical
+PostgreSQL, distinct service processes, Qt-free Core and current native workflow
+require separate evidence. Existing unrelated Chat lint findings are retained
+as baseline; modified code may introduce none. No global style rewrite, new
+privacy policy/schema/API/Core/UI/transaction framework or payment behavior is
+introduced. Other save paths, legacy App group-invite mutation and complete
+platform/system/install/first-two-stage acceptance remain separate.

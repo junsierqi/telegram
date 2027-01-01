@@ -18,7 +18,10 @@ class MessagePrivacy:
         audience = request.get("audience")
         if audience not in ("everybody", "contacts_or_premium"):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        with self._state.account_settings_lock:
+        with (
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             current = self.get(owner)
             if current["revision"] != request["revision"]:
                 raise ServiceError(ErrorCode.MESSAGE_PRIVACY_CONFLICT, "Message privacy changed on another device.")

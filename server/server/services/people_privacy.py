@@ -45,7 +45,10 @@ class PeoplePrivacy:
         if len(set(always) | set(never)) != len(always) + len(never):
             raise invalid
 
-        with self._state.account_settings_lock:
+        with (
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             current = self.get(actor)
             if revision != current["revision"]:
                 raise ServiceError(self._conflict, f"The {self._title} settings changed on another device.")
