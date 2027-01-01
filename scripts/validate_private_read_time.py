@@ -32,7 +32,11 @@ def verify(**storage):
         alice.login("alice")
         bob.login("bob")
         charlie.login("charlie")
-        first, second = locator(send(alice, "First receipt")), locator(send(alice, "Second receipt"))
+        first_message = send(alice, "First receipt")
+        second_message = send(alice, "Second receipt")
+        first, second = locator(first_message), locator(second_message)
+        clock[0] = max(clock[0], first_message["created_at_ms"] / 1000,
+                       second_message["created_at_ms"] / 1000)
         assert alice.request(get, first)["payload"] == unavailable
         assert charlie.request(get, first)["type"] == "error"
         assert bob.request(get, first)["payload"] == unavailable
