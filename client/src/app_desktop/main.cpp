@@ -14,6 +14,8 @@
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/tests/conversation_calls_smoke.h"
 #include "app_desktop/tests/stars_history_smoke.h"
+#include "app_desktop/tests/caption_palette_probe.h"
+#include "app_desktop/tests/label_palette_probe.h"
 #include "app_desktop/tests/join_requests_smoke.h"
 #include "app_desktop/tests/contact_stories_smoke.h"
 #include "app_desktop/tests/business_link_sharing_smoke.h"
@@ -44341,6 +44343,12 @@ protected:
         const auto wait=[](const std::function<bool()>& predicate){QElapsedTimer timer;timer.start();while(!predicate()&&timer.elapsed()<5000){QEventLoop loop;QTimer::singleShot(20,&loop,&QEventLoop::quit);loop.exec();}return predicate();};
         const auto usernameKey=account_username_key(),birthKey=own_birthday_key(),channelKey=personal_channel_key(),bioKey="preview/account_bio/"+qstr(store_.current_user_id());
         QMap<QString,QVariant> original;for(const auto& key:{usernameKey,birthKey,channelKey,bioKey})original[key]=QSettings().value(key);
+        const auto birthdayPrefix = [](int day) {
+            const auto today = QDate::currentDate();
+            const bool isBirthday = today.month() == 1 && today.day() == day;
+            const auto prefix = isBirthday ? QString::fromUcs4(U"\U0001f382 ") : QString();
+            return prefix + QString("Jan %1, 2000").arg(day);
+        };
         const auto oldWindow=size();auto clipboard=snapshot_native_clipboard();const auto restore=qScopeGuard([&,saved=std::move(clipboard)]()mutable{modal_host_->dismissAll();resize(oldWindow);for(auto it=original.begin();it!=original.end();++it){if(it.value().isValid())QSettings().setValue(it.key(),it.value());else QSettings().remove(it.key());}QApplication::clipboard()->setMimeData(saved.release());});
         const auto capture=[this](QWidget* widget,const QString& name){if(!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
         require(self_profile_birthday_text(QJsonObject{{"year",2000},{"month",1},{"day",1}},QDate(2026,11,24))=="Jan 1, 2000 (26 years old)","profile source birthday month/year/age format missing");
@@ -44352,7 +44360,7 @@ protected:
         QSettings().setValue(bioKey,text);QSettings().setValue(birthKey,QJsonDocument(QJsonObject{{"year",2000},{"month",1},{"day",1}}).toJson(QJsonDocument::Compact));
         const auto* selectedChannel=loaded_info_conversation("ref_channel_m_team");require(selectedChannel,"self profile channel fixture missing");QSettings().setValue(channelKey,QJsonDocument(QJsonObject{{"id","ref_channel_m_team"},{"title","My public channel"},{"username","m_team"}}).toJson(QJsonDocument::Compact));
         show_profile_reference_dialog();profile=qobject_cast<QDialog*>(first_top_level("profileModal"));auto* bio=profile->findChild<NativeTaggedTextEdit*>("profileModalBio");auto* birthday=profile->findChild<NativeTaggedTextEdit*>("profileModalBirthday");auto* channel=profile->findChild<QWidget*>("profilePersonalChannel");auto* link=profile->findChild<QLabel*>("profileLink");
-        require(bio&&bio->isReadOnly()&&bio->toPlainText()==text&&bio->height()>19&&birthday&&birthday->toPlainText().startsWith("Jan 1, 2000")&&channel&&link,"conditional profile Bio/birthday/channel/username missing");
+        require(bio&&bio->isReadOnly()&&bio->toPlainText()==text&&bio->height()>19&&birthday&&birthday->toPlainText().startsWith(birthdayPrefix(1))&&channel&&link,"conditional profile Bio/birthday/channel/username missing");
         int emoji=0;for(auto block=bio->document()->begin();block.isValid();block=block.next())for(auto it=block.begin();!it.atEnd();++it)if(it.fragment().charFormat().isImageFormat())++emoji;require(emoji==1,"profile Bio lost native emoji object");
         bio->selectAll();bio->copy();require(QApplication::clipboard()->text()==text,"read-only native Bio copy changed logical text/emoji");link->linkActivated("username");require(QApplication::clipboard()->text()=="https://t.me/profile_probe"&&native_toast_&&native_toast_->text()=="Link copied to clipboard.","profile username link lost copied URL/native toast");
         const auto savedStore=store_;store_.set_account_scope(savedStore.account_scope()+"-profile-detail-stale");QApplication::clipboard()->setText("profile-stale-marker");link->linkActivated("username");require(QApplication::clipboard()->text()=="profile-stale-marker","stale profile username copied previous owner");store_=savedStore;
@@ -44363,7 +44371,7 @@ protected:
         qApp->processEvents();capture(profile,"self-profile-details-runtime");resize(700,360);qApp->processEvents();auto* scroll=profile->findChild<QScrollArea*>("profileModalScroll");require(scroll&&scroll->verticalScrollBar()->maximum()>0,"conditional profile fields do not scroll in short window");scroll->ensureWidgetVisible(birthday->parentWidget(),0,0);qApp->processEvents();require(birthday->parentWidget()->visibleRegion().boundingRect().height()==birthday->parentWidget()->height(),"profile birthday row/caption is clipped below scroll viewport");capture(profile,"self-profile-details-short-runtime");resize(oldWindow);qApp->processEvents();
         bool removed=false;QTimer menuTimer;menuTimer.setSingleShot(true);QObject::connect(&menuTimer,&QTimer::timeout,this,[&]{for(auto* menu:findChildren<QMenu*>("profilePersonalChannelContextMenu"))if(menu->isVisible()){for(auto* action:menu->actions())if(action->text()=="Remove"){action->trigger();removed=true;}menu->close();}});menuTimer.start(0);QContextMenuEvent context(QContextMenuEvent::Mouse,QPoint(5,5),channel->mapToGlobal(QPoint(5,5)));QApplication::sendEvent(channel,&context);require(removed&&wait([&]{return !profile->findChild<QWidget*>("profilePersonalChannel");})&&!QSettings().contains(channelKey),"personal-channel owned Remove did not refresh profile");
         QSettings().setValue(usernameKey,QString());refresh_self_profile_details(profile);qApp->processEvents();require(!profile->findChild<QLabel*>("profileLink"),"empty username retained a blank profile row");auto* qr=profile->findChild<QToolButton*>("profileModalQr");require(qr&&qr->parentWidget()->property("profileField").toString()=="mobile","empty username did not move QR to mobile row");capture(profile,"self-profile-no-username-runtime");
-        show_suggest_birthday_dialog({}, {},true);auto* birthdayForm=first_top_level("editBirthdayModal");require(birthdayForm,"profile birthday stale editor missing");const auto savedBirthday=QSettings().value(birthKey);store_.set_account_scope(savedStore.account_scope()+"-birthday-stale");for(auto* action:birthdayForm->findChildren<QPushButton*>())if(action->text()=="Save"||action->text()=="Remove")action->click();require(QSettings().value(birthKey)==savedBirthday&&birthdayForm->isVisible(),"profile birthday Save/Remove crossed account scope");store_=savedStore;dynamic_cast<NativeBirthdayDrum*>(birthdayForm->findChild<QWidget*>("birthdayDay"))->selectIndex(1);for(auto* action:birthdayForm->findChildren<QPushButton*>())if(action->text()=="Save")action->click();require(wait([&]{auto* current=profile->findChild<NativeTaggedTextEdit*>("profileModalBirthday");return current&&current->toPlainText().startsWith("Jan 2, 2000");}),"birthday Save did not refresh visible profile");
+        show_suggest_birthday_dialog({}, {},true);auto* birthdayForm=first_top_level("editBirthdayModal");require(birthdayForm,"profile birthday stale editor missing");const auto savedBirthday=QSettings().value(birthKey);store_.set_account_scope(savedStore.account_scope()+"-birthday-stale");for(auto* action:birthdayForm->findChildren<QPushButton*>())if(action->text()=="Save"||action->text()=="Remove")action->click();require(QSettings().value(birthKey)==savedBirthday&&birthdayForm->isVisible(),"profile birthday Save/Remove crossed account scope");store_=savedStore;dynamic_cast<NativeBirthdayDrum*>(birthdayForm->findChild<QWidget*>("birthdayDay"))->selectIndex(1);for(auto* action:birthdayForm->findChildren<QPushButton*>())if(action->text()=="Save")action->click();require(wait([&]{auto* current=profile->findChild<NativeTaggedTextEdit*>("profileModalBirthday");return current&&current->toPlainText().startsWith(birthdayPrefix(2));}),"birthday Save did not refresh visible profile");
         show_suggest_birthday_dialog({}, {},true);birthdayForm=first_top_level("editBirthdayModal");for(auto* action:birthdayForm->findChildren<QPushButton*>())if(action->text()=="Remove")action->click();require(wait([&]{return !profile->findChild<NativeTaggedTextEdit*>("profileModalBirthday");}),"birthday Remove left former profile date");
         const auto now=QDate::currentDate();QSettings().setValue(birthKey,QJsonDocument(QJsonObject{{"year",2000},{"month",now.month()},{"day",now.day()}}).toJson(QJsonDocument::Compact));refresh_self_profile_details(profile);qApp->processEvents();require(profile->findChild<QLabel*>("profileBirthdayGift")&&profile->findChild<NativeTaggedTextEdit*>("profileModalBirthday")->toPlainText().startsWith(QString::fromUcs4(U"\U0001f382")),"today profile birthday gift/cake state missing");capture(profile,"self-profile-birthday-today-runtime");
         profile->findChild<QPushButton*>("profileBirthdayButton")->click();auto* gift=first_top_level("giftCatalogModal");require(gift&&gift->property("giftRecipient").toString()==qstr(store_.current_user_id()),"today birthday gift routed to a different peer");modal_host_->dismissTop();qApp->processEvents();
@@ -44683,6 +44691,9 @@ protected:
                 const auto generic = native_resolved_color("windowActiveTextFg", QColor("#168acd"));
                 QRect area;
                 int mediaPixels = 0, editorPixels = 0;
+                desktop_ui::CaptionPaletteProbe reference;
+                bool wrong_color_rejected = false;
+                int wrong_editor_matches = 0;
                 if (compare_pixels) {
                     const auto origin = captionText->viewport()->mapTo(captionViewer, QPoint(0, 0));
                     area = QRect(origin, QSize(qCeil(QFontMetricsF(captionText->font()).horizontalAdvance("site")) + 1,
@@ -44694,6 +44705,44 @@ protected:
                             editorPixels += color == generic;
                         }
                     }
+                    reference = desktop_ui::probe_caption_palette(frame, area, captionText->font(),
+                        captionText->size(), captionText->toPlainText(), 4, ink, generic);
+                    if (reference.exact_media_match()) {
+                        const auto original_selections = captionText->extraSelections();
+                        auto wrong_selections = original_selections;
+                        bool recolored = false;
+                        for (auto& selection : wrong_selections) {
+                            if (selection.cursor.selectedText() == "site") {
+                                selection.format.setForeground(generic);
+                                recolored = true;
+                            }
+                        }
+                        require(recolored, "Caption wrong-color control could not find the actual link");
+                        {
+                            const auto restore_selections = qScopeGuard([&] {
+                                captionText->setExtraSelections(original_selections);
+                            });
+                            captionText->setExtraSelections(wrong_selections);
+                            const auto wrong_frame = captionViewer->grab().toImage();
+                            const auto wrong = desktop_ui::probe_caption_palette(wrong_frame, area,
+                                captionText->font(), captionText->size(), captionText->toPlainText(),
+                                4, ink, generic);
+                            wrong_editor_matches = wrong.editor_matches;
+                            wrong_color_rejected = !wrong.exact_media_match()
+                                && wrong.informative_pixels > 0
+                                && wrong.editor_matches == wrong.informative_pixels
+                                && wrong.mismatched_pixels == wrong.informative_pixels;
+                        }
+                        require(captionText->richState() == originalState
+                            && captionText->richRevision() == revision
+                            && captionText->document()->revision() == documentRevision
+                            && captionText->document()->isModified() == modified
+                            && captionText->document()->availableUndoSteps() == undo
+                            && captionText->document()->availableRedoSteps() == redo
+                            && captionText->textCursor().position() == cursor.position()
+                            && captionText->textCursor().anchor() == cursor.anchor(),
+                            "Caption wrong-color control changed document or cursor state");
+                    }
                 }
                 const auto evidence_name = "own-story-caption-palette-" + dt::theme_name(variant).toLower() + "-evaluated";
                 const auto image_saved = !args_.smoke_save_dir.empty()
@@ -44703,7 +44752,14 @@ protected:
                     {"image", evidence_name + ".png"}, {"image_saved", image_saved},
                     {"platform", QApplication::platformName()}, {"device_pixel_ratio", ratio},
                     {"pixel_check_applicable", compare_pixels}, {"media_pixels", mediaPixels},
-                    {"editor_pixels", editorPixels}, {"media_color", ink.name(QColor::HexArgb)},
+                    {"editor_pixels", editorPixels},
+                    {"reference_pixels", reference.informative_pixels},
+                    {"reference_media_matches", reference.media_matches},
+                    {"reference_editor_matches", reference.editor_matches},
+                    {"reference_mismatched_pixels", reference.mismatched_pixels},
+                    {"wrong_color_rejected", wrong_color_rejected},
+                    {"wrong_editor_matches", wrong_editor_matches},
+                    {"media_color", ink.name(QColor::HexArgb)},
                     {"editor_color", generic.name(QColor::HexArgb)},
                     {"requested_font", captionText->font().toString()},
                     {"resolved_font_family", QFontInfo(captionText->font()).family()},
@@ -44713,7 +44769,8 @@ protected:
                 const auto diagnostic_bytes = QJsonDocument(diagnostic).toJson(QJsonDocument::Compact);
                 std::cerr << "[story-caption-evaluated] " << diagnostic_bytes.constData() << std::endl;
                 if (compare_pixels) {
-                    require(mediaPixels > 0 && editorPixels == 0, "actual caption pixels did not use media link role");
+                    require(reference.exact_media_match(), "actual caption pixels did not use media link role");
+                    require(wrong_color_rejected, "Actual wrong caption foreground was not rejected");
                 }
                 capture(captionViewer, "own-story-caption-palette-" + dt::theme_name(variant).toLower());
             }
@@ -44800,13 +44857,76 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         require(infoContent->nameRect()==QRect(25,248,254,19)&&infoContent->statusRect()==QRect(25,272,254,18),"compact cover source label geometry drift");
         require(shortInfo->findChildren<QLabel*>("shortInfoLabel").size()>=2,"compact Self populated fields absent");
 
-        auto* compactText=dynamic_cast<NativeProfileInfoText*>(shortInfo->findChild<QWidget*>("storyShortInfoBio"));require(compactText&&compactText->toPlainText()==compactBio,"compact Bio did not reuse native logical emoji text");
+        const auto currentCompactField = [&](const QString& label) -> NativeProfileInfoText* {
+            for (auto* widget : shortInfo->findChildren<QWidget*>()) {
+                if (widget->property("fieldLabel").toString() == label) {
+                    if (auto* text = dynamic_cast<NativeProfileInfoText*>(widget)) {
+                        return text;
+                    }
+                }
+            }
+            return nullptr;
+        };
+        QPointer<NativeProfileInfoText> compactText(currentCompactField("Bio"));
+        require(compactText && compactText->toPlainText() == compactBio,
+            "compact Bio did not reuse native logical emoji text");
+        int refreshedMenuFields = 0;
         const auto mediaLinkInk=native_resolved_color("mediaviewTextLinkFg",QColor("#4db8ff"));require(compactText->bodyInk==native_resolved_color("mediaviewCaptionFg",Qt::white)&&compactText->linkInk==mediaLinkInk,"compact native text palette not resolved source media colors");
         const auto linkPoint=[&](const QString& token){const auto physical=compactText->document()->toPlainText();const auto pos=physical.indexOf(token);require(pos>=0,"compact link absent from native document");QTextCursor cursor(compactText->document());cursor.setPosition(pos+1);compactText->setTextCursor(cursor);return compactText->cursorRect().center();};
-        const auto bioMenu=[&](const QString& label,QPoint point){
-            bool reached=false;std::exception_ptr failure;QTimer probe,watchdog;probe.setInterval(1);watchdog.setSingleShot(true);watchdog.setInterval(2000);
-            QObject::connect(&probe,&QTimer::timeout,this,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu||menu->objectName()!="profileBioContextMenu")return;probe.stop();reached=true;QPointer<QMenu> live(menu);try{action(menu,label)->trigger();}catch(...){failure=std::current_exception();}if(live)live->close();});QObject::connect(&watchdog,&QTimer::timeout,this,[&]{probe.stop();if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget()))menu->close();});
-            probe.start();watchdog.start();QContextMenuEvent event(QContextMenuEvent::Mouse,point,compactText->viewport()->mapToGlobal(point));QApplication::sendEvent(compactText->viewport(),&event);probe.stop();watchdog.stop();if(failure)std::rethrow_exception(failure);require(reached,"compact native Bio menu not reached");
+        const auto bioMenu = [&](const QString& label, QPoint point) {
+            require(bool(compactText), "compact menu field expired before dispatch");
+            const auto fieldLabel = compactText->property("fieldLabel").toString();
+            const auto logicalText = compactText->toPlainText();
+            bool reached = false;
+            std::exception_ptr failure;
+            QTimer probe, watchdog;
+            probe.setInterval(1);
+            watchdog.setSingleShot(true);
+            watchdog.setInterval(2000);
+            QObject::connect(&probe, &QTimer::timeout, this, [&] {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!menu || menu->objectName() != "profileBioContextMenu") {
+                    return;
+                }
+                probe.stop();
+                reached = true;
+                QPointer<QMenu> live(menu);
+                try {
+                    action(menu, label)->trigger();
+                    const QPointer<NativeProfileInfoText> previousField(compactText);
+                    auto refreshed = own_story_short_info_data();
+                    refreshed.status += " ";
+                    infoContent->setData(std::move(refreshed));
+                    infoContent->setData(own_story_short_info_data());
+                    require(!previousField, "compact refresh retained the replaced field");
+                    ++refreshedMenuFields;
+                } catch (...) {
+                    failure = std::current_exception();
+                }
+                if (live) {
+                    live->close();
+                }
+            });
+            QObject::connect(&watchdog, &QTimer::timeout, this, [&] {
+                probe.stop();
+                if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                    menu->close();
+                }
+            });
+            probe.start();
+            watchdog.start();
+            QContextMenuEvent event(QContextMenuEvent::Mouse, point,
+                compactText->viewport()->mapToGlobal(point));
+            QApplication::sendEvent(compactText->viewport(), &event);
+            probe.stop();
+            watchdog.stop();
+            if (failure) {
+                std::rethrow_exception(failure);
+            }
+            require(reached, "compact native Bio menu not reached");
+            compactText = currentCompactField(fieldLabel);
+            require(compactText && compactText->toPlainText() == logicalText,
+                "compact menu refresh lost the matching logical field");
         };
         compactText->selectAll();bioMenu("Copy Text",QPoint(2,2));require(QApplication::clipboard()->text()==compactBio,"compact native full logical copy lost emoji");
         QTextCursor selected(compactText->document());selected.setPosition(0);selected.setPosition(3,QTextCursor::KeepAnchor);compactText->setTextCursor(selected);bioMenu("Copy Selected Text",QPoint(2,2));require(QApplication::clipboard()->text()=="Bio","compact native selected copy drift");
@@ -44827,6 +44947,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         require(wideUser->sourceElisionPoint().has_value()&&birth->sourceElisionPoint().has_value(),"source three-dot elision absent for long field/newline birthday");
         require(!wideUser->document()->toPlainText().contains("...")&&!birth->document()->toPlainText().contains("...")&&birth->document()->blockCount()>1,"paint elision destroyed full source logical text");
         compactText=wideUser;bioMenu("Copy Username",QPoint(2,2));require(QApplication::clipboard()->text()=="@"+wideUsername,"source Copy Username returned elided display text");
+        wideUser = field("Username");
+        birth = field("Birthday today");
+        require(wideUser && birth, "compact menu refresh lost username or birthday");
+        require(refreshedMenuFields == 4, "compact replacement controls did not cover all menus");
+        std::cout << "[ok ] compact menu same-label replacement controls=4" << std::endl;
         wideUser->selectAll();QKeyEvent copyField(QEvent::KeyPress,Qt::Key_C,Qt::ControlModifier);QApplication::sendEvent(wideUser,&copyField);require(QApplication::clipboard()->text()=="@"+wideUsername,"one-line Ctrl+C lost full native username");
         {QTextCursor cursor(wideUser->document());cursor.setPosition(0);wideUser->setTextCursor(cursor);const QPointF point(20,9);QMouseEvent dbl(QEvent::MouseButtonDblClick,point,QPointF(wideUser->viewport()->mapToGlobal(point.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(wideUser->viewport(),&dbl);QMouseEvent released(QEvent::MouseButtonRelease,point,QPointF(wideUser->viewport()->mapToGlobal(point.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(wideUser->viewport(),&released);require(wideUser->selectedRichState().text=="@"+wideUsername,"source one-line double-click did not select paragraph");}
         birth->selectAll();QApplication::sendEvent(birth,&copyField);require(QApplication::clipboard()->text()==fullBirthday,"one-line birthday copy lost native cake/date/age paragraph");
@@ -46712,7 +46837,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             qRound(page->height() * ratio)))
                 .save(QDir(qstr(args_.smoke_save_dir)).filePath(name + ".png"));
         };
-        struct InvitePixelStats { int attention=0,muted=0,hue=0; };
+        struct InvitePixelStats {
+            int attention = 0;
+            int muted = 0;
+            int hue = 0;
+            desktop_ui::LabelPaletteProbe reference;
+        };
         const auto warningPixels=[this](QWidget* widget) {
             InvitePixelStats result; auto* help=dynamic_cast<NativeSettingsHelpDivider*>(widget); if(!help) return result;
             const auto image=grab().toImage(); const auto ratio=image.devicePixelRatio(); const auto pos=help->label()->mapTo(this,QPoint());
@@ -46724,6 +46854,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto color=image.pixelColor(x,y); result.attention+=matchesPaletteColor(color,error); result.muted+=matchesPaletteColor(color,muted);
                 result.hue+=color.red()>color.green()+25 && color.red()>color.blue()+25;
             }
+            result.reference = desktop_ui::probe_label_palette(image, area, *help->label(), muted, error);
             return result;
         };
         for (bool channel : {false, true}) {
@@ -46815,7 +46946,46 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     capture(info,"invite-used-pixel-"+suffix);
                     const auto usedPixels=warningPixels(usedHelp);
                     std::cout<<"[invite-pixels] used attention="<<usedPixels.attention<<" muted="<<usedPixels.muted<<" hue="<<usedPixels.hue<<"\n";
-                    require(usedPixels.attention==0 && usedPixels.muted>4 && (QApplication::platformName()!="offscreen" || usedPixels.hue==0),"usage warning does not render native muted text");
+                    require(usedPixels.attention == 0 && usedPixels.muted > 4
+                            && (QApplication::platformName() != "offscreen" || usedPixels.reference.exact_match()),
+                        "usage warning does not render native muted text");
+                    if (QApplication::platformName() == "offscreen") {
+                        auto* used_label = dynamic_cast<NativeSettingsHelpDivider*>(usedHelp)->label();
+                        const auto original_style = used_label->styleSheet();
+                        const auto original_text = used_label->text();
+                        const auto original_font = used_label->font();
+                        const auto original_geometry = used_label->geometry();
+                        const auto muted_css = "color:" + native_resolved_color("windowSubTextFg", QColor("#999999")).name() + ";";
+                        require(original_style.count(muted_css) == 1, "usage label lost the expected muted style");
+                        bool wrong_role_rejected = false;
+                        {
+                            const auto restore_style = qScopeGuard([used_label, original_style] {
+                                used_label->setStyleSheet(original_style);
+                            });
+                            auto wrong_style = original_style;
+                            wrong_style.replace(muted_css,
+                                "color:" + native_resolved_color("boxTextFgError", QColor("#df3f40")).name() + ";");
+                            used_label->setStyleSheet(wrong_style);
+                            const auto wrong_pixels = warningPixels(usedHelp);
+                            wrong_role_rejected = !wrong_pixels.reference.exact_match()
+                                && wrong_pixels.reference.exact_wrong_match();
+                            require(wrong_role_rejected, "actual wrong usage label role was not rejected");
+                            capture(info, "invite-used-wrong-attention-" + suffix);
+                        }
+                        const auto restored = warningPixels(usedHelp);
+                        require(used_label->styleSheet() == original_style && used_label->text() == original_text
+                                && used_label->font() == original_font && used_label->geometry() == original_geometry
+                                && restored.reference.exact_match(), "usage label negative changed its original state");
+                        const QJsonObject diagnostic{{"scope", suffix},
+                            {"informative_pixels", usedPixels.reference.informative_pixels},
+                            {"correct_matches", usedPixels.reference.correct_matches},
+                            {"wrong_matches", usedPixels.reference.wrong_matches},
+                            {"mismatched_pixels", usedPixels.reference.mismatched_pixels},
+                            {"red_hue_diagnostic", usedPixels.hue}, {"wrong_role_rejected", wrong_role_rejected},
+                            {"restored", restored.reference.exact_match()}};
+                        std::cout << "[invite-label-reference] "
+                            << QJsonDocument(diagnostic).toJson(QJsonDocument::Compact).constData() << std::endl;
+                    }
                     capture(info, "invite-activity-" + suffix + "-used-details");
                 }
                 info->findChild<QPushButton *>("inviteDetailDone")->click();
@@ -46857,6 +47027,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto timePixels=warningPixels(timeHelp);
             std::cout<<"[invite-pixels] time attention="<<timePixels.attention<<" muted="<<timePixels.muted<<" hue="<<timePixels.hue<<"\n";
             require(timePixels.attention>4 && timePixels.hue>4,"time expiry warning lacks native attention text");
+            require(QApplication::platformName() != "offscreen" || timePixels.reference.exact_wrong_match(),
+                "time expiry warning did not match the native attention reference");
             capture(info, "invite-activity-" + suffix + "-live-expired");
             info->findChild<QPushButton *>("inviteDetailDone")->click();
             settle();

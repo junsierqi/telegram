@@ -48,6 +48,15 @@ target_sources(app_desktop PRIVATE
 target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/windows_native_diagnostics.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/windows_native_diagnostics.h")
+target_sources(app_desktop PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/caption_palette_probe.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/caption_palette_probe.h")
+target_sources(app_desktop PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/label_palette_probe.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/label_palette_probe.h")
+if(WIN32)
+    target_compile_definitions(app_desktop PRIVATE NOMINMAX)
+endif()
 add_executable(language_resources_test
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/language_resources_test.cpp")
 target_link_libraries(language_resources_test PRIVATE chat_desktop_language_resources)
