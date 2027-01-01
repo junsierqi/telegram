@@ -3,7 +3,6 @@ from __future__ import annotations
 from ..protocol import BusinessIntroUpdateRequestPayload, ErrorCode, ServiceError
 from ..state import InMemoryState
 
-
 GREETING_ICONS = ("👋", "😊", "☀️", "🎉", "🤝", "💬")
 
 
@@ -43,7 +42,10 @@ class BusinessIntroService:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a greeting icon.")
         values = {"title": _normalize_text(payload.title, 32),
                   "description": _normalize_text(payload.description, 70, multiline=True), "greeting_icon": icon}
-        with self._state.account_settings_lock:
+        with (
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             current = self.get(actor)
             if not current["premium"]:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "The Business start page requires Premium.")
@@ -55,7 +57,7 @@ class BusinessIntroService:
             self._state.account_features[actor] = {**previous, "business_intro": {**values, "revision": payload.revision + 1}}
             try:
                 self._state.save_runtime_state()
-            except Exception:
+            except Exception:  # noqa: BLE001 - Restore staged features for any save failure.
                 self._state.account_features[actor] = previous
                 raise ServiceError(ErrorCode.UNKNOWN, "The start page could not be saved.") from None
             return self.get(actor), True

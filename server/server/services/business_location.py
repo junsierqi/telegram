@@ -30,13 +30,17 @@ class BusinessLocationService:
                 or len(address.encode("utf-16-le")) > 512):
             raise invalid
         lat, lon = payload.latitude_e6, payload.longitude_e6
-        if lat is not None or lon is not None:
+        # Retain the original optional-coordinate admission shape.
+        if lat is not None or lon is not None:  # noqa: SIM102
             if (not address or type(lat) is not int or type(lon) is not int
                     or not -90_000_000 <= lat <= 90_000_000
                     or not -180_000_000 <= lon <= 180_000_000):
                 raise invalid
         values = {"address": address, "latitude_e6": lat, "longitude_e6": lon}
-        with self._state.account_settings_lock:
+        with (
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             current = self.get(actor)
             if not current["premium"]:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Business locations require Premium.")
@@ -48,7 +52,7 @@ class BusinessLocationService:
             self._state.account_features[actor] = {**previous, "business_location": {**values, "revision": payload.revision + 1}}
             try:
                 self._state.save_runtime_state()
-            except Exception:
+            except Exception:  # noqa: BLE001 - Restore staged features for any save failure.
                 self._state.account_features[actor] = previous
                 raise ServiceError(ErrorCode.UNKNOWN, "The location could not be saved.") from None
             return self.get(actor), True

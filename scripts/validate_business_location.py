@@ -1,11 +1,14 @@
 """Verify saved business addresses and authorized profile publication."""
-from pathlib import Path
+import argparse
+import json
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts.business_profile_snapshot_cases import verify_failure_transaction
 from scripts.validate_channel_service import error
 from scripts.validate_connection_resume import Peer, local_server
 from server.server.app import ServerApplication
@@ -56,7 +59,25 @@ def verify(**storage):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence-dir", type=Path)
+    args = parser.parse_args()
+    cases = []
     with TemporaryDirectory(prefix="business-location-") as tmp:
         verify(db_file=str(Path(tmp) / "location.sqlite"))
         verify(state_file=str(Path(tmp) / "location.json"))
+        for storage_name in ("json", "sqlite"):
+            key = "state_file" if storage_name == "json" else "db_file"
+            for mode in ("set", "reset"):
+                for concurrent in (False, True):
+                    name = f"failure-{storage_name}-{mode}-{int(concurrent)}"
+                    storage = {key: str(Path(tmp) / name)}
+                    cases.append(verify_failure_transaction(storage, "location", mode, concurrent, storage_name))
     print("[ok] Business location profile access, exact coordinates, rollback and restart")
+    if args.evidence_dir:
+        args.evidence_dir.mkdir(parents=True, exist_ok=True)
+        (args.evidence_dir / "verification.json").write_text(json.dumps({
+            "passed": True, "feature": "location", "original_storage_scenarios": 2,
+            "cases": cases,
+            "boundary": "Original verify unchanged; eight additional field-specific actualTCP set/reset serial/concurrent JSON/SQLite failures, original-style owned eligibility/fixed-clock and explicit pre-write fault/barrier/independent original snapshot. Same-process reopens; physicalPG/distinct process/Core/native evidence separate. No purchase or real entitlement mutation.",
+        }, indent=2), encoding="utf-8")

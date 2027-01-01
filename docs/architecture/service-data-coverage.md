@@ -2781,3 +2781,30 @@ service processes, Qt-free Core and native desktop require separate current
 evidence. Eligibility is an owned test fixture, not a purchase or real entitlement
 change. No new schema/API/policy/framework/UI or payment behavior is introduced.
 Other mutations and full platform/system/install/stage acceptance stay separate.
+
+
+## Business profile field snapshot isolation
+
+Business Intro and Location updates each acquire the existing account settings
+lock followed by `state.persistence_guard()` in one context statement. Their
+complete previous-state/staging/save/rollback bodies stay unchanged. Eligibility,
+defaults, actor/revision/no-op/conflict, intro Unicode/icon catalogue, location
+address/coordinate normalization, blocked/self/peer publication and successful
+companion events retain their original semantics.
+
+The original field-specific `verify` functions, assertions and calls remain in
+`validate_business_intro.py` and `validate_business_location.py`. Each CLI records
+eight extra authenticated TCP JSON/SQLite set/reset serial/concurrent cases with
+`--evidence-dir`, using one small shared `business_profile_snapshot_cases.py`.
+That helper is specific to these two existing profile fields and tests whole
+features/revision/other-owner/publication rollback/reopen, blocked independent
+original snapshots, durable retry, stale revision, no-op without save/event and
+successful-only companion hints. Each field has its own admission and publication
+assertions and evidence rows; one field passing cannot count for the other.
+
+Eligibility/fixed-clock and pre-write fault/barrier controls are explicit owned
+fixtures, with no purchase or real entitlement mutation. These local reopens
+share a process; physical PostgreSQL, distinct service processes, Qt-free Core
+and current native desktop require separate evidence. No production transaction
+framework, policy/schema/API/UI or payment behavior is introduced. Other sites
+and full platform/system/install/first-two-stage acceptance remain separate.
