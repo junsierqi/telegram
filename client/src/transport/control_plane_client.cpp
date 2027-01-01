@@ -4991,14 +4991,13 @@ AckResult ControlPlaneClient::phone_otp_request(const std::string& phone_number)
         "phone_otp_request_response");
 }
 
-backend::PhoneOtpChallengeResult ControlPlaneClient::phone_otp_challenge(
-        const std::string& phone_number) {
+backend::PhoneOtpChallengeResult ControlPlaneClient::phone_otp_challenge(const std::string& phone_number) {
     const auto response = send_and_wait("phone_otp_request", "{\"phone_number\":" + quote(phone_number) + "}");
     backend::PhoneOtpChallengeResult result;
     static_cast<AckResult&>(result) = parse_ack_response(response, "phone_otp_request_response");
     if (!result.ok) {
-        if (result.error_code.empty() || (response && extract_type(*response) != "error"
-                && extract_type(*response) != "phone_otp_request_response")) {
+        if (result.error_code.empty() || (response && extract_type(*response) != "error" &&
+                                          extract_type(*response) != "phone_otp_request_response")) {
             result.error_code = "bad_response";
             result.error_message = "The server returned an invalid phone sign-in challenge.";
         }
@@ -5028,13 +5027,17 @@ backend::PhoneOtpChallengeResult ControlPlaneClient::phone_otp_challenge(
     const auto* phone = value ? std::get_if<std::string>(&value->storage) : nullptr;
     const auto length = read_nonnegative_integer(body, "code_length", 32);
     const auto expiry = read_nonnegative_integer(body, "expires_in_seconds", (std::numeric_limits<int>::max)());
-    if (!phone || *phone != phone_number || phone->size() < 8 || phone->size() > 16
-            || phone->front() != '+' || (*phone)[1] < '1' || (*phone)[1] > '9'
-            || !std::all_of(phone->begin() + 1, phone->end(), [](char digit) {
-                return digit >= '0' && digit <= '9';
-            }) || !length || *length == 0 || !expiry || *expiry == 0) {
+    if (!phone || *phone != phone_number || phone->size() < 8 || phone->size() > 16 || phone->front() != '+' ||
+        (*phone)[1] < '1' || (*phone)[1] > '9' ||
+        !std::all_of(phone->begin() + 1, phone->end(), [](char digit) { return digit >= '0' && digit <= '9'; }) ||
+        !length || *length == 0 || !expiry || *expiry == 0) {
         return result;
     }
+    const auto* signup = find_member(body, "supports_signup");
+    if (signup && !std::holds_alternative<bool>(signup->storage)) {
+        return result;
+    }
+    result.supports_signup = signup && std::get<bool>(signup->storage);
     result.phone_number = *phone;
     result.code_length = static_cast<int>(*length);
     result.expires_in_seconds = static_cast<int>(*expiry);
@@ -5044,38 +5047,65 @@ backend::PhoneOtpChallengeResult ControlPlaneClient::phone_otp_challenge(
     return result;
 }
 
-LoginResult ControlPlaneClient::phone_otp_verify(const std::string& phone_number,
-                                                 const std::string& code,
-                                                 const std::string& device_id,
-                                                 const std::string& display_name) {
+LoginResult ControlPlaneClient::phone_otp_verify(const std::string& phone_number, const std::string& code,
+                                                 const std::string& device_id, const std::string& display_name) {
     return phone_otp_verify_with_two_factor(phone_number, code, device_id, display_name, {});
 }
 
-LoginResult ControlPlaneClient::phone_otp_verify_with_two_factor(const std::string& phone_number, const std::string& code,
-                                                               const std::string& device_id, const std::string& display_name,
-                                                               const std::string& factor) {
+LoginResult ControlPlaneClient::phone_otp_verify_with_two_factor(const std::string& phone_number,
+                                                                 const std::string& code, const std::string& device_id,
+                                                                 const std::string& display_name,
+                                                                 const std::string& factor) {
+    return verify_phone_otp({phone_number, code, device_id, factor, std::nullopt}, display_name, false);
+}
+
+LoginResult ControlPlaneClient::phone_otp_sign_in(const backend::PhoneOtpSignInRequest& request) {
+    return verify_phone_otp(request, {}, true);
+}
+
+LoginResult ControlPlaneClient::verify_phone_otp(const backend::PhoneOtpSignInRequest& request,
+                                                 const std::string& display_name, bool require_signup) {
     LoginResult result;
     if (!session_id_.empty()) {
         result.error_code = "auth_flow_required";
         result.error_message = "Phone sign-in requires a separate unauthenticated backend session.";
         return result;
     }
-    std::string payload = "{\"phone_number\":" + quote(phone_number)
-        + ",\"code\":" + quote(code)
-        + ",\"device_id\":" + quote(device_id)
-        + ",\"display_name\":" + quote(display_name);
-    if (!factor.empty()) payload += ",\"two_fa_code\":" + quote(factor);
+    std::string payload = "{\"phone_number\":" + quote(request.phone_number) + ",\"code\":" + quote(request.code) +
+                          ",\"device_id\":" + quote(request.device_id) + ",\"display_name\":" + quote(display_name);
+    if (!request.two_factor_code.empty()) {
+        payload += ",\"two_fa_code\":" + quote(request.two_factor_code);
+    }
+    if (require_signup) {
+        payload += ",\"require_signup\":true";
+        if (request.names) {
+            payload += ",\"first_name\":" + quote(request.names->first_name) +
+                       ",\"last_name\":" + quote(request.names->last_name);
+        }
+    }
     payload += "}";
-    auto response = send_and_wait("phone_otp_verify_request", payload);
-    if (!response) { result.error_code = "transport_error"; return result; }
-    auto payload_obj = parse_payload(*response);
-    if (!payload_obj) { result.error_code = "bad_response"; return result; }
+    const auto response = send_and_wait("phone_otp_verify_request", payload);
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    const auto payload_obj = parse_payload(*response);
+    if (!payload_obj) {
+        result.error_code = "bad_response";
+        return result;
+    }
     if (extract_type(*response) != "phone_otp_verify_response") {
         result.error_code = extract_string(*payload_obj, "code");
         result.error_message = extract_string(*payload_obj, "message");
         return result;
     }
+    const auto* created = find_member(*payload_obj, "new_account");
+    if (created && !std::holds_alternative<bool>(created->storage)) {
+        result.error_code = "bad_response";
+        return result;
+    }
     result.ok = true;
+    result.new_account = created && std::get<bool>(created->storage);
     result.session_id = extract_string(*payload_obj, "session_id");
     result.user_id = extract_string(*payload_obj, "user_id");
     result.display_name = extract_string(*payload_obj, "display_name");

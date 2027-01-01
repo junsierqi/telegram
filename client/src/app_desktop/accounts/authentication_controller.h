@@ -37,6 +37,8 @@ struct AccountSignInRequest {
     std::string saved_user_id;
     AccountAuthenticationKind authentication_kind = AccountAuthenticationKind::Password;
     std::string phone_code;
+    bool require_signup = false;
+    std::optional<backend::ProfileNameParts> signup_names;
 };
 
 struct AccountSignInProgress {

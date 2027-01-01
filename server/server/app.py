@@ -800,6 +800,7 @@ class ServerApplication:
                         phone_number=payload.phone_number,
                         code_length=code_length,
                         expires_in_seconds=ttl,
+                        supports_signup=True,
                     ),
                 ).to_dict()
             except ServiceError as exc:
@@ -825,6 +826,9 @@ class ServerApplication:
                     device_id=payload.device_id,
                     display_name=payload.display_name,
                     two_fa_code=payload.two_fa_code,
+                    require_signup=payload.require_signup,
+                    first_name=payload.first_name,
+                    last_name=payload.last_name,
                 )
                 # New phone-registered users + new sessions both count as
                 # an offline -> online presence transition. Reuse the same

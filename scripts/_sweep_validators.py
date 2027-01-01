@@ -253,6 +253,7 @@ EXECUTABLE_ARGUMENTS = {
 EVIDENCE_ARGUMENTS = {
     "validate_phone_sign_in_sdk.py": "--evidence-dir",
     "validate_phone_auth_persistence.py": "--evidence-dir",
+    "validate_phone_signup.py": "--evidence-dir",
     "validate_desktop_phone_sign_in.py": "--evidence-dir",
     "validate_linux_media_runtime.py": "--evidence-dir",
     "validate_redis_http.py": "--evidence-dir",
@@ -559,6 +560,7 @@ COMMAND_TIMEOUTS = {
     "validate_desktop_phone_sign_in.py": 1200,
     "validate_phone_sign_in_sdk.py": 300,
     "validate_phone_auth_persistence.py": 300,
+    "validate_phone_signup.py": 300,
     # Four owned service/proxy pairs, each with three desktop processes.
     "validate_desktop_proxy_runtime.py": 600,
     # Two durable storage runs; each native child keeps its 120-second limit.

@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 from ..crypto import hash_password
+from ..profile_names import profile_full_name
 from ..protocol import ErrorCode, ServiceError
 from ..state import DeviceRecord, InMemoryState, SessionRecord, UserRecord
 from .auth import new_session_id, require_second_factor
@@ -201,7 +202,21 @@ class PhoneOtpService:
     def verify_code(
         self, phone_number: str, code: str, *, device_id: str, display_name: str = "",
         two_fa_code: str = "",
+        require_signup: bool = False,
+        first_name: str | None = None,
+        last_name: str | None = None,
     ) -> tuple[UserRecord, str, bool]:
+        if not isinstance(require_signup, bool):
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
+        name_parts = None
+        if first_name is not None or last_name is not None:
+            if not require_signup:
+                raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
+            try:
+                profile_full_name(first_name, last_name)
+            except ValueError:
+                raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD) from None
+            name_parts = (first_name, last_name)
         if not phone_number or not _PHONE_E164.match(phone_number):
             raise ServiceError(ErrorCode.INVALID_PHONE_NUMBER)
         if isinstance(self._sender, DisabledSender):
@@ -229,13 +244,17 @@ class PhoneOtpService:
             if existing_device is not None and (user is None or existing_device.user_id != user.user_id):
                 raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)
 
+            # A valid code can open signup without creating a durable identity
+            # or consuming the challenge. Legacy callers retain immediate signup.
+            if user is None and require_signup and name_parts is None:
+                raise ServiceError(ErrorCode.PHONE_SIGNUP_REQUIRED)
             session_id = new_session_id(self._state)
             new_account = user is None
             # Keep staged authentication private from every whole-state save
             # until it is durable or restored, following the state's lock order.
             with self._state.persistence_guard():
                 if user is None:
-                    user = self._create_phone_user(phone_number, display_name)
+                    user = self._create_phone_user(phone_number, display_name, name_parts=name_parts)
                 device = None
                 try:
                     device = self._upsert_device(user.user_id, device_id)
@@ -265,10 +284,16 @@ class PhoneOtpService:
         username = f"phone:{phone_number}"
         return next((user for user in self._state.users.values() if user.username == username), None)
 
-    def _create_phone_user(self, phone_number: str, display_name: str) -> UserRecord:
-        display_name = display_name.strip()
-        if len(display_name) > 64:
-            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
+    def _create_phone_user(
+        self, phone_number: str, display_name: str, *,
+        name_parts: tuple[str, str] | None = None,
+    ) -> UserRecord:
+        if name_parts is None:
+            display_name = display_name.strip()
+            if len(display_name) > 64:
+                raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
+        else:
+            display_name = profile_full_name(*name_parts)
         user_id = self._next_user_id()
         user = UserRecord(
             user_id=user_id,
@@ -277,6 +302,8 @@ class PhoneOtpService:
             # Hash an unguessable random token so verify_password always fails.
             password_hash=hash_password(secrets.token_hex(32)),
             display_name=display_name or "New user",
+            first_name=name_parts[0] if name_parts is not None else None,
+            last_name=name_parts[1] if name_parts is not None else None,
         )
         self._state.users[user_id] = user
         return user

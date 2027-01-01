@@ -406,6 +406,7 @@ public:
     [[nodiscard]] LoginResult phone_otp_verify_with_two_factor(const std::string& phone_number, const std::string& code,
                                                             const std::string& device_id, const std::string& display_name,
                                                             const std::string& factor) override;
+    [[nodiscard]] LoginResult phone_otp_sign_in(const backend::PhoneOtpSignInRequest& request) override;
     [[nodiscard]] backend::TwoFaStatusResult two_fa_status() override;
     [[nodiscard]] TwoFaSetupResult two_fa_begin_enable();
     [[nodiscard]] AckResult two_fa_confirm_enable(const std::string& code);
@@ -726,6 +727,8 @@ public:
         const backend::MessageForwardOptions& options = {}) override;
 
 private:
+    [[nodiscard]] LoginResult verify_phone_otp(const backend::PhoneOtpSignInRequest& request,
+                                              const std::string& display_name, bool require_signup);
     [[nodiscard]] backend::StoryAlbums request_story_albums(const std::string& type,
         const std::string& request, const std::string& owner);
     [[nodiscard]] backend::StoryAlbumLink request_story_album_link(const std::string& type,

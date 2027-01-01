@@ -29,6 +29,10 @@ void units() {
     require(!unsupported.ok && unsupported.error_code == "unsupported_provider" && unsupported.phone_number.empty() &&
                 unsupported.code_length == 0,
             "Optional provider fabricated a phone challenge");
+    const auto signup = api.ChatBackend::phone_otp_sign_in({});
+    require(!signup.ok && signup.error_code == "unsupported_provider", "Optional provider fabricated phone signup");
+    require(!backend::PhoneOtpChallengeResult{}.supports_signup && !backend::LoginResult{}.new_account,
+            "Optional signup metadata changed old defaults");
     require(api.capabilities().phone_login, "Project phone capability is missing");
     require(api.phone_otp_challenge("+15550000101").error_code == "transport_error",
             "Disconnected phone request fabricated success");
@@ -81,6 +85,8 @@ void verify(const char* path) {
     require(challenge.ok && challenge.phone_number == text("phone") && challenge.code_length == 6 &&
                 challenge.expires_in_seconds == 300,
             "Phone SDK lost canonical challenge metadata");
+    require(challenge.supports_signup == (text("signup_capability") == "true"),
+            "Phone signup capability was invented or lost");
     require(api.session_id().empty() && api.user_id().empty(), "Challenge request signed in an account");
     auto code = read_file(text("code_path"));
     require(code.size() == 6, "Owned delivery fixture did not provide the issued code");
@@ -97,7 +103,32 @@ void verify(const char* path) {
     require(!denied.ok && denied.error_code == "invalid_otp_code", "Wrong phone code was accepted");
     require(api.session_id().empty() && api.user_id().empty(), "Wrong code changed account identity");
     backend::LoginResult signed_in;
-    if (!text("factor_path").empty()) {
+    if (text("operation") == "signup") {
+        backend::PhoneOtpSignInRequest request{text("phone"), code, text("device"), {}, std::nullopt};
+        const auto initial = api.phone_otp_sign_in(request);
+        if (text("user_id").empty()) {
+            require(!initial.ok && initial.error_code == "phone_signup_required" && api.session_id().empty() &&
+                        api.user_id().empty(),
+                    "New phone owner was created or adopted before signup Finish");
+            request.names = backend::ProfileNameParts{"", ""};
+            const auto invalid = api.phone_otp_sign_in(request);
+            require(!invalid.ok && invalid.error_code == "invalid_registration_payload" && api.session_id().empty(),
+                    "Invalid signup names created an account");
+            request.names = backend::ProfileNameParts{"Ada", "Lovelace"};
+            signed_in = api.phone_otp_sign_in(request);
+            require(signed_in.new_account && signed_in.display_name == "Ada Lovelace",
+                    "Phone signup lost the canonical new owner name");
+        } else if (!text("factor_path").empty()) {
+            require(!initial.ok && initial.error_code == "two_fa_required" && api.session_id().empty(),
+                    "Existing signup-mode phone owner bypassed second factor");
+            request.two_factor_code = read_file(text("factor_path"));
+            signed_in = api.phone_otp_sign_in(request);
+            require(!signed_in.new_account, "Existing phone owner became a new signup");
+        } else {
+            signed_in = initial;
+            require(!signed_in.new_account, "Existing phone owner became a new signup");
+        }
+    } else if (!text("factor_path").empty()) {
         const auto factor_required = api.phone_otp_verify(text("phone"), code, text("device"));
         require(!factor_required.ok && factor_required.error_code == "two_fa_required",
                 "Phone sign-in omitted existing-user second factor");

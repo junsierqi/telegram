@@ -11,6 +11,7 @@ enum class PhoneSignInStep {
     Phone,
     Code,
     SecondFactor,
+    Profile,
 };
 
 struct PhoneSignInProgress {
@@ -34,6 +35,7 @@ public:
     ~PhoneSignInController() override;
     void request_code(AccountSignInRequest request, PhoneSignInUi ui);
     void verify_code(std::string code, std::string second_factor = {});
+    void finish_signup(backend::ProfileNameParts names);
     void cancel();
     [[nodiscard]] const PhoneSignInProgress& progress() const;
     [[nodiscard]] int remaining_seconds() const;
@@ -41,6 +43,8 @@ public:
     [[nodiscard]] unsigned cleanup_errors() const;
 
 private:
+    void start_verification(std::string code, std::string second_factor);
+    void clear_code();
     bool current() const;
     void publish();
     async::QtRequestContext requests_;

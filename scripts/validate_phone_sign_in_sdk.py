@@ -30,14 +30,18 @@ MALFORMED = (
     "length-string", "length-zero", "length-negative", "length-large", "expiry-missing",
     "expiry-bool", "expiry-string", "expiry-zero", "expiry-negative", "expiry-large",
     "actor", "actor-type", "session", "session-type", "payload", "response-type",
+    "signup-support-type", "signup-support-null",
 )
-CASES = ("new", "existing", "two-factor", "expired", "unavailable", "delivery-failed", "legacy", *MALFORMED)
+CASES = ("new", "existing", "two-factor", "expired", "unavailable", "delivery-failed", "legacy",
+         "signup", "signup-existing", "signup-two-factor", "signup-legacy-server", "signup-disabled", *MALFORMED)
 
 
 def mutate(response: dict, scenario: str) -> dict:
     result = deepcopy(response)
     payload = result["payload"]
-    if scenario == "phone-missing":
+    if scenario.startswith("signup-support-"):
+        payload["supports_signup"] = "true" if scenario.endswith("type") else None
+    elif scenario == "phone-missing":
         payload.pop("phone_number")
     elif scenario == "phone-type":
         payload["phone_number"] = 12
@@ -106,7 +110,7 @@ def verify(binary: Path, evidence: Path, storage_kind: str, scenario: str) -> di
         storage = {"db_file" if storage_kind == "sqlite" else "state_file": str(temporary / "service")}
         app = ServerApplication(**storage, phone_otp_sender=sender, clock=lambda: clock[0])
         expected_user = ""
-        if scenario in ("existing", "two-factor"):
+        if scenario in ("existing", "two-factor", "signup-existing", "signup-two-factor"):
             app.phone_otp_service.request_code(PHONE)
             issued = sender.latest_for(PHONE)
             assert issued is not None
@@ -116,21 +120,31 @@ def verify(binary: Path, evidence: Path, storage_kind: str, scenario: str) -> di
             assert created
             expected_user = user.user_id
             app.auth_service.end_session(sid)
-            if scenario == "two-factor":
+            if scenario in ("two-factor", "signup-two-factor"):
                 secret, _ = app.two_fa_service.begin_enable(expected_user)
                 factor = generate_totp_code(secret, at=clock[0])
                 app.two_fa_service.confirm_enable(expected_user, factor)
                 factor_path.write_text(factor, encoding="ascii")
             clock[0] += 31
-            if scenario == "two-factor":
+            if scenario in ("two-factor", "signup-two-factor"):
                 factor_path.write_text(generate_totp_code(secret, at=clock[0]), encoding="ascii")
         initial_sessions = set(app.state.sessions)
+        before = deepcopy(app.state._runtime_payload())
+        signup_required = []
         dispatch = app.dispatch
 
         def controlled_dispatch(message: dict, **kwargs) -> dict:
             response = dispatch(message, **kwargs)
-            if response.get("type") == "phone_otp_request_response" and scenario in MALFORMED:
-                return mutate(response, scenario)
+            if response.get("type") == "phone_otp_request_response":
+                if scenario in MALFORMED:
+                    return mutate(response, scenario)
+                if scenario == "signup-legacy-server":
+                    response["payload"].pop("supports_signup")
+                elif scenario == "signup-disabled":
+                    response["payload"]["supports_signup"] = False
+            if response.get("payload", {}).get("code") == "phone_signup_required":
+                assert app.state._runtime_payload() == before
+                signup_required.append(True)
             return response
 
         app.dispatch = controlled_dispatch
@@ -138,7 +152,10 @@ def verify(binary: Path, evidence: Path, storage_kind: str, scenario: str) -> di
             config = {
                 "host": address[0], "port": address[1], "phone": PHONE,
                 "device": "phone-sdk-device", "code_path": str(code_path), "user_id": expected_user,
+                "signup_capability": "false" if scenario in ("signup-legacy-server", "signup-disabled") else "true",
             }
+            if scenario in ("signup", "signup-existing", "signup-two-factor"):
+                config["operation"] = "signup"
             if scenario in MALFORMED:
                 config["expected_error"] = "bad_response"
             elif scenario == "unavailable":
@@ -149,11 +166,13 @@ def verify(binary: Path, evidence: Path, storage_kind: str, scenario: str) -> di
                 config["verify_error"] = "otp_expired"
             elif scenario == "legacy":
                 config["operation"] = "legacy"
-            if scenario == "two-factor":
+            if scenario in ("two-factor", "signup-two-factor"):
                 config["factor_path"] = str(factor_path)
             run_sdk(binary, config, temporary, evidence, "sdk")
         created_sessions = set(app.state.sessions) - initial_sessions
-        authenticated = scenario in ("new", "existing", "two-factor")
+        authenticated = scenario in ("new", "existing", "two-factor", "signup", "signup-existing",
+                                     "signup-two-factor", "signup-legacy-server", "signup-disabled")
+        assert bool(signup_required) == (scenario == "signup")
         assert len(created_sessions) == int(authenticated)
         if authenticated:
             session_id, = created_sessions
@@ -163,6 +182,8 @@ def verify(binary: Path, evidence: Path, storage_kind: str, scenario: str) -> di
             assert session.device_id == "phone-sdk-device"
             assert app.state.devices[session.device_id].user_id == owner
             assert app.state.users[owner].username == "phone:" + PHONE
+            names = app.state.users[owner]
+            assert (names.first_name, names.last_name) == (("Ada", "Lovelace") if scenario == "signup" else (None, None))
             restarted = ServerApplication(**storage, phone_otp_sender=MockSender(), clock=lambda: clock[0])
             assert restarted.state.sessions[session_id].user_id == owner
             assert restarted.state.devices[session.device_id].user_id == owner

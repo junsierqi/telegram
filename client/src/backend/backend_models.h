@@ -28,6 +28,7 @@ struct LoginResult {
     std::string error_message;
     // Preferred login identifier when supplied by authenticated session inspection.
     std::string identifier;
+    bool new_account = false;
 };
 
 using RegisterResult = LoginResult;
@@ -728,6 +729,15 @@ struct PhoneOtpChallengeResult : AckResult {
     std::string phone_number;
     int code_length = 0;
     int expires_in_seconds = 0;
+    bool supports_signup = false;
+};
+
+struct PhoneOtpSignInRequest {
+    std::string phone_number;
+    std::string code;
+    std::string device_id;
+    std::string two_factor_code;
+    std::optional<ProfileNameParts> names;
 };
 
 struct TextSendTarget {

@@ -17560,9 +17560,9 @@ private:
             QPushButton { background:{surface}; border:1px solid {border_input}; border-radius:8px; padding:6px 14px; color:{text_primary}; }
             QPushButton:hover { background:{hover}; }
             QPushButton:disabled { color:{text_disabled}; background:{secondary_header_tint}; border:1px solid {border}; }
-            QPushButton#primary, QPushButton#loginAccountNext, QPushButton#projectPhoneRequest, QPushButton#projectPhoneVerify, QPushButton#projectPhoneFactorVerify { background:{primary}; color:#ffffff; border:1px solid {primary}; font-weight:600; }
-            QPushButton#primary:hover, QPushButton#loginAccountNext:hover, QPushButton#projectPhoneRequest:hover, QPushButton#projectPhoneVerify:hover, QPushButton#projectPhoneFactorVerify:hover { background:{primary_hover}; border:1px solid {primary_hover}; }
-            QPushButton#primary:disabled, QPushButton#loginAccountNext:disabled, QPushButton#projectPhoneRequest:disabled, QPushButton#projectPhoneVerify:disabled, QPushButton#projectPhoneFactorVerify:disabled { background:{primary_disabled}; color:#ffffff; border:1px solid {primary_disabled}; }
+            QPushButton#primary, QPushButton#loginAccountNext, QPushButton#projectPhoneRequest, QPushButton#projectPhoneVerify, QPushButton#projectPhoneFactorVerify, QPushButton#projectPhoneFinish { background:{primary}; color:#ffffff; border:1px solid {primary}; font-weight:600; }
+            QPushButton#primary:hover, QPushButton#loginAccountNext:hover, QPushButton#projectPhoneRequest:hover, QPushButton#projectPhoneVerify:hover, QPushButton#projectPhoneFactorVerify:hover, QPushButton#projectPhoneFinish:hover { background:{primary_hover}; border:1px solid {primary_hover}; }
+            QPushButton#primary:disabled, QPushButton#loginAccountNext:disabled, QPushButton#projectPhoneRequest:disabled, QPushButton#projectPhoneVerify:disabled, QPushButton#projectPhoneFactorVerify:disabled, QPushButton#projectPhoneFinish:disabled { background:{primary_disabled}; color:#ffffff; border:1px solid {primary_disabled}; }
             QPushButton#ghost { background:transparent; border:none; color:{link}; padding:4px 8px; }
             QPushButton#ghost:hover { background:{primary_ghost_hover}; }
             QPushButton#dangerActionButton { color:{danger}; border-color:{danger}; }
@@ -17625,7 +17625,7 @@ private:
             QLabel#loginTitle[welcomeTitle="true"] { font-size:22px; }
             QLabel#loginQrTitle {color:{intro_title};font-size:20px;font-weight:600;}
             QPushButton#loginPhoneQrLink, QPushButton#loginQrPhoneLink, QPushButton#loginLanguageLink, QPushButton#loginDefaultLanguageLink, QPushButton#loginSuggestedLanguageLink {background:transparent;border:none;padding:0;min-height:20px;max-height:20px;font-size:13px;color:{link};}
-            QDialog#loginModal QPushButton#primary, QDialog#loginModal QPushButton#loginAccountNext, QDialog#loginModal QPushButton#projectPhoneRequest, QDialog#loginModal QPushButton#projectPhoneVerify, QDialog#loginModal QPushButton#projectPhoneFactorVerify { min-height:42px; max-height:42px; padding:0; font-size:14px; border-radius:6px; background:{primary}; border:none; }
+            QDialog#loginModal QPushButton#primary, QDialog#loginModal QPushButton#loginAccountNext, QDialog#loginModal QPushButton#projectPhoneRequest, QDialog#loginModal QPushButton#projectPhoneVerify, QDialog#loginModal QPushButton#projectPhoneFactorVerify, QPushButton#projectPhoneFinish { min-height:42px; max-height:42px; padding:0; font-size:14px; border-radius:6px; background:{primary}; border:none; }
             QDialog#loginModal QPushButton#ghost { font-size:13px; }
             QLabel#loginSubtitle, QLabel#loginPhoneError { color:{intro_description}; font-size:13px; }
             QLabel#loginStatus { color:{text_muted}; font-size:13px; }
@@ -22158,15 +22158,15 @@ protected:
             QPointer<AuthSurface> dialog;
             QPointer<NativeIntroHistoryTabs> tabs;
             QPointer<desktop_ui::PhoneSignInController> controller;
-            QPointer<NativeIntroStepPage> phone_page, code_page, factor_page;
+            QPointer<NativeIntroStepPage> phone_page, code_page, factor_page, profile_page;
             QPointer<NativeCountryButton> country;
             QPointer<QLineEdit> calling_code;
             QPointer<NativePhonePartInput> number;
             QPointer<NativeCodeInput> code;
-            QPointer<NativeFloatingLineEdit> factor;
+            QPointer<NativeFloatingLineEdit> factor, first_name, last_name;
             QPointer<QLabel> code_heading, countdown;
-            QPointer<QPushButton> request, verify, factor_verify, resend;
-            int phone_index = 0, code_index = 0, factor_index = 0;
+            QPointer<QPushButton> request, verify, factor_verify, resend, finish;
+            int phone_index = 0, code_index = 0, factor_index = 0, profile_index = 0;
         };
         auto state = std::make_shared<PhoneSurface>();
         state->dialog = dialog;
@@ -22312,12 +22312,46 @@ protected:
             },
             220);
         state->factor_index = tabs->addTab(factor_page, "Authenticator");
+        auto [profile_page, profile_heading, profile_copy] =
+            make_page("projectPhoneProfilePage", "Your Name", "Please enter your name.");
+        state->profile_page = profile_page;
+        const auto make_name = [profile_page](const char* name, const QString& placeholder) {
+            auto* field = new NativeFloatingLineEdit(profile_page);
+            field->setObjectName(name);
+            field->setPlaceholderText(placeholder);
+            field->setIntroPasswordMode();
+            field->setEchoMode(QLineEdit::Normal);
+            // Qt's regular expression counts Unicode code points; retain room
+            // for all 64 supplementary characters in the UTF-16 line editor.
+            field->setMaxLength(128);
+            field->setValidator(new QRegularExpressionValidator(QRegularExpression("[^\\p{Cc}\\p{Cs}]{0,64}"), field));
+            return field;
+        };
+        auto* first_name = make_name("projectPhoneFirstName", "First name");
+        auto* last_name = make_name("projectPhoneLastName", "Last name (optional)");
+        state->first_name = first_name;
+        state->last_name = last_name;
+        QWidget::setTabOrder(first_name, last_name);
+        auto* finish = new NativeIntroNextButton("Finish", profile_page);
+        finish->setObjectName("projectPhoneFinish");
+        state->finish = finish;
+        profile_page->setContentGeometryHandler(
+            [profile_heading, profile_copy, first_name, last_name, finish](int left, int top) {
+                profile_heading->setGeometry(left + 6, top + 1, 300, 24);
+                profile_copy->setGeometry(left + 6, top + 34, 300, 40);
+                first_name->move(left, top + 96);
+                last_name->move(left, top + 163);
+                finish->setGeometry(left, top + 266, 300, 42);
+            },
+            220);
+        state->profile_index = tabs->addTab(profile_page, "Your Name");
         const auto is_phone_route = [state] {
             if (!state->tabs) {
                 return false;
             }
             const auto index = state->tabs->currentIndex();
-            return index == state->phone_index || index == state->code_index || index == state->factor_index;
+            return index == state->phone_index || index == state->code_index || index == state->factor_index ||
+                   index == state->profile_index;
         };
         const auto canonical_phone = [state] {
             if (!state->calling_code || !state->number) {
@@ -22328,10 +22362,10 @@ protected:
             return "+" + digits;
         };
         const auto set_enabled = [state](bool enabled) {
-            for (auto* widget :
-                 QList<QWidget*>{state->country.data(), state->calling_code.data(), state->number.data(),
-                                 state->request.data(), state->code.data(), state->verify.data(), state->factor.data(),
-                                 state->factor_verify.data(), state->resend.data()}) {
+            for (auto* widget : QList<QWidget*>{
+                     state->country.data(), state->calling_code.data(), state->number.data(), state->request.data(),
+                     state->code.data(), state->verify.data(), state->factor.data(), state->factor_verify.data(),
+                     state->resend.data(), state->first_name.data(), state->last_name.data(), state->finish.data()}) {
                 if (widget) {
                     widget->setEnabled(enabled);
                 }
@@ -22345,7 +22379,8 @@ protected:
             if (state->number) {
                 state->number->setErrorShown(false);
             }
-            for (auto* page : {state->phone_page.data(), state->code_page.data(), state->factor_page.data()}) {
+            for (auto* page : {state->phone_page.data(), state->code_page.data(), state->factor_page.data(),
+                               state->profile_page.data()}) {
                 if (page) {
                     page->hideError();
                 }
@@ -22355,6 +22390,10 @@ protected:
             }
             if (state->factor) {
                 state->factor->clear();
+            }
+            if (state->first_name) {
+                state->first_name->clear();
+                state->last_name->clear();
             }
             if (state->dialog) {
                 state->dialog->setProperty("phoneSignInWorking", false);
@@ -22418,11 +22457,13 @@ protected:
                     state->code->setDigitsCountMax(progress.code_length);
                 }
                 state->code_heading->setText(qstr(progress.phone_number));
-                const auto index = progress.step == desktop_ui::PhoneSignInStep::Phone  ? state->phone_index
-                                   : progress.step == desktop_ui::PhoneSignInStep::Code ? state->code_index
-                                                                                        : state->factor_index;
+                const auto index = progress.step == desktop_ui::PhoneSignInStep::Phone          ? state->phone_index
+                                   : progress.step == desktop_ui::PhoneSignInStep::Code         ? state->code_index
+                                   : progress.step == desktop_ui::PhoneSignInStep::SecondFactor ? state->factor_index
+                                                                                                : state->profile_index;
                 state->tabs->goReplace(index);
-                for (auto* page : {state->phone_page.data(), state->code_page.data(), state->factor_page.data()}) {
+                for (auto* page : {state->phone_page.data(), state->code_page.data(), state->factor_page.data(),
+                                   state->profile_page.data()}) {
                     if (page) {
                         page->hideError();
                     }
@@ -22438,10 +22479,11 @@ protected:
                     }
                 }
                 if (!progress.working) {
-                    state->tabs->focusWhenReady(index == state->phone_index
-                                                    ? static_cast<QWidget*>(state->number.data())
-                                                : index == state->code_index ? static_cast<QWidget*>(state->code.data())
-                                                                             : state->factor.data());
+                    state->tabs->focusWhenReady(
+                        index == state->phone_index    ? static_cast<QWidget*>(state->number.data())
+                        : index == state->code_index   ? static_cast<QWidget*>(state->code.data())
+                        : index == state->factor_index ? static_cast<QWidget*>(state->factor.data())
+                                                       : state->first_name.data());
                 }
             };
             ui.ready = [owner, state,
@@ -22504,6 +22546,41 @@ protected:
             state->controller->verify_code(str(state->code->code()), str(state->factor->text()));
         });
         connect(factor, &QLineEdit::returnPressed, factor_verify, &QPushButton::click);
+        connect(finish, &QPushButton::clicked, dialog, [state] {
+            if (!state->controller || state->tabs->currentIndex() != state->profile_index ||
+                !state->finish->isEnabled()) {
+                return;
+            }
+            const auto first = state->first_name->text().trimmed();
+            const auto last = state->last_name->text().trimmed();
+            if (first.isEmpty()) {
+                state->profile_page->showError("Enter your first name.");
+                state->first_name->showError();
+                return;
+            }
+            for (auto* field : {state->first_name.data(), state->last_name.data()}) {
+                if (!field->hasAcceptableInput()) {
+                    state->profile_page->showError("Use up to 64 characters for each name.");
+                    field->showError();
+                    return;
+                }
+            }
+            state->controller->finish_signup({str(first), str(last)});
+        });
+        connect(first_name, &QLineEdit::returnPressed, dialog, [state] {
+            if (state->last_name->text().trimmed().isEmpty()) {
+                state->last_name->setFocus();
+            } else {
+                state->finish->click();
+            }
+        });
+        connect(last_name, &QLineEdit::returnPressed, dialog, [state] {
+            if (state->first_name->text().trimmed().isEmpty()) {
+                state->first_name->setFocus();
+            } else {
+                state->finish->click();
+            }
+        });
         for (auto* field : {static_cast<QLineEdit*>(number), calling_code, host, device}) {
             connect(field, &QLineEdit::textChanged, dialog, reset);
         }

@@ -37,9 +37,11 @@ CASES = (
     "primary", "existing", "add-account", "already-active", "slow-delivery", "two-factor", "invalid-number", "persistence-failure", "wrong-code", "expired",
     "unavailable", "delivery-failed", "resend", "cancel", "close-request", "phone-change",
     "close-verify", "stale", "covered", "endpoint-change", "lock", "controller-closed", "sync-failure",
+    "signup-invalid", "signup-unicode", "signup-expired", "signup-close", "signup-back",
+    "signup-stale", "signup-endpoint", "signup-covered", "signup-lock", "signup-controller-closed",
 )
 INTERRUPTED = {"close-verify", "stale", "covered", "endpoint-change", "lock", "controller-closed"}
-SUCCESSES = {"primary", "existing", "add-account", "two-factor", "wrong-code", "resend", "already-active", "slow-delivery", "invalid-number", "persistence-failure"}
+SUCCESSES = {"primary", "existing", "add-account", "two-factor", "wrong-code", "resend", "already-active", "slow-delivery", "invalid-number", "persistence-failure", "signup-invalid", "signup-unicode"}
 
 
 class OwnedSender(MockSender):
@@ -124,6 +126,9 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
         config = {"case": scenario, "add_account": add_account, "calling_code": "+1",
                   "number": "5550000101", "code_path": str(code_path),
                   "factor_path": str(factor_path), "wrong_factor_path": str(wrong_factor_path), "expected_user": expected_user}
+        config["signup_expected"] = scenario not in ("existing", "two-factor")
+        if scenario == "signup-unicode":
+            config.update(signup_first="\U0001f642" * 64, signup_last="\U0001f680" * 64)
         (capture / "phone-sign-in-input.json").write_text(json.dumps(config), encoding="utf-8")
         issued_sessions: dict[str, str] = {}
         revoked_sessions: set[str] = set()
@@ -149,7 +154,8 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                     correlation_id=message["correlation_id"], session_id=message["session_id"],
                     actor_user_id=message["actor_user_id"],
                     message=ServiceError(ErrorCode.UNKNOWN, "Owned phone synchronization failed. Try again."))
-            if scenario == "persistence-failure" and kind == "phone_otp_verify_request" and not persistence_failed:
+            if (scenario == "persistence-failure" and kind == "phone_otp_verify_request"
+                    and message.get("payload", {}).get("first_name") is not None and not persistence_failed):
                 persistence_failed = True
                 before = {name: set(getattr(app.state, name)) for name in ("users", "devices", "sessions")}
                 with patch.object(app.state, "_write_runtime_state", side_effect=OSError("Owned phone write failure")):
@@ -177,6 +183,20 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                         (capture / "phone-code-expired").write_text("ready", encoding="ascii")
 
                     worker = threading.Thread(target=expired, daemon=True)
+                    worker.start()
+                    stack.callback(lambda: worker.join(3))
+            if response.get("payload", {}).get("code") == "phone_signup_required":
+                assert not app.phone_otp_service._phone_user(PHONE)
+                assert not issued_sessions
+                if scenario == "signup-expired":
+                    def expire_signup() -> None:
+                        deadline = time.monotonic() + 25
+                        while not (capture / "phone-signup-ready").exists() and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                        assert (capture / "phone-signup-ready").exists()
+                        offset[0] += 301
+                        (capture / "phone-signup-expired").write_text("ready", encoding="ascii")
+                    worker = threading.Thread(target=expire_signup, daemon=True)
                     worker.start()
                     stack.callback(lambda: worker.join(3))
             if scenario == "two-factor" and response.get("payload", {}).get("code") == "two_fa_required":
@@ -242,6 +262,10 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                 owner = issued_sessions[session_id]
                 assert ui["active_user"] == owner and ui["authenticated"]
                 assert app.state.users[owner].username == "phone:" + PHONE
+                expected_names = (("\U0001f642" * 64, "\U0001f680" * 64) if scenario == "signup-unicode"
+                                  else ("Phone", "Owner"))
+                if scenario not in ("existing", "two-factor"):
+                    assert (app.state.users[owner].first_name, app.state.users[owner].last_name) == expected_names
                 assert not expected_user or owner == expected_user
                 fresh = ServerApplication(**storage, phone_otp_sender=MockSender(), clock=clock)
                 assert fresh.state.sessions[session_id].user_id == owner
@@ -255,6 +279,10 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                 assert (capture / "phone-restart-complete").exists()
             else:
                 assert not active_phone_sessions
+                if scenario.startswith("signup-"):
+                    assert not app.phone_otp_service._phone_user(PHONE)
+                    assert not any(row["request"] == "phone_otp_verify_request" and row["response"] == "phone_otp_verify_response"
+                                   for row in protocol_outcomes)
             if scenario in INTERRUPTED or scenario == "sync-failure":
                 assert len(issued_sessions) == len(revoked_sessions) == 1
             if scenario == "already-active":

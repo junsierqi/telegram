@@ -18,6 +18,7 @@
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QThread>
+#include <QVariantAnimation>
 #include <stdexcept>
 
 namespace telegram_like::client::app_desktop {
@@ -55,15 +56,34 @@ void verify_phone_sign_in(const PhoneSignInSmokeActions& actions) {
     const auto scenario = config["case"].toString("primary");
     const auto expected_user = config["expected_user"].toString().toStdString();
     const auto capture = [&](QWidget* widget, const QString& name) {
-        require(widget && widget->isVisible(), "Actual phone capture target is unavailable");
-        for (auto* label : widget->findChildren<QLabel*>("projectPhoneError")) {
-            auto* opacity = qobject_cast<QGraphicsOpacityEffect*>(label->graphicsEffect());
+        const QPointer<QWidget> target(widget);
+        require(target && target->isVisible(), "Actual phone capture target is unavailable");
+        require(wait_for([&] {
+                    if (!target) {
+                        return true;
+                    }
+                    for (auto* animation : target->findChildren<QVariantAnimation*>()) {
+                        const auto name = animation->objectName();
+                        if ((name == "nativePlaceholderAnimation" || name == "nativeFieldFocusAnimation" ||
+                             name == "nativeFieldBorderAnimation" || name == "nativeFieldErrorAnimation") &&
+                            animation->state() != QAbstractAnimation::Stopped) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }),
+                "Native phone field animations did not settle before capture");
+        require(target && target->isVisible(), "Actual phone capture target disappeared");
+        for (auto* label : target->findChildren<QLabel*>("projectPhoneError")) {
+            const QPointer<QGraphicsOpacityEffect> opacity =
+                qobject_cast<QGraphicsOpacityEffect*>(label->graphicsEffect());
             if (label->isVisible() && opacity) {
-                require(wait_for([&] { return opacity->opacity() >= 0.99; }),
+                require(wait_for([&] { return !target || !opacity || opacity->opacity() >= 0.99; }) && target &&
+                            opacity,
                         "Native phone error animation did not settle");
             }
         }
-        require(widget && widget->isVisible() && widget->grab().save(folder.filePath(name + ".png")),
+        require(target && target->isVisible() && target->grab().save(folder.filePath(name + ".png")),
                 "Actual phone page frame could not be saved");
     };
     const auto marker = [&](const QString& name) {
@@ -200,9 +220,121 @@ void verify_phone_sign_in(const PhoneSignInSmokeActions& actions) {
                 "Phone expiry display did not use returned server metadata");
         wait_marker("phone-code-expired");
     }
-    if (scenario == "persistence-failure") {
+    const auto submit_issued = [&] {
+        auto* first = page->findChild<QLineEdit*>("projectPhoneFirstName");
+        auto* last = page->findChild<QLineEdit*>("projectPhoneLastName");
+        auto* finish = page->findChild<QPushButton*>("projectPhoneFinish");
+        require(first && last && finish, "Native phone signup controls are missing");
+        if (first->isVisible()) {
+            finish->click();
+            return true;
+        }
         code->setCode(issued);
         code->requestCode();
+        const bool settled = wait_for(
+            [&] {
+                if (!page || !page->isVisible() || QFile::exists(folder.filePath("phone-verify-held"))) {
+                    return true;
+                }
+                const auto error = page->property("phoneSignInError").toString();
+                // The actual intro transition hides arriving controls for its slide.
+                // A completed RPC alone does not mean the name/factor page is ready.
+                return (first->isVisible() && finish->isVisible() && finish->isEnabled()) ||
+                       (factor->isVisible() && factor->isEnabled()) ||
+                       (!page->property("phoneSignInWorking").toBool() && !error.isEmpty() &&
+                        error != "phone_signup_required" && error != "two_fa_required");
+            },
+            25000);
+        if (!settled && page) {
+            capture(page, "phone-signup-readiness-failure");
+            QFile diagnosis(folder.filePath("phone-signup-readiness.json"));
+            require(diagnosis.open(QIODevice::WriteOnly), "Signup readiness state cannot be saved");
+            diagnosis.write(QJsonDocument(QJsonObject{{"step", page->property("phoneSignInStep").toInt()},
+                                                      {"working", page->property("phoneSignInWorking").toBool()},
+                                                      {"error", page->property("phoneSignInError").toString()},
+                                                      {"first_visible", first->isVisible()},
+                                                      {"finish_visible", finish->isVisible()},
+                                                      {"factor_visible", factor->isVisible()},
+                                                      {"code_length", code->code().size()}})
+                                .toJson());
+        }
+        require(settled, "Phone verification did not settle or show actual signup/factor controls");
+        if (!page || !first->isVisible()) {
+            return true;
+        }
+        require(config["signup_expected"].toBool(), "Existing phone owner unexpectedly entered signup");
+        require(unchanged() && first->height() == 61 && last->height() == 61 && last->y() == first->y() + 67,
+                "Signup adopted an owner early or broke native name geometry");
+        capture(page, "phone-signup");
+        marker("phone-signup-ready");
+        if (scenario == "signup-close" || scenario == "signup-back" || scenario == "signup-stale" ||
+            scenario == "signup-endpoint" || scenario == "signup-covered" || scenario == "signup-lock" ||
+            scenario == "signup-controller-closed") {
+            QPointer<QDialog> cover;
+            if (scenario == "signup-close") {
+                page->reject();
+            } else if (scenario == "signup-back") {
+                auto* back = page->findChild<QAbstractButton*>("loginBackButton");
+                require(back && back->isVisible(), "Signup Back action is missing");
+                back->click();
+                require(
+                    wait_for([&] { return number->isVisible() && first->text().isEmpty() && code->code().isEmpty(); }),
+                    "Signup Back did not clear credentials and restore phone entry");
+            } else {
+                if (scenario == "signup-stale") {
+                    actions.invalidate();
+                } else if (scenario == "signup-endpoint") {
+                    auto* port = page->findChild<QSpinBox*>("loginPort");
+                    require(port, "Signup endpoint control is missing");
+                    port->setValue(port->value() == 65535 ? 65534 : port->value() + 1);
+                } else if (scenario == "signup-covered") {
+                    cover = actions.cover();
+                } else if (scenario == "signup-lock") {
+                    actions.set_locked(true);
+                } else {
+                    delete page->findChild<QObject*>("projectPhoneSignInController");
+                }
+                first->setText("Must not");
+                last->setText("Create");
+                finish->click();
+            }
+            require(unchanged(), "Canceled signup replaced the original account");
+            actions.set_locked(false);
+            if (cover) {
+                cover->reject();
+            }
+            if (page) {
+                page->reject();
+            }
+            marker("phone-ui-complete");
+            return false;
+        }
+        if (scenario == "signup-invalid") {
+            finish->click();
+            auto* error = first->parentWidget()->findChild<QLabel*>("projectPhoneError");
+            require(error && wait_for([&] { return error->isVisible(); }) && unchanged(),
+                    "Empty first name was not rejected before account creation");
+            capture(page, "phone-signup-empty-name");
+            first->setText(QString(65, QLatin1Char('A')));
+            finish->click();
+            require(!first->hasAcceptableInput() && unchanged(), "Over-limit first name was accepted");
+            capture(page, "phone-signup-name-limit");
+        }
+        if (scenario == "signup-expired") {
+            wait_marker("phone-signup-expired");
+        }
+        first->setText(config["signup_first"].toString("  Phone  "));
+        last->setText(config["signup_last"].toString("  Owner  "));
+        require(first->hasAcceptableInput() && last->hasAcceptableInput(),
+                "Valid canonical signup names were rejected");
+        capture(page, "phone-signup-filled");
+        finish->click();
+        return true;
+    };
+    if (scenario == "persistence-failure") {
+        if (!submit_issued()) {
+            return;
+        }
         require(wait_for([&] { return page->property("phoneSignInError").toString() == "unknown"; }),
                 "Phone persistence failure did not display the authoritative error");
         capture(page, "phone-persistence-error");
@@ -218,8 +350,9 @@ void verify_phone_sign_in(const PhoneSignInSmokeActions& actions) {
         capture(page, "phone-code-error");
         require(unchanged(), "Wrong code changed the current account");
     }
-    code->setCode(issued);
-    code->requestCode();
+    if (!submit_issued()) {
+        return;
+    }
     const bool interrupted = scenario == "close-verify" || scenario == "stale" || scenario == "covered" ||
                              scenario == "endpoint-change" || scenario == "lock" || scenario == "controller-closed";
     if (interrupted) {
@@ -265,11 +398,21 @@ void verify_phone_sign_in(const PhoneSignInSmokeActions& actions) {
         marker("phone-ui-complete");
         return;
     }
-    if (scenario == "expired" || scenario == "sync-failure") {
-        const auto error = scenario == "expired" ? "otp_expired" : "unknown";
+    if (scenario == "expired" || scenario == "signup-expired" || scenario == "sync-failure") {
+        const auto error = scenario == "sync-failure" ? "unknown" : "otp_expired";
         require(wait_for([&] { return page && page->property("phoneSignInError").toString() == error; }),
                 "Phone expiry or sync error was not presented");
         require(unchanged(), "Failed phone sign-in changed the current account");
+        if (scenario == "signup-expired") {
+            require(wait_for([&] {
+                        return code->isVisible() && !page->findChild<QLineEdit*>("projectPhoneFirstName")->isVisible();
+                    }),
+                    "Expired signup did not return to the source code step");
+            auto* expiry = page->findChild<QLabel*>("projectPhoneExpiry");
+            require(expiry && wait_for([&] { return expiry->text() == "You can request a new code."; }),
+                    "Authoritative signup expiry left a misleading local countdown");
+            capture(page, "phone-signup-expired-code");
+        }
         if (scenario == "sync-failure") {
             wait_marker("phone-credential-revoked");
         }
@@ -337,6 +480,7 @@ void verify_phone_sign_in(const PhoneSignInSmokeActions& actions) {
         auto second = config;
         second["case"] = "already-active-second";
         second["add_account"] = true;
+        second["signup_expected"] = false;
         second["expected_user"] = QString::fromStdString(actions.current_user());
         QFile input(folder.filePath("phone-sign-in-input.json"));
         require(input.open(QIODevice::WriteOnly), "Duplicate phone configuration cannot be saved");

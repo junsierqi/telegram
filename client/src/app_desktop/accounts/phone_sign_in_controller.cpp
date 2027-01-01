@@ -11,6 +11,7 @@ PhoneSignInController::PhoneSignInController(QObject* parent) : QObject(parent),
 
 PhoneSignInController::~PhoneSignInController() {
     requests_.invalidate();
+    clear_code();
     ui_ = {};
     sign_in_.cancel();
 }
@@ -31,6 +32,7 @@ void PhoneSignInController::cancel() {
     requests_.next_generation();
     ui_ = {};
     sign_in_.cancel();
+    clear_code();
     request_ = {};
     ui_ = {};
     progress_ = {};
@@ -123,6 +125,7 @@ void PhoneSignInController::request_code(AccountSignInRequest request, PhoneSign
                 return;
             }
             request_.identifier = result.phone_number;
+            request_.require_signup = result.supports_signup;
             progress_.phone_number = result.phone_number;
             progress_.code_length = result.code_length;
             progress_.step = PhoneSignInStep::Code;
@@ -134,7 +137,29 @@ void PhoneSignInController::request_code(AccountSignInRequest request, PhoneSign
     });
 }
 
+void PhoneSignInController::clear_code() {
+    std::fill(request_.phone_code.begin(), request_.phone_code.end(), '\0');
+    request_.phone_code.clear();
+}
+
 void PhoneSignInController::verify_code(std::string code, std::string second_factor) {
+    if (progress_.step == PhoneSignInStep::Profile) {
+        return;
+    }
+    request_.signup_names.reset();
+    start_verification(std::move(code), std::move(second_factor));
+}
+
+void PhoneSignInController::finish_signup(backend::ProfileNameParts names) {
+    if (!current() || progress_.working || progress_.step != PhoneSignInStep::Profile || !request_.require_signup ||
+        request_.phone_code.empty()) {
+        return;
+    }
+    request_.signup_names = std::move(names);
+    start_verification(request_.phone_code, {});
+}
+
+void PhoneSignInController::start_verification(std::string code, std::string second_factor) {
     if (!current() || progress_.working || progress_.step == PhoneSignInStep::Phone) {
         return;
     }
@@ -146,6 +171,11 @@ void PhoneSignInController::verify_code(std::string code, std::string second_fac
         return;
     }
     const auto generation = ++verification_generation_;
+    if (request_.require_signup) {
+        clear_code();
+        request_.phone_code = code;
+    }
+    const bool signing_up = request_.signup_names.has_value();
     auto request = request_;
     request.phone_code = std::move(code);
     request.two_factor_code = std::move(second_factor);
@@ -163,18 +193,36 @@ void PhoneSignInController::verify_code(std::string code, std::string second_fac
     ui.current = [guard, generation] {
         return guard && guard->verification_generation_ == generation && guard->current();
     };
-    ui.changed = [guard, generation](const AccountSignInProgress& state) {
+    ui.changed = [guard, generation, signing_up](const AccountSignInProgress& state) {
         if (!guard || guard->verification_generation_ != generation) {
             return;
         }
         guard->progress_.working = state.working;
         guard->progress_.error_code = state.error_code;
-        guard->progress_.error = state.error_code == "two_fa_required" ? QString{} : state.error;
+        const bool needs_signup = state.error_code == "phone_signup_required";
+        guard->progress_.error = state.error_code == "two_fa_required" || needs_signup ? QString{} : state.error;
         if (state.error_code == "invalid_two_fa_code") {
             guard->progress_.error = "The authenticator code is incorrect. Please try again.";
         }
         if (!state.working) {
-            guard->progress_.step = state.needs_two_factor ? PhoneSignInStep::SecondFactor : PhoneSignInStep::Code;
+            const bool invalid_challenge =
+                signing_up &&
+                (state.error_code == "otp_expired" || state.error_code == "invalid_otp_code" ||
+                 state.error_code == "otp_attempts_exhausted" || state.error_code == "invalid_phone_number");
+            if (state.needs_two_factor) {
+                guard->progress_.step = PhoneSignInStep::SecondFactor;
+            } else if (invalid_challenge) {
+                // Match signup's source Back path for an invalid phone/code.
+                // Resend remains on Code; the service still owns code validity.
+                guard->clear_code();
+                guard->expires_at_ = {};
+                guard->request_.signup_names.reset();
+                guard->progress_.step = PhoneSignInStep::Code;
+            } else if (needs_signup || signing_up) {
+                guard->progress_.step = PhoneSignInStep::Profile;
+            } else {
+                guard->progress_.step = PhoneSignInStep::Code;
+            }
         }
         guard->publish();
     };
@@ -182,6 +230,7 @@ void PhoneSignInController::verify_code(std::string code, std::string second_fac
         if (!guard || guard->verification_generation_ != generation || !guard->current()) {
             return;
         }
+        guard->clear_code();
         const auto ready = guard->ui_.ready;
         if (ready) {
             ready(std::move(session));

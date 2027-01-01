@@ -499,6 +499,12 @@ public:
         result.error_code = "unsupported";
         return result;
     }
+    virtual LoginResult phone_otp_sign_in(const PhoneOtpSignInRequest&) {
+        LoginResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Phone signup is unavailable for this provider.";
+        return result;
+    }
     virtual TwoFaStatusResult two_fa_status() {
         return {false, false, "Authenticator codes are unavailable for this account service."};
     }

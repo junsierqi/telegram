@@ -141,6 +141,7 @@ class ErrorCode(StrEnum):
     PHONE_OTP_RATE_LIMITED = "phone_otp_rate_limited"
     PHONE_OTP_UNAVAILABLE = "phone_otp_unavailable"
     PHONE_OTP_DELIVERY_FAILED = "phone_otp_delivery_failed"
+    PHONE_SIGNUP_REQUIRED = "phone_signup_required"
     INVALID_OTP_CODE = "invalid_otp_code"
     OTP_EXPIRED = "otp_expired"
     OTP_ATTEMPTS_EXHAUSTED = "otp_attempts_exhausted"
@@ -316,6 +317,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.PHONE_OTP_RATE_LIMITED: "Too many OTP requests for this phone number; wait before retrying.",
     ErrorCode.PHONE_OTP_UNAVAILABLE: "SMS sign-in is unavailable on this server.",
     ErrorCode.PHONE_OTP_DELIVERY_FAILED: "Could not send the SMS code. Wait before requesting another code.",
+    ErrorCode.PHONE_SIGNUP_REQUIRED: "Enter your name to create your account.",
     ErrorCode.INVALID_OTP_CODE: "OTP code does not match the most recent issued code.",
     ErrorCode.OTP_EXPIRED: "OTP code has expired; request a new one.",
     ErrorCode.OTP_ATTEMPTS_EXHAUSTED: "Too many OTP verification attempts; request a new code.",
@@ -3116,6 +3118,7 @@ class PhoneOtpRequestResponsePayload:
     phone_number: str
     code_length: int
     expires_in_seconds: int
+    supports_signup: bool = False
 
 
 @dataclass(slots=True)
@@ -3128,6 +3131,9 @@ class PhoneOtpVerifyRequestPayload:
     device_id: str
     display_name: str = ""
     two_fa_code: str = ""
+    require_signup: bool = False
+    first_name: str | None = None
+    last_name: str | None = None
 
 
 @dataclass(slots=True)
@@ -4749,6 +4755,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             device_id=payload.get("device_id", ""),
             display_name=payload.get("display_name", ""),
             two_fa_code=payload.get("two_fa_code", ""),
+            require_signup=payload.get("require_signup", False),
+            first_name=payload.get("first_name"),
+            last_name=payload.get("last_name"),
         )
     if message_type in (MessageType.TWO_FA_STATUS_REQUEST, MessageType.TWO_FA_ENABLE_REQUEST):
         return {}

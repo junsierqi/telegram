@@ -208,8 +208,14 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
                 if (!work->owns_new_credential) {
                     authentication = api->resume_session(request.saved_session_id, request.saved_user_id);
                 } else if (request.authentication_kind == AccountAuthenticationKind::PhoneOtp) {
-                    authentication = api->phone_otp_verify_with_two_factor(
-                        request.identifier, request.phone_code, request.device_id, {}, request.two_factor_code);
+                    if (request.require_signup) {
+                        authentication = api->phone_otp_sign_in(
+                            {request.identifier, request.phone_code, request.device_id,
+                             request.two_factor_code, request.signup_names});
+                    } else {
+                        authentication = api->phone_otp_verify_with_two_factor(
+                            request.identifier, request.phone_code, request.device_id, {}, request.two_factor_code);
+                    }
                 } else {
                     authentication = api->login_with_two_factor(
                         request.identifier, request.password, request.device_id, request.two_factor_code);
