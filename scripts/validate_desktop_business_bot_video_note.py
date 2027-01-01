@@ -236,11 +236,13 @@ def run_case(args) -> dict:
     decoded_metadata = video_note_document_from_mp4(source)
     assert decoded_metadata["width"] == decoded_metadata["height"] == 320
     assert 1000 <= decoded_metadata["duration_ms"] <= 60000
+    assert decoded_metadata["duration_ms"] >= 1800, "Encoded video is shorter than its native two-second clock"
     probe = json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-show_streams", "-of", "json", str(picture),
     ]))["streams"]
     assert len(probe) == 1 and probe[0]["codec_name"] == "h264"
     assert probe[0]["width"] == probe[0]["height"] == 320
+    assert 1800 <= round(float(probe[0]["duration"]) * 1000) <= 60000
     decoded_frame = subprocess.check_output([
         "ffmpeg", "-v", "error", "-i", str(picture), "-frames:v", "1", "-f", "rawvideo",
         "-pix_fmt", "rgb24", "-",
@@ -256,6 +258,7 @@ def run_case(args) -> dict:
         "sdk_sha256": hashlib.sha256(args.sdk_binary.read_bytes()).hexdigest(), "images": images,
         "canonical_video_note": canonical_video_note, "canonical_video_note_sha256": hashlib.sha256((assets / "canonical-video_note.bin").read_bytes()).hexdigest(),
         "actual_ui_send": True, "source_matches_canonical": True,
+        "recording_clock_minimum_ms": 1800,
         "source_sha256": hashlib.sha256(source).hexdigest(), "decoded_metadata": decoded_metadata, "streams": probe,
         "external_decoded_frame_sha256": hashlib.sha256(decoded_frame).hexdigest(),
         "round_video_frame": frame, "sdk_exact_canonical_bytes": True, "ordinary_bot_fetch_denied": True,

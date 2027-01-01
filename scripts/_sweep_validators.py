@@ -249,6 +249,7 @@ EXECUTABLE_ARGUMENTS = {
 }
 
 EVIDENCE_ARGUMENTS = {
+    "validate_linux_media_runtime.py": "--evidence-dir",
     "validate_redis_http.py": "--evidence-dir",
     "validate_media_session_authority.py": "--evidence-dir",
     "validate_server_listener_ownership.py": "--evidence-dir",
@@ -649,6 +650,11 @@ def plan_validator(
     platform: str = sys.platform,
 ) -> ValidationPlan:
     name = path.name
+    if name == "validate_linux_media_runtime.py":
+        if platform != "linux":
+            return ValidationPlan(name, skip="SKIP_PLATFORM (native Linux required)")
+        if not env.get("TELEGRAM_LINUX_MEDIA_PREFIX"):
+            return ValidationPlan(name, skip="SKIP_EXTERNAL (private Linux media prefix required)")
     if name in EXTERNAL_ONLY:
         return ValidationPlan(name, skip="SKIP_EXTERNAL")
     platforms = NEEDS_PLATFORM.get(name)

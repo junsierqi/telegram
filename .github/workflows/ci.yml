@@ -274,6 +274,8 @@ jobs:
   linux-desktop:
     name: Linux Qt desktop + mobile build
     runs-on: ubuntu-latest
+    env:
+      TELEGRAM_LINUX_MEDIA_PREFIX: ${{ github.workspace }}/.linux-media-runtime
     steps:
       - uses: actions/checkout@v4
 
@@ -296,8 +298,15 @@ jobs:
             build-essential cmake ninja-build ffmpeg libgl1-mesa-dev libssl-dev \
             libsecret-1-dev gnome-keyring dbus libglib2.0-bin \
             fontconfig fonts-noto-cjk xvfb xauth \
-            zlib1g-dev patchelf libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            nasm pkg-config libva-dev libdrm-dev zlib1g-dev patchelf libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
             libxcb-keysyms1 libxcb-xinerama0 libxcb-xkb1 libxcb-render-util0
+
+      - name: Build pinned CPU and hardware media runtime
+        run: |
+          set -o pipefail
+          python scripts/build_linux_media_runtime.py --prefix "$TELEGRAM_LINUX_MEDIA_PREFIX" --cache-dir "$RUNNER_TEMP/linux-media-build" --jobs 2 2>&1 | tee platform-media-build.log
+          python scripts/validate_linux_media_runtime.py --prefix "$TELEGRAM_LINUX_MEDIA_PREFIX" --evidence-dir artifacts/platform-linux-media 2>&1 | tee platform-media-validation.log
+          echo "LD_LIBRARY_PATH=$TELEGRAM_LINUX_MEDIA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
 
       - name: Start owned native credential session
         run: python scripts/desktop_keyring_session.py start --state-file "$RUNNER_TEMP/telegram-desktop-keyring/state.json" --environment-file "$GITHUB_ENV"
@@ -327,6 +336,7 @@ jobs:
           set -o pipefail
           cmake -S . -B build-linux -GNinja -DCMAKE_BUILD_TYPE=Release \
             -DTELEGRAM_LIKE_PACKAGE_LINUX_DESKTOP=ON \
+            -DTELEGRAM_LIKE_LINUX_MEDIA_PREFIX="$TELEGRAM_LINUX_MEDIA_PREFIX" \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" 2>&1 | tee platform-configure.log
 
       - name: Build all standalone Core acceptance targets

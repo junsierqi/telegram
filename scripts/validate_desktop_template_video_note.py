@@ -81,8 +81,11 @@ def main() -> int:
                 return complete(*values, **options)
             content = values[4]
             document = video_note_document_from_mp4(content)
+            (output / "actual-template-recording-metadata.json").write_text(
+                json.dumps(document, indent=2) + "\n", encoding="utf-8")
             assert document["width"] == document["height"] == 320
             assert 1000 <= document["duration_ms"] <= 60000
+            assert document["duration_ms"] >= 1800, "Encoded video is shorter than its native two-second clock"
             (output / "actual-template-recording.mp4").write_bytes(content)
             attempt = {"key_sha256": hashlib.sha256(values[2].encode()).hexdigest(),
                        "size_bytes": len(content), "sha256": hashlib.sha256(content).hexdigest(),
@@ -183,9 +186,21 @@ def main() -> int:
             saved = deepcopy(app.state.account_features["u_alice"])
         restored = ServerApplication(**storage)
         assert restored.state.account_features["u_alice"] == saved
+        recorded_duration_ms = None
+        if args.case != "nonpremium":
+            streams = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_streams", "-of", "json",
+                str(output / "actual-template-recording.mp4"),
+            ], timeout=15))["streams"]
+            assert len(streams) == 1 and streams[0]["codec_name"] == "h264"
+            assert streams[0]["width"] == streams[0]["height"] == 320
+            recorded_duration_ms = round(float(streams[0]["duration"]) * 1000)
+            assert 1800 <= recorded_duration_ms <= 60000
         proof = {"passed": True, "case": args.case, "theme": args.theme, "scale": args.scale,
                  "binary_sha256": binary_hash, "qt": ["6.11.3", "6.11.3"],
                  "actual_theme_and_scale_asserted": True,
+                 "recorded_video_duration_ms": recorded_duration_ms,
+                 "recording_clock_minimum_ms": 1800,
                  "process_timeout_seconds": 60, "process_elapsed_seconds": elapsed,
                  "capture": "explicit deterministic existing VideoNoteCapture fixture with real MP4 encoding; no camera/microphone hardware claim",
                  "actual_decode_playback": args.case not in ("close", "retired", "nonpremium"),

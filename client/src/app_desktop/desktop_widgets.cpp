@@ -2432,7 +2432,9 @@ QByteArray VoiceCapture::stop(bool discard) {
 struct VideoNoteCapture::Recording {
     std::unique_ptr<QTemporaryDir> folder = std::make_unique<QTemporaryDir>();
     QImage camera_frame;
-    QElapsedTimer elapsed;
+    QElapsedTimer startup_elapsed;
+    QElapsedTimer media_elapsed;
+    qint64 last_frame_start_us = -1;
     bool synthetic = false;
     bool finishing = false;
     bool send = false;
@@ -2535,7 +2537,7 @@ bool VideoNoteCapture::start(bool synthetic) {
                 && recording_ && recording_->finishing) completeRecording();
         }, Qt::QueuedConnection);
     recording_ = std::move(capture);
-    state.elapsed.start();
+    state.startup_elapsed.start();
     state.recorder.record();
     if (state.camera) state.camera->start();
     frames_->start();
@@ -2549,7 +2551,9 @@ bool VideoNoteCapture::start(bool synthetic) {
 
 void VideoNoteCapture::captureFrame() {
 #if defined(DESKTOP_HAVE_AUDIO_CAPTURE) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    if (!recording_) return;
+    if (!recording_) {
+        return;
+    }
     auto& state = *recording_;
     auto image = state.camera_frame;
     if (state.synthetic) {
@@ -2560,17 +2564,33 @@ void VideoNoteCapture::captureFrame() {
         image = image.copy((image.width() - size) / 2, (image.height() - size) / 2, size, size)
                     .scaled(320, 320, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
     }
-    if (!image.isNull()) {
-        QVideoFrame frame(image);
-        frame.setStartTime(qint64(state.frames) * 50000);
-        frame.setEndTime(qint64(state.frames + 1) * 50000);
-        if (state.video_input.sendVideoFrame(frame)) ++state.frames;
+    if (!image.isNull() && state.startup_elapsed.elapsed() < 60000) {
+        constexpr qint64 frame_duration_us = 50000;
+        constexpr qint64 maximum_duration_us = 60000000;
+        // Keep the first accepted frame at zero; preserve elapsed time across dropped frames.
+        const auto frame_start_us = state.media_elapsed.isValid()
+            ? std::min<qint64>(state.media_elapsed.nsecsElapsed() / 1000,
+                              maximum_duration_us - frame_duration_us)
+            : 0;
+        if (frame_start_us > state.last_frame_start_us) {
+            QVideoFrame frame(image);
+            frame.setStartTime(frame_start_us);
+            frame.setEndTime(frame_start_us + frame_duration_us);
+            if (state.video_input.sendVideoFrame(frame)) {
+                if (!state.media_elapsed.isValid()) {
+                    state.media_elapsed.start();
+                }
+                state.last_frame_start_us = frame_start_us;
+                ++state.frames;
+            }
+        }
     }
-    const auto elapsed = static_cast<int>(state.elapsed.elapsed());
+    const auto elapsed = state.media_elapsed.isValid() ? static_cast<int>(state.media_elapsed.elapsed()) : 0;
     const auto revision = revision_;
     emit frameReady(image, elapsed, elapsed >= 400 && state.frames >= 6);
-    if (active() && revision == revision_ && elapsed >= 60000) finish(true);
-    else if (active() && revision == revision_ && elapsed >= 5000 && state.frames == 0) {
+    if (active() && revision == revision_ && state.startup_elapsed.elapsed() >= 60000) {
+        finish(true);
+    } else if (active() && revision == revision_ && state.startup_elapsed.elapsed() >= 5000 && state.frames == 0) {
         finish(false);
         emit errorOccurred(tr("No video frames arrived from the camera."));
     }

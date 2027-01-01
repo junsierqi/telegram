@@ -1,0 +1,43 @@
+{
+    "schema": 1,
+    "sources": {
+        "ffmpeg": {
+            "revision": "3a0867c2bfda4a4d4309ca1a8cbdc6175e67f587",
+            "tag": "n7.1.5",
+            "url": "https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz",
+            "sha256": "de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f"
+        },
+        "openh264": {
+            "revision": "1bca62311e447fd9c39fc93de2c4b96cd5ce971c",
+            "tag": "v2.7.0",
+            "url": "https://codeload.github.com/cisco/openh264/tar.gz/1bca62311e447fd9c39fc93de2c4b96cd5ce971c",
+            "sha256": "2238d3e5956ef0d288dd43842a0220015cf72c4327d98684e8bc47ffa7cf5308"
+        },
+        "nv_codec_headers": {
+            "revision": "85f332a190555b56a1d5d4c070a076c871c0dcea",
+            "tag": "n11.1.5.4",
+            "url": "https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/85f332a190555b56a1d5d4c070a076c871c0dcea",
+            "sha256": "10d68651140513903f746143e6c5deee957469700267435a718fa754110560fc"
+        }
+    },
+    "configure": [
+        "--disable-programs", "--disable-doc", "--disable-debug", "--enable-network",
+        "--disable-lzma", "--enable-pic", "--disable-vulkan", "--disable-v4l2-m2m",
+        "--disable-decoder=truemotion1", "--disable-avdevice", "--disable-avfilter",
+        "--enable-shared", "--disable-static", "--enable-openssl", "--enable-libopenh264",
+        "--enable-vaapi", "--enable-nvenc"
+    ],
+    "library_abi": {
+        "avcodec": 61,
+        "avformat": 61,
+        "avutil": 59,
+        "swresample": 5,
+        "swscale": 8,
+        "openh264": 8
+    },
+    "notices": {
+        "ffmpeg": ["LICENSE.md", "COPYING.LGPLv2.1"],
+        "openh264": ["LICENSE"],
+        "nv_codec_headers": ["README", "include/ffnvcodec"]
+    }
+}

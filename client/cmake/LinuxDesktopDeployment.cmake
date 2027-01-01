@@ -27,6 +27,36 @@ install(TARGETS app_desktop
 qt_generate_deploy_app_script(TARGET app_desktop OUTPUT_SCRIPT desktop_runtime_deploy_script)
 install(SCRIPT "${desktop_runtime_deploy_script}" COMPONENT DesktopRuntime)
 
+# This opt-in prefix is built independently; standalone Core has no codec dependency.
+set(TELEGRAM_LIKE_LINUX_MEDIA_PREFIX "" CACHE PATH "Verified private Linux media runtime")
+if(TELEGRAM_LIKE_LINUX_MEDIA_PREFIX)
+    find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
+    set(desktop_media_verifier "${PROJECT_SOURCE_DIR}/scripts/build_linux_media_runtime.py")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${desktop_media_verifier}"
+        --prefix "${TELEGRAM_LIKE_LINUX_MEDIA_PREFIX}" --verify-only
+        RESULT_VARIABLE desktop_media_verification)
+    if(NOT desktop_media_verification EQUAL 0)
+        message(FATAL_ERROR "Linux media runtime verification failed")
+    endif()
+    # Recheck immediately before copying so a changed prefix cannot enter the package.
+    install(CODE "
+        execute_process(COMMAND \"${Python3_EXECUTABLE}\" \"${desktop_media_verifier}\"
+            --prefix \"${TELEGRAM_LIKE_LINUX_MEDIA_PREFIX}\" --verify-only
+            RESULT_VARIABLE desktop_media_verification)
+        if(NOT desktop_media_verification EQUAL 0)
+            message(FATAL_ERROR \"Linux media runtime changed before installation\")
+        endif()
+        " COMPONENT DesktopRuntime)
+    install(DIRECTORY "${TELEGRAM_LIKE_LINUX_MEDIA_PREFIX}/lib/"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT DesktopRuntime
+        FILES_MATCHING PATTERN "*.so*")
+    install(DIRECTORY "${TELEGRAM_LIKE_LINUX_MEDIA_PREFIX}/share/licenses/telegram-linux-media/"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/telegram-linux-media"
+        COMPONENT DesktopRuntime)
+    install(FILES "${TELEGRAM_LIKE_LINUX_MEDIA_PREFIX}/linux-media-runtime.json"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/telegram-like" COMPONENT DesktopRuntime)
+endif()
+
 install(FILES "${PROJECT_SOURCE_DIR}/deploy/linux/telegram-like.desktop"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/applications" COMPONENT DesktopRuntime)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/logo_256_no_margin.png"
