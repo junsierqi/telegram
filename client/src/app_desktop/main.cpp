@@ -21808,10 +21808,12 @@ protected:
         auto* send = new NativeBoxButton("Send code", sheet.dialog);
         send->setObjectName("emailResetSend");
         style_native_box_button(send);
+        send->setFixedHeight(34);
         body->addWidget(send);
         auto* submit = new NativeBoxButton(changingEmail ? "Save Email" : "Reset Password", sheet.dialog);
         submit->setObjectName("emailResetSubmit");
         style_native_box_button(submit);
+        submit->setFixedHeight(34);
         body->addWidget(submit);
         for (QWidget* widget : std::array<QWidget*, 4>{code, password, factor, submit}) widget->hide();
         body->addStretch();
@@ -61381,6 +61383,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* recoveryStatus = recovery->findChild<QLabel*>("emailResetStatus");
                 require(recoveryStatus && recoveryStatus->text() == "Enter the code from your authenticator.",
                         "Password recovery exposed an API factor instruction");
+                require(sendCode->height() == 34 && submit->height() == 34
+                            && sendCode->font().pixelSize() == 14 && submit->font().pixelSize() == 14
+                            && 7 + QFontMetrics(sendCode->font()).height() <= sendCode->height()
+                            && 7 + QFontMetrics(submit->font()).height() <= submit->height(),
+                        "Email recovery action text did not fit native box height");
                 recovery->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("email-password-reset.png"));
                 factor->setText(qEnvironmentVariable("TELEGRAM_WORKFLOW_RESET_FACTOR"));
                 submit->click();
@@ -61429,6 +61436,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     auto* updateStatus = update->findChild<QLabel*>("emailResetStatus");
                     require(updateStatus && updateStatus->text() == "Enter the code from your authenticator.",
                             "Email update exposed an API factor instruction");
+                    require(request->height() == 34 && save->height() == 34
+                                && request->font().pixelSize() == 14 && save->font().pixelSize() == 14
+                                && 7 + QFontMetrics(request->font()).height() <= request->height()
+                                && 7 + QFontMetrics(save->font()).height() <= save->height(),
+                            "Email update action text did not fit native box height");
                     update->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("email-address-update-required.png"));
                     secondFactor->setText(qEnvironmentVariable("TELEGRAM_WORKFLOW_RESET_FACTOR"));
                     save->click();

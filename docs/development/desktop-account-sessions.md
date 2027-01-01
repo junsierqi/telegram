@@ -371,3 +371,22 @@ verification. Changes to Main/controller/tests require true current Qt6.11.3
 compilation in separate outputs. Unchanged Python/Core service/storage/process
 evidence must be labelled as carried, while full stage/system/install/platform
 acceptance remains separate.
+
+
+## Verified-email action geometry
+
+The password-reset/address-update form gives its two native box actions the
+existing source34px height. Their14px semibold font,7px text origin, widths,
+palette, text and default-button behavior stay unchanged. The shared button
+class and other dialogs are unaffected. Send/Resend, required-factor retry and
+successful reset/update still use the existing service requests and owner guards.
+
+The original real email smoke checks both actions' source height/font and actual
+font metrics before its existing required-factor captures. It retains every
+original request, assertion and deadline. Capture the two raw forms in explicit
+light/dark child settings before temporary cleanup and inspect complete action
+glyphs; do not shrink text, crop away clipping or call a source check pixel parity.
+Main changes require true current Qt6.11.3 Windows/nativeLinux builds into separate
+outputs and current actual/candidate original complete workflows. Unchanged
+Python/Core evidence is carried explicitly, and fullpage/platform/system/install
+and first-two-stage acceptance remain separate.
