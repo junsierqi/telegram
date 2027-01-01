@@ -317,3 +317,30 @@ validator. Reopened listeners run in the same process; independent processes and
 physical PostgreSQL have separate acceptance evidence. No client presentation
 changed. A passing focused check does not replace the current Core/desktop overall
 regressions, external delivery, platform/system/install or first-two-stage gates.
+
+
+## Verified email changes and password reset snapshots
+
+Verified-email password reset and email-address update also hold the existing
+persistence guard through their staged mutation, save and failure rollback.
+Credential-domain locking and existing admission checks retain their order;
+password hashing precedes the protected reset snapshot. The application still
+owns account-scoped email confirmation and publishes reset revocation/cache/
+connection callbacks only after the service returns durable success.
+
+The existing auth transaction validator additionally records eight reset/update
+cases in `email-verification.json`: JSON/SQLite, serial/concurrent saves and both
+operations. Existing factor4 and login/register16 receipts/assertions remain.
+Failed reset keeps the old password, sessions, optional cache and connection
+registry, with no session-ended event. Failed update keeps the old address. The
+same delivered code retries, becomes single-use after success, and the existing
+reset callbacks or owner-only address update then take effect. Another account's
+session remains usable; authoritative reopen checks old/new password/address and
+the appropriate old-session state. Device identity, trust and metadata stay intact.
+
+Outboxes, an owned factor/cache clock, FakeRedis and pre-write failure/barrier are
+explicit test controls. Reopened listeners here share the validation process;
+physical PostgreSQL and distinct Python processes need their own evidence. These
+guards do not create general isolation for every volatile read, new protocol or
+new transaction/cache framework. Full native/Core/current-service regressions,
+platform/system/install and first-two-stage acceptance remain separate.

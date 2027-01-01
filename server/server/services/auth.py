@@ -246,17 +246,18 @@ class AuthService:
                 raise ServiceError(ErrorCode.INVALID_EMAIL_CODE)
             require_second_factor(user, two_fa_code, self._clock())
             new_hash = hash_password(password)
-            old_hash = user.password_hash
-            sessions = {record.session_id: record for record in self._state.sessions_for_user(user.user_id)}
-            user.password_hash = new_hash
-            for session_id in sessions:
-                self._state.sessions.pop(session_id, None)
-            try:
-                self._state.save_runtime_state()
-            except Exception:
-                user.password_hash = old_hash
-                self._state.sessions.update(sessions)
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the new password. Try again.") from None
+            with self._state.persistence_guard():
+                old_hash = user.password_hash
+                sessions = {record.session_id: record for record in self._state.sessions_for_user(user.user_id)}
+                user.password_hash = new_hash
+                for session_id in sessions:
+                    self._state.sessions.pop(session_id, None)
+                try:
+                    self._state.save_runtime_state()
+                except Exception:
+                    user.password_hash = old_hash
+                    self._state.sessions.update(sessions)
+                    raise ServiceError(ErrorCode.UNKNOWN, "Could not save the new password. Try again.") from None
             return list(sessions)
 
     def update_verified_email(self, user_id: str, address: str, password: str, two_fa_code: str) -> None:
@@ -267,13 +268,14 @@ class AuthService:
             require_second_factor(user, two_fa_code, self._clock())
             if any(other.user_id != user_id and other.email == address for other in self._state.users.values()):
                 raise ServiceError(ErrorCode.EMAIL_TAKEN)
-            previous = user.email
-            user.email = address
-            try:
-                self._state.save_runtime_state()
-            except Exception:
-                user.email = previous
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the new email. Try again.") from None
+            with self._state.persistence_guard():
+                previous = user.email
+                user.email = address
+                try:
+                    self._state.save_runtime_state()
+                except Exception:
+                    user.email = previous
+                    raise ServiceError(ErrorCode.UNKNOWN, "Could not save the new email. Try again.") from None
 
     def update_display_name(
         self,

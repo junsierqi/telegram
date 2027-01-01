@@ -17,7 +17,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_phone_otp import FakeClock
 from server.server.app import ServerApplication
+from server.server.crypto import verify_password
 from server.server.protocol import ErrorCode, MessageType, ServiceError
 from server.server.redis_cache import FakeRedisTransport, RedisCacheBridge
 from server.server.services.two_fa import generate_totp_code
@@ -314,6 +316,213 @@ def check_auth_persistence(
         return row
 
 
+def check_email_auth_persistence(
+    storage: str, mode: str, concurrent: bool, evidence: Path,
+) -> dict:
+    """Real owned email APIs, failure rollback and unrelated durable snapshots."""
+    evidence.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix="email-auth-snapshot-") as directory:
+        args = {
+            "state_file" if storage == "json" else "db_file": str(Path(directory) / "service")
+        }
+        def ordered_snapshot(payload: dict) -> dict:
+            result = deepcopy(payload)
+            result["sessions"].sort(key=lambda record: record["session_id"])
+            return result
+
+        clock = FakeClock()
+        transport = FakeRedisTransport(clock=clock)
+        registration_mail, reset_mail, update_mail = {}, {}, {}
+        app = ServerApplication(
+            **args, clock=clock, redis_cache=RedisCacheBridge(transport),
+            email_sender=registration_mail.__setitem__,
+            password_reset_sender=reset_mail.__setitem__,
+            email_update_sender=update_mail.__setitem__,
+        )
+        email, next_email = "owned-original@example.test", "owned-next@example.test"
+        password, next_password = "owned-original-password", "owned-next-password"
+        device = "owned-email-auth-device"
+        resetting = mode == "password-reset"
+        with local_server(app) as address, Peer(address) as owner, Peer(address) as recovery, \
+                Peer(address) as other_account:
+            sent = owner.request(MessageType.EMAIL_REGISTRATION_CODE_REQUEST, {"email": email})
+            assert sent["type"] == "email_registration_code_response"
+            registered = owner.request(MessageType.REGISTER_REQUEST, {
+                "username": email, "password": password, "display_name": "Owned email",
+                "device_id": device, "device_label": "Owned desktop", "platform": "desktop",
+                "email_code": registration_mail[email],
+            })
+            assert registered["type"] == "register_response"
+            owner.credential = registered["payload"]["session_id"]
+            owner.actor = registered["payload"]["user_id"]
+            other_account.login("bob")
+            secret, _ = app.two_fa_service.begin_enable(owner.actor)
+            factor = generate_totp_code(secret, at=clock())
+            app.two_fa_service.confirm_enable(owner.actor, factor)
+            if resetting:
+                sent = recovery.request(MessageType.EMAIL_PASSWORD_RESET_CODE_REQUEST, {
+                    "email": email,
+                })
+                assert sent["type"] == "email_password_reset_code_response"
+                request_kind = MessageType.EMAIL_PASSWORD_RESET_REQUEST
+                payload = {"email": email, "email_code": reset_mail[email],
+                           "new_password": next_password, "two_fa_code": factor}
+                requester = recovery
+            else:
+                sent = owner.request(MessageType.EMAIL_ADDRESS_UPDATE_CODE_REQUEST, {
+                    "email": next_email,
+                })
+                assert sent["type"] == "email_address_update_code_response"
+                request_kind = MessageType.EMAIL_ADDRESS_UPDATE_REQUEST
+                payload = {"email": next_email, "email_code": update_mail[next_email],
+                           "password": password, "two_fa_code": factor}
+                requester = owner
+            assert owner.request(
+                MessageType.SESSION_INFO_REQUEST, {}
+            )["type"] == "session_info_response"
+            app.state.save_runtime_state()
+            before = ordered_snapshot(app.state._runtime_payload())
+            changed = deepcopy(before)
+            changed["sessions"][0]["last_seen_at"] += 1
+            assert ordered_snapshot(changed) != before, "Changed session value escaped snapshot comparison"
+            previous_device = asdict(app.state.devices[device])
+            cached = {key: transport.get(key) for key in transport.keys()}
+            registered_sessions = set(app.connection_registry.active_sessions())
+            before_password_hash = app.state.users[owner.actor].password_hash
+            entered, release = threading.Event(), threading.Event()
+            save_started, save_finished = threading.Event(), threading.Event()
+            responses, errors = [], []
+            original_save = app.state.save_runtime_state
+
+            def fail_save() -> None:
+                user = app.state.users[owner.actor]
+                if resetting:
+                    assert user.password_hash != before_password_hash
+                    assert owner.credential not in app.state.sessions
+                else:
+                    assert user.email == next_email
+                entered.set()
+                assert release.wait(10), "Owned email mutation barrier was not released"
+                raise OSError("Owned email mutation pre-write failure")
+
+            def mutate_failed() -> None:
+                try:
+                    responses.append(requester.request(request_kind, payload))
+                except Exception as error:
+                    errors.append(type(error).__name__)
+
+            def save_other() -> None:
+                try:
+                    save_started.set()
+                    original_save()
+                    save_finished.set()
+                except Exception as error:
+                    errors.append(type(error).__name__)
+
+            with patch.object(app.state, "save_runtime_state", side_effect=fail_save):
+                worker = threading.Thread(target=mutate_failed)
+                other = threading.Thread(target=save_other) if concurrent else None
+                worker.start()
+                try:
+                    assert entered.wait(5), "Actual email mutation did not reach staged persistence"
+                    if other:
+                        other.start()
+                        assert save_started.wait(5)
+                        assert not save_finished.wait(0.15), (
+                            "Snapshot published failed email mutation"
+                        )
+                finally:
+                    release.set()
+                    worker.join(10)
+                    if other and other.ident is not None:
+                        other.join(10)
+                assert not worker.is_alive() and (not other or not other.is_alive())
+            assert not errors, errors
+            assert len(responses) == 1 and responses[0]["type"] == "error"
+            assert responses[0]["payload"]["code"] == "unknown"
+            assert not concurrent or save_finished.is_set()
+            assert ordered_snapshot(app.state._runtime_payload()) == before, (
+                "Failed email mutation changed runtime"
+            )
+            assert {key: transport.get(key) for key in transport.keys()} == cached
+            assert set(app.connection_registry.active_sessions()) == registered_sessions
+            assert owner.request(
+                MessageType.SESSION_INFO_REQUEST, {}
+            )["type"] == "session_info_response"
+            assert not any(event["type"] == "session_ended" for event in owner.pending)
+            restored = ServerApplication(**args, clock=clock)
+            for name in AUTH_COLLECTIONS:
+                assert ordered_snapshot(restored.state._runtime_payload())[name] == before[name]
+            assert restored.state.users[owner.actor].email == email
+            assert verify_password(password, restored.state.users[owner.actor].password_hash)
+            accepted = requester.request(request_kind, payload)
+            assert accepted["type"] == (
+                "email_password_reset_response" if resetting else "email_address_update_response"
+            )
+            assert asdict(app.state.devices[device]) == previous_device
+            if resetting:
+                assert accepted["payload"]["revoked_sessions"] == 1
+                assert app.state.users[owner.actor].email == email
+                assert app.state.users[owner.actor].password_hash != before_password_hash
+                assert app.auth_service._cache.get_session(owner.credential) is None
+                assert owner.credential not in app.connection_registry.active_sessions()
+                denied = owner.request(MessageType.SESSION_INFO_REQUEST, {})
+                assert denied["type"] == "error" and denied["payload"]["code"] == "invalid_session"
+                ended = [event for event in owner.pending if event["type"] == "session_ended"]
+                assert len(ended) == 1 and ended[0]["payload"] == {"reason": "password_reset"}
+                assert not any(event["type"] == "session_ended" for event in other_account.pending)
+            else:
+                assert accepted["payload"]["email"] == next_email
+                assert app.state.users[owner.actor].password_hash == before_password_hash
+                assert owner.request(
+                    MessageType.SESSION_INFO_REQUEST, {}
+                )["type"] == "session_info_response"
+                assert set(app.connection_registry.active_sessions()) == registered_sessions
+                assert not any(event["type"] == "session_ended" for event in owner.pending)
+            assert other_account.request(
+                MessageType.SESSION_INFO_REQUEST, {}
+            )["type"] == "session_info_response"
+            reused = requester.request(request_kind, payload)
+            assert reused["type"] == "error" and reused["payload"]["code"] == "invalid_email_code"
+        restored = ServerApplication(**args, clock=clock)
+        with local_server(restored) as restored_address, Peer(restored_address) as login:
+            denied = login.request(MessageType.LOGIN_REQUEST, {
+                "username": email, "password": password, "device_id": device,
+                "two_fa_code": factor,
+            })
+            assert denied["type"] == "error" and denied["payload"]["code"] == "invalid_credentials"
+            accepted = login.request(MessageType.LOGIN_REQUEST, {
+                "username": email if resetting else next_email,
+                "password": next_password if resetting else password,
+                "device_id": device, "two_fa_code": factor,
+            })
+            assert accepted["type"] == "login_response"
+            assert accepted["payload"]["user_id"] == owner.actor
+            login.credential, login.actor = accepted["payload"]["session_id"], owner.actor
+            assert login.request(
+                MessageType.SESSION_INFO_REQUEST, {}
+            )["type"] == "session_info_response"
+            old = login.request(
+                MessageType.SESSION_INFO_REQUEST, {}, credential=owner.credential,
+            )
+            if resetting:
+                assert old["type"] == "error" and old["payload"]["code"] == "invalid_session"
+            else:
+                assert old["type"] == "session_info_response"
+            assert asdict(restored.state.devices[device]) == previous_device
+        row = {
+            "storage": storage, "mode": mode, "concurrent_save": concurrent, "passed": True,
+            "runtime_and_durable_rollback": True, "failed_cache_registry_unchanged": True,
+            "no_failed_session_ended_event": True, "same_code_retry": True,
+            "successful_reopened_password_email_session_authority": True,
+            "boundary": ("Owned TCP/outboxes/factor clock/FakeRedis/pre-write barrier; "
+                         "reopened authority is same-process, no external delivery "
+                         "or distinct-process claim."),
+        }
+        (evidence / "verification.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
+        return row
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path)
@@ -344,6 +553,23 @@ def main():
                          "no external or distinct-process claim."),
         }, indent=2), encoding="utf-8")
         print("passed 16/16 auth persistence scenarios; original four factor cases retained")
+        email_rows = []
+        for storage in ("json", "sqlite"):
+            for mode in ("password-reset", "email-update"):
+                for concurrent in (False, True):
+                    label = mode + ("-concurrent" if concurrent else "-serial")
+                    email_rows.append(check_email_auth_persistence(
+                        storage, mode, concurrent, evidence / storage / label,
+                    ))
+                    print(f"[ok] email auth persistence {storage} {label}")
+        assert len(email_rows) == 8 and all(row["passed"] for row in email_rows)
+        (evidence / "email-verification.json").write_text(json.dumps({
+            "passed": True, "cases": email_rows,
+            "boundary": ("Eight real TCP JSON/SQLite reset/update transaction cases; "
+                         "owned outboxes/factor clock/FakeRedis/pre-write failure/barriers, "
+                         "original four factors and sixteen login/register cases kept separately."),
+        }, indent=2), encoding="utf-8")
+        print("passed 8/8 email auth persistence scenarios")
 
 
 if __name__ == '__main__':
