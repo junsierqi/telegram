@@ -289,3 +289,31 @@ separately observed slow SQLite transaction commits and three-second desktop
 response timeouts. Preserve the failed overall runs and the original intermittent
 native exit evidence; run the unchanged desktop/service overall regression on
 the current service before claiming complete integration acceptance.
+
+
+## Password authentication and concurrent snapshots
+
+Password login and registration keep their staged account, device and session
+changes inside the existing persistence guard through save or failure rollback.
+The credential-domain lock is acquired first. Existing password, required factor,
+device ownership and registration checks still precede admission. Session-cache
+publication follows successful durable persistence outside the state guard.
+This does not introduce isolation for every volatile read or another transaction
+framework, and does not change device metadata, trust or public protocol fields.
+
+Run `python scripts/validate_auth_failure_transaction.py --evidence-dir <fresh-path>`.
+The original four factor/issuer/legacy cases remain. Sixteen additional owned TCP
+cases cover JSON and SQLite, new/active/revoked devices and email registration,
+with serial and concurrent saves. A pre-write failure and event barrier are
+explicit fixtures; the unrelated thread calls the original whole-state save.
+Failed authentication must leave runtime, durable auth collections and optional
+cache unchanged. The same request then retries successfully, restores a valid
+session through a newly opened service listener, and preserves revoked old
+credentials and existing device trust/metadata. Registration reuses its delivered
+email code after the failed save and consumes it only after success.
+
+Email delivery uses an owned outbox and the optional cache uses FakeRedis in this
+validator. Reopened listeners run in the same process; independent processes and
+physical PostgreSQL have separate acceptance evidence. No client presentation
+changed. A passing focused check does not replace the current Core/desktop overall
+regressions, external delivery, platform/system/install or first-two-stage gates.
