@@ -65,7 +65,10 @@ class BusinessHoursService:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a valid business schedule and time zone.")
         week = self._normalize(request.week)
         values = {"enabled": request.enabled, "timezone": request.timezone, "week": week}
-        with self._state.account_settings_lock:
+        with (
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             current = self.get(actor)
             if not current["premium"]:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Business Hours require Premium.")
@@ -79,7 +82,7 @@ class BusinessHoursService:
             }}
             try:
                 self._state.save_runtime_state()
-            except Exception:
+            except Exception:  # noqa: BLE001 - Restore staged features for any save failure.
                 self._state.account_features[actor] = features
                 raise ServiceError(ErrorCode.UNKNOWN, "Business hours could not be saved.") from None
             return self.get(actor), True

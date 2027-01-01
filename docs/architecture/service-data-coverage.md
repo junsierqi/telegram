@@ -2756,3 +2756,28 @@ Qt-free Core and current native integration require separate evidence. No new
 policy/schema/API/framework or UI is introduced. Other save sites need individual
 investigation; complete platform/system/install and first-two-stage acceptance
 remain separate.
+
+
+## Business Hours snapshot isolation
+
+Business Hours updates acquire the existing account settings lock followed by
+`state.persistence_guard()` in one context statement. Old features, staging,
+save and rollback share that protection. Eligibility, defaults, revision/no-op/
+conflict, timezone readiness and current DST, weekly normalization, peer profile
+publication and successful-only companion events retain their original behavior.
+
+`validate_business_hours.py` preserves both original readiness and real service
+functions. Eight additional authenticated TCP JSON/SQLite enable/schedule serial/
+concurrent cases use original-style owned eligibility/fixed-clock fixtures and
+explicit pre-write faults/barriers. An independent original snapshot must wait
+through rollback. Failed full features/revision, another account and public hours
+stay unchanged after reopen; no failed event is published. Same-revision retry
+is durable, old revision conflicts, no-op saves/publishes nothing and one committed
+change reaches companion sessions. Original DST/normalization/wrap/disable/block
+and restart checks remain.
+
+These local reopens share one validation process; physical PostgreSQL, distinct
+service processes, Qt-free Core and native desktop require separate current
+evidence. Eligibility is an owned test fixture, not a purchase or real entitlement
+change. No new schema/API/policy/framework/UI or payment behavior is introduced.
+Other mutations and full platform/system/install/stage acceptance stay separate.
