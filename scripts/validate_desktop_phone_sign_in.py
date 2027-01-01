@@ -8,7 +8,9 @@ declared fixtures. No external SMS, host lock or user credential store is used.
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack, nullcontext
+import base64
+import multiprocessing
+from contextlib import ExitStack, contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -26,22 +28,70 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from scripts._desktop_runtime import require_qt_core
-from scripts.validate_connection_resume import local_server
+from scripts.validate_connection_resume import Peer, local_server
 from server.server.app import ServerApplication
-from server.server.protocol import ErrorCode, ServiceError
+from server.server.protocol import ErrorCode, MessageType, ServiceError
 from server.server.services.phone_otp import DisabledSender, MockSender
 from server.server.services.two_fa import generate_totp_code
 
 PHONE = "+15550000101"
+PHOTO_CASES = (
+    "signup-photo", "signup-photo-add-account", "signup-photo-source-cancel",
+    "signup-photo-editor-cancel", "signup-photo-color", "signup-photo-close",
+    "signup-photo-covered", "signup-photo-editor-stale", "signup-photo-upload-failure",
+    "signup-photo-upload-stale",
+)
+PHOTO_SUCCESS = set(PHOTO_CASES) - {
+    "signup-photo-close", "signup-photo-covered", "signup-photo-editor-stale",
+}
+PHOTO_SAVED = {
+    "signup-photo", "signup-photo-add-account", "signup-photo-color", "signup-photo-upload-stale",
+}
 CASES = (
     "primary", "existing", "add-account", "already-active", "slow-delivery", "two-factor", "invalid-number", "persistence-failure", "wrong-code", "expired",
     "unavailable", "delivery-failed", "resend", "cancel", "close-request", "phone-change",
     "close-verify", "stale", "covered", "endpoint-change", "lock", "controller-closed", "sync-failure",
     "signup-invalid", "signup-unicode", "signup-expired", "signup-close", "signup-back",
     "signup-stale", "signup-endpoint", "signup-covered", "signup-lock", "signup-controller-closed",
+    *PHOTO_CASES,
 )
 INTERRUPTED = {"close-verify", "stale", "covered", "endpoint-change", "lock", "controller-closed"}
 SUCCESSES = {"primary", "existing", "add-account", "two-factor", "wrong-code", "resend", "already-active", "slow-delivery", "invalid-number", "persistence-failure", "signup-invalid", "signup-unicode"}
+
+SUCCESSES |= PHOTO_SUCCESS
+
+
+def _photo_process(pipe, storage: dict[str, str]) -> None:
+    try:
+        app = ServerApplication(**storage)
+        with local_server(app) as endpoint:
+            pipe.send((endpoint, os.getpid()))
+            assert pipe.poll(30) and pipe.recv() == "stop", "Owned photo process was not stopped"
+    finally:
+        pipe.close()
+
+
+@contextmanager
+def photo_process(storage: dict[str, str]):
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe()
+    process = context.Process(target=_photo_process, args=(child, storage))
+    process.start()
+    child.close()
+    try:
+        assert parent.poll(15), "Owned photo service process failed to start"
+        endpoint, pid = parent.recv()
+        assert pid == process.pid and pid != os.getpid()
+        yield endpoint
+    finally:
+        if process.is_alive():
+            parent.send("stop")
+        process.join(8)
+        if process.is_alive():
+            process.terminate()
+            process.join(3)
+        parent.close()
+        assert process.exitcode == 0, "Owned photo service process did not exit cleanly"
 
 
 class OwnedSender(MockSender):
@@ -122,11 +172,16 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                 factor = generate_totp_code(secret, at=clock())
                 app.two_fa_service.confirm_enable(expected_user, factor)
                 factor_path.write_text(factor, encoding="ascii")
-        add_account = scenario not in ("primary", "existing", "two-factor", "already-active", "slow-delivery")
+        add_account = scenario not in ("primary", "existing", "two-factor", "already-active", "slow-delivery", "signup-photo")
         config = {"case": scenario, "add_account": add_account, "calling_code": "+1",
                   "number": "5550000101", "code_path": str(code_path),
                   "factor_path": str(factor_path), "wrong_factor_path": str(wrong_factor_path), "expected_user": expected_user}
         config["signup_expected"] = scenario not in ("existing", "two-factor")
+        config["choose_photo"] = scenario in PHOTO_CASES or scenario in (
+            "signup-back", "signup-stale", "signup-lock", "signup-expired")
+        config["photo_expected"] = scenario in PHOTO_SAVED
+        previous_avatars = {uid: user.avatar_attachment_id for uid, user in app.state.users.items()}
+        photo_requests = []
         if scenario == "signup-unicode":
             config.update(signup_first="\U0001f642" * 64, signup_last="\U0001f680" * 64)
         (capture / "phone-sign-in-input.json").write_text(json.dumps(config), encoding="utf-8")
@@ -154,7 +209,16 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                     correlation_id=message["correlation_id"], session_id=message["session_id"],
                     actor_user_id=message["actor_user_id"],
                     message=ServiceError(ErrorCode.UNKNOWN, "Owned phone synchronization failed. Try again."))
-            if (scenario == "persistence-failure" and kind == "phone_otp_verify_request"
+            if kind == "avatar_upload_request":
+                phone_owner = app.phone_otp_service._phone_user(PHONE)
+                assert phone_owner is not None and message["actor_user_id"] == phone_owner.user_id
+                photo_requests.append(message["actor_user_id"])
+            if scenario == "signup-photo-upload-failure" and kind == "avatar_upload_request":
+                with patch.object(app.state, "_write_runtime_state", side_effect=OSError("Owned photo write failure")):
+                    response = dispatch(message, **kwargs)
+                assert response["type"] == "error"
+                assert not app.state.users[message["actor_user_id"]].avatar_attachment_id
+            elif (scenario == "persistence-failure" and kind == "phone_otp_verify_request"
                     and message.get("payload", {}).get("first_name") is not None and not persistence_failed):
                 persistence_failed = True
                 before = {name: set(getattr(app.state, name)) for name in ("users", "devices", "sessions")}
@@ -219,6 +283,11 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                 if session_id in issued_sessions and session_id not in app.state.sessions:
                     revoked_sessions.add(session_id)
                     (capture / "phone-credential-revoked").write_text("ready", encoding="ascii")
+            if scenario == "signup-photo-upload-stale" and kind == "avatar_upload_request":
+                assert response["type"] == "avatar_upload_response"
+                held.append("photo-after-authenticated-durable-commit")
+                release("phone-photo-held")
+                (capture / "phone-photo-replied").write_text("ready", encoding="ascii")
             return response
 
         app.dispatch = controlled_dispatch
@@ -253,6 +322,9 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
             assert (capture / "phone-ui-complete").exists()
             assert requests and not any(app.state.users[row.user_id].username == "phone:" + PHONE
                                         for sid, row in app.state.sessions.items() if sid in revoked_sessions)
+            for uid, avatar in previous_avatars.items():
+                assert app.state.users[uid].avatar_attachment_id == avatar, "Signup photo changed a previous account"
+            assert len(photo_requests) == int(scenario in PHOTO_SAVED or scenario == "signup-photo-upload-failure")
             successful = scenario in SUCCESSES
             active_phone_sessions = set(issued_sessions) & set(app.state.sessions)
             assert len(active_phone_sessions) == int(successful)
@@ -270,6 +342,24 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, scenario: str, theme: str
                 fresh = ServerApplication(**storage, phone_otp_sender=MockSender(), clock=clock)
                 assert fresh.state.sessions[session_id].user_id == owner
                 assert fresh.state.devices[fresh.state.sessions[session_id].device_id].user_id == owner
+                if scenario in PHOTO_SUCCESS:
+                    avatar = app.state.users[owner].avatar_attachment_id
+                    assert bool(avatar) == config["photo_expected"]
+                    expected_bytes = base64.b64decode(app.state.avatar_blobs[avatar].content_b64) if avatar else b""
+                    with photo_process(storage) as photo_endpoint, Peer(photo_endpoint) as peer:
+                        peer.credential, peer.actor = session_id, owner
+                        profile = peer.request(MessageType.PROFILE_GET_REQUEST, {})
+                        assert profile["type"] == "profile_response"
+                        assert profile["payload"]["avatar_attachment_id"] == avatar
+                        if avatar:
+                            fetched = peer.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": avatar})
+                            assert fetched["type"] == "attachment_fetch_response"
+                            assert base64.b64decode(fetched["payload"]["content_b64"]) == expected_bytes
+                    (evidence / "photo-process-reload.json").write_text(json.dumps({
+                        "passed": True, "storage": storage_kind, "separate_process": True,
+                        "image_sha256": hashlib.sha256(expected_bytes).hexdigest() if avatar else "",
+                        "boundary": "New process loads the actual durable store; real TCP saved-session profile/image query. No external SMS or physical PostgreSQL claim.",
+                    }, indent=2), encoding="utf-8")
                 config.update(case="restart", expected_user=owner)
                 (capture / "phone-sign-in-input.json").write_text(json.dumps(config), encoding="utf-8")
                 restarted = subprocess.run(command, cwd=ROOT, env=env, text=True, encoding="utf-8", errors="replace",

@@ -102,6 +102,7 @@
 #include "app_desktop/media/native_attachment_content.h"
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/phone_sign_in_controller.h"
+#include "app_desktop/accounts/signup_photo_button.h"
 #include "app_desktop/proxy/connection_policy.h"
 #include "app_desktop/tests/proxy_runtime_smoke.h"
 #include "app_desktop/accounts/account_registry.h"
@@ -22036,7 +22037,7 @@ protected:
         secondary_sign_in_->sign_in(std::move(request), std::move(ui));
     }
 
-    bool activate_secondary_account(std::unique_ptr<desktop_ui::PreparedAccountSession> prepared) {
+    bool activate_secondary_account(std::unique_ptr<desktop_ui::PreparedAccountSession> prepared, QImage signup_photo = {}) {
         if (account_sign_out_pending() || !prepared || !prepared->can_activate() || local_desktop_locked_) {
             return false;
         }
@@ -22051,7 +22052,7 @@ protected:
             return false;
         }
         if (auto* existing = account_window(account_runtime_key(activation)); existing && existing != this) {
-            const bool activated = existing->activate_secondary_account(std::move(prepared));
+            const bool activated = existing->activate_secondary_account(std::move(prepared), std::move(signup_photo));
             if (activated) {
                 if (login_dialog_) {
                     login_dialog_->setProperty("secondaryAccountActivated", true);
@@ -22072,7 +22073,14 @@ protected:
         active_prepared_session_.reset();
         active_prepared_session_ = std::move(prepared);
         apply_account_connection_fields(activation);
+        const auto photo_provider = activation.provider;
+        const auto photo_actor = activation.authentication.user_id;
+        const bool new_account = activation.authentication.new_account;
         activate_authenticated_account(std::move(activation));
+        if (new_account && !signup_photo.isNull() && client_ == photo_provider &&
+            store_.current_user_id() == photo_actor) {
+            upload_signup_photo(std::move(signup_photo));
+        }
         if (!active_prepared_session_) {
             return true;
         }
@@ -22160,6 +22168,10 @@ protected:
             QPointer<desktop_ui::PhoneSignInController> controller;
             QPointer<NativeIntroStepPage> phone_page, code_page, factor_page, profile_page;
             QPointer<NativeCountryButton> country;
+            QPointer<desktop_ui::SignupPhotoButton> photo;
+            QPointer<QDialog> photo_editor;
+            std::function<bool()> request_current;
+            quint64 photo_generation = 0;
             QPointer<QLineEdit> calling_code;
             QPointer<NativePhonePartInput> number;
             QPointer<NativeCodeInput> code;
@@ -22331,14 +22343,23 @@ protected:
         auto* last_name = make_name("projectPhoneLastName", "Last name (optional)");
         state->first_name = first_name;
         state->last_name = last_name;
+        auto* photo = new desktop_ui::SignupPhotoButton(
+            native_resolved_color("activeButtonBg", QColor("#40a7e3")),
+            native_resolved_color("activeButtonBgOver", QColor("#3d9dd1")),
+            native_resolved_color("activeButtonFg", Qt::white), profile_page);
+        photo->setObjectName("projectPhoneSignupPhoto");
+        state->photo = photo;
         QWidget::setTabOrder(first_name, last_name);
         auto* finish = new NativeIntroNextButton("Finish", profile_page);
         finish->setObjectName("projectPhoneFinish");
         state->finish = finish;
+        QWidget::setTabOrder(last_name, photo);
+        QWidget::setTabOrder(photo, finish);
         profile_page->setContentGeometryHandler(
-            [profile_heading, profile_copy, first_name, last_name, finish](int left, int top) {
+            [profile_heading, profile_copy, first_name, last_name, photo, finish](int left, int top) {
                 profile_heading->setGeometry(left + 6, top + 1, 300, 24);
                 profile_copy->setGeometry(left + 6, top + 34, 300, 40);
+                photo->move(left + 300 - photo->width(), top + 10);
                 first_name->move(left, top + 96);
                 last_name->move(left, top + 163);
                 finish->setGeometry(left, top + 266, 300, 42);
@@ -22365,13 +22386,26 @@ protected:
             for (auto* widget : QList<QWidget*>{
                      state->country.data(), state->calling_code.data(), state->number.data(), state->request.data(),
                      state->code.data(), state->verify.data(), state->factor.data(), state->factor_verify.data(),
-                     state->resend.data(), state->first_name.data(), state->last_name.data(), state->finish.data()}) {
+                     state->resend.data(), state->first_name.data(), state->last_name.data(), state->photo.data(), state->finish.data()}) {
                 if (widget) {
                     widget->setEnabled(enabled);
                 }
             }
         };
-        const auto reset = [state, is_phone_route, set_enabled] {
+        const auto clear_photo = [state] {
+            ++state->photo_generation;
+            state->request_current = {};
+            const auto editor = state->photo_editor;
+            state->photo_editor = nullptr;
+            if (editor) {
+                editor->reject();
+            }
+            if (state->photo) {
+                state->photo->set_photo({});
+            }
+        };
+        const auto reset = [state, is_phone_route, set_enabled, clear_photo] {
+            clear_photo();
             if (state->controller) {
                 state->controller->cancel();
             }
@@ -22432,18 +22466,32 @@ protected:
             request.device_id = account_device_id(phone, str(expected_device), true);
             request.authentication_kind = desktop_ui::AccountAuthenticationKind::PhoneOtp;
             desktop_ui::PhoneSignInUi ui;
-            ui.current = [owner, state, host, port, device, phone, canonical_phone, context_current, expected_host,
-                          expected_port, expected_device, expected_tls, expected_insecure, proxy_generation,
-                          is_phone_route] {
-                return owner && !owner->shutting_down_ && !owner->connecting_ && !owner->local_desktop_locked_ &&
-                       state->dialog && state->dialog->isVisible() && state->controller &&
-                       owner->login_dialog_ == state->dialog && context_current() && is_phone_route() &&
-                       owner->modal_host_ && owner->modal_host_->activeDialog() == state->dialog && host && port &&
-                       device && host->text().trimmed() == expected_host && port->value() == expected_port &&
+            const std::weak_ptr<PhoneSurface> weak_state = state;
+            state->request_current = [owner, weak_state, context_current, phone, host, port,
+                                      device, expected_host, expected_port, expected_device, expected_tls,
+                                      expected_insecure, proxy_generation] {
+                const auto state = weak_state.lock();
+                if (!state || !state->calling_code || !state->number || !state->tabs) {
+                    return false;
+                }
+                auto current_phone = state->calling_code->text() + state->number->text();
+                current_phone.remove(QRegularExpression("[^0-9]"));
+                const auto index = state->tabs->currentIndex();
+                const bool phone_route = index == state->phone_index || index == state->code_index ||
+                                         index == state->factor_index || index == state->profile_index;
+                return owner && !owner->shutting_down_ && !owner->connecting_ &&
+                       !owner->local_desktop_locked_ && state->dialog && state->dialog->isVisible() &&
+                       state->controller && owner->login_dialog_ == state->dialog && context_current() &&
+                       phone_route && owner->modal_host_ && host && port && device &&
+                       host->text().trimmed() == expected_host && port->value() == expected_port &&
                        device->text() == expected_device && owner->tls_->isChecked() == expected_tls &&
                        owner->tls_insecure_->isChecked() == expected_insecure &&
                        owner->account_domain()->proxy_reconnect_generation_ == proxy_generation &&
-                       canonical_phone() == phone;
+                       "+" + current_phone == phone;
+            };
+            ui.current = [owner, state] {
+                return state->request_current && state->request_current() && owner->modal_host_ &&
+                       owner->modal_host_->activeDialog() == state->dialog;
             };
             ui.changed = [state, current = ui.current, set_enabled](const desktop_ui::PhoneSignInProgress& progress) {
                 if (!current()) {
@@ -22461,6 +22509,9 @@ protected:
                                    : progress.step == desktop_ui::PhoneSignInStep::Code         ? state->code_index
                                    : progress.step == desktop_ui::PhoneSignInStep::SecondFactor ? state->factor_index
                                                                                                 : state->profile_index;
+                if (progress.step != desktop_ui::PhoneSignInStep::Profile) {
+                    state->photo->set_photo({});
+                }
                 state->tabs->goReplace(index);
                 for (auto* page : {state->phone_page.data(), state->code_page.data(), state->factor_page.data(),
                                    state->profile_page.data()}) {
@@ -22503,7 +22554,7 @@ protected:
                     page->showError("This account is already signed in. Choose it from the menu.");
                     return;
                 }
-                if (!owner->activate_secondary_account(std::move(prepared)) && state->dialog) {
+                if (!owner->activate_secondary_account(std::move(prepared), state->photo->photo()) && state->dialog) {
                     state->dialog->setProperty("phoneSignInError", "account_capacity_busy");
                     auto* page = static_cast<NativeIntroStepPage*>(state->tabs->currentWidget());
                     page->showError("Accounts are busy. Wait for a logout to finish, then try again.");
@@ -22513,6 +22564,42 @@ protected:
             state->factor->clear();
             state->controller->request_code(std::move(request), std::move(ui));
         };
+        connect(photo, &QAbstractButton::clicked, dialog, [owner, state] {
+            if (!owner || !state->request_current || !state->request_current() ||
+                owner->modal_host_->activeDialog() != state->dialog || state->controller->progress().working ||
+                state->controller->progress().step != desktop_ui::PhoneSignInStep::Profile) {
+                return;
+            }
+            const auto generation = ++state->photo_generation;
+            owner->show_photo_selection(state->dialog, {}, "Save Photo", true,
+                [owner, state, generation](QImage image) {
+                    if (state->photo_generation == generation && state->request_current &&
+                        state->request_current() && state->photo_editor &&
+                        owner->modal_host_->activeDialog() == state->photo_editor && !image.isNull()) {
+                        state->photo->set_photo(std::move(image));
+                    }
+                }, false, [state, generation](QDialog* editor) {
+                    if (state->photo_generation != generation || !state->request_current ||
+                        !state->request_current()) {
+                        return false;
+                    }
+                    state->photo_editor = editor;
+                    state->photo->setEnabled(false);
+                    state->finish->setEnabled(false);
+                    connect(editor, &QDialog::finished, state->dialog, [state, generation] {
+                        if (state->photo_generation != generation) {
+                            return;
+                        }
+                        state->photo_editor = nullptr;
+                        if (state->request_current && state->request_current() &&
+                            !state->controller->progress().working) {
+                            state->photo->setEnabled(true);
+                            state->finish->setEnabled(true);
+                        }
+                    });
+                    return true;
+                });
+        });
         connect(entry, &QPushButton::clicked, dialog, [owner, state, account_status, context_current] {
             if (!owner || owner->connecting_ || !context_current()) {
                 return;
@@ -22587,8 +22674,9 @@ protected:
         connect(port, &QSpinBox::valueChanged, dialog, reset);
         connect(tls_, &QCheckBox::toggled, dialog, reset);
         connect(tls_insecure_, &QCheckBox::toggled, dialog, reset);
-        connect(tabs, &QTabWidget::currentChanged, dialog, [state, is_phone_route] {
+        connect(tabs, &QTabWidget::currentChanged, dialog, [state, is_phone_route, clear_photo] {
             if (!is_phone_route()) {
+                clear_photo();
                 if (state->controller) {
                     state->controller->cancel();
                 }
@@ -22611,7 +22699,8 @@ protected:
                 state->tabs->goBack();
             }
         };
-        connect(dialog, &QDialog::finished, dialog, [state] {
+        connect(dialog, &QDialog::finished, dialog, [state, clear_photo] {
+            clear_photo();
             if (state->controller) {
                 state->controller->cancel();
             }
@@ -24466,7 +24555,7 @@ protected:
         }
     }
 
-    void open_native_photo_editor(QWidget* owner,QImage image,const QString& about,const QString& confirm,bool canApply,std::function<void(QImage)> done,bool richAbout=false,bool rectangular=false,QSize exactSize={}) {
+    void open_native_photo_editor(QWidget* owner,QImage image,const QString& about,const QString& confirm,bool canApply,std::function<void(QImage)> done,bool richAbout=false,bool rectangular=false,QSize exactSize={},std::function<bool(QDialog*)> opened={}) {
         const QPointer<QWidget> ownerGuard(owner); const auto provider=client_; const auto generation=session_generation_; image=rectangular?NativePhotoEditor::prepareMediaImage(std::move(image)):NativePhotoEditor::prepareImage(std::move(image)); if(!ownerGuard || image.isNull()) return;
         auto* dialog=new QDialog(this); dialog->setObjectName("photoEditorModal"); dialog->setProperty("layerBackdrop",true); dialog->setAttribute(Qt::WA_DeleteOnClose);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
@@ -24506,10 +24595,11 @@ protected:
             dialog->setProperty("applying",true); if(done && !result.isNull()) done(std::move(result)); if(dialog) dialog->accept();
         });
         if(auto* ownerDialog=qobject_cast<QDialog*>(owner)) QObject::connect(ownerDialog,&QDialog::finished,dialog,&QDialog::reject);
+        if(opened && !opened(dialog)) { dialog->deleteLater(); return; }
         present_dialog(dialog); editor->setFocus(Qt::OtherFocusReason);
     }
 
-    void show_photo_selection(QWidget* owner,const QString& about,const QString& confirm,bool canApply,std::function<void(QImage)> done,bool richAbout=false) {
+    void show_photo_selection(QWidget* owner,const QString& about,const QString& confirm,bool canApply,std::function<void(QImage)> done,bool richAbout=false,std::function<bool(QDialog*)> opened={}) {
         const QPointer<QWidget> ownerGuard(owner); const auto provider=client_; const auto generation=session_generation_;
         enum class Choice { None,File,Clipboard }; auto choice=Choice::None;
         QImage clipboard; if(const auto* mime=QApplication::clipboard()->mimeData(); mime && mime->hasImage()) clipboard=QApplication::clipboard()->image();
@@ -24530,7 +24620,7 @@ protected:
         }
         image=NativePhotoEditor::prepareImage(std::move(image));
         if(image.isNull()) { show_warning(this,"Photo","Sorry, Telegram can't process that type of image."); return; }
-        open_native_photo_editor(owner,std::move(image),about,confirm,canApply,std::move(done),richAbout);
+        open_native_photo_editor(owner,std::move(image),about,confirm,canApply,std::move(done),richAbout,false,{},std::move(opened));
     }
 
     std::function<bool()> own_photo_context(QDialog* page) {
@@ -27294,6 +27384,48 @@ protected:
 
     bool uses_project_backend() const {
         return client_ && client_->is_connected() && args_.backend_provider=="project" && !desktop_ui::is_preview_backend(*client_);
+    }
+
+    void upload_signup_photo(QImage image) {
+        if (image.isNull() || !uses_project_backend()) {
+            return;
+        }
+        image = image.scaled(512, 512, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) {
+            setProperty("signupPhotoUploadState", "failed");
+            show_native_toast("Could not prepare your profile photo. You can retry from Settings.");
+            return;
+        }
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto revision = ++project_profile_photo_revision_;
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto current = [owner, provider, generation, actor, scope] {
+            return owner && !owner->shutting_down_ && !owner->presentation_closed_ &&
+                   owner->client_ == provider && owner->session_generation_ == generation &&
+                   owner->store_.current_user_id() == actor && owner->store_.account_scope() == scope;
+        };
+        setProperty("signupPhotoUploadState", "uploading");
+        run_project_widget_task(this, current,
+            [content = bytes.toStdString()](auto& backend) { return backend.upload_avatar({}, content); },
+            [this, provider, generation, actor, scope, revision, image = std::move(image)](const auto& result) {
+                if (revision != project_profile_photo_revision_) {
+                    refresh_project_own_photo();
+                    return;
+                }
+                if (!result.ok || result.attachment_id.empty()) {
+                    setProperty("signupPhotoUploadState", "failed");
+                    show_native_toast("Could not save your profile photo. You can retry from Settings.");
+                    return;
+                }
+                setProperty("signupPhotoUploadState", "saved");
+                own_photo_preview_ = {image, provider, generation, actor, scope};
+                refresh_own_photo_preview();
+            });
     }
 
     void save_project_avatar(QDialog* page, const std::string& id, QImage image) {

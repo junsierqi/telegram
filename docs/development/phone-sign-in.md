@@ -74,8 +74,37 @@ naturally; capture readiness does not disable motion or change product styling. 
 builds, affected original light/dark frames, PostgreSQL and original overall
 regressions need separate recorded results.
 
-Optional signup photo, complete onboarding, genuine external delivery, QR,
+Signup photo selection/upload still requires its separately recorded current
+acceptance; complete onboarding, genuine external delivery, QR,
 independent macOS execution, system integration, installers and final overall
 stage acceptance remain separate. Payment is retained and its acceptance is
 skipped until the other desktop/Python work is complete; mobile and Wallet follow
 the agreed later discussion order.
+
+## Optional signup photo
+
+The optional native photo button uses the pinned 72-pixel geometry and existing
+photo chooser/editor. Before Finish, its chosen image is local to the current
+phone surface. Back, close or invalidation clears it without uploading. Only the
+registered editor may Apply a local draft. Selection runs on the idle Profile
+step; the existing working-only authentication timer stays unchanged, so the
+editor and its existing color child need no timer exception. Arbitrary layers,
+lock and stale account/endpoint contexts retain their submission guards. Finish
+remains unavailable while editing.
+
+The prepared session carries no new upload protocol or pending-account state.
+The image is captured before the login surface closes and forwarded to the
+actual adopted account window. Only a genuine new-account response starts the
+existing authenticated avatar upload, using the adopted provider. The existing
+Python avatar/profile-photo authority owns bytes, permissions, history and
+persistence. Late callbacks check the account, provider, generation, scope and
+photo revision before updating the current view. Upload failure reports that the
+photo could not be saved; the successfully created account remains usable and
+the existing Settings photo workflow remains available.
+
+The pinned signup widget presents a photo chooser but its completion call does
+not forward that selection. Its generic session creation supports a photo and
+uploads after creation. This project implements the real chosen-image outcome
+through its existing authenticated API; it does not claim the omitted pinned
+call already implements that outcome. Current source-bound runtime, lifecycle,
+durability, original regression and page evidence are required separately.

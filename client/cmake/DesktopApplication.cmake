@@ -56,7 +56,9 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/label_palette_probe.h")
 target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/phone_sign_in_smoke.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/phone_sign_in_smoke.h")
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/phone_sign_in_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/accounts/signup_photo_button.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/accounts/signup_photo_button.h")
 if(WIN32)
     target_compile_definitions(app_desktop PRIVATE NOMINMAX)
 endif()

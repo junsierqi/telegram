@@ -1,8 +1,16 @@
 #include "app_desktop/tests/phone_sign_in_smoke.h"
 #include "app_desktop/accounts/phone_sign_in_controller.h"
+#include "app_desktop/accounts/signup_photo_button.h"
 #include "app_desktop/desktop_widgets.h"
 
 #include <QApplication>
+#include <QClipboard>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QMimeData>
+#include <QPainter>
+#include <QScopeGuard>
+#include <QTimer>
 #include <QAbstractButton>
 #include <QDialog>
 #include <QDir>
@@ -65,7 +73,8 @@ void verify_phone_sign_in(const PhoneSignInSmokeActions& actions) {
                     for (auto* animation : target->findChildren<QVariantAnimation*>()) {
                         const auto name = animation->objectName();
                         if ((name == "nativePlaceholderAnimation" || name == "nativeFieldFocusAnimation" ||
-                             name == "nativeFieldBorderAnimation" || name == "nativeFieldErrorAnimation") &&
+                             name == "nativeFieldBorderAnimation" || name == "nativeFieldErrorAnimation" ||
+                             name == "phoneSignupPhotoMotion") &&
                             animation->state() != QAbstractAnimation::Stopped) {
                             return false;
                         }
@@ -94,11 +103,28 @@ void verify_phone_sign_in(const PhoneSignInSmokeActions& actions) {
         require(wait_for([&] { return QFile::exists(folder.filePath(name)); }, 25000),
                 "Owned phone service marker was not observed");
     };
+    const auto verify_photo = [&] {
+        const auto profile = actions.client()->profile_get();
+        require(profile.ok && profile.user_id == actions.current_user(), "Photo profile has the wrong owner");
+        if (!config["photo_expected"].toBool()) {
+            require(profile.avatar_attachment_id.empty(), "Canceled or failed signup photo was saved");
+            return;
+        }
+        require(!profile.avatar_attachment_id.empty(), "Chosen signup photo was not saved");
+        const auto fetched = actions.client()->fetch_attachment(profile.avatar_attachment_id);
+        require(fetched.ok, "Authenticated new owner could not fetch the signup photo");
+        const auto image = QImage::fromData(QByteArray::fromStdString(fetched.content), "PNG");
+        require(image.size() == QSize(512, 512) && image.pixelColor(256, 256) == QColor("#15a392"),
+                "Saved signup photo differs from the actual edited image");
+    };
     if (scenario == "restart") {
         actions.restore_saved();
         require(wait_for([&] { return actions.current_user() == expected_user && actions.client()->is_connected(); }),
                 "Saved phone account did not resume through the actual account runtime");
         require(actions.client()->conversation_sync().ok, "Restored phone account did not authorize sync");
+        if (config["choose_photo"].toBool()) {
+            verify_photo();
+        }
         marker("phone-restart-complete");
         return;
     }
@@ -267,6 +293,155 @@ void verify_phone_sign_in(const PhoneSignInSmokeActions& actions) {
                 "Signup adopted an owner early or broke native name geometry");
         capture(page, "phone-signup");
         marker("phone-signup-ready");
+        auto* photo = dynamic_cast<SignupPhotoButton*>(page->findChild<QAbstractButton*>("projectPhoneSignupPhoto"));
+        require(photo && photo->size() == QSize(72, 72) && photo->x() == finish->x() + 228 &&
+                    photo->y() + 86 == first->y() && !photo->accessibleName().isEmpty(),
+                "Signup photo does not use source geometry or accessibility");
+        const auto empty_photo = photo->grab().toImage();
+        const auto ratio = empty_photo.devicePixelRatio();
+        int camera_pixels = 0;
+        // The camera lies wholly inside this circle-interior rectangle;
+        // the surrounding page cannot satisfy the foreground witness.
+        for (int y = int(23 * ratio); y < int(49 * ratio); ++y) {
+            for (int x = int(21 * ratio); x < int(51 * ratio); ++x) {
+                const auto pixel = empty_photo.pixelColor(x, y);
+                camera_pixels += pixel.red() > 230 && pixel.green() > 230 && pixel.blue() > 230;
+            }
+        }
+        require(camera_pixels > 12, "Native signup photo camera glyph is missing");
+        if (config["choose_photo"].toBool()) {
+            bool menu_seen = false;
+            bool paste_seen = false;
+            {
+                auto* clipboard = QApplication::clipboard();
+                auto saved = std::make_unique<QMimeData>();
+                if (const auto* original_mime = clipboard->mimeData()) {
+                    for (const auto& format : original_mime->formats()) {
+                        saved->setData(format, original_mime->data(format));
+                    }
+                    if (original_mime->hasImage()) {
+                        saved->setImageData(original_mime->imageData());
+                    }
+                }
+                const auto restore = qScopeGuard([clipboard, saved = saved.release()] { clipboard->setMimeData(saved); });
+                QImage fixture(160, 120, QImage::Format_ARGB32);
+                fixture.fill(QColor("#15a392"));
+                QPainter painter(&fixture);
+                painter.fillRect(0, 0, 20, 120, QColor("#bc2941"));
+                painter.end();
+                clipboard->setImage(fixture);
+                QTimer::singleShot(0, page, [&] {
+                    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                    if (!menu) {
+                        return;
+                    }
+                    QAction* paste = nullptr;
+                    for (auto* action : menu->actions()) {
+                        menu_seen |= action->text() == "Choose Photo" && !action->icon().isNull();
+                        if (action->text() == "Paste from Clipboard") {
+                            paste = action;
+                            paste_seen = !action->icon().isNull();
+                        }
+                    }
+                    capture(menu, "phone-signup-photo-source");
+                    menu->close();
+                    if (paste && scenario != "signup-photo-source-cancel") {
+                        paste->trigger();
+                    }
+                });
+                if (scenario == "signup-photo") {
+                    photo->setFocus();
+                    QKeyEvent key(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                    QCoreApplication::sendEvent(photo, &key);
+                } else {
+                    photo->click();
+                }
+            }
+            require(menu_seen && paste_seen, "Real native photo source menu was not offered");
+            if (scenario == "signup-photo-source-cancel") {
+                require(actions.active_dialog() == page && photo->photo().isNull() && finish->isEnabled(),
+                        "Canceled source menu changed the signup photo or disabled Finish");
+            } else {
+                QPointer<QDialog> editor;
+                require(wait_for([&] {
+                            editor = actions.active_dialog();
+                            return editor && editor->objectName() == "photoEditorModal" && editor->isVisible();
+                        }), "Actual signup photo editor is missing");
+                require(!finish->isEnabled() && !photo->isEnabled() && unchanged(),
+                        "Photo editor allowed premature Finish or changed account");
+                auto* apply = editor->findChild<QAbstractButton*>("photoEditorApply");
+                auto* cancel = editor->findChild<QAbstractButton*>("photoEditorCancel");
+                auto* rotate = editor->findChild<QAbstractButton*>("photoEditorRotate");
+                auto* flip = editor->findChild<QAbstractButton*>("photoEditorFlip");
+                require(apply && cancel && rotate && flip, "Native crop actions are missing");
+                rotate->click();
+                flip->click();
+                capture(editor, "phone-signup-photo-crop");
+                if (scenario == "signup-photo-color") {
+                    auto* paint = editor->findChild<QAbstractButton*>("photoEditorPaint");
+                    auto* color = editor->findChild<QAbstractButton*>("photoEditorColor");
+                    auto* plus = editor->findChild<QAbstractButton*>("photoEditorPalettePlus");
+                    require(paint && color && plus, "Owned photo color controls are missing");
+                    paint->click();
+                    require(wait_for([&] { return color->isVisible(); }), "Photo paint tools did not arrive");
+                    color->click();
+                    require(wait_for([&] { return plus->isVisible(); }), "Photo palette did not arrive");
+                    plus->click();
+                    QPointer<QDialog> child;
+                    require(wait_for([&] {
+                                child = actions.active_dialog();
+                                return child && child->objectName() == "photoColorModal";
+                            }), "Actual owned photo color editor did not open");
+                    require(!finish->isEnabled() && unchanged(), "Color child enabled signup or changed owner");
+                    capture(child, "phone-signup-photo-color");
+                    auto* cancel_color = child->findChild<QAbstractButton*>("photoColorCancel");
+                    require(cancel_color, "Photo color Cancel is missing");
+                    cancel_color->click();
+                    require(wait_for([&] { return actions.active_dialog() == editor; }),
+                            "Color child did not restore its editor");
+                    auto* done_paint = editor->findChild<QAbstractButton*>("photoEditorPaintDone");
+                    require(done_paint, "Photo paint Done is missing");
+                    done_paint->click();
+                    require(wait_for([&] { return apply->isVisible(); }), "Photo crop controls did not return");
+                }
+                if (scenario == "signup-photo-editor-stale" || scenario == "signup-photo-covered") {
+                    QPointer<QDialog> cover;
+                    if (scenario == "signup-photo-editor-stale") {
+                        actions.invalidate();
+                    } else {
+                        cover = actions.cover();
+                    }
+                    apply->click();
+                    require(photo->photo().isNull() && unchanged(), "Stale or covered editor applied a signup draft");
+                    if (cover) {
+                        cover->reject();
+                    }
+                    if (editor) {
+                        editor->reject();
+                    }
+                    page->reject();
+                    marker("phone-ui-complete");
+                    return false;
+                }
+                if (scenario == "signup-photo-editor-cancel") {
+                    cancel->click();
+                } else {
+                    apply->click();
+                }
+                require(wait_for([&] { return actions.active_dialog() == page && finish->isEnabled(); }),
+                        "Photo editor did not restore the same live signup");
+                require(photo->photo().isNull() == (scenario == "signup-photo-editor-cancel"),
+                        "Photo Apply/Cancel did not preserve its local draft semantics");
+                capture(page, "phone-signup-photo-selected");
+                if (scenario == "signup-photo-close") {
+                    page->reject();
+                    require(unchanged(), "Closing selected photo signup changed the current account");
+                    marker("phone-ui-complete");
+                    return false;
+                }
+            }
+        }
+
         if (scenario == "signup-close" || scenario == "signup-back" || scenario == "signup-stale" ||
             scenario == "signup-endpoint" || scenario == "signup-covered" || scenario == "signup-lock" ||
             scenario == "signup-controller-closed") {
@@ -280,6 +455,7 @@ void verify_phone_sign_in(const PhoneSignInSmokeActions& actions) {
                 require(
                     wait_for([&] { return number->isVisible() && first->text().isEmpty() && code->code().isEmpty(); }),
                     "Signup Back did not clear credentials and restore phone entry");
+                require(photo->photo().isNull(), "Signup Back retained the selected photo draft");
             } else {
                 if (scenario == "signup-stale") {
                     actions.invalidate();
@@ -469,6 +645,35 @@ void verify_phone_sign_in(const PhoneSignInSmokeActions& actions) {
                 25000),
             "Real phone account did not reach the authenticated desktop");
     require(wait_for([&] { return !page; }), "Completed phone surface was not released");
+    if (config["choose_photo"].toBool()) {
+        if (scenario == "signup-photo-upload-stale") {
+            wait_marker("phone-photo-held");
+            actions.invalidate();
+            marker("phone-release");
+            wait_marker("phone-photo-replied");
+            require(actions.client()->profile_get().ok, "Held signup photo lost its authenticated owner");
+            qApp->processEvents();
+            require(actions.host->property("signupPhotoUploadState").toString() != "saved",
+                    "Late signup photo result updated a stale generation");
+        } else if (scenario == "signup-photo-upload-failure") {
+            require(wait_for([&] {
+                        return actions.host->property("signupPhotoUploadState").toString() == "failed";
+                    }), "Signup photo upload failure was not reported");
+            require(wait_for([&] {
+                        auto* toast = actions.host->findChild<QLabel*>("nativeToast");
+                        const auto* opacity = toast
+                            ? qobject_cast<QGraphicsOpacityEffect*>(toast->graphicsEffect()) : nullptr;
+                        return toast && toast->isVisible() && opacity && opacity->opacity() >= 0.99 &&
+                               toast->text() == "Could not save your profile photo. You can retry from Settings.";
+                    }), "Signup photo failure did not show the actual readable native toast");
+            capture(actions.host, "phone-signup-photo-upload-error");
+        } else if (config["photo_expected"].toBool()) {
+            require(wait_for([&] {
+                        return actions.host->property("signupPhotoUploadState").toString() == "saved";
+                    }), "Real signup photo upload did not complete");
+        }
+        verify_photo();
+    }
     require(actions.client()->conversation_sync().ok, "Admitted phone account did not authorize sync");
     QFile summary(folder.filePath("phone-ui-result.json"));
     require(summary.open(QIODevice::WriteOnly), "Phone UI result cannot be saved");
