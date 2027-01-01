@@ -13,7 +13,9 @@
 #include <QThread>
 
 #include <iostream>
+#include <set>
 #include <stdexcept>
+#include <string>
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -105,17 +107,50 @@ void verify_conference_switch(const CallReplacementSmokeActions& actions, const 
     const auto owner_joined = actions.peer->join_conference(origin.conference_id, origin.link_token);
     require(owner_joined.ok, "The old conference owner could not join its peer");
     bool peer_ready = false;
+    bool recovering = false;
+    bool recovery_ready_observed = false;
     QByteArray received_by_peer;
     NativeConferenceMedia peer_media;
-    peer_media.peer_status_changed = [&](const std::string&, const QString& status) { peer_ready = status == "Connected"; };
+    peer_media.peer_status_changed = [&](const std::string&, const QString& status) {
+        peer_ready = status == "Connected";
+        if (recovering && peer_ready) {
+            std::cout << "[conference-recovery] peer_connected=1\n";
+        }
+    };
     peer_media.audio_received = [&](const std::string&, QByteArray bytes) { received_by_peer = std::move(bytes); };
     const auto routes = actions.peer->conference_media_rendezvous(origin.conference_id);
     require(routes.ok && peer_media.start(routes, {}, {}, true), "The real old conference peer media did not start");
     peer_media.set_camera(true);
+    std::set<std::string> peer_route_ids;
+    for (const auto& peer : routes.peers) {
+        peer_route_ids.insert(peer.route.call_id);
+    }
     const auto ready = [&] {
+        // Exercise the valid ordering where the owner reconnects before its peer.
+        if (recovering && (!old_window || old_window->property("conferenceConnectedPeers").toInt() != 1)) {
+            return false;
+        }
         const auto current = actions.peer->conference_media_rendezvous(origin.conference_id);
-        return current.ok && peer_media.update_peers(current) && peer_ready && old_window
+        if (!current.ok) {
+            return false;
+        }
+        std::set<std::string> next_routes;
+        for (const auto& peer : current.peers) {
+            next_routes.insert(peer.route.call_id);
+        }
+        if (next_routes != peer_route_ids) {
+            std::cout << "[conference-recovery] route_changed=1 old_ready=" << (peer_ready ? "1" : "0")
+                      << " owner_first=" << (recovering ? "1" : "0") << '\n';
+            peer_ready = false;
+            peer_route_ids = std::move(next_routes);
+        }
+        const bool current_ready = peer_media.update_peers(current) && peer_ready && old_window
             && old_window->property("conferenceConnectedPeers").toInt() == 1 && conference_media(old_window);
+        if (recovering && current_ready && !recovery_ready_observed) {
+            recovery_ready_observed = true;
+            std::cout << "[conference-recovery] current_route_ready=1 owner_first=1\n";
+        }
+        return current_ready;
     };
     wait_until(ready, "The old conference media did not connect");
     if (actions.verify_media_probes) {
@@ -145,6 +180,7 @@ void verify_conference_switch(const CallReplacementSmokeActions& actions, const 
                "Failed conference departure did not restore its old window and join retry");
     require(actions.peer->get_conference(destination.conference_id).participants.empty(),
             "Failed departure joined the next conference anyway");
+    recovering = true;
     wait_until(ready, "The old conference did not reconnect after failed departure");
     require(!old_window->findChild<QLabel*>("conferenceVideo"), "Failed conference switching retained a stale video frame");
     received_by_peer.clear();
