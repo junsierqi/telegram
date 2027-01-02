@@ -15,15 +15,21 @@ Scenarios:
 """
 from __future__ import annotations
 
+import argparse
+import json
 import sys
+import threading
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from server.server.app import ServerApplication  # noqa: E402
-from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from scripts.validate_connection_resume import Peer, local_server
+from server.server.app import ServerApplication
+from server.server.protocol import MessageType, make_envelope
+from server.server.state import DraftRecord
 
 
 def _login(app, user, pw, dev, seq):
@@ -295,5 +301,184 @@ def main() -> int:
     return 0
 
 
+DRAFT_ROUTES = ("save-new", "save-replace", "blank-clear", "explicit-clear", "send-clear-current")
+
+
+def _draft_application(storage: dict[str, str]) -> ServerApplication:
+    app = ServerApplication(clock=lambda: 1768435200.0, **storage)
+    app.chat_service._now_ms = lambda: 1768435200000
+    return app
+
+
+def _draft_state(app: ServerApplication) -> dict:
+    return {name: deepcopy(getattr(app.state, name)) for name in (
+        "users", "account_settings", "conversations", "account_features", "avatar_blobs",
+        "attachments", "history_views", "conversation_mutes", "conversation_preference_versions",
+        "archived_conversations", "pinned_conversations", "drafts", "contacts",
+    )}
+
+
+def verify_draft_transaction(
+    storage: dict[str, str], route: str, concurrent: bool, storage_name: str,
+) -> dict:
+    assert route in DRAFT_ROUTES
+    app = _draft_application(storage)
+    with local_server(app) as address, Peer(address) as owner, Peer(address) as companion, Peer(address) as other:
+        owner.login("alice")
+        companion.login("alice")
+        other.login("bob")
+        cid = "conv_alice_bob"
+        key = (owner.actor, cid)
+        formatting = {"spans": [{"offset": 0, "length": 5, "tags": "**"}], "blocks": []}
+        if route != "save-new":
+            seeded = owner.request(MessageType.FORMATTED_DRAFT_SAVE_REQUEST, {
+                "conversation_id": cid, "text": "Owned previous draft", "reply_to_message_id": "msg_seed_1",
+                "formatting": formatting,
+            })
+            assert seeded["type"] == "draft_save_response", seeded
+        assert other.request(MessageType.DRAFT_SAVE_REQUEST, {
+            "conversation_id": cid, "text": "Other account draft",
+        })["type"] == "draft_save_response"
+        previous = app.drafts_service.get(owner.actor, cid)
+        if route == "explicit-clear":
+            operation, request = MessageType.DRAFT_CLEAR_REQUEST, {"conversation_id": cid}
+        elif route == "send-clear-current":
+            operation, request = MessageType.MESSAGE_SEND, {
+                "conversation_id": cid, "text": "Owned committed message with failing draft clear",
+            }
+        else:
+            operation = MessageType.FORMATTED_DRAFT_SAVE_REQUEST
+            request = {"conversation_id": cid, "text": "   " if route == "blank-clear" else "Owned replacement draft",
+                "formatting": {"spans": [{"offset": 0, "length": 3, "tags": "**"}], "blocks": []}
+                    if route == "blank-clear" else formatting}
+        before = _draft_state(app)
+        original_save = app.state.save_runtime_state
+        entered, release, started, done = (threading.Event() for _ in range(4))
+        results, errors, staged, server_threads = [], [], [], []
+
+        def fail_save():
+            if route == "send-clear-current" and app.state.drafts == before["drafts"]:
+                return original_save()
+            assert app.state.drafts != before["drafts"], "Draft fixture must reach actual mutation"
+            staged.append(_draft_state(app))
+            server_threads.append(threading.get_ident())
+            entered.set()
+            assert release.wait(10), "Owned draft pre-write barrier expired"
+            raise OSError("Owned draft pre-write fault")
+
+        def mutate():
+            try:
+                results.append(owner.request(operation, request))
+            except (AssertionError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(exc)
+
+        def save_snapshot():
+            started.set()
+            try:
+                original_save()
+            except (AssertionError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=mutate, name="owned-draft-rpc")
+        writer = threading.Thread(target=save_snapshot, name="owned-draft-snapshot")
+        with patch.object(app.state, "save_runtime_state", side_effect=fail_save):
+            worker.start()
+            try:
+                assert entered.wait(10)
+                if concurrent:
+                    writer.start()
+                    assert started.wait(10)
+                    assert not done.wait(0.2), "Independent snapshot crossed staged draft mutation"
+            finally:
+                release.set()
+                worker.join(10)
+                if writer.ident is not None:
+                    writer.join(10)
+        assert not worker.is_alive() and not writer.is_alive() and not errors, errors
+        assert len(staged) == len(results) == len(server_threads) == 1
+        failed = deepcopy(before)
+        if route == "send-clear-current":
+            assert results[0]["type"] == "message_deliver", results
+            failed["conversations"] = deepcopy(staged[0]["conversations"])
+            committed = failed["conversations"][cid]
+            original = before["conversations"][cid]
+            assert committed.change_seq == original.change_seq + 1
+            assert committed.messages[:-1] == original.messages
+            assert committed.messages[-1]["text"] == request["text"]
+            assert committed.messages[-1]["message_id"] == results[0]["payload"]["message_id"]
+            assert committed.changes[:-1] == original.changes
+        else:
+            assert results[0]["type"] == "error" and results[0]["payload"]["code"] == "unknown", results
+        assert _draft_state(app) == failed
+        assert _draft_state(_draft_application(storage)) == failed
+        listed = companion.request(MessageType.DRAFT_LIST_REQUEST, {})
+        assert listed["type"] == "draft_list_response"
+        if previous is None:
+            assert listed["payload"]["drafts"] == []
+        else:
+            saved, = listed["payload"]["drafts"]
+            assert saved["text"] == previous.text and saved["reply_to_message_id"] == previous.reply_to_message_id
+            assert saved["formatting"] == previous.formatting and saved["updated_at_ms"] == previous.updated_at_ms
+        recovery_operation = MessageType.DRAFT_CLEAR_REQUEST if route == "send-clear-current" else operation
+        recovery_request = {"conversation_id": cid} if route == "send-clear-current" else request
+        accepted = owner.request(recovery_operation, recovery_request)
+        assert accepted["type"] == ("draft_clear_response" if recovery_operation == MessageType.DRAFT_CLEAR_REQUEST
+            else "draft_save_response"), accepted
+        expected = deepcopy(failed)
+        clearing = route in ("blank-clear", "explicit-clear", "send-clear-current")
+        if clearing:
+            expected["drafts"].pop(key)
+            assert accepted["payload"]["cleared"]
+        else:
+            expected["drafts"][key] = DraftRecord(owner.actor, cid, request["text"], "", 1768435200000, formatting)
+            assert not accepted["payload"]["cleared"]
+        assert _draft_state(app) == expected
+        assert _draft_state(_draft_application(storage)) == expected
+        with patch.object(app.state, "save_runtime_state", side_effect=AssertionError("Stale/empty draft must not save")):
+            assert not app.drafts_service.clear_if_current(previous)
+            if clearing:
+                assert owner.request(MessageType.DRAFT_CLEAR_REQUEST, {"conversation_id": cid})["payload"]["cleared"] is False
+        assert _draft_state(app) == expected
+        own = companion.request(MessageType.DRAFT_LIST_REQUEST, {})["payload"]["drafts"]
+        theirs = other.request(MessageType.DRAFT_LIST_REQUEST, {})["payload"]["drafts"]
+        assert len(theirs) == 1 and theirs[0]["text"] == "Other account draft"
+        if clearing:
+            assert own == []
+        else:
+            assert len(own) == 1 and own[0]["text"] == request["text"]
+    return {"passed": True, "route": route, "storage": storage_name, "concurrent": concurrent,
+        "snapshot_blocked_through_complete_rollback": concurrent,
+        "full13maps_failed_draft_excluded_and_recovery_durable": True,
+        "other_account_formatting_reply_timestamp_and_stale_identity_preserved": True,
+        "postcommit_message_success_preserved_on_conditional_clear_failure": route == "send-clear-current"}
+
+
+def verify_draft_transactions_main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--evidence-dir", type=Path)
+    args = parser.parse_args()
+    rows = []
+    with TemporaryDirectory(prefix="draft-snapshot-transactions-") as directory:
+        for route in DRAFT_ROUTES:
+            for storage_name, key in (("json", "state_file"), ("sqlite", "db_file")):
+                for concurrent in (False, True):
+                    label = f"{route}-{storage_name}-{int(concurrent)}"
+                    rows.append(verify_draft_transaction(
+                        {key: str(Path(directory) / label)}, route, concurrent, storage_name,
+                    ))
+                    print("[ok] draft transaction", label, flush=True)
+    assert len(rows) == 20
+    if args.evidence_dir:
+        args.evidence_dir.mkdir(parents=True, exist_ok=True)
+        (args.evidence_dir / "verification.json").write_text(json.dumps({
+            "passed": True, "cases": rows, "original_scenarios": 9,
+            "all_original_functions_retained_and_original_main_exit_status_preserved": True,
+        }, indent=2))
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    original_exit_code = main()
+    verify_draft_transactions_main()
+    raise SystemExit(original_exit_code)

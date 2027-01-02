@@ -3028,3 +3028,36 @@ actual distinct service restarts, Qt-free Core and original native creation/priv
 chat/Saved workflows require separate current evidence. Exact unchanged client
 build provenance is carried explicitly; this is not full-page/platform/system/install
 or stage completion, and payment/mobile/Wallet remain outside this item.
+
+
+## Private draft snapshots through complete rollback
+
+Draft save, explicit clear and clear_if_current hold their original draft lock
+before the existing persistence guard through original replacement, save and
+complete rollback. Removing only these three added contexts recovers the original
+draft module. Validation, formatting, reply targets, timestamps, record-identity
+comparison, no-op/error and App text/media clearing policies remain unchanged.
+
+The existing draft program retains every original function, including main and
+its nine scenarios/all assertions/calls. Its explicit entry runs original main,
+then twenty new cases and raises the original main exit status. There is one
+entry; no hidden execution hook. The touched import block is sorted and removes
+two unused E402 annotations without rewriting any original test function.
+
+Five actual TCP routes cover new/replaced rich drafts, blank clear, explicit clear
+and postcommit MESSAGE_SEND conditional clear, serial/concurrent JSON/SQLite.
+Matched clocks and a pre-write fault isolate actual draft staging. An independent
+original snapshot waits through complete rollback; thirteen selected maps and
+reopened state exclude failed drafts. Recovery checks independent exact records,
+rich formatting/reply/timestamp, other-account privacy, stale identity and existing
+empty-clear no-save behavior.
+
+When a message has already committed, the original App catches a subsequent draft
+clear failure and returns message success. Tests retain that legitimate message,
+sequence/log and success while restoring the draft; explicit draft recovery sends
+no second message. This changes neither send idempotency nor media clearing policy.
+The original formatted/empty-Reply scenarios and unchanged attachment draft policy,
+physical PostgreSQL, actual service restarts, Qt-free Core and original native rich
+draft/composer workflows require separate current evidence. Unchanged client build
+provenance is explicit; full-page/platform/system/install/stage and payment/mobile/
+Wallet remain outside this bounded item.

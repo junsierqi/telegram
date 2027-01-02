@@ -65,7 +65,7 @@ class DraftsService:
         cleared = not text.strip() and not reply_to_message_id
         record = DraftRecord(user_id, conversation_id, "" if cleared else text,
                              "" if cleared else reply_to_message_id, now_ms, None if cleared else formatting)
-        with self._lock:
+        with self._lock, self._state.persistence_guard():
             self._replace(key, None if cleared else record)
         return record, cleared
 
@@ -97,13 +97,13 @@ class DraftsService:
         if previous is None:
             return False
         key = (previous.user_id, previous.conversation_id)
-        with self._lock:
+        with self._lock, self._state.persistence_guard():
             return self._state.drafts.get(key) is previous and self._replace(key, None)
 
     def clear(self, user_id: str, conversation_id: str) -> bool:
         if not isinstance(conversation_id, str):
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
-        with self._lock:
+        with self._lock, self._state.persistence_guard():
             return self._replace((user_id, conversation_id), None)
 
     def list_for_user(self, user_id: str) -> list[DraftRecord]:
