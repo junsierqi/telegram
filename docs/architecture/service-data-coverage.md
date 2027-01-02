@@ -3115,3 +3115,13 @@ payment/mobile/Wallet remain separate.
 页面上部和消息设置区域保留原始图片并检查。具体结果以 TASK-546 验收证据为准，
 原图严格对照的失败／未确认、其他页面／功能、平台／硬件／系统／安装和前两阶段
 整体仍须继续；支付保留暂跳过，Android／iOS 与 Wallet 后置。
+
+## Quick Reaction account preference (TASK-547, acceptance pending)
+
+The current five-choice desktop picker now has an owner-private, revisioned service
+path and a Qt-free optional backend interface. The account-settings nested record
+uses existing JSON/SQLite/PostgreSQL persistence and rollback guards. Initial reads
+return an unset value without uploading legacy QSettings. Confirmed Save or owner
+push updates the account cache consumed by actual message double-click reactions.
+See [the protocol and verification boundaries](../development/favorite-reactions.md).
+Implementation and new checks are not whole-stage or platform acceptance evidence.

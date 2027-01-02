@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/backend_models.h"
+#include "backend/favorite_reaction.h"
 #include "net/proxy_settings.h"
 #include "backend/stars_history.h"
 #include "backend/push_subscriptions.h"
@@ -605,6 +606,13 @@ public:
         const std::string&, const std::string&, const std::vector<std::string>&) {
         NotificationActivityPage result;
         result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual FavoriteReactionSettings favorite_reaction_settings(
+        const std::optional<FavoriteReactionSettingsUpdate>& = std::nullopt) {
+        FavoriteReactionSettings result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Favorite reaction preferences are unavailable.";
         return result;
     }
     virtual ReactionNotificationSettings reaction_notification_settings(

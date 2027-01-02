@@ -62,6 +62,8 @@ add_library(client_core STATIC
     "${core_sources}/transport/document_media_codec.h"
     "${core_sources}/transport/json_value.cpp"
     "${core_sources}/transport/language_pack_client.cpp"
+    "${core_sources}/transport/favorite_reaction_client.cpp"
+    "${core_sources}/backend/favorite_reaction.h"
     "${core_sources}/localization/language_pack.cpp"
     "${core_sources}/localization/language_pack.h"
     "${core_sources}/transport/conversation_unread_state.h"
@@ -341,3 +343,6 @@ target_link_libraries(stars_history_test PRIVATE client_core)
 
 add_executable(join_requests_test "${core_sources}/transport/join_requests_test.cpp")
 target_link_libraries(join_requests_test PRIVATE client_core)
+
+add_executable(favorite_reaction_sdk_test "${core_sources}/transport/favorite_reaction_test.cpp")
+target_link_libraries(favorite_reaction_sdk_test PRIVATE client_core)

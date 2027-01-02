@@ -40,6 +40,8 @@ class MutationRequestCache;
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] std::optional<backend::NotificationActivityPage> parse_notification_activity_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
+[[nodiscard]] std::optional<backend::FavoriteReactionSettings> parse_favorite_reaction_settings_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] std::optional<backend::ReactionNotificationSettings> parse_reaction_notification_settings_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] std::optional<backend::NotificationToneCatalog> parse_notification_tones_event(
@@ -446,6 +448,8 @@ public:
     [[nodiscard]] backend::NotificationActivityPage read_notification_activity(
         const std::string& conversation_id, const std::string& message_id,
         const std::vector<std::string>& event_ids) override;
+    [[nodiscard]] backend::FavoriteReactionSettings favorite_reaction_settings(
+        const std::optional<backend::FavoriteReactionSettingsUpdate>& update = std::nullopt) override;
     [[nodiscard]] backend::ReactionNotificationSettings reaction_notification_settings(
         const std::optional<backend::ReactionNotificationSettingsUpdate>& update = {}) override;
     [[nodiscard]] backend::NotificationToneCatalog notification_tones() override;

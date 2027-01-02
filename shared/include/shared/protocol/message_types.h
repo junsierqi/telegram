@@ -75,11 +75,23 @@ enum class MessageType : std::uint16_t {
     kStarsHistoryRequest = 67,
     kStarsHistoryResponse = 68,
     kStarsReceiptRequest = 69,
-    kStarsReceiptResponse = 70
+    kStarsReceiptResponse = 70,
+    kFavoriteReactionSettingsGetRequest = 71,
+    kFavoriteReactionSettingsUpdateRequest = 72,
+    kFavoriteReactionSettingsResponse = 73,
+    kFavoriteReactionSettingsChanged = 74
 };
 
 [[nodiscard]] constexpr std::string_view to_string(MessageType type) {
     switch (type) {
+    case MessageType::kFavoriteReactionSettingsGetRequest:
+        return "favorite_reaction_settings_get_request";
+    case MessageType::kFavoriteReactionSettingsUpdateRequest:
+        return "favorite_reaction_settings_update_request";
+    case MessageType::kFavoriteReactionSettingsResponse:
+        return "favorite_reaction_settings_response";
+    case MessageType::kFavoriteReactionSettingsChanged:
+        return "favorite_reaction_settings_changed";
     case MessageType::kStarsHistoryRequest:
         return "stars_history_request";
     case MessageType::kStarsHistoryResponse:

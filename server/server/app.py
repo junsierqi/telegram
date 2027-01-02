@@ -20,6 +20,7 @@ from .protocol import (
     AccountFeaturesResponsePayload,
     NotificationRulesUpdateRequestPayload,
     NotificationActorPolicyRequestPayload,
+    FavoriteReactionSettingsUpdateRequestPayload,
     ReactionNotificationSettingsUpdateRequestPayload,
     NotificationToneUploadRequestPayload,
     NotificationToneRequestPayload,
@@ -262,6 +263,7 @@ from .services.business_bot_execution import BusinessBotExecutionService
 from .services.business_location import BusinessLocationService
 from .services.birthday import BirthdayService
 from .services.notification_rules import NotificationRulesService
+from .services.favorite_reactions import FavoriteReactionSettingsService
 from .services.reaction_notifications import ReactionNotificationSettingsService
 from .services.notification_activity import NotificationActivityService
 from .protocol import (
@@ -357,6 +359,7 @@ class ServerApplication:
         attachments = AttachmentBlobStore(attachment_dir)
         self.stories_service = StoriesService(self.state, attachments, clock=self.clock)
         self.notification_rules = NotificationRulesService(self.state)
+        self.favorite_reactions = FavoriteReactionSettingsService(self.state)
         self.reaction_notification_settings = ReactionNotificationSettingsService(self.state)
         self.notification_activity = NotificationActivityService(self.state, clock=self.clock)
         self.voice_privacy = VoicePrivacyService(self.state)
@@ -1844,6 +1847,37 @@ class ServerApplication:
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
+
+        if message_type in (
+            MessageType.FAVORITE_REACTION_SETTINGS_GET_REQUEST,
+            MessageType.FAVORITE_REACTION_SETTINGS_UPDATE_REQUEST,
+        ):
+            try:
+                if message_type == MessageType.FAVORITE_REACTION_SETTINGS_GET_REQUEST:
+                    result = self.favorite_reactions.get(session.user_id)
+                else:
+                    assert isinstance(payload, FavoriteReactionSettingsUpdateRequestPayload)
+                    result, changed = self.favorite_reactions.update(
+                        session.user_id, payload.revision, payload.emoji,
+                    )
+                    if changed:
+                        self._fanout_to_users(
+                            user_ids=[session.user_id], origin_session_id="",
+                            actor_user_id=session.user_id,
+                            message_type=MessageType.FAVORITE_REACTION_SETTINGS_CHANGED,
+                            payload=result,
+                            correlation_id=f"push_favorite_reaction_settings_{result['revision']}",
+                        )
+                return make_response(
+                    MessageType.FAVORITE_REACTION_SETTINGS_RESPONSE,
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
 
         if message_type in (
             MessageType.REACTION_NOTIFICATION_SETTINGS_GET_REQUEST,

@@ -132,6 +132,7 @@ BINARY_ARGUMENTS = {
     "validate_desktop_private_pins.py": "app_desktop",
     "validate_desktop_profile_names.py": "app_desktop",
     "validate_desktop_reaction_settings.py": "app_desktop",
+    "validate_desktop_favorite_reaction.py": "app_desktop",
     "validate_desktop_recurring_schedule.py": "app_desktop",
     "validate_desktop_saved_groups.py": "app_desktop",
     "validate_desktop_scheduled_snapshot.py": "app_desktop",
@@ -175,6 +176,7 @@ OPTIONAL_BINARY_ARGUMENTS = {
     "validate_story_management.py": "story_management_test",
     "validate_call_messages.py": "call_message_test",
     "validate_language_packs.py": "language_pack_sdk_test",
+    "validate_favorite_reactions.py": "favorite_reaction_sdk_test",
     "validate_notification_tones.py": "notification_tones_test",
     "validate_session_resume.py": "session_resume_test",
     "validate_support_chat.py": "support_chat_test",
@@ -189,6 +191,7 @@ SOURCE_MANIFEST_CONSUMERS = {
 
 # Named baseline variants; their other modes remain separate acceptance cases.
 EXTRA_ARGUMENTS = {
+    "validate_desktop_favorite_reaction.py": ["--case", "success", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_proxy_runtime.py": ["--expected-qt-version", "6.11.3"],
     "validate_desktop_story_management.py": ["--case", "delete", "--storage", "sqlite", "--theme", "light"],
     "validate_desktop_story_archive.py": ["--case", "post", "--storage", "sqlite", "--theme", "light"],
@@ -290,7 +293,9 @@ EVIDENCE_ARGUMENTS = {
     "validate_desktop_tls_runtime.py": "--evidence-dir",
     "validate_windows_native_diagnostics.py": "--evidence-dir",
     "validate_desktop_language_packs.py": "--evidence-dir",
+    "validate_desktop_favorite_reaction.py": "--evidence-dir",
     "validate_language_packs.py": "--evidence-dir",
+    "validate_favorite_reactions.py": "--evidence-dir",
     "validate_archive_windows.py": "--evidence-dir",
     "validate_attachment_draft_policy.py": "--evidence-dir",
     "validate_attachment_fixture_ready.py": "--evidence-dir",
@@ -540,6 +545,7 @@ QT_ARGUMENTS = {
     "validate_desktop_private_pins.py",
     "validate_desktop_profile_names.py",
     "validate_desktop_reaction_settings.py",
+    "validate_desktop_favorite_reaction.py",
     "validate_desktop_recurring_schedule.py",
     "validate_desktop_saved_groups.py",
     "validate_desktop_scheduled_snapshot.py",

@@ -93,7 +93,7 @@ jobs:
       - name: Build standalone client_core
         run: |
           cmake -S client/core -B build-core -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
-          cmake --build build-core --target client_core language_pack_sdk_test portable_tls_test proxy_transport_test story_management_test story_albums_test business_links_test primary_invite_sdk_test
+          cmake --build build-core --target client_core language_pack_sdk_test favorite_reaction_sdk_test portable_tls_test proxy_transport_test story_management_test story_albums_test business_links_test primary_invite_sdk_test
           cmake --build build-core --parallel 2
 
       - name: Verify standalone join-request permissions, durability and SDK parsing
@@ -153,6 +153,9 @@ jobs:
 
       - name: Verify language packs through the standalone Qt-free SDK
         run: python scripts/validate_language_packs.py --binary build-core/language_pack_sdk_test --evidence-dir artifacts/linux-language-sdk
+
+      - name: Verify standalone owner-private favorite reaction SDK
+        run: python scripts/validate_favorite_reactions.py --binary build-core/favorite_reaction_sdk_test
 
       - name: Verify standalone atomic Story management
         run: python scripts/validate_story_management.py --binary build-core/story_management_test --evidence-dir artifacts/linux-story-management
@@ -352,7 +355,7 @@ jobs:
             app_desktop app_mobile desktop_proxy_connections_test mobile_request_lifecycle_test \
             local_download_index_test file_launch_policy_test download_history_test download_tasks_test \
             client_core json_parser_test app_desktop_store_test service_commands_test \
-            story_management_test story_albums_test business_links_test language_pack_sdk_test language_resources_test portable_tls_test \
+            story_management_test story_albums_test business_links_test language_pack_sdk_test favorite_reaction_sdk_test language_resources_test portable_tls_test \
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke 2>&1 | tee platform-build.log
           cmake --build build-linux --parallel 2 2>&1 | tee platform-all-build.log
@@ -394,6 +397,8 @@ jobs:
         run: |
           set -o pipefail
           python scripts/validate_language_packs.py --binary build-linux/client/src/core/language_pack_sdk_test --evidence-dir artifacts/platform-language/sdk 2>&1 | tee platform-language-sdk.log
+          python scripts/validate_favorite_reactions.py --binary build-linux/client/src/core/favorite_reaction_sdk_test 2>&1 | tee platform-favorite-sdk.log
+          python scripts/validate_desktop_favorite_reaction.py --binary build-linux/client/src/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --evidence-dir artifacts/platform-favorite/native 2>&1 | tee platform-favorite-native.log
           language_native=(python scripts/validate_desktop_language_packs.py --binary build-linux/client/src/app_desktop --resources-binary build-linux/client/src/language_resources_test --qt-bin "$QT_ROOT_DIR/bin")
           "${language_native[@]}" --evidence-dir artifacts/platform-language/native 2>&1 | tee platform-language-native.log
           "${language_native[@]}" --case tags --theme dark --evidence-dir artifacts/platform-language/tags-dark 2>&1 | tee platform-language-tags-dark.log
@@ -593,6 +598,7 @@ jobs:
             build-linux/CMakeCache.txt
             artifacts/platform-smoke
             artifacts/platform-language
+            artifacts/platform-favorite
             artifacts/platform-tls
             artifacts/platform-story-management
             artifacts/platform-account-recovery
@@ -712,7 +718,7 @@ jobs:
           set -o pipefail
           cmake --build build-macos --parallel 2 --target \
             client_core json_parser_test app_desktop_store_test service_commands_test \
-            story_management_test story_albums_test business_links_test language_pack_sdk_test language_resources_test portable_tls_test \
+            story_management_test story_albums_test business_links_test language_pack_sdk_test favorite_reaction_sdk_test language_resources_test portable_tls_test \
             lottie_animation_test app_desktop_prepared_archive_test \
             app_chat telegram_like_client remote_session_smoke \
             app_desktop app_mobile desktop_proxy_connections_test 2>&1 | tee platform-build.log
@@ -768,6 +774,8 @@ jobs:
         run: |
           set -o pipefail
           python scripts/validate_language_packs.py --binary build-macos/client/src/core/language_pack_sdk_test --evidence-dir artifacts/platform-language/sdk 2>&1 | tee platform-language-sdk.log
+          python scripts/validate_favorite_reactions.py --binary build-macos/client/src/core/favorite_reaction_sdk_test 2>&1 | tee platform-favorite-sdk.log
+          python scripts/validate_desktop_favorite_reaction.py --binary build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop --qt-bin "$QT_ROOT_DIR/bin" --expected-qt-version 6.11.3 --evidence-dir artifacts/platform-favorite/native 2>&1 | tee platform-favorite-native.log
           language_native=(python scripts/validate_desktop_language_packs.py --binary build-macos/client/src/app_desktop.app/Contents/MacOS/app_desktop --resources-binary build-macos/client/src/language_resources_test --qt-bin "$QT_ROOT_DIR/bin")
           "${language_native[@]}" --evidence-dir artifacts/platform-language/native 2>&1 | tee platform-language-native.log
           "${language_native[@]}" --case tags --theme dark --evidence-dir artifacts/platform-language/tags-dark 2>&1 | tee platform-language-tags-dark.log
@@ -921,6 +929,7 @@ jobs:
             build-macos/CMakeCache.txt
             artifacts/platform-smoke
             artifacts/platform-language
+            artifacts/platform-favorite
             artifacts/platform-tls
             artifacts/platform-story-management
             artifacts/platform-account-recovery
@@ -996,7 +1005,7 @@ jobs:
           app_chat telegram_like_client remote_session_smoke app_desktop app_mobile desktop_proxy_connections_test
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
           service_commands_test lottie_animation_test app_desktop_prepared_archive_test
-          language_pack_sdk_test language_resources_test story_management_test story_albums_test business_links_test
+          language_pack_sdk_test favorite_reaction_sdk_test language_resources_test story_management_test story_albums_test business_links_test
           call_authorization_test staged_attachment_download_test mobile_request_lifecycle_test
 
       - name: Build Qt-independent Core targets
@@ -1008,6 +1017,12 @@ jobs:
       - name: Validate Windows runtime package
         shell: pwsh
         run: ./scripts/validate_windows_package.ps1 -BuildDir build -Config Release -DeployRuntime -OutDir artifacts/windows-runtime-package
+
+      - name: Verify owner-private favorite reaction SDK and native workflows
+        shell: cmd
+        run: |
+          python scripts/validate_favorite_reactions.py --binary build/client/src/core/Release/favorite_reaction_sdk_test.exe || exit /b 1
+          python scripts/validate_desktop_favorite_reaction.py --binary build/client/src/Release/app_desktop.exe --qt-bin "%QT_ROOT_DIR%/bin" --expected-qt-version 6.11.3 --evidence-dir artifacts/platform-favorite/native || exit /b 1
 
       - name: Verify native compression and service SDK
         shell: cmd
@@ -1381,6 +1396,7 @@ jobs:
           set -o pipefail
           mkdir -p artifacts/postgres
           python scripts/validate_story_management.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-management 2>&1 | tee artifacts/postgres/story-management.log
+          python scripts/validate_favorite_reactions.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/favorite-process 2>&1 | tee artifacts/postgres/favorite.log
           python scripts/validate_story_pinning.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-pins 2>&1 | tee artifacts/postgres/story-pins.log
           python scripts/validate_story_archive.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-archive 2>&1 | tee artifacts/postgres/story-archive.log
           python scripts/validate_story_recent.py --pg-dsn "$TELEGRAM_TEST_PG_DSN" --evidence-dir artifacts/postgres/story-recent 2>&1 | tee artifacts/postgres/story-recent.log

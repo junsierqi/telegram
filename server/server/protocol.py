@@ -92,6 +92,7 @@ class ErrorCode(StrEnum):
     NOTIFICATION_TONE_LIMIT = "notification_tone_limit"
     NOTIFICATION_TONE_UNAVAILABLE = "notification_tone_unavailable"
     NOTIFICATION_TONE_NOT_FOUND = "notification_tone_not_found"
+    FAVORITE_REACTION_SETTINGS_CONFLICT = "favorite_reaction_settings_conflict"
     REACTION_NOTIFICATION_SETTINGS_CONFLICT = "reaction_notification_settings_conflict"
     SCHEDULE_REPEAT_PREMIUM_REQUIRED = "schedule_repeat_premium_required"
     EMOJI_STATUS_CONFLICT = "emoji_status_conflict"
@@ -263,6 +264,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.NOTIFICATION_TONE_LIMIT: "Your saved notification sound limit has been reached.",
     ErrorCode.NOTIFICATION_TONE_UNAVAILABLE: "Custom notification sounds are unavailable on this service.",
     ErrorCode.NOTIFICATION_TONE_NOT_FOUND: "That notification sound is unavailable.",
+    ErrorCode.FAVORITE_REACTION_SETTINGS_CONFLICT: "Favorite reaction changed on another device. Reload and try again.",
     ErrorCode.REACTION_NOTIFICATION_SETTINGS_CONFLICT: "Notification preferences changed on another device. Reload and try again.",
     ErrorCode.EMOJI_STATUS_CONFLICT: "The status changed on another device. Reload and try again.",
     ErrorCode.BIRTHDAY_CONFLICT: "Your birthday settings changed on another device. Reload and try again.",
@@ -567,6 +569,10 @@ class MessageType(StrEnum):
     NOTIFICATION_TONES_RESPONSE = "notification_tones_response"
     NOTIFICATION_TONE_RESPONSE = "notification_tone_response"
     NOTIFICATION_TONES_CHANGED = "notification_tones_changed"
+    FAVORITE_REACTION_SETTINGS_GET_REQUEST = "favorite_reaction_settings_get_request"
+    FAVORITE_REACTION_SETTINGS_UPDATE_REQUEST = "favorite_reaction_settings_update_request"
+    FAVORITE_REACTION_SETTINGS_RESPONSE = "favorite_reaction_settings_response"
+    FAVORITE_REACTION_SETTINGS_CHANGED = "favorite_reaction_settings_changed"
     REACTION_NOTIFICATION_SETTINGS_GET_REQUEST = "reaction_notification_settings_get_request"
     REACTION_NOTIFICATION_SETTINGS_UPDATE_REQUEST = "reaction_notification_settings_update_request"
     REACTION_NOTIFICATION_SETTINGS_RESPONSE = "reaction_notification_settings_response"
@@ -1876,6 +1882,12 @@ class NotificationToneRequestPayload:
 class NotificationToneSaveRequestPayload:
     conversation_id: str
     message_id: str
+
+
+@dataclass(slots=True)
+class FavoriteReactionSettingsUpdateRequestPayload:
+    revision: int
+    emoji: str
 
 
 @dataclass(slots=True)
@@ -4006,6 +4018,14 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return NotificationActivityReadRequestPayload(
             payload.get("conversation_id", ""), payload.get("message_id", ""), payload.get("event_ids", []),
         )
+    if message_type == MessageType.FAVORITE_REACTION_SETTINGS_GET_REQUEST:
+        if not isinstance(payload, dict) or payload:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return {}
+    if message_type == MessageType.FAVORITE_REACTION_SETTINGS_UPDATE_REQUEST:
+        if not isinstance(payload, dict) or set(payload) != {"revision", "emoji"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return FavoriteReactionSettingsUpdateRequestPayload(payload["revision"], payload["emoji"])
     if message_type == MessageType.REACTION_NOTIFICATION_SETTINGS_GET_REQUEST:
         return {}
     if message_type == MessageType.REACTION_NOTIFICATION_SETTINGS_UPDATE_REQUEST:

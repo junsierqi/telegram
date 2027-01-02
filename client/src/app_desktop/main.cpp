@@ -61,6 +61,7 @@
 #include "app_desktop/tests/notification_volume_smoke.h"
 #include "app_desktop/notifications/notification_sound_player.h"
 #include "app_desktop/notifications/reaction_settings_controller.h"
+#include "app_desktop/settings/favorite_reaction_controller.h"
 #include "app_desktop/notifications/activity_notifications.h"
 #include "app_desktop/tests/notification_activity_smoke.h"
 #include "app_desktop/tests/secondary_sign_in_smoke.h"
@@ -112,6 +113,7 @@
 #include "app_desktop/tests/retained_accounts_smoke.h"
 #include "app_desktop/accounts/account_cache.h"
 #include "app_desktop/tests/reaction_settings_smoke.h"
+#include "app_desktop/tests/favorite_reaction_smoke.h"
 #include "app_desktop/notifications/notification_volume_settings.h"
 #include "app_desktop/tests/preview_document_media_test.h"
 #include "app_desktop/calls/incoming_call_controller.h"
@@ -560,6 +562,7 @@ struct Args {
     bool ui_custom_notification_tones_smoke = false;
     bool ui_notification_volume_smoke = false;
     bool ui_reaction_settings_smoke = false;
+    bool ui_favorite_reaction_smoke = false;
     bool ui_language_packs_smoke = false;
     bool ui_notification_activity_smoke = false;
     bool ui_secondary_sign_in_smoke = false;
@@ -4066,6 +4069,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-notification-activity-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_activity_smoke = true;
+        } else if (arg == "--ui-favorite-reaction-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_favorite_reaction_smoke = true;
         } else if (arg == "--ui-reaction-settings-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_reaction_settings_smoke = true;
@@ -10954,6 +10960,8 @@ public:
                         run_secondary_sign_in_workflow_smoke();
                     } else if (args_.ui_notification_activity_smoke) {
                         run_notification_activity_workflow_smoke();
+                    } else if (args_.ui_favorite_reaction_smoke) {
+                        run_favorite_reaction_workflow_smoke();
                     } else if (args_.ui_reaction_settings_smoke) {
                         run_reaction_settings_workflow_smoke();
                     } else if (args_.ui_language_packs_smoke) {
@@ -11465,6 +11473,7 @@ public:
         }
         if (archive_search_) archive_search_->cancel();
         if (account_sign_out_) account_sign_out_->cancel();
+        if (favorite_reaction_controller_) favorite_reaction_controller_->reset();
         if (reaction_settings_controller_) reaction_settings_controller_->reset();
         if (activity_notifications_) activity_notifications_->reset();
         if (secondary_sign_in_) secondary_sign_in_->cancel();
@@ -12985,7 +12994,19 @@ private:
         QTextDocument document; document.setDefaultFont(font); document.setDocumentMargin(0); document.setHtml(html); toast->setAccessibleName(document.toPlainText()); const int width=std::min(std::max(80,context->width()-40),qCeil(document.idealWidth())+38); toast->setFixedWidth(width); toast->setFixedHeight(std::max(QFontMetrics(font).height()+25,toast->heightForWidth(width))); toast->move((context->width()-width)/2,(context->height()-toast->height())/2);
         auto* opacity=new QGraphicsOpacityEffect(toast); toast->setGraphicsEffect(opacity); auto* animation=new NativePropertyAnimation(opacity,"opacity",toast); animation->setDuration(200); animation->setStartValue(0.); animation->setEndValue(1.); toast->show(); toast->raise(); animation->start();
         QObject::connect(toast,&QLabel::linkActivated,toast,[guard=QPointer<QLabel>(toast),link=std::move(link)](const QString& target) { if(guard) guard->hide(); if(link) link(target); });
-        QTimer::singleShot(1500,toast,[toast,animation] { animation->stop(); animation->setDuration(1000); animation->setStartValue(1.); animation->setEndValue(0.); QObject::connect(animation,&QPropertyAnimation::finished,toast,&QObject::deleteLater); animation->start(); });
+        auto* lifetime = new QTimer(toast);
+        lifetime->setObjectName("nativeRichToastDismiss");
+        lifetime->setTimerType(Qt::PreciseTimer);
+        lifetime->setSingleShot(true);
+        QObject::connect(lifetime, &QTimer::timeout, toast, [toast, animation] {
+            animation->stop();
+            animation->setDuration(1000);
+            animation->setStartValue(1.);
+            animation->setEndValue(0.);
+            QObject::connect(animation, &QPropertyAnimation::finished, toast, &QObject::deleteLater);
+            animation->start();
+        });
+        lifetime->start(1500);
     }
 
     void append_line(const QString& line) {
@@ -18677,6 +18698,12 @@ private:
         if (type == "notification_activity_changed") {
             if (client_ && logged_in_ && uses_project_backend()) {
                 activity_notification_controller().handle_push(envelope);
+            }
+            return;
+        }
+        if (type == "favorite_reaction_settings_changed") {
+            if (client_ && uses_project_backend()) {
+                favorite_reaction_controller().handle_push(envelope);
             }
             return;
         }
@@ -34102,6 +34129,33 @@ protected:
         return *activity_notifications_;
     }
 
+    desktop_ui::FavoriteReactionController& favorite_reaction_controller() {
+        if (!favorite_reaction_controller_) {
+            favorite_reaction_controller_ = std::make_unique<desktop_ui::FavoriteReactionController>();
+        }
+        const auto provider = client_;
+        const auto actor = store_.current_user_id();
+        const auto session = provider ? provider->session_id() : std::string();
+        const auto scope = store_.account_scope();
+        const auto generation = session_generation_;
+        favorite_reaction_controller_->set_account({provider, actor, session, scope, generation,
+            [this, provider, actor, session, scope, generation] {
+                return !shutting_down_ && client_ == provider && session_generation_ == generation
+                    && store_.current_user_id() == actor && store_.account_scope() == scope
+                    && provider && provider->session_id() == session && uses_project_backend();
+            },
+            [this](const std::string& emoji) {
+                const auto value = QString::fromStdString(emoji);
+                QSettings().setValue(chat_favorite_reaction_key(), value);
+                for (auto* button : findChildren<QPushButton*>("favoriteReactionButton")) {
+                    if (auto* favorite = dynamic_cast<NativeFavoriteReactionButton*>(button)) {
+                        favorite->setReaction(value);
+                    }
+                }
+            }});
+        return *favorite_reaction_controller_;
+    }
+
     desktop_ui::ReactionSettingsController& reaction_settings_controller() {
         if (!reaction_settings_controller_) {
             desktop_ui::ReactionSettingsUi ui;
@@ -40474,6 +40528,9 @@ protected:
         sheet.body->addWidget(new NativeSettingsDivider()); sheet.body->addSpacing(6);
         auto* shortcuts=native_settings_row(sheet.body,desktop_ui::native_language_text("lng_settings_shortcuts", "Keyboard shortcuts")); shortcuts->setObjectName("chatKeyboardShortcuts"); shortcuts->setProperty("nativeApplicationIconBase",":/shortcuts/shortcut"); shortcuts->setIcon(desktop_assets::application_grayscale_icon(":/shortcuts/shortcut",native_settings_muted_ink())); shortcuts->setFixedHeight(40);
         connect(shortcuts,&QPushButton::clicked,sheet.dialog,[this] { show_keyboard_shortcuts_dialog(); });
+        if (client_ && uses_project_backend()) {
+            favorite_reaction_controller().ensure_loaded();
+        }
         sheet.body->addStretch(); present_dialog(sheet.dialog); refresh_chat_background_controls();
     }
 
@@ -40502,11 +40559,36 @@ protected:
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("favoriteReactionSave");
         for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } root->addLayout(actions);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(save,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),ownerButton,owner,generation,key,selected] {
-            if(!page) return; if(owner!=client_ || generation!=session_generation_ || key!=chat_favorite_reaction_key()) { page->reject(); show_native_toast("Account changed. Open Quick Reaction again."); return; }
-            QSettings().setValue(key,*selected); if(ownerButton) ownerButton->setReaction(*selected); page->accept();
-        });
-        dialog->setAccessibleDescription("Local account reaction preference; dynamic reaction catalogue and animated custom emoji are unavailable.");
+        if (client_ && uses_project_backend()) {
+            auto* status = new QLabel(dialog);
+            status->setObjectName("favoriteReactionStatus");
+            status->setTextFormat(Qt::PlainText);
+            status->setWordWrap(true);
+            status->setContentsMargins(22, 6, 22, 6);
+            root->insertWidget(root->count() - 1, status);
+            auto* retry = new NativeBoxButton("Retry");
+            retry->setObjectName("favoriteReactionRetry");
+            retry->setAutoDefault(false);
+            actions->insertWidget(0, retry);
+            favorite_reaction_controller().bind({dialog, group, save, retry, status, selected,
+                [group, selected, preview, palette](const QString& emoji) {
+                    *selected = emoji;
+                    for (auto* button : group->buttons()) {
+                        button->setChecked(button->property("reactionToken").toString() == emoji);
+                    }
+                    preview->setReactionPreview(emoji, QColor(palette.peer_bubble));
+                },
+                [this, page = QPointer<QDialog>(dialog)] {
+                    return page && !shutting_down_ && modal_host_ && modal_host_->activeDialog() == page;
+                }});
+            dialog->setAccessibleDescription("Account Quick Reaction preference. Save confirms durable service storage; dynamic reaction catalogue and animated custom emoji are unavailable.");
+        } else {
+            QObject::connect(save,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),ownerButton,owner,generation,key,selected] {
+                if(!page) return; if(owner!=client_ || generation!=session_generation_ || key!=chat_favorite_reaction_key()) { page->reject(); show_native_toast("Account changed. Open Quick Reaction again."); return; }
+                QSettings().setValue(key,*selected); if(ownerButton) ownerButton->setReaction(*selected); page->accept();
+            });
+            dialog->setAccessibleDescription("Local account reaction preference; dynamic reaction catalogue and animated custom emoji are unavailable.");
+        }
         dialog->resize(364,48+6+preview->height()+4+36+entries.size()*40+54); refresh_calls_dialog_palette(dialog); present_dialog(dialog); refresh_calls_dialog_palette(dialog); cancel->setFocus();
     }
 
@@ -45109,6 +45191,12 @@ protected:
         QString activated;QPointer<QLabel> rich;
         for(const auto variant:{desktop_ui::design::ThemeVariant::Classic,desktop_ui::design::ThemeVariant::Day,desktop_ui::design::ThemeVariant::Tinted,desktop_ui::design::ThemeVariant::Night}){
             show_native_rich_toast("<a href=\"native-toast-test\">View story</a>",this,[&](const QString& target){activated=target;});rich=native_rich_toast_;require(rich,"rich toast route did not create its label");
+            // Palette samples need the fully displayed phase; exercise automatic dismissal below.
+            auto* lifetime = rich->findChild<QTimer*>("nativeRichToastDismiss");
+            require(lifetime && lifetime->isActive() && lifetime->interval() == 1500
+                && lifetime->timerType() == Qt::PreciseTimer,
+                "rich toast automatic lifetime differs from source");
+            lifetime->stop();
             require(wait([&]{auto* effect=rich?qobject_cast<QGraphicsOpacityEffect*>(rich->graphicsEffect()):nullptr;return effect&&effect->opacity()==1.;}),"rich toast did not finish appearing");
             schedule_theme_scheme(variant);require(wait([&]{return stylesheet_variant_==variant;}),"toast theme switch did not settle");
             require(rich==native_rich_toast_&&rich->isVisible()&&native_toast_->isVisible()&&native_toast_->text()=="Link copied","live theme switch replaced or hid current feedback");
@@ -45132,6 +45220,63 @@ protected:
         }
         QMetaObject::invokeMethod(rich,"linkActivated",Qt::DirectConnection,Q_ARG(QString,QString("native-toast-test")));
         require(activated=="native-toast-test"&&!rich->isVisible(),"rich toast link did not activate and dismiss");
+        show_native_rich_toast(QStringLiteral("Automatic feedback"), this, {});
+        const QPointer<QLabel> automatic = native_rich_toast_;
+        require(automatic, "automatic rich toast was not created");
+        auto* lifetime = automatic->findChild<QTimer*>("nativeRichToastDismiss");
+        auto* animation = automatic->findChild<QPropertyAnimation*>();
+        auto* opacity = qobject_cast<QGraphicsOpacityEffect*>(automatic->graphicsEffect());
+        require(lifetime && lifetime->isActive() && lifetime->interval() == 1500
+            && lifetime->timerType() == Qt::PreciseTimer
+            && animation && animation->duration() == 200 && opacity,
+            "automatic rich toast source appearance/lifetime differs");
+        const auto display_duration = lifetime->interval();
+        const auto appearance_duration = animation->duration();
+        auto timeout_observed = std::make_shared<bool>(false);
+        auto fade_duration = std::make_shared<int>(0);
+        auto fade_finished = std::make_shared<bool>(false);
+        auto appearance_finished = std::make_shared<bool>(
+            animation->state() == QAbstractAnimation::Stopped
+            && animation->endValue().toReal() == 1. && opacity->opacity() == 1.);
+        QObject::connect(lifetime, &QTimer::timeout, automatic.data(), [timeout_observed] {
+            *timeout_observed = true;
+        });
+        QObject::connect(animation, &QAbstractAnimation::stateChanged, automatic.data(),
+            [animation, fade_duration](QAbstractAnimation::State state, QAbstractAnimation::State) {
+                if (state == QAbstractAnimation::Running && animation->endValue().toReal() == 0.) {
+                    *fade_duration = animation->duration();
+                }
+            });
+        QObject::connect(animation, &QPropertyAnimation::finished, automatic.data(),
+            [animation, opacity, appearance_finished, fade_finished] {
+                if (animation->endValue().toReal() == 1. && opacity->opacity() == 1.) {
+                    *appearance_finished = true;
+                }
+                if (animation->endValue().toReal() == 0. && opacity->opacity() == 0.) {
+                    *fade_finished = true;
+                }
+            });
+        require(wait([appearance_finished] { return *appearance_finished; }),
+            "automatic rich toast did not finish appearing");
+        require(wait([timeout_observed] { return *timeout_observed; }),
+            "automatic rich toast did not reach its display lifetime");
+        require(*fade_duration == 1000, "automatic rich toast fade duration differs from source");
+        require(wait([fade_finished] { return *fade_finished; }),
+            "automatic rich toast did not finish fading");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(!automatic, "automatic rich toast retained its owner after fading");
+        if (!args_.smoke_save_dir.empty()) {
+            const QJsonObject witness{{"palette_lifetime_held", true},
+                {"display_duration_ms", display_duration}, {"timer_type", "precise"},
+                {"appearance_duration_ms", appearance_duration},
+                {"fade_duration_ms", *fade_duration}, {"timeout_observed", *timeout_observed},
+                {"appearance_finished", *appearance_finished},
+                {"fade_finished", *fade_finished}, {"deleted", !automatic}};
+            const auto bytes = QJsonDocument(witness).toJson(QJsonDocument::Compact);
+            QFile output(QDir(qstr(args_.smoke_save_dir)).filePath("native-rich-toast-lifetime.json"));
+            require(output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size(),
+                "rich toast automatic lifetime witness was not saved");
+        }
         std::cout<<"[ok ] actual plain/rich source8px toast palette pixels/live four themes/input/link activation;fade callback independently retained\n";
     }
 
@@ -59970,6 +60115,130 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_favorite_reaction_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            if (!uses_project_backend()) {
+                throw std::runtime_error("Favorite preferences require the actual project service");
+            }
+            desktop_ui::FavoriteReactionSmokeActions actions;
+            actions.controller = &favorite_reaction_controller();
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.close_all = [this] {
+                if (modal_host_) modal_host_->dismissAll();
+                qApp->processEvents();
+            };
+            actions.open = [this] {
+                show_favorite_reaction_dialog({});
+                return modal_host_ ? modal_host_->activeDialog() : nullptr;
+            };
+            actions.active = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+            actions.cover = [this] {
+                auto* page = new QDialog(this);
+                page->setAttribute(Qt::WA_DeleteOnClose);
+                page->resize(220, 120);
+                present_dialog(page);
+                return page;
+            };
+            actions.cached = [this] { return QSettings().value(chat_favorite_reaction_key(), "+1").toString(); };
+            actions.react = [this] {
+                store_.set_selected_conversation("conv_alice_bob");
+                render_store();
+                const auto* conversation = store_.selected_conversation();
+                if (conversation) {
+                    for (const auto& message : conversation->messages) {
+                        if (message.text == "favorite real consumer") {
+                            QSettings().setValue("chat/double_click_action", "react");
+                            messages_->messageActivated(qstr(message.message_id));
+                            return;
+                        }
+                    }
+                }
+                throw std::runtime_error("Owned real consumer message missing");
+            };
+            actions.invalidate = [this] {
+                const auto source_provider = client_;
+                const auto source_actor = store_.current_user_id();
+                const auto source_runtime = account_runtimes().find(source_provider);
+                const auto source_generation = session_generation_;
+                if (!active_account_connection_ || !source_runtime || !source_runtime->session()->valid()) {
+                    throw std::runtime_error("Owned reaction source account missing");
+                }
+                desktop_ui::AccountActivation activation;
+                activation.connection = *active_account_connection_;
+                activation.identifier = "bob";
+                activation.provider = backend::make_backend(activation.connection.provider);
+                const auto& connection = activation.connection;
+                const auto connected = activation.provider && (connection.tls
+                    ? activation.provider->connect_tls(connection.host, connection.port,
+                        connection.insecure_skip_verify, connection.server_name)
+                    : activation.provider->connect(connection.host, connection.port));
+                if (!connected) {
+                    throw std::runtime_error("Owned replacement reaction account could not connect");
+                }
+                activation.authentication = activation.provider->login("bob", "bob_pw", "favorite-stale-bob");
+                activation.synchronization = activation.provider->conversation_sync();
+                if (!activation.authentication.ok || !activation.synchronization.ok
+                        || activation.authentication.user_id == source_actor) {
+                    throw std::runtime_error("Owned replacement reaction identity missing");
+                }
+                desktop_ui::DesktopChatStore canonical;
+                canonical.set_account_scope("favorite-stale-bob");
+                canonical.set_current_user(activation.authentication.user_id);
+                canonical.apply_sync(activation.synchronization);
+                const auto key = account_runtime_key(activation);
+                std::unique_ptr<desktop_ui::PreparedAccountSession> prepared;
+                const auto runtime = account_runtimes().adopt(key, activation, std::move(canonical), prepared);
+                if (!runtime || !runtime->session()->valid()) {
+                    throw std::runtime_error("Owned replacement reaction runtime missing");
+                }
+                // Preserve the held source account and adopt an independent authenticated view.
+                prepare_account_view_switch(false);
+                client_ = activation.provider;
+                static_cast<telegram_like::client::chat::ChatStore&>(store_) = runtime->session()->fork_view();
+                presented_session_ = runtime->session();
+                runtime->view_owner = this;
+                active_saved_account_key_ = key;
+                logged_in_ = true;
+                account_runtimes().set_active(key);
+                if (!account_windows().bind(key, this)) {
+                    throw std::runtime_error("Owned replacement reaction window could not bind");
+                }
+                apply_account_connection_fields(activation);
+                render_store();
+                const QJsonObject witness{
+                    {"source_actor", qstr(source_actor)},
+                    {"target_actor", qstr(store_.current_user_id())},
+                    {"provider_changed", client_ != source_provider},
+                    {"session_changed", client_->session_id() != source_provider->session_id()},
+                    {"generation_changed", session_generation_ > source_generation},
+                    {"source_retained", account_runtimes().find(source_provider) == source_runtime
+                        && source_runtime->session()->valid() && source_provider->user_id() == source_actor},
+                    {"source_store_preserved", source_runtime->session()->store().current_user_id() == source_actor},
+                    {"independent_store", &store_.conversation_view()
+                        != &source_runtime->session()->store().conversation_view()},
+                    {"canonical_target", presented_session_ == runtime->session()
+                        && active_saved_account_key_ == key && store_.current_user_id() == client_->user_id()
+                        && &store_.conversation_view() == &runtime->session()->store().conversation_view()},
+                    {"source_request_pending", favorite_reaction_controller_->pending() > 0},
+                };
+                const auto bytes = QJsonDocument(witness).toJson(QJsonDocument::Compact);
+                QFile output(QDir(qstr(args_.smoke_save_dir)).filePath("favorite-account-switch.json"));
+                if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size()) {
+                    throw std::runtime_error("Owned reaction account witness could not be saved");
+                }
+            };
+            desktop_ui::verify_favorite_reaction(actions);
+            std::cout << "[ok] actual desktop favorite reaction\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            QFile failed(QDir(qstr(args_.smoke_save_dir)).filePath("favorite-ui-failed"));
+            if (failed.open(QIODevice::WriteOnly)) failed.write("failed");
+            std::cerr << "Desktop favorite reaction failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_reaction_settings_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -72284,6 +72553,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void render_store() {
         synchronize_saved_group_views();
+        if (!account_owner_ && logged_in_ && client_ && uses_project_backend()) {
+            if (QSettings().value("chat/double_click_action", "reply").toString() == "react") {
+                favorite_reaction_controller().ensure_loaded();
+            }
+        } else if (favorite_reaction_controller_) {
+            favorite_reaction_controller_->reset();
+        }
         if (args_.ui_workflow_smoke && property("traceStaleMedia").toBool()) {
             std::cerr << "[stale-media] render peer=" << store_.selected_conversation_id()
                 << " push=" << property("staleMediaPush").toString().toStdString()
@@ -83279,6 +83555,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QVBoxLayout* detail_header_layout_=nullptr;
     QWidget* detail_cover_controls_=nullptr;
     std::unique_ptr<desktop_ui::NotificationSoundPlayer> notification_sound_player_;
+    std::unique_ptr<desktop_ui::FavoriteReactionController> favorite_reaction_controller_;
     std::unique_ptr<desktop_ui::ReactionSettingsController> reaction_settings_controller_;
     std::unique_ptr<desktop_ui::ActivityNotificationController> activity_notifications_;
     std::unique_ptr<desktop_ui::SecondarySignInController> secondary_sign_in_;
