@@ -3061,3 +3061,40 @@ physical PostgreSQL, actual service restarts, Qt-free Core and original native r
 draft/composer workflows require separate current evidence. Unchanged client build
 provenance is explicit; full-page/platform/system/install/stage and payment/mobile/
 Wallet remain outside this bounded item.
+
+
+## Device trust and revocation snapshots
+
+The existing private device-revocation and trust-update methods hold the
+persistence guard across their original validation/read/staging/save/rollback
+prefixes. The public revoke_device calls_lock remains unchanged. Original cache
+invalidation, offline transition and final device descriptors run after persistence
+is released, following the existing heartbeat touch boundary. Unwrapping only the
+two contexts recovers the complete original presence module; actor/current-device
+rules, bool conversion, session/token filters, errors, repeated-save policy, cache,
+callbacks and heartbeat TTL remain intact.
+
+The existing presence transaction program retains all old functions/main,
+assertions/calls and four original storage calls. Its explicit entry invokes the
+original main, then sixteen actual TCP cases, and raises the original exit code.
+Trust on/off and revocation with the controller fresh/stale cover serial/concurrent
+JSON/SQLite. Distinct authenticated devices and local fixture-only push tokens
+exercise real endpoints without an external push provider or mobile implementation.
+The cache transport, matched clocks, pre-write fault and barriers are declared
+fixtures; they are not a physical Redis acceptance claim.
+
+An original independent snapshot waits through complete sixteen-map rollback;
+reopened data excludes failed trust/device/session/token staging. Retry checks
+exact maps and authority: target credentials survive rollback and fail only after
+committed revocation, while the controller, other account and unrelated tokens
+remain valid. Current-device denial and original repeat-always-save policy remain.
+Cache/offline callbacks are absent on failure. Independent original snapshots
+complete within each successful callback before invoking the original callback,
+proving the persistence guard is already released.
+
+Unchanged device/heartbeat/cache/presence-push and exact-session call/media-revocation
+programs, physical PostgreSQL, actual service restarts, Qt-free Core and original
+live desktop device-revocation flow require separate current evidence. No new API,
+schema, helper, framework, provider, read-isolation/TTL or permission policy is added.
+Client build provenance is explicit; full-page/platform/system/install/stage,
+payment/mobile/Wallet remain separate.

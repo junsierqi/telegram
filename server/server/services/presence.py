@@ -225,31 +225,32 @@ class PresenceService:
             return self._revoke_device(user_id, current_session_id, device_id)
 
     def _revoke_device(self, user_id: str, current_session_id: str, device_id: str) -> list[DeviceDescriptor]:
-        device = self._state.devices.get(device_id)
-        if device is None or device.user_id != user_id:
-            raise ServiceError(ErrorCode.UNKNOWN_REQUESTER_DEVICE)
-        current_session = self._state.sessions.get(current_session_id)
-        if current_session is not None and current_session.device_id == device_id:
-            raise ServiceError(ErrorCode.DEVICE_ACTION_DENIED)
-        was_online = self.is_user_online(user_id)
-        sessions, tokens, active = self._state.sessions, self._state.push_tokens, device.active
-        self._state.sessions = {
-            sid: session
-            for sid, session in self._state.sessions.items()
-            if not (session.user_id == user_id and session.device_id == device_id)
-        }
-        device.active = False
-        self._state.push_tokens = [
-            token for token in self._state.push_tokens
-            if (token.user_id, token.device_id) != (user_id, device_id)
-        ]
-        try:
-            self._state.save_runtime_state()
-        except Exception:
-            self._state.sessions = sessions
-            self._state.push_tokens = tokens
-            device.active = active
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not revoke this device. Try again.") from None
+        with self._state.persistence_guard():
+            device = self._state.devices.get(device_id)
+            if device is None or device.user_id != user_id:
+                raise ServiceError(ErrorCode.UNKNOWN_REQUESTER_DEVICE)
+            current_session = self._state.sessions.get(current_session_id)
+            if current_session is not None and current_session.device_id == device_id:
+                raise ServiceError(ErrorCode.DEVICE_ACTION_DENIED)
+            was_online = self.is_user_online(user_id)
+            sessions, tokens, active = self._state.sessions, self._state.push_tokens, device.active
+            self._state.sessions = {
+                sid: session
+                for sid, session in self._state.sessions.items()
+                if not (session.user_id == user_id and session.device_id == device_id)
+            }
+            device.active = False
+            self._state.push_tokens = [
+                token for token in self._state.push_tokens
+                if (token.user_id, token.device_id) != (user_id, device_id)
+            ]
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.sessions = sessions
+                self._state.push_tokens = tokens
+                device.active = active
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not revoke this device. Try again.") from None
         # M116: drop the cached entry so the next read recomputes against the
         # newly trimmed sessions table.
         self._invalidate_cache(user_id)
@@ -259,16 +260,17 @@ class PresenceService:
         return self.list_devices(user_id)
 
     def update_trust(self, user_id: str, device_id: str, trusted: bool) -> list[DeviceDescriptor]:
-        device = self._state.devices.get(device_id)
-        if device is None or device.user_id != user_id:
-            raise ServiceError(ErrorCode.UNKNOWN_REQUESTER_DEVICE)
-        previous = device.trusted
-        device.trusted = bool(trusted)
-        try:
-            self._state.save_runtime_state()
-        except Exception:
-            device.trusted = previous
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not update device trust. Try again.") from None
+        with self._state.persistence_guard():
+            device = self._state.devices.get(device_id)
+            if device is None or device.user_id != user_id:
+                raise ServiceError(ErrorCode.UNKNOWN_REQUESTER_DEVICE)
+            previous = device.trusted
+            device.trusted = bool(trusted)
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                device.trusted = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not update device trust. Try again.") from None
         return self.list_devices(user_id)
 
     def status_for(self, user_id: str, viewer: str | None = None) -> PresenceUserStatus:
