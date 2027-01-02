@@ -3098,3 +3098,20 @@ live desktop device-revocation flow require separate current evidence. No new AP
 schema, helper, framework, provider, read-isolation/TTL or permission policy is added.
 Client build provenance is explicit; full-page/platform/system/install/stage,
 payment/mobile/Wallet remain separate.
+
+## TASK-546 / REQ-256：Chat Settings 的既有语言资源接入
+
+本项只处理 S-04／S-09 中十三个已经存在的文案读取点：页面标题、四个分区标题、
+图库／文件链接、平铺复选框、四个发送／双击操作单选项，以及键盘快捷键入口。
+语言键逐一核对固定 7.4.4 源码，复用现有 native_language_text，保留原英文回退。
+移除这十三处包装后，原页面函数可以完整恢复；其他控件、设置键、回调、图库能力
+以及 Core／协议／Python 服务接口保持。本项不代表完整 Chat Settings 或全部翻译完成。
+
+扩展既有语言验收程序，保留原五十七个场景，追加当前语言、基础语言、英文回退和
+显式空值四种场景。通过真实语言包 API、实际客户端进程重启和实际设置页控件核对
+十三个文案、字形、空值、原设置键保存／重开／恢复、语言缓存及未接入图库仍禁用。
+中文标记是运营方自有验收资源，没有作为完整产品译文发布。原场景、断言与期限保留；
+明暗主题、JSON／SQLite、实际工作区与完整候选、Windows／Linux 分别记录运行结果。
+页面上部和消息设置区域保留原始图片并检查。具体结果以 TASK-546 验收证据为准，
+原图严格对照的失败／未确认、其他页面／功能、平台／硬件／系统／安装和前两阶段
+整体仍须继续；支付保留暂跳过，Android／iOS 与 Wallet 后置。

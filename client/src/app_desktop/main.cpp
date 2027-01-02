@@ -40417,8 +40417,8 @@ protected:
 
     void show_chat_settings_dialog() {
         namespace dt=desktop_ui::design;
-        auto sheet=native_settings_sheet("Chat Settings","chatSettingsModal",730);
-        native_settings_section(sheet.body,"Color theme");
+        auto sheet=native_settings_sheet(desktop_ui::native_language_text("lng_settings_section_chat_settings", "Chat Settings"),"chatSettingsModal",730);
+        native_settings_section(sheet.body,desktop_ui::native_language_text("lng_settings_themes", "Color theme"));
         auto* cards=new QHBoxLayout(); cards->setContentsMargins(22,8,22,10); cards->setSpacing(4); auto* group=new QButtonGroup(sheet.dialog);
         QFile palette(":/native/themes/theme-map.json"); palette.open(QIODevice::ReadOnly);
         for(const auto& value:QJsonDocument::fromJson(palette.readAll()).object().value("themes").toArray()) {
@@ -40426,12 +40426,12 @@ protected:
             QObject::connect(card,&QPushButton::clicked,sheet.dialog,[this,card] { schedule_theme_scheme(desktop_ui::design::theme_variant(card->text())); });
         }
         sheet.body->addLayout(cards);
-        native_settings_section(sheet.body,"Chat background");
+        native_settings_section(sheet.body,desktop_ui::native_language_text("lng_settings_section_background", "Chat background"));
         auto* background=new QWidget(); background->setFixedHeight(99); auto* background_layout=new QHBoxLayout(background); background_layout->setContentsMargins(22,11,10,12); background_layout->setSpacing(16);
         auto* thumb=new QLabel(); thumb->setObjectName("chatBackgroundThumbnail"); thumb->setFixedSize(76,76); background_layout->addWidget(thumb);
         auto* links=new QVBoxLayout(); links->setContentsMargins(0,2,0,0); links->setSpacing(14);
-        auto* gallery=new QPushButton("Choose from Gallery"); gallery->setEnabled(false); gallery->setToolTip("Gallery is not available for this account.");
-        auto* file=new QPushButton("Choose from File"); file->setObjectName("chooseChatBackground");
+        auto* gallery=new QPushButton(desktop_ui::native_language_text("lng_settings_bg_from_gallery", "Choose from Gallery")); gallery->setEnabled(false); gallery->setToolTip("Gallery is not available for this account.");
+        auto* file=new QPushButton(desktop_ui::native_language_text("lng_settings_bg_from_file", "Choose from File")); file->setObjectName("chooseChatBackground");
         for(auto* link:{gallery,file}) { link->setStyleSheet("background:transparent;border:none;padding:0;text-align:left;min-height:20px;font-size:13px;"); link->setCursor(Qt::PointingHandCursor); links->addWidget(link,0,Qt::AlignLeft); }
         links->addStretch(); background_layout->addLayout(links,1); sheet.body->addWidget(background);
         QObject::connect(file,&QPushButton::clicked,sheet.dialog,[this] {
@@ -40442,16 +40442,16 @@ protected:
         });
         auto* reset=native_settings_row(sheet.body,"Use Theme Background"); reset->setObjectName("resetChatBackground");
         QObject::connect(reset,&QPushButton::clicked,sheet.dialog,[this] { QSettings prefs; prefs.remove("chat/background_file"); prefs.remove("chat/background_tile"); messages_->setCustomWallpaper({}); apply_selected_chat_wallpaper(true); refresh_chat_background_controls(); });
-        auto* tile=new NativeCheckBox("Tile background"); tile->setObjectName("tileChatBackground"); tile->setFixedHeight(38); tile->setStyleSheet("padding:0 22px;background:transparent;");tile->setContentsMargins(22,0,10,0);
+        auto* tile=new NativeCheckBox(desktop_ui::native_language_text("lng_settings_bg_tile", "Tile background")); tile->setObjectName("tileChatBackground"); tile->setFixedHeight(38); tile->setStyleSheet("padding:0 22px;background:transparent;");tile->setContentsMargins(22,0,10,0);
         QSettings prefs; tile->setChecked(prefs.value("chat/background_tile",false).toBool()); tile->setEnabled(!prefs.value("chat/background_file").toString().isEmpty()); sheet.body->addWidget(tile);
         QObject::connect(tile,&QCheckBox::toggled,sheet.dialog,[this](bool checked) { QSettings prefs; const QImage image(prefs.value("chat/background_file").toString()); if(!image.isNull()) { prefs.setValue("chat/background_tile",checked); messages_->setCustomWallpaper(image,checked); apply_selected_chat_wallpaper(true); } });
         QObject::connect(reset,&QPushButton::clicked,tile,[tile] { const QSignalBlocker block(tile); tile->setChecked(false); tile->setEnabled(false); });
         QObject::connect(sheet.dialog,&QDialog::finished,this,[tile=QPointer<NativeCheckBox>(tile)] { if(tile) tile->setEnabled(!QSettings().value("chat/background_file").toString().isEmpty()); });
-        native_settings_section(sheet.body,"Stickers and Emoji");
+        native_settings_section(sheet.body,desktop_ui::native_language_text("lng_settings_stickers_emoji", "Stickers and Emoji"));
         auto* emoji=native_settings_row(sheet.body,"Emoji"); QObject::connect(emoji,&QPushButton::clicked,sheet.dialog,[this,owner=QPointer<QDialog>(sheet.dialog)] { if(owner) owner->accept(); show_emoji_sticker_panel(); });
-        native_settings_section(sheet.body,"Messages"); sheet.body->addSpacing(5); auto* modes=new QButtonGroup(sheet.dialog);
+        native_settings_section(sheet.body,desktop_ui::native_language_text("lng_settings_messages", "Messages")); sheet.body->addSpacing(5); auto* modes=new QButtonGroup(sheet.dialog);
         for(bool enter:{true,false}) {
-            auto* radio=new NativeRadioButton(enter ? "Send with Enter" : "Send with Ctrl+Enter"); radio->setObjectName(enter ? "sendWithEnter" : "sendWithCtrlEnter");
+            auto* radio=new NativeRadioButton(enter ? desktop_ui::native_language_text("lng_settings_send_enter", "Send with Enter") : desktop_ui::native_language_text("lng_settings_send_ctrlenter", "Send with Ctrl+Enter")); radio->setObjectName(enter ? "sendWithEnter" : "sendWithCtrlEnter");
             // settingsSendType:22px check plus5px row padding, source textPosition15,1.
             radio->setFixedHeight(32); radio->setProperty("nativeIndicatorTop",5); radio->setProperty("nativeIndicatorTextSkip",15); radio->setProperty("nativeIndicatorTextTop",1);
             radio->setStyleSheet("background:transparent;font-size:14px;"); radio->setContentsMargins(22,0,10,0); modes->addButton(radio); radio->setChecked(composer_->sendOnEnter()==enter); sheet.body->addWidget(radio);
@@ -40460,7 +40460,7 @@ protected:
         sheet.body->addSpacing(12); // settingsCheckboxesSkip before the quick-action group.
         auto* quickModes=new QButtonGroup(sheet.dialog);
         for(bool reply:{true,false}) {
-            auto* radio=new NativeRadioButton(reply ? "Reply with double click" : "Send reaction with double click");
+            auto* radio=new NativeRadioButton(reply ? desktop_ui::native_language_text("lng_settings_chat_quick_action_reply", "Reply with double click") : desktop_ui::native_language_text("lng_settings_chat_quick_action_react", "Send reaction with double click"));
             radio->setObjectName(reply ? "doubleClickReply" : "doubleClickReact");
             radio->setFixedHeight(32); radio->setProperty("nativeIndicatorTop",5); radio->setProperty("nativeIndicatorTextSkip",15); radio->setProperty("nativeIndicatorTextTop",1);
             radio->setStyleSheet("background:transparent;font-size:14px;"); radio->setContentsMargins(22,0,10,0); quickModes->addButton(radio);
@@ -40472,7 +40472,7 @@ protected:
         }
         sheet.body->addSpacing(5); // settingsSendTypeSkip after both radio groups.
         sheet.body->addWidget(new NativeSettingsDivider()); sheet.body->addSpacing(6);
-        auto* shortcuts=native_settings_row(sheet.body,"Keyboard shortcuts"); shortcuts->setObjectName("chatKeyboardShortcuts"); shortcuts->setProperty("nativeApplicationIconBase",":/shortcuts/shortcut"); shortcuts->setIcon(desktop_assets::application_grayscale_icon(":/shortcuts/shortcut",native_settings_muted_ink())); shortcuts->setFixedHeight(40);
+        auto* shortcuts=native_settings_row(sheet.body,desktop_ui::native_language_text("lng_settings_shortcuts", "Keyboard shortcuts")); shortcuts->setObjectName("chatKeyboardShortcuts"); shortcuts->setProperty("nativeApplicationIconBase",":/shortcuts/shortcut"); shortcuts->setIcon(desktop_assets::application_grayscale_icon(":/shortcuts/shortcut",native_settings_muted_ink())); shortcuts->setFixedHeight(40);
         connect(shortcuts,&QPushButton::clicked,sheet.dialog,[this] { show_keyboard_shortcuts_dialog(); });
         sheet.body->addStretch(); present_dialog(sheet.dialog); refresh_chat_background_controls();
     }

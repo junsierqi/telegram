@@ -204,6 +204,68 @@ MEDIA_CAPTIONS = {
 }
 
 
+CHAT_SETTINGS_CASES = (
+    "chat-settings", "chat-settings-base", "chat-settings-fallback", "chat-settings-empty",
+)
+CASES += CHAT_SETTINGS_CASES
+
+# Distinct operator-owned fixture captions, not a shipped translation catalogue.
+CHAT_SETTINGS_CAPTIONS = {
+    "lng_settings_section_chat_settings": [
+        "Chat Settings",
+        "聊天设置：1"
+    ],
+    "lng_settings_themes": [
+        "Color theme",
+        "聊天设置：2"
+    ],
+    "lng_settings_section_background": [
+        "Chat background",
+        "聊天设置：3"
+    ],
+    "lng_settings_bg_from_gallery": [
+        "Choose from Gallery",
+        "聊天设置：4"
+    ],
+    "lng_settings_bg_from_file": [
+        "Choose from File",
+        "聊天设置：5"
+    ],
+    "lng_settings_bg_tile": [
+        "Tile background",
+        "聊天设置：6"
+    ],
+    "lng_settings_stickers_emoji": [
+        "Stickers and Emoji",
+        "聊天设置：7"
+    ],
+    "lng_settings_messages": [
+        "Messages",
+        "聊天设置：8"
+    ],
+    "lng_settings_send_enter": [
+        "Send with Enter",
+        "聊天设置：9"
+    ],
+    "lng_settings_send_ctrlenter": [
+        "Send with Ctrl+Enter",
+        "聊天设置：10"
+    ],
+    "lng_settings_chat_quick_action_reply": [
+        "Reply with double click",
+        "聊天设置：11"
+    ],
+    "lng_settings_chat_quick_action_react": [
+        "Send reaction with double click",
+        "聊天设置：12"
+    ],
+    "lng_settings_shortcuts": [
+        "Keyboard shortcuts",
+        "聊天设置：13"
+    ]
+}
+
+
 @contextmanager
 def suggestion_service(folder: Path, ui: Path, storage: str, case: str, source: Path,
                        witness: dict, tls_files: tuple[Path, Path] | None = None):
@@ -851,6 +913,24 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
     )
     (ui / "language-case").write_text(case, encoding="utf-8")
     value = publication()
+    if case in CHAT_SETTINGS_CASES:
+        english = {key: captions[0] for key, captions in CHAT_SETTINGS_CAPTIONS.items()}
+        translated = {key: captions[1] for key, captions in CHAT_SETTINGS_CAPTIONS.items()}
+        for pack in value["packs"]:
+            for key in CHAT_SETTINGS_CAPTIONS:
+                pack["strings"].pop(key, None)
+        expected_chat = english if case == "chat-settings-fallback" else translated.copy()
+        if case != "chat-settings-fallback":
+            target = value["packs"][0 if case == "chat-settings-base" else 1]["strings"]
+            target.update(translated)
+            if case == "chat-settings-empty":
+                for key in ("lng_settings_themes", "lng_settings_send_enter"):
+                    target[key] = ""
+                    expected_chat[key] = ""
+        (ui / "language-chat-settings-expected.json").write_text(
+            json.dumps(expected_chat, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+
     if case in NOTIFICATION_CASES:
         english = {key: captions[0] for key, captions in NOTIFICATION_CAPTIONS.items()}
         translated = {key: captions[1] for key, captions in NOTIFICATION_CAPTIONS.items()}
@@ -1019,7 +1099,7 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
             if case in {
                 "success", "english", "update", "update-base", "update-full", "tags", "plurals",
                 "public-success", "public-legacy",
-                *MEDIA_CASES, *NOTIFICATION_CASES,
+                *MEDIA_CASES, *NOTIFICATION_CASES, *CHAT_SETTINGS_CASES,
             }:
                 assert report["restart"] is not None, "Actual replacement observation missing"
                 expected = "en" if case == "english" else "zh-CN"
@@ -1042,6 +1122,20 @@ def verify_case(binary: Path, evidence: Path, storage: str, case: str,
                     tags = json.loads((ui / "language-tags-witness.json").read_text(encoding="utf-8"))
                     assert tags["passed"] and tags["service_available"]
                     assert (ui / "language-business-date-tags.png").is_file()
+                if case in CHAT_SETTINGS_CASES:
+                    chat = json.loads(
+                        (ui / "language-chat-settings-witness.json").read_text(encoding="utf-8"))
+                    expected_chat = json.loads(
+                        (ui / "language-chat-settings-expected.json").read_text(encoding="utf-8"))
+                    assert chat["passed"] and chat["source_key_count"] == 13
+                    assert chat["preference_identity_preserved"] and chat["cache_unchanged"]
+                    assert chat["gallery_still_disabled"] and chat["owned_background_tile_disabled"]
+                    assert {row["key"] for row in chat["captions"]} == set(expected_chat)
+                    for row in chat["captions"]:
+                        assert row["text"] == expected_chat[row["key"]]
+                        assert row["explicit_empty"] == (row["text"] == "") and row["glyphs_renderable"]
+                    assert (ui / "language-chat-settings-top.png").is_file()
+                    assert (ui / "language-chat-settings-messages.png").is_file()
                 if case in NOTIFICATION_CASES:
                     notifications = json.loads(
                         (ui / "language-notifications-witness.json").read_text(encoding="utf-8"))
@@ -1216,7 +1310,7 @@ def main() -> int:
     rows = []
     for storage in ("json", "sqlite") if args.storage == "all" else (args.storage,):
         for case in CASES if args.case == "all" else (args.case,):
-            themes = ("light", "dark") if args.theme == "all" and case in {"success", "public-success"} else (
+            themes = ("light", "dark") if args.theme == "all" and case in {"success", "public-success", *CHAT_SETTINGS_CASES} else (
                 "light" if args.theme == "all" else args.theme,
             )
             for theme in themes:

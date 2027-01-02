@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QAbstractAnimation>
+#include <QCheckBox>
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDateTime>
@@ -23,6 +24,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QList>
 #include <QLocale>
 #include <QPointer>
 #include <QPushButton>
@@ -30,6 +32,7 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QSpinBox>
+#include <QRadioButton>
 #include <QRegion>
 #include <QRawFont>
 #include <QTextLayout>
@@ -322,6 +325,129 @@ void verify_notification_language(const LanguagePacksSmokeActions& actions, cons
     actions.close_all();
 }
 
+
+void verify_chat_settings_language(const LanguagePacksSmokeActions& actions, const QDir& folder) {
+    const auto expected = QJsonDocument::fromJson(
+        read(folder.filePath("language-chat-settings-expected.json"))).object();
+    require(expected.size() == 13, "Chat Settings source-key expectations missing");
+    const auto cache = read(folder.filePath("language-resources.json"));
+    const auto open = [&]() -> QPointer<QDialog> {
+        QPointer<QDialog> settings = actions.open_settings();
+        require(settings && settings->isVisible(), "Actual Settings page missing");
+        NativeSettingsRow* selected = nullptr;
+        const auto caption = native_language_text("lng_settings_section_chat_settings", "Chat Settings");
+        for (auto* row : settings->findChildren<NativeSettingsRow*>("settingsHubRow")) {
+            if (row->label() == caption) {
+                require(!selected, "Chat Settings source row is ambiguous");
+                selected = row;
+            }
+        }
+        require(selected, "Actual admitted-language Chat Settings row missing");
+        selected->click();
+        require(wait_for([&] {
+            const auto page = actions.active();
+            return page && page->isVisible() && page->objectName() == "chatSettingsModal";
+        }), "Actual Chat Settings page did not open");
+        return actions.active();
+    };
+    QPointer<QDialog> page = open();
+    QJsonArray checked;
+    const auto caption = [&](const char* key, const QString& text, const QFont& font) {
+        require(expected.contains(key) && text == expected.value(key).toString(),
+            "Actual Chat Settings caption differs from the admitted source key");
+        const auto renderable = text.isEmpty() || renderable_glyphs(text, font, folder,
+            QString::fromLatin1(key), "language-chat-settings-glyphs-");
+        require(renderable, "Chat Settings source caption has unavailable glyphs");
+        checked.push_back(QJsonObject{{"key", QString::fromLatin1(key)}, {"text", text},
+            {"explicit_empty", text.isEmpty()}, {"glyphs_renderable", renderable}});
+    };
+    auto* title = page->findChild<QLabel*>("nativeSettingsHeaderTitle");
+    require(title, "Actual Chat Settings title missing");
+    caption("lng_settings_section_chat_settings", title->text(), title->font());
+    QList<QLabel*> sections;
+    for (auto* label : page->findChildren<QLabel*>()) {
+        if (label->property("nativeSettingsSection").toBool()) {
+            sections.push_back(label);
+        }
+    }
+    require(sections.size() == 4, "Original Chat Settings section structure changed");
+    const char* section_keys[] = {"lng_settings_themes", "lng_settings_section_background",
+        "lng_settings_stickers_emoji", "lng_settings_messages"};
+    for (int index = 0; index != 4; ++index) {
+        caption(section_keys[index], sections[index]->text(), sections[index]->font());
+    }
+    auto* file = page->findChild<QPushButton*>("chooseChatBackground");
+    require(file && file->isEnabled(), "Original background file action missing");
+    const auto links = file->parentWidget()->findChildren<QPushButton*>(
+        QString(), Qt::FindDirectChildrenOnly);
+    require(links.size() == 2, "Original background link structure changed");
+    auto* gallery = links.front() == file ? links.back() : links.front();
+    require(gallery != file && !gallery->isEnabled(), "Unavailable Gallery capability changed");
+    caption("lng_settings_bg_from_gallery", gallery->text(), gallery->font());
+    caption("lng_settings_bg_from_file", file->text(), file->font());
+    auto* tile = page->findChild<QCheckBox*>("tileChatBackground");
+    require(tile && !tile->isEnabled(), "Owned no-background tile capability changed");
+    caption("lng_settings_bg_tile", tile->text(), tile->font());
+    const std::pair<const char*, const char*> radio_keys[] = {
+        {"lng_settings_send_enter", "sendWithEnter"},
+        {"lng_settings_send_ctrlenter", "sendWithCtrlEnter"},
+        {"lng_settings_chat_quick_action_reply", "doubleClickReply"},
+        {"lng_settings_chat_quick_action_react", "doubleClickReact"},
+    };
+    for (const auto& [key, name] : radio_keys) {
+        auto* radio = page->findChild<QRadioButton*>(QString::fromLatin1(name));
+        require(radio, "Original Chat Settings radio identity missing");
+        caption(key, radio->text(), radio->font());
+    }
+    auto* shortcuts = page->findChild<NativeSettingsRow*>("chatKeyboardShortcuts");
+    require(shortcuts, "Original keyboard shortcuts action missing");
+    caption("lng_settings_shortcuts", shortcuts->label(), value_font(shortcuts));
+    require(checked.size() == 13, "Chat Settings source-key coverage incomplete");
+    capture(page, folder, "language-chat-settings-top");
+    auto* scroll = page->findChild<QScrollArea*>();
+    require(scroll, "Original Chat Settings scroll area missing");
+    scroll->ensureWidgetVisible(shortcuts, 0, 24);
+    qApp->processEvents(QEventLoop::AllEvents, 20);
+    capture(page, folder, "language-chat-settings-messages");
+    QSettings preferences;
+    const bool previous_send = preferences.value("chat/send_on_enter", true).toBool();
+    const auto previous_action = preferences.value("chat/double_click_action", "reply").toString();
+    require(previous_action == "reply" || previous_action == "react", "Unexpected owned action fixture");
+    auto* send = page->findChild<QRadioButton*>(previous_send ? "sendWithCtrlEnter" : "sendWithEnter");
+    auto* action = page->findChild<QRadioButton*>(
+        previous_action == "reply" ? "doubleClickReact" : "doubleClickReply");
+    require(send && action, "Original preference controls missing");
+    scroll->ensureWidgetVisible(send, 0, 24);
+    send->click();
+    action->click();
+    const auto changed_action = previous_action == "reply" ? QStringLiteral("react") : QStringLiteral("reply");
+    require(preferences.value("chat/send_on_enter", true).toBool() == !previous_send
+        && preferences.value("chat/double_click_action", "reply").toString() == changed_action,
+        "Translated controls changed the wrong preference identity");
+    actions.close_all();
+    page = open();
+    send = page->findChild<QRadioButton*>(previous_send ? "sendWithCtrlEnter" : "sendWithEnter");
+    action = page->findChild<QRadioButton*>(
+        previous_action == "reply" ? "doubleClickReact" : "doubleClickReply");
+    require(send && send->isChecked() && action && action->isChecked(),
+        "Translated preferences did not survive reopening");
+    send = page->findChild<QRadioButton*>(previous_send ? "sendWithEnter" : "sendWithCtrlEnter");
+    action = page->findChild<QRadioButton*>(
+        previous_action == "reply" ? "doubleClickReply" : "doubleClickReact");
+    require(send && action, "Original preference restore controls missing");
+    send->click();
+    action->click();
+    require(preferences.value("chat/send_on_enter", true).toBool() == previous_send
+        && preferences.value("chat/double_click_action", "reply").toString() == previous_action,
+        "Translated preference restore failed");
+    require(read(folder.filePath("language-resources.json")) == cache,
+        "Chat Settings operations modified the admitted language cache");
+    write(folder.filePath("language-chat-settings-witness.json"), QJsonDocument(QJsonObject{
+        {"passed", true}, {"captions", checked}, {"source_key_count", checked.size()},
+        {"preference_identity_preserved", true}, {"cache_unchanged", true},
+        {"gallery_still_disabled", true}, {"owned_background_tile_disabled", true}}).toJson());
+    actions.close_all();
+}
 
 void verify_media_language(const LanguagePacksSmokeActions& actions, const QDir& folder) {
     require(bool(actions.open_media), "Media language action missing");
@@ -986,6 +1112,10 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
                 || scenario == "notifications-fallback" || scenario == "notifications-empty") {
             verify_notification_language(actions, folder);
         }
+        if (scenario == "chat-settings" || scenario == "chat-settings-base"
+                || scenario == "chat-settings-fallback" || scenario == "chat-settings-empty") {
+            verify_chat_settings_language(actions, folder);
+        }
         if (scenario == "plurals") {
             verify_plurals(actions, folder);
         }
@@ -1168,7 +1298,9 @@ void verify_language_packs(const LanguagePacksSmokeActions& actions) {
             || scenario == "media" || scenario == "media-base"
             || scenario == "media-fallback" || scenario == "media-empty"
             || scenario == "notifications" || scenario == "notifications-base"
-            || scenario == "notifications-fallback" || scenario == "notifications-empty",
+            || scenario == "notifications-fallback" || scenario == "notifications-empty"
+            || scenario == "chat-settings" || scenario == "chat-settings-base"
+            || scenario == "chat-settings-fallback" || scenario == "chat-settings-empty",
             "Unknown owned language scenario");
         require(choose_language(true) && actions.host->property("languageRestartRequested").toBool()
             && QFileInfo::exists(folder.filePath("language-restart-request.json")),
