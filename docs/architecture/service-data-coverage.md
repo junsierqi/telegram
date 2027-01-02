@@ -2841,3 +2841,25 @@ as baseline; modified code may introduce none. No global style rewrite, new
 privacy policy/schema/API/Core/UI/transaction framework or payment behavior is
 introduced. Other save paths, legacy App group-invite mutation and complete
 platform/system/install/first-two-stage acceptance remain separate.
+
+
+## Legacy account preference and group invitation snapshot boundaries
+
+The existing App account-preference and group-invitation branches acquire the
+account-settings lock followed by the existing persistence guard across their
+original staging/save/rollback bodies. NotificationRules' existing caller-held
+account preference revision contract and conditional success hint are retained.
+Group invitation audience/exception validation and ownership stay unchanged.
+
+`validate_account_snapshot_transactions.py` adds sixteen actual authenticated
+TCP JSON/SQLite cases, two branches restricting/relaxing serially/concurrently.
+They check complete settings/features/avatar maps, another rule/account,
+independent original snapshot blocking through rollback, failed durable reopen,
+successful retry and notification revision/success-only publication. Existing
+legacy repeated requests still save once; they do not gain a new no-op or stale
+revision protocol. Original privacy/group and notification programs are retained.
+
+Fixed-clock/pre-write/barrier controls are explicit owned fixtures. Physical
+PostgreSQL, distinct service processes after listener closure, Qt-free Core and
+current native workflows require separate evidence. No schema/policy/API/Core/UI,
+generic transaction framework, payment or full-platform/stage claim is added.

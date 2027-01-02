@@ -1602,7 +1602,7 @@ class ServerApplication:
                                             actor_user_id=session.user_id, message=exc)
 
         if message_type == MessageType.GROUP_INVITE_PRIVACY_UPDATE_REQUEST:
-            with self.state.account_settings_lock:
+            with self.state.account_settings_lock, self.state.persistence_guard():
                 assert isinstance(payload, GroupInvitePrivacyUpdateRequestPayload)
                 if payload.audience not in ("everybody", "contacts", "nobody"):
                     return self._error_response(
@@ -1647,7 +1647,7 @@ class ServerApplication:
                 ).to_dict()
 
         if message_type == MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST:
-            with self.state.account_settings_lock:
+            with self.state.account_settings_lock, self.state.persistence_guard():
                 assert isinstance(payload, AccountSettingsUpdateRequestPayload)
                 previous = self.state.account_settings.get(session.user_id)
                 settings = {
