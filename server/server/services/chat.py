@@ -691,20 +691,21 @@ class ChatService:
                 if not message or message.get("deleted") or message.get("expires_at_ms") != expires_at:
                     continue
                 actor = message["sender_user_id"]
-                previous, detached = self._detach_message_attachments(message, message_attachment_ids(message))
-                try:
-                    with self._save_message_mutation(conversation, message):
-                        created = message["created_at_ms"]
-                        message.clear()
-                        message.update(message_id=mid, sender_user_id=actor, created_at_ms=created, text="", deleted=True)
-                        conversation.changes = [change for change in conversation.changes if change.get("message_id") != mid]
-                        self._record_change(conversation, kind="message_deleted", message_id=mid, sender_user_id=actor)
-                except ServiceError:
-                    self._state.attachments.update(previous)
-                    retry.append(entry)
-                    continue
-                orphaned.extend(detached)
-                deleted.append(MessageDeletedPayload(cid, mid, actor))
+                with self._state.persistence_guard():
+                    previous, detached = self._detach_message_attachments(message, message_attachment_ids(message))
+                    try:
+                        with self._save_message_mutation(conversation, message):
+                            created = message["created_at_ms"]
+                            message.clear()
+                            message.update(message_id=mid, sender_user_id=actor, created_at_ms=created, text="", deleted=True)
+                            conversation.changes = [change for change in conversation.changes if change.get("message_id") != mid]
+                            self._record_change(conversation, kind="message_deleted", message_id=mid, sender_user_id=actor)
+                    except ServiceError:
+                        self._state.attachments.update(previous)
+                        retry.append(entry)
+                        continue
+                    orphaned.extend(detached)
+                    deleted.append(MessageDeletedPayload(cid, mid, actor))
             for entry in retry:
                 heapq.heappush(self._expiry, entry)
         for key in orphaned:

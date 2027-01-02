@@ -7,7 +7,9 @@ import json
 import sys
 import tempfile
 import threading
+from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -406,11 +408,370 @@ def verify_failure_transaction(
 
 
 
+def _expiry_application(storage: dict[str, str], now: float) -> ServerApplication:
+    app = ServerApplication(clock=lambda: now, **storage)
+    # Chat has its own clock; match the existing deadline verification program.
+    app.chat_service._now_ms = lambda: int(now * 1000)
+    return app
+
+
+def _expiry_state(app: ServerApplication) -> tuple:
+    return deepcopy(
+        (
+            app.state.account_settings,
+            app.state.conversations,
+            app.state.attachments,
+            app.state.account_features,
+            app.state.avatar_blobs,
+        )
+    )
+
+
+def _expiry_blob_bytes(directory: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
+
+
+def verify_expiry_transaction(
+    storage: dict[str, str],
+    kind: str,
+    concurrent: bool,
+    storage_name: str,
+) -> dict:
+    """Isolate expired message attachments before entering the inner message guard."""
+    assert kind in ("orphaned", "forwarded")
+    storage = dict(storage)
+    storage.setdefault(
+        "attachment_dir", (storage.get("state_file") or storage["db_file"]) + "-blobs"
+    )
+    blobs = Path(storage["attachment_dir"])
+    now = datetime(2026, 1, 15, tzinfo=timezone.utc).timestamp()
+    app = _expiry_application(storage, now)
+    cid = "conv_alice_bob"
+    with (
+        local_server(app) as endpoint,
+        Peer(endpoint) as owner,
+        Peer(endpoint) as companion,
+        Peer(endpoint) as other,
+    ):
+        owner.login("alice")
+        companion.login("alice")
+        other.login("bob")
+        assert (
+            owner.request(
+                MessageType.PROFILE_BIO_PRIVACY_UPDATE_REQUEST,
+                {
+                    "revision": 0,
+                    "audience": "everybody",
+                    "always": [],
+                    "never": [],
+                },
+            )["type"]
+            == "profile_bio_privacy_response"
+        )
+        assert (
+            owner.request(
+                MessageType.AUTO_DELETE_REQUEST,
+                {
+                    "conversation_id": cid,
+                    "seconds": 5,
+                },
+            )["type"]
+            == "auto_delete_response"
+        )
+        sent = owner.request(
+            MessageType.MESSAGE_SEND_ATTACHMENT,
+            {
+                "conversation_id": cid,
+                "filename": "owned-expiry.txt",
+                "size_bytes": 1,
+                "content_b64": "YQ==",
+            },
+        )
+        assert sent["type"] == "message_deliver"
+        aid, mid = sent["payload"]["attachment_id"], sent["payload"]["message_id"]
+        assert (
+            owner.request(
+                MessageType.AUTO_DELETE_REQUEST,
+                {
+                    "conversation_id": cid,
+                    "seconds": 0,
+                },
+            )["type"]
+            == "auto_delete_response"
+        )
+        retained = owner.request(
+            MessageType.MESSAGE_SEND_ATTACHMENT,
+            {
+                "conversation_id": cid,
+                "filename": "owned-retained.txt",
+                "size_bytes": 1,
+                "content_b64": "Yg==",
+            },
+        )
+        assert retained["type"] == "message_deliver"
+        retained_id = retained["payload"]["attachment_id"]
+        target = ""
+        if kind == "forwarded":
+            target = open_chat(owner, owner.actor)["conversation_id"]
+            result = owner.request(
+                MessageType.MESSAGE_FORWARD,
+                {
+                    "source_conversation_id": cid,
+                    "source_message_id": mid,
+                    "target_conversation_id": target,
+                },
+            )
+            assert result["type"] == "message_deliver"
+        before = _expiry_state(app)
+        before_queue = sorted(app.chat_service._expiry)
+        before_blobs = _expiry_blob_bytes(blobs)
+        record, retained_record = before[2][aid], before[2][retained_id]
+        assert record.storage_key and retained_record.storage_key
+        assert not record.content_b64 and not retained_record.content_b64
+        assert before_blobs[record.storage_key] == b"a"
+        assert before_blobs[retained_record.storage_key] == b"b"
+        message = next(
+            item for item in before[1][cid].messages if item["message_id"] == mid
+        )
+        assert message["expires_at_ms"] == int(now * 1000) + 5000
+        companion.request(MessageType.AUTO_DELETE_REQUEST, {})
+        other.request(MessageType.AUTO_DELETE_REQUEST, {})
+        companion.pending.clear()
+        other.pending.clear()
+        entered, release, started, done = (threading.Event() for _ in range(4))
+        errors = []
+        original_mutation = app.chat_service._save_message_mutation
+        original_save = app.state.save_runtime_state
+
+        @contextmanager
+        def paused(*args, **kwargs):
+            assert threading.current_thread() is worker
+            assert app.state.attachments.get(aid) != record
+            assert not next(
+                item
+                for item in app.state.conversations[cid].messages
+                if item["message_id"] == mid
+            ).get("deleted")
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError("Owned expiry dependency barrier expired")
+            with original_mutation(*args, **kwargs):
+                yield
+
+        def fail_save():
+            if threading.current_thread() is worker:
+                assert next(
+                    item
+                    for item in app.state.conversations[cid].messages
+                    if item["message_id"] == mid
+                )["deleted"]
+                raise OSError("Owned expiry pre-write failure")
+            return original_save()
+
+        def expire():
+            try:
+                app.chat_service.expire_messages(now_ms=int(now * 1000) + 6000)
+            except Exception as exc:  # noqa: BLE001 - Forward selected-worker failure.
+                errors.append(exc)
+
+        def snapshot():
+            started.set()
+            try:
+                original_save()
+            except Exception as exc:  # noqa: BLE001 - Forward selected-writer failure.
+                errors.append(exc)
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=expire, name="owned-expiry-tick")
+        writer = threading.Thread(target=snapshot, name="owned-expiry-snapshot")
+        with (
+            patch.object(
+                app.chat_service, "_save_message_mutation", side_effect=paused
+            ),
+            patch.object(app.state, "save_runtime_state", side_effect=fail_save),
+        ):
+            worker.start()
+            try:
+                assert entered.wait(10)
+                if concurrent:
+                    writer.start()
+                    assert started.wait(10)
+                    assert not done.wait(0.2), (
+                        "Independent snapshot crossed staged expiry attachment dependency"
+                    )
+            finally:
+                release.set()
+                worker.join(10)
+                if writer.ident is not None:
+                    writer.join(10)
+        assert not worker.is_alive() and not writer.is_alive() and not errors, errors
+        assert (
+            _expiry_state(app) == before
+            and sorted(app.chat_service._expiry) == before_queue
+        )
+        assert _expiry_blob_bytes(blobs) == before_blobs
+        for peer in (companion, other):
+            peer.request(MessageType.AUTO_DELETE_REQUEST, {})
+            assert not any(
+                frame["type"] == "message_deleted"
+                and frame["payload"]["message_id"] == mid
+                for frame in peer.pending
+            )
+            assert (
+                peer.request(
+                    MessageType.ATTACHMENT_FETCH_REQUEST,
+                    {
+                        "attachment_id": aid,
+                    },
+                )["payload"]["content_b64"]
+                == "YQ=="
+            )
+        restored = _expiry_application(storage, now)
+        assert _expiry_state(restored) == before
+        with local_server(restored) as address, Peer(address) as recovered:
+            recovered.credential, recovered.actor = other.credential, "u_bob"
+            assert (
+                recovered.request(MessageType.SESSION_INFO_REQUEST, {})["type"]
+                == "session_info_response"
+            )
+            assert (
+                recovered.request(
+                    MessageType.ATTACHMENT_FETCH_REQUEST,
+                    {
+                        "attachment_id": aid,
+                    },
+                )["payload"]["content_b64"]
+                == "YQ=="
+            )
+        # The production background expiry operation retries without replacing the message.
+        app.chat_service.expire_messages(now_ms=int(now * 1000) + 6000)
+        committed = _expiry_state(app)
+        assert committed[0] == before[0] and committed[3:] == before[3:]
+        expected_attachments = deepcopy(before[2])
+        expected_blobs = dict(before_blobs)
+        if kind == "orphaned":
+            expected_attachments.pop(aid)
+            expected_blobs.pop(record.storage_key)
+        else:
+            expected_attachments[aid] = replace(record, conversation_id=target)
+        assert committed[2] == expected_attachments
+        assert _expiry_blob_bytes(blobs) == expected_blobs
+        for peer_id, original in before[1].items():
+            current = committed[1][peer_id]
+            if peer_id != cid:
+                assert current == original
+                continue
+            expected_message = {
+                "message_id": mid,
+                "sender_user_id": message["sender_user_id"],
+                "created_at_ms": message["created_at_ms"],
+                "text": "",
+                "deleted": True,
+            }
+            assert (
+                next(item for item in current.messages if item["message_id"] == mid)
+                == expected_message
+            )
+            assert current.change_seq == original.change_seq + 1
+            assert current.changes[:-1] == [
+                change for change in original.changes if change.get("message_id") != mid
+            ]
+            assert current.changes[-1]["kind"] == "message_deleted"
+            assert current.changes[-1]["message_id"] == mid
+            assert current.changes[-1]["version"] == current.change_seq
+            checked = deepcopy(current)
+            checked.messages = deepcopy(original.messages)
+            checked.changes, checked.change_seq = original.changes, original.change_seq
+            assert checked == original
+        for peer in (companion, other):
+            peer.request(MessageType.AUTO_DELETE_REQUEST, {})
+            assert (
+                sum(
+                    frame["type"] == "message_deleted"
+                    and frame["payload"]["message_id"] == mid
+                    for frame in peer.pending
+                )
+                == 1
+            )
+        expected_error = (
+            "unknown_attachment" if kind == "orphaned" else "attachment_access_denied"
+        )
+        refused = other.request(
+            MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": aid}
+        )
+        assert (
+            refused["type"] == "error" and refused["payload"]["code"] == expected_error
+        )
+        if kind == "forwarded":
+            assert (
+                owner.request(
+                    MessageType.ATTACHMENT_FETCH_REQUEST,
+                    {
+                        "attachment_id": aid,
+                    },
+                )["payload"]["content_b64"]
+                == "YQ=="
+            )
+        assert (
+            other.request(
+                MessageType.ATTACHMENT_FETCH_REQUEST,
+                {
+                    "attachment_id": retained_id,
+                },
+            )["payload"]["content_b64"]
+            == "Yg=="
+        )
+        with patch.object(
+            app.state,
+            "save_runtime_state",
+            side_effect=AssertionError("Settled expiry must not save"),
+        ):
+            app.chat_service.expire_messages(now_ms=int(now * 1000) + 6000)
+        assert (
+            _expiry_state(app) == committed
+            and _expiry_blob_bytes(blobs) == expected_blobs
+        )
+        assert not any(entry[2] == mid for entry in app.chat_service._expiry)
+        for peer in (companion, other):
+            peer.request(MessageType.AUTO_DELETE_REQUEST, {})
+            assert (
+                sum(
+                    frame["type"] == "message_deleted"
+                    and frame["payload"]["message_id"] == mid
+                    for frame in peer.pending
+                )
+                == 1
+            )
+        assert _expiry_state(_expiry_application(storage, now)) == committed
+        assert _expiry_blob_bytes(blobs) == expected_blobs
+    return {
+        "passed": True,
+        "kind": kind,
+        "storage": storage_name,
+        "concurrent": concurrent,
+        "snapshot_blocked_through_outer_rollback": concurrent,
+        "matched_app_chat_clocks_and_selected_joined_worker": True,
+        "whole_state_queue_and_physical_blobs_rolled_back": True,
+        "failed_dependency_not_durable": True,
+        "retry_durable": True,
+        "orphan_discard_only_after_commit_and_forwarded_blob_retained": True,
+        "old_sessions_permissions_unrelated_data_and_exact_tombstone_log_retained": True,
+        "success_event_once_and_settled_expiry_no_save": True,
+        "boundary": "Owned actual TCP blob/message/timer/forward setup and original background expiry tick, not a deletion RPC. Explicit matched App/Chat clocks, selected-worker outer-detach-before-parent barrier and pre-write failure. Real JSON/SQLite/PG adapter and physical blob bytes. Reopens share a process; actual process/Core/native evidence separate, no expiry policy/API/framework/stage claim.",
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path)
     args = parser.parse_args()
     rows = []
+    expiry_rows = []
     with tempfile.TemporaryDirectory(prefix="telegram-auto-delete-") as directory:
         check_auto_delete(db_file=str(Path(directory) / "runtime.sqlite3"))
         print(
@@ -436,7 +797,22 @@ if __name__ == "__main__":
                             )
                         )
                         print("[ok] timer transaction", label, flush=True)
+        for kind in ("orphaned", "forwarded"):
+            for storage_name in ("json", "sqlite"):
+                key = "state_file" if storage_name == "json" else "db_file"
+                for concurrent in (False, True):
+                    label = f"expiry-{kind}-{storage_name}-{int(concurrent)}"
+                    expiry_rows.append(
+                        verify_expiry_transaction(
+                            {key: str(Path(directory) / label)},
+                            kind,
+                            concurrent,
+                            storage_name,
+                        )
+                    )
+                    print("[ok] expiry transaction", label, flush=True)
     assert len(rows) == 24
+    assert len(expiry_rows) == 8
     if args.evidence_dir:
         args.evidence_dir.mkdir(parents=True, exist_ok=True)
         (args.evidence_dir / "verification.json").write_text(
@@ -445,6 +821,17 @@ if __name__ == "__main__":
                     "passed": True,
                     "original_storage_scenarios": 2,
                     "cases": rows,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    if args.evidence_dir:
+        (args.evidence_dir / "expiry-verification.json").write_text(
+            json.dumps(
+                {
+                    "passed": True,
+                    "cases": expiry_rows,
                 },
                 indent=2,
             ),

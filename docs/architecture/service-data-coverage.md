@@ -2889,3 +2889,32 @@ listener closure, Qt-free Core and native workflows require separate evidence.
 Expiry/attachment-detach snapshot isolation, other save paths and complete
 platform/system/install/stage acceptance remain separate. No new framework,
 policy/API/Core/UI, payment/mobile/Wallet behavior is introduced.
+
+
+## Expired-message attachment dependency snapshots
+
+Each validated due message acquires the existing persistence guard inside the
+original membership/delivery context, before attachment detachment and through
+the original inner message save and outer metadata restore/queue retry. The
+guard is per message, preserving independent commits and allowing unrelated
+durable work between entries. Heap validation/reinsertion, post-commit physical
+blob discard and success callbacks retain their original positions and policies.
+
+The existing auto-delete program retains both the entire deadline/media function
+and its 24 timer-setting cases, all original assertions/calls and verification
+output. Eight additional orphaned/forwarded serial/concurrent JSON/SQLite cases
+write `expiry-verification.json` separately. Actual TCP setup/fetch/forward and
+the production background expiry method exercise real filesystem blob bytes.
+The selected worker pauses after outer detach but before the inner guard;
+independent original snapshots must wait through full rollback. Whole maps,
+expiry queue, physical bytes, old sessions/permissions and unrelated data survive
+failure/reopen. Retry checks exact tombstones/sequence/log, orphan discard only
+after commit versus retained forwarded bytes, one event and settled no-save.
+
+App and Chat use separate clocks; both instance clocks are explicitly matched
+before setup and the barrier must belong to the selected joined worker. Earlier
+mis-clocked observations remain but do not prove a SQLite rollback defect. This
+is a background tick, not a new deletion RPC. Physical PostgreSQL, actual service
+processes with the matched test-only clock before listening, Qt-free Core and
+original native timed-expiry UI each require separate evidence. No new production
+clock API, framework/media policy, UI/payment/mobile/Wallet or whole-stage claim.
