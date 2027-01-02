@@ -1,8 +1,14 @@
 """Check chat auto-delete rules and deadline delivery through the TCP service."""
+
 from __future__ import annotations
 
+import argparse
+import json
 import sys
 import tempfile
+import threading
+from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -144,9 +150,303 @@ def check_auto_delete(**storage):
         assert row["message_id"] == scheduled and row["deleted"] and not row["text"]
 
 
+def verify_failure_transaction(
+    storage: dict[str, str],
+    route: str,
+    mode: str,
+    concurrent: bool,
+    storage_name: str,
+) -> dict:
+    """Keep all selected timer records unchanged through failed durable saves."""
+    assert route in ("default", "conversation", "apply") and mode in ("set", "clear")
+    now = datetime(2026, 1, 15, tzinfo=timezone.utc).timestamp()
+    app = ServerApplication(clock=lambda: now, **storage)
+    operation = MessageType.AUTO_DELETE_REQUEST
+    baseline, wanted = (0, 10) if mode == "set" else (10, 0)
+    with (
+        local_server(app) as endpoint,
+        Peer(endpoint) as owner,
+        Peer(endpoint) as companion,
+        Peer(endpoint) as other,
+    ):
+        owner.login("alice")
+        companion.login("alice")
+        other.login("bob")
+        assert (
+            owner.request(
+                MessageType.PROFILE_BIO_PRIVACY_UPDATE_REQUEST,
+                {
+                    "revision": 0,
+                    "audience": "everybody",
+                    "always": [],
+                    "never": [],
+                },
+            )["type"]
+            == "profile_bio_privacy_response"
+        )
+        assert other.request(operation, {"seconds": 7})["payload"]["seconds"] == 7
+        direct = "conv_alice_bob"
+        selected = owner.request(
+            MessageType.CONVERSATION_CREATE,
+            {
+                "title": "Owned selected timer",
+                "participant_user_ids": ["u_bob"],
+                "auto_delete_seconds": 0,
+            },
+        )["payload"]["conversation_id"]
+        untouched = owner.request(
+            MessageType.CONVERSATION_CREATE,
+            {
+                "title": "Owned unselected timer",
+                "participant_user_ids": ["u_bob"],
+                "auto_delete_seconds": 6,
+            },
+        )["payload"]["conversation_id"]
+        targets = (
+            [direct, selected]
+            if route == "apply"
+            else [direct]
+            if route == "conversation"
+            else []
+        )
+        for cid in targets:
+            assert (
+                owner.request(
+                    operation,
+                    {
+                        "conversation_id": cid,
+                        "seconds": baseline,
+                    },
+                )["payload"]["seconds"]
+                == baseline
+            )
+        default = baseline if route == "default" else wanted if route == "apply" else 20
+        assert (
+            owner.request(operation, {"seconds": default})["payload"]["seconds"]
+            == default
+        )
+        request = (
+            {"seconds": wanted}
+            if route == "default"
+            else {
+                "conversation_id": direct,
+                "seconds": wanted,
+            }
+            if route == "conversation"
+            else {"conversation_ids": [direct, selected, direct]}
+        )
+        companion.request(operation, {})
+        companion.pending.clear()
+        settings = deepcopy(app.state.account_settings)
+        conversations = deepcopy(app.state.conversations)
+        features = deepcopy(app.state.account_features)
+        avatars = deepcopy(app.state.avatar_blobs)
+        attachments = deepcopy(app.state.attachments)
+        original_save = app.state.save_runtime_state
+        entered, release, started, done = (threading.Event() for _ in range(4))
+        results, errors = [], []
+
+        def fail_save():
+            if route == "default":
+                assert (
+                    app.state.account_settings["u_alice"]["default_auto_delete_seconds"]
+                    == wanted
+                )
+            else:
+                assert all(
+                    app.state.conversations[cid].auto_delete_seconds == wanted
+                    for cid in targets
+                )
+                assert all(
+                    app.state.conversations[cid].change_seq
+                    == conversations[cid].change_seq + 1
+                    for cid in targets
+                )
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError("Owned timer pre-write barrier expired")
+            raise OSError("Owned timer pre-write failure")
+
+        def update():
+            try:
+                results.append(owner.request(operation, request))
+            except Exception as exc:  # noqa: BLE001 - Propagate worker failure to the caller.
+                errors.append(exc)
+
+        def snapshot():
+            started.set()
+            try:
+                original_save()
+            except Exception as exc:  # noqa: BLE001 - Propagate worker failure to the caller.
+                errors.append(exc)
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=update, name="owned-timer-update")
+        writer = threading.Thread(target=snapshot, name="owned-timer-snapshot")
+        with patch.object(app.state, "save_runtime_state", side_effect=fail_save):
+            worker.start()
+            try:
+                assert entered.wait(10)
+                if concurrent:
+                    writer.start()
+                    assert started.wait(10)
+                    assert not done.wait(0.2), (
+                        "Independent snapshot crossed a failed timer mutation"
+                    )
+            finally:
+                release.set()
+                worker.join(10)
+                if writer.ident is not None:
+                    writer.join(10)
+        assert not worker.is_alive() and not writer.is_alive() and not errors, errors
+        assert len(results) == 1 and results[0]["type"] == "error"
+        assert results[0]["payload"]["code"] == "unknown"
+        assert (
+            app.state.account_settings == settings
+            and app.state.conversations == conversations
+        )
+        assert (
+            app.state.account_features == features and app.state.avatar_blobs == avatars
+        )
+        assert app.state.attachments == attachments
+        companion.request(operation, {})
+        assert not any(
+            frame["type"] == "conversation_updated" for frame in companion.pending
+        )
+        restored = ServerApplication(clock=lambda: now, **storage)
+        assert (
+            restored.state.account_settings == settings
+            and restored.state.conversations == conversations
+        )
+        assert (
+            restored.state.account_features == features
+            and restored.state.avatar_blobs == avatars
+        )
+        assert restored.state.attachments == attachments
+        accepted = owner.request(operation, request)
+        assert (
+            accepted["type"] == "auto_delete_response"
+            and accepted["payload"]["seconds"] == wanted
+        )
+        expected_settings = deepcopy(settings)
+        if route == "default":
+            expected_settings["u_alice"]["default_auto_delete_seconds"] = wanted
+        assert app.state.account_settings == expected_settings
+        for cid, original in conversations.items():
+            current = app.state.conversations[cid]
+            if cid not in targets:
+                assert current == original
+            else:
+                assert current.auto_delete_seconds == wanted
+                assert current.change_seq == original.change_seq + 1
+                assert current.changes[:-1] == original.changes
+                assert current.changes[-1]["kind"] == "conversation_updated"
+                expected = deepcopy(current)
+                expected.auto_delete_seconds = original.auto_delete_seconds
+                expected.change_seq, expected.changes = (
+                    original.change_seq,
+                    original.changes,
+                )
+                assert expected == original
+        committed = deepcopy(app.state.conversations)
+        companion.request(operation, {})
+        assert sum(
+            frame["type"] == "conversation_updated" for frame in companion.pending
+        ) == len(targets)
+        # Default updates retain their old repeat-save behavior; unchanged chat/batch updates do not save.
+        if route == "default":
+            with patch.object(
+                app.state, "save_runtime_state", wraps=original_save
+            ) as repeated:
+                assert (
+                    owner.request(operation, request)["payload"] == accepted["payload"]
+                )
+            assert repeated.call_count == 1
+        else:
+            with patch.object(
+                app.state,
+                "save_runtime_state",
+                side_effect=AssertionError("Unchanged timers must not save"),
+            ):
+                assert (
+                    owner.request(operation, request)["payload"] == accepted["payload"]
+                )
+        companion.request(operation, {})
+        assert sum(
+            frame["type"] == "conversation_updated" for frame in companion.pending
+        ) == len(targets)
+        assert other.request(operation, {})["payload"]["seconds"] == 7
+        assert app.state.conversations[untouched] == conversations[untouched]
+        restored = ServerApplication(clock=lambda: now, **storage)
+        assert (
+            restored.state.account_settings == expected_settings
+            and restored.state.conversations == committed
+        )
+        assert (
+            restored.state.account_features == features
+            and restored.state.avatar_blobs == avatars
+        )
+        assert restored.state.attachments == attachments
+    return {
+        "passed": True,
+        "route": route,
+        "mode": mode,
+        "concurrent": concurrent,
+        "storage": storage_name,
+        "snapshot_blocked_through_rollback": concurrent,
+        "whole_settings_conversations_dependencies_preserved": True,
+        "failed_change_not_durable": True,
+        "retry_durable": True,
+        "other_account_rule_and_unselected_conversation_retained": True,
+        "change_sequence_log_and_success_only_events_retained": True,
+        "default_repeat_save_and_chat_batch_noop_retained": True,
+        "boundary": "Actual owned TCP/storage, fixed-clock/pre-write/barrier and original independent snapshot. Same-process reopen only; original deadline/media/permissions effects and physicalPG/distinct process/Core/native results separate. No new timer/version/no-op contract.",
+    }
+
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence-dir", type=Path)
+    args = parser.parse_args()
+    rows = []
     with tempfile.TemporaryDirectory(prefix="telegram-auto-delete-") as directory:
         check_auto_delete(db_file=str(Path(directory) / "runtime.sqlite3"))
-        print("[ok ] SQLite auto-delete defaults, permissions, rollback, deadlines and restart")
+        print(
+            "[ok ] SQLite auto-delete defaults, permissions, rollback, deadlines and restart"
+        )
         check_auto_delete(state_file=str(Path(directory) / "runtime.json"))
-        print("[ok ] JSON auto-delete defaults, permissions, rollback, deadlines and restart")
+        print(
+            "[ok ] JSON auto-delete defaults, permissions, rollback, deadlines and restart"
+        )
+        for route in ("default", "conversation", "apply"):
+            for storage_name in ("json", "sqlite"):
+                key = "state_file" if storage_name == "json" else "db_file"
+                for mode in ("set", "clear"):
+                    for concurrent in (False, True):
+                        label = f"{route}-{storage_name}-{mode}-{int(concurrent)}"
+                        rows.append(
+                            verify_failure_transaction(
+                                {key: str(Path(directory) / label)},
+                                route,
+                                mode,
+                                concurrent,
+                                storage_name,
+                            )
+                        )
+                        print("[ok] timer transaction", label, flush=True)
+    assert len(rows) == 24
+    if args.evidence_dir:
+        args.evidence_dir.mkdir(parents=True, exist_ok=True)
+        (args.evidence_dir / "verification.json").write_text(
+            json.dumps(
+                {
+                    "passed": True,
+                    "original_storage_scenarios": 2,
+                    "cases": rows,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )

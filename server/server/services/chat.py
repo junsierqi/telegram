@@ -599,7 +599,7 @@ class ChatService:
         if seconds is None:
             return self._default_auto_delete(actor)
         self._validate_auto_delete_seconds(seconds)
-        with self._state.account_settings_lock:
+        with self._state.account_settings_lock, self._state.persistence_guard():
             previous = self._state.account_settings.get(actor)
             self._state.account_settings[actor] = {**(previous or {}), "default_auto_delete_seconds": seconds}
             try:
@@ -614,7 +614,7 @@ class ChatService:
 
     def update_auto_delete(self, conversation_id: str, actor: str,
                            seconds: int | None) -> tuple[int, ConversationDescriptor | None]:
-        with self._membership_lock, self._delivery_lock:
+        with self._membership_lock, self._delivery_lock, self._state.persistence_guard():
             conversation = self._require_participant(conversation_id, actor)
             if seconds is None:
                 return conversation.auto_delete_seconds, None
@@ -643,7 +643,12 @@ class ChatService:
                                   ) -> tuple[int, list[ConversationDescriptor]]:
         if not isinstance(ids, list) or not 1 <= len(ids) <= 1000 or any(not isinstance(value, str) or not value for value in ids):
             raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
-        with self._membership_lock, self._delivery_lock, self._state.account_settings_lock:
+        with (
+            self._membership_lock,
+            self._delivery_lock,
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             seconds = self._default_auto_delete(actor)
             targets = [self._require_participant(cid, actor) for cid in dict.fromkeys(ids)]
             for conversation in targets:

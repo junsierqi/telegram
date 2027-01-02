@@ -2863,3 +2863,29 @@ Fixed-clock/pre-write/barrier controls are explicit owned fixtures. Physical
 PostgreSQL, distinct service processes after listener closure, Qt-free Core and
 current native workflows require separate evidence. No schema/policy/API/Core/UI,
 generic transaction framework, payment or full-platform/stage claim is added.
+
+
+## Auto-delete timer-setting snapshot boundaries
+
+The existing default, single-conversation and apply-default timer mutations hold
+the existing persistence guard after their original domain locks through staging,
+save and rollback. The descriptor's nested guard is reentrant. Existing manager
+permissions, period validation, batch deduplication, sequence/change-log rollback,
+inheritance and success-only conversation updates remain unchanged.
+
+The original `validate_auto_delete.py` retains its complete original deadline,
+media/forwarded attachment, permission, scheduled-delivery and restart function.
+It adds 24 real TCP cases for the three setting routes, setting/clearing serially
+and concurrently on JSON/SQLite. Complete settings/conversations/features/avatar
+and attachment maps, another account/rule and an unselected conversation must
+survive failure and durable reopen. An independent original snapshot waits until
+rollback; retry changes only expected periods/sequence/log and committed events.
+Default repeated settings retain one save; unchanged chat/batch updates retain
+their no-save/no-event behavior, without a new revision protocol.
+
+Fixed-clock, admitted seeded groups and pre-write/barrier controls are explicit
+owned fixtures. Physical PostgreSQL, distinct actual service processes after
+listener closure, Qt-free Core and native workflows require separate evidence.
+Expiry/attachment-detach snapshot isolation, other save paths and complete
+platform/system/install/stage acceptance remain separate. No new framework,
+policy/API/Core/UI, payment/mobile/Wallet behavior is introduced.
