@@ -3154,7 +3154,7 @@ class ChatService:
             return self._personal_channel_descriptor(channel, viewer)
 
     def update_personal_channel(self, actor: str, conversation_id: str, revision: int) -> PersonalChannelResponsePayload:
-        with self._membership_lock:
+        with self._membership_lock, self._state.persistence_guard():
             user = self._state.users[actor]
             if not isinstance(conversation_id, str) or type(revision) is not int or revision < 0:
                 raise ServiceError(ErrorCode.INVALID_PERSONAL_CHANNEL)

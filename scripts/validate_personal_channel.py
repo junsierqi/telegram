@@ -1,10 +1,14 @@
 """Verify personal channel selection, permissions and durable account state over TCP."""
 
-from contextlib import closing
-from pathlib import Path
+import argparse
+import json
 import sqlite3
 import sys
 import tempfile
+import threading
+from contextlib import closing
+from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -143,5 +147,169 @@ def main() -> None:
         print("[ok ] legacy SQLite migration retained the existing avatar history")
 
 
+def _personal_channel_state(app: ServerApplication) -> dict:
+    return {
+        name: deepcopy(getattr(app.state, name))
+        for name in (
+            "users", "account_settings", "conversations", "account_features",
+            "avatar_blobs", "attachments",
+        )
+    }
+
+
+def verify_failure_transaction(
+    storage: dict[str, str], clear: bool, concurrent: bool, storage_name: str
+) -> dict:
+    now = 1768435200.0
+    app = ServerApplication(clock=lambda: now, **storage)
+    get = MessageType.PERSONAL_CHANNEL_GET_REQUEST
+    update = MessageType.PERSONAL_CHANNEL_UPDATE_REQUEST
+    with (
+        local_server(app) as address,
+        Peer(address) as owner,
+        Peer(address) as companion,
+        Peer(address) as other,
+    ):
+        owner.login("alice")
+        companion.login("alice")
+        other.login("bob")
+        created = owner.request(MessageType.CONVERSATION_CREATE, {
+            "title": "Owned personal snapshot", "peer_kind": "channel",
+            "channel_username": "owned_personal_snapshot",
+        })
+        assert created["type"] == "conversation_updated", created
+        cid = created["payload"]["conversation_id"]
+        photo = owner.request(MessageType.AVATAR_UPLOAD_REQUEST, {
+            "conversation_id": cid, "content_b64": AVATAR_FIXTURE,
+        })
+        assert photo["type"] == "avatar_upload_response", photo
+        avatar = photo["payload"]["avatar_attachment_id"]
+        bio = owner.request(MessageType.PROFILE_BIO_PRIVACY_UPDATE_REQUEST, {
+            "revision": 0, "audience": "everybody", "always": [], "never": [],
+        })
+        assert bio["type"] == "profile_bio_privacy_response", bio
+        if clear:
+            assert owner.request(update, {
+                "conversation_id": cid, "revision": 0,
+            })["type"] == "personal_channel_response"
+        initial = owner.request(get, {})["payload"]
+        other_initial = other.request(get, {})["payload"]
+        companion.request(get, {})
+        companion.pending.clear()
+        before = _personal_channel_state(app)
+        wanted = "" if clear else cid
+        request = {"conversation_id": wanted, "revision": int(clear)}
+        original_save = app.state.save_runtime_state
+        entered, release, started, done = (threading.Event() for _ in range(4))
+        results, errors = [], []
+
+        def fail_save():
+            user = app.state.users[owner.actor]
+            assert user.personal_channel_id == wanted
+            assert user.personal_channel_revision == int(clear) + 1
+            entered.set()
+            assert release.wait(10), "Owned personal-channel pre-write barrier expired"
+            raise OSError("Owned personal-channel pre-write fault")
+
+        def mutate():
+            try:
+                results.append(owner.request(update, request))
+            except (AssertionError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(exc)
+
+        def snapshot():
+            started.set()
+            try:
+                original_save()
+            except (AssertionError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=mutate, name="owned-personal-channel-update")
+        writer = threading.Thread(target=snapshot, name="owned-personal-channel-snapshot")
+        with patch.object(app.state, "save_runtime_state", side_effect=fail_save):
+            worker.start()
+            try:
+                assert entered.wait(10)
+                if concurrent:
+                    writer.start()
+                    assert started.wait(10)
+                    assert not done.wait(0.2), (
+                        "Independent snapshot crossed a failed personal channel mutation"
+                    )
+            finally:
+                release.set()
+                worker.join(10)
+                if writer.ident is not None:
+                    writer.join(10)
+        assert not worker.is_alive() and not writer.is_alive() and not errors, errors
+        assert len(results) == 1 and results[0]["type"] == "error", results
+        assert results[0]["payload"]["code"] == "unknown"
+        assert _personal_channel_state(app) == before
+        assert owner.request(get, {})["payload"] == initial
+        companion.request(get, {})
+        assert not any(frame["type"] == "personal_channel_changed" for frame in companion.pending)
+        restored = ServerApplication(clock=lambda: now, **storage)
+        assert _personal_channel_state(restored) == before
+        accepted = owner.request(update, request)
+        assert accepted["type"] == "personal_channel_response", accepted
+        response = accepted["payload"]
+        assert response["revision"] == int(clear) + 1
+        assert (response["channel"] is None) == clear
+        if not clear:
+            assert response["channel"]["conversation_id"] == cid
+            assert response["channel"]["avatar_attachment_id"] == avatar
+        expected = deepcopy(before)
+        expected["users"][owner.actor].personal_channel_id = wanted
+        expected["users"][owner.actor].personal_channel_revision = int(clear) + 1
+        assert _personal_channel_state(app) == expected
+        companion.request(get, {})
+        assert sum(frame["type"] == "personal_channel_changed" for frame in companion.pending) == 1
+        assert other.request(get, {})["payload"] == other_initial
+        assert other.request(MessageType.ATTACHMENT_FETCH_REQUEST, {
+            "attachment_id": avatar,
+        })["payload"]["content_b64"] == AVATAR_FIXTURE
+        error(owner, update, request, "personal_channel_conflict")
+        with patch.object(app.state, "save_runtime_state", side_effect=AssertionError("No-op must not save")):
+            assert owner.request(update, {
+                "conversation_id": wanted, "revision": int(clear) + 1,
+            })["payload"] == response
+        assert _personal_channel_state(app) == expected
+        restored = ServerApplication(clock=lambda: now, **storage)
+        assert _personal_channel_state(restored) == expected
+    return {
+        "passed": True, "clear": clear, "concurrent": concurrent, "storage": storage_name,
+        "snapshot_blocked_through_rollback": concurrent,
+        "whole_users_and_dependencies_preserved": True,
+        "failed_change_not_durable": True, "retry_durable": True,
+        "revision_conflict_noop_and_success_only_publication_preserved": True,
+        "other_account_bio_channel_avatar_and_permissions_retained": True,
+    }
+
+
+def verify_transactions_main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--evidence-dir", type=Path)
+    args = parser.parse_args()
+    rows = []
+    with tempfile.TemporaryDirectory(prefix="personal-channel-transactions-") as directory:
+        for clear in (False, True):
+            for storage_name, key in (("json", "state_file"), ("sqlite", "db_file")):
+                for concurrent in (False, True):
+                    label = f"{storage_name}-{'clear' if clear else 'select'}-{int(concurrent)}"
+                    storage = {key: str(Path(directory) / label)}
+                    rows.append(verify_failure_transaction(storage, clear, concurrent, storage_name))
+                    print("[ok] personal-channel transaction", label, flush=True)
+    assert len(rows) == 8
+    if args.evidence_dir:
+        args.evidence_dir.mkdir(parents=True, exist_ok=True)
+        (args.evidence_dir / "verification.json").write_text(json.dumps({
+            "passed": True, "cases": rows, "original_store_scenarios": 2,
+            "legacy_avatar_migration": True,
+        }, indent=2))
+
+
 if __name__ == "__main__":
     main()
+    verify_transactions_main()

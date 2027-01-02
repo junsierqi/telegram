@@ -2918,3 +2918,26 @@ is a background tick, not a new deletion RPC. Physical PostgreSQL, actual servic
 processes with the matched test-only clock before listening, Qt-free Core and
 original native timed-expiry UI each require separate evidence. No new production
 clock API, framework/media policy, UI/payment/mobile/Wallet or whole-stage claim.
+
+
+## Personal-channel choice snapshots
+
+Personal-channel selection and removal hold the existing membership lock before
+the persistence guard through validation, staging, save and complete rollback.
+Public owned-channel eligibility, revision conflicts, unchanged-choice no-save,
+errors and the original App response/fanout behavior remain unchanged.
+
+The existing personal-channel program keeps its complete original verification
+and main functions, all assertions/calls and legacy SQLite avatar migration.
+Eight additional select/clear serial/concurrent JSON/SQLite cases use actual
+authenticated TCP and a controlled pre-write failure. An independent original
+snapshot waits through rollback; full users, settings, conversations, features,
+avatars and attachments remain unchanged in memory and after storage reopen.
+No failed selection is published. Retry checks the exact durable choice/revision,
+stale conflicts and unchanged-choice no-save, retaining other-account/Bio state
+and the public channel avatar permissions. Existing App repeat fanout is retained.
+
+Physical PostgreSQL, actual distinct restarted services with old credentials,
+Qt-free Core and original native personal-channel/peer-card workflows require
+separate current evidence. This change adds no protocol, schema, framework,
+UI or provider policy and does not establish complete platform/stage acceptance.
