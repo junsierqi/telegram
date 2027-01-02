@@ -3222,7 +3222,7 @@ class ChatService:
         return attachment_id
 
     def update_profile_avatar(self, actor: str, attachment_id: str) -> str:
-        with self._membership_lock:
+        with self._membership_lock, self._state.persistence_guard():
             photo = self._state.avatar_blobs.get(attachment_id) if isinstance(attachment_id, str) else None
             if photo is not None:
                 if photo.user_id != actor or photo.conversation_id is not None:
@@ -3232,7 +3232,7 @@ class ChatService:
             return self._save_profile_photo_choice(actor, attachment_id)
 
     def delete_profile_photo(self, actor: str, photo_id: str, revision: int) -> dict:
-        with self._membership_lock:
+        with self._membership_lock, self._state.persistence_guard():
             user = self._state.users[actor]
             if type(revision) is not int or not isinstance(photo_id, str) or not photo_id:
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
@@ -3262,7 +3262,7 @@ class ChatService:
 
     def update_conversation_avatar(self, conversation_id: str, actor: str,
                                    attachment_id: str) -> tuple[ConversationDescriptor, bool]:
-        with self._membership_lock:
+        with self._membership_lock, self._state.persistence_guard():
             conversation = self._require_participant(conversation_id, actor)
             kind = conversation.effective_peer_kind
             if kind in ("channel", "group"):
@@ -3309,7 +3309,7 @@ class ChatService:
         if not isinstance(conversation_id, str):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         self._validate_avatar_image(content_b64)
-        with self._membership_lock:
+        with self._membership_lock, self._state.persistence_guard():
             conversation = self._require_participant(conversation_id, actor) if conversation_id else None
             if conversation is not None:
                 if conversation.effective_peer_kind not in ("channel", "group"):

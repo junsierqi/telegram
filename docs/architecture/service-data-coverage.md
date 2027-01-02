@@ -2941,3 +2941,33 @@ Physical PostgreSQL, actual distinct restarted services with old credentials,
 Qt-free Core and original native personal-channel/peer-card workflows require
 separate current evidence. This change adds no protocol, schema, framework,
 UI or provider policy and does not establish complete platform/stage acceptance.
+
+
+## Profile and conversation avatar snapshots
+
+The existing profile-avatar choice, profile-photo deletion, conversation-avatar
+choice and avatar-upload methods hold membership before the persistence guard
+through original staging, save and complete rollback. This includes temporary
+AvatarBlob insertion/removal before the private profile/conversation save helpers.
+Only the existing four context headers change; permission, image validation,
+legacy attachment compatibility, current/history/revision, change logs, no-op,
+new-upload identities, errors and original App fanout policies remain unchanged.
+
+The original photo-history program retains its full original functions,
+assertions/calls, two-store effects and legacy SQLite history migration, with
+one main entry. Thirty-six additional real TCP cases cover nine operations,
+serial/concurrent JSON/SQLite. Pre-write failure and an outer-avatar staging
+barrier require whole users/settings/conversations/features/avatars/attachments
+rollback/reopen, an original independent snapshot waiting through rollback and
+no failed publication. Retry checks precise current/history/revision/blob owner
+and bytes, conversation sequence/log, other account/rules, old conflicts/no-op
+and new-upload behavior. An explicitly eligible other viewer receives the
+original success event; visible current bytes remain authorized while private
+history and removed bytes remain denied. No owner-device event is invented.
+
+The conversation-change helper itself stages the existing log before calling
+the state's guarded save; a save-only boundary cannot protect earlier avatar
+staging. Original legacy/avatar-metadata programs, physical PostgreSQL, actual
+distinct service restarts, Qt-free Core and original native crop/history flows
+require their own current evidence. This adds no API/schema/framework/provider
+or storage policy and does not establish complete platform/stage acceptance.
