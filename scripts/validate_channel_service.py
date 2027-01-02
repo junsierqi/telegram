@@ -1,8 +1,12 @@
 """Verify private broadcast channels against the real TCP service and storage."""
 from __future__ import annotations
 
+import argparse
+import json
 import sys
+import threading
 from base64 import b64decode, b64encode
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -12,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.validate_connection_resume import Peer, local_server
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
-
 
 AVATAR_FIXTURE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1kAAAAASUVORK5CYII="
 
@@ -412,6 +415,216 @@ def check_channel_deletion(**storage):
         assert replacement["payload"]["conversation_id"] != channel
 
 
+PEER_PROFILE_ROUTES = (
+    "username-add", "username-clear", "channel-profile-set", "channel-profile-clear",
+    "group-profile-set", "group-profile-clear", "transfer-owner",
+)
+
+
+def _peer_profile_application(storage: dict[str, str]) -> ServerApplication:
+    app = ServerApplication(clock=lambda: 1768435200.0, **storage)
+    app.chat_service._now_ms = lambda: 1768435200000
+    return app
+
+
+def _peer_profile_state(app: ServerApplication) -> dict:
+    return {name: deepcopy(getattr(app.state, name)) for name in (
+        "users", "account_settings", "conversations", "account_features", "avatar_blobs", "attachments",
+    )}
+
+
+def verify_peer_profile_transaction(
+    storage: dict[str, str], route: str, concurrent: bool, storage_name: str
+) -> dict:
+    assert route in PEER_PROFILE_ROUTES
+    app = _peer_profile_application(storage)
+    with (
+        local_server(app) as address,
+        Peer(address) as owner,
+        Peer(address) as companion,
+        Peer(address) as other,
+    ):
+        owner.login("alice")
+        companion.login("alice")
+        other.login("bob")
+        group = owner.request(MessageType.CONVERSATION_CREATE, {
+            "title": "Owned group before", "participant_user_ids": [other.actor], "peer_kind": "group",
+        })
+        assert group["type"] == "conversation_updated", group
+        gid = group["payload"]["conversation_id"]
+        channel = owner.request(MessageType.CONVERSATION_CREATE, {
+            "title": "Owned channel before", "participant_user_ids": [other.actor], "peer_kind": "channel",
+            "channel_description": "Before channel description",
+            "channel_username": "" if route == "username-add" else "owned_meta_before",
+        })
+        assert channel["type"] == "conversation_updated", channel
+        cid = channel["payload"]["conversation_id"]
+        photos = []
+        for target in (gid, cid):
+            uploaded = owner.request(MessageType.AVATAR_UPLOAD_REQUEST, {
+                "conversation_id": target, "content_b64": AVATAR_FIXTURE,
+            })
+            assert uploaded["type"] == "avatar_upload_response", uploaded
+            photos.append(uploaded["payload"]["avatar_attachment_id"])
+        seeded = owner.request(MessageType.GROUP_PROFILE_UPDATE_REQUEST, {
+            "conversation_id": gid, "title": "Owned group before", "description": "Before group description",
+            "version": app.state.conversations[gid].change_seq,
+        })
+        assert seeded["type"] == "conversation_updated", seeded
+        assert owner.request(MessageType.PROFILE_BIO_PRIVACY_UPDATE_REQUEST, {
+            "revision": 0, "audience": "everybody", "always": [], "never": [],
+        })["type"] == "profile_bio_privacy_response"
+        target = gid if route.startswith("group") else cid
+        if route.startswith("username"):
+            operation = MessageType.CHANNEL_USERNAME_UPDATE_REQUEST
+            request = {"conversation_id": cid, "username": "owned_meta_after" if route.endswith("add") else ""}
+        elif route.startswith("channel-profile"):
+            operation = MessageType.CHANNEL_PROFILE_UPDATE_REQUEST
+            request = {"conversation_id": cid, "title": "Owned channel after",
+                "description": "After channel description" if route.endswith("set") else "",
+                "username": "owned_meta_after" if route.endswith("set") else ""}
+        elif route.startswith("group-profile"):
+            operation = MessageType.GROUP_PROFILE_UPDATE_REQUEST
+            request = {"conversation_id": gid, "title": "Owned group after",
+                "description": "After group description" if route.endswith("set") else "",
+                "version": app.state.conversations[gid].change_seq}
+        else:
+            operation = MessageType.CHANNEL_TRANSFER_OWNER_REQUEST
+            request = {"conversation_id": cid, "target_user_id": other.actor}
+        initial = snapshot(owner, target)
+        companion.request(MessageType.CONVERSATION_SYNC, {})
+        companion.pending.clear()
+        before = _peer_profile_state(app)
+        original_save = app.state.save_runtime_state
+        entered, release, started, done = (threading.Event() for _ in range(4))
+        results, errors, server_threads = [], [], []
+
+        def fail_save():
+            assert app.state.conversations[target] != before["conversations"][target]
+            assert app.state.conversations[target].change_seq == before["conversations"][target].change_seq + 1
+            server_threads.append(threading.get_ident())
+            entered.set()
+            assert release.wait(10), "Owned peer-profile pre-write barrier expired"
+            raise OSError("Owned peer-profile pre-write fault")
+
+        def mutate():
+            try:
+                results.append(owner.request(operation, request))
+            except (AssertionError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(exc)
+
+        def save_snapshot():
+            started.set()
+            try:
+                original_save()
+            except (AssertionError, OSError, RuntimeError, ValueError) as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=mutate, name="owned-peer-profile-update")
+        writer = threading.Thread(target=save_snapshot, name="owned-peer-profile-snapshot")
+        with patch.object(app.state, "save_runtime_state", side_effect=fail_save):
+            worker.start()
+            try:
+                assert entered.wait(10)
+                if concurrent:
+                    writer.start()
+                    assert started.wait(10)
+                    assert not done.wait(0.2), "Independent snapshot crossed staged peer-profile metadata"
+            finally:
+                release.set()
+                worker.join(10)
+                if writer.ident is not None:
+                    writer.join(10)
+        assert not worker.is_alive() and not writer.is_alive() and not errors, errors
+        assert len(server_threads) == len(results) == 1
+        assert results[0]["type"] == "error" and results[0]["payload"]["code"] == "unknown", results
+        assert _peer_profile_state(app) == before
+        assert snapshot(owner, target) == initial
+        companion.request(MessageType.CONVERSATION_SYNC, {})
+        assert not any(frame["type"] == "conversation_updated" for frame in companion.pending)
+        assert _peer_profile_state(_peer_profile_application(storage)) == before
+        denied = {"conversation_id": cid, "title": before["conversations"][cid].title,
+            "description": before["conversations"][cid].channel_description,
+            "username": before["conversations"][cid].channel_username}
+        error(other, MessageType.CHANNEL_PROFILE_UPDATE_REQUEST, denied, "conversation_permission_denied")
+        accepted = owner.request(operation, request)
+        assert accepted["type"] == "conversation_updated", accepted
+        expected = deepcopy(before)
+        changed = expected["conversations"][target]
+        if route.startswith("username"):
+            changed.channel_username = request["username"]
+        elif route.startswith("channel-profile"):
+            changed.title, changed.channel_description, changed.channel_username = (
+                request["title"], request["description"], request["username"],
+            )
+        elif route.startswith("group-profile"):
+            changed.title, changed.channel_description = request["title"], request["description"]
+        else:
+            changed.roles[owner.actor], changed.roles[other.actor] = "admin", "owner"
+        change = deepcopy(changed.changes[-1])
+        assert change["kind"] == "conversation_updated" and change["version"] == changed.change_seq
+        changed.change_seq += 1
+        change["version"] = changed.change_seq
+        changed.changes.append(change)
+        assert _peer_profile_state(app) == expected
+        companion.request(MessageType.CONVERSATION_SYNC, {})
+        assert sum(frame["type"] == "conversation_updated" for frame in companion.pending) == 1
+        current = snapshot(owner, target)
+        assert current["title"] == changed.title and current["channel_description"] == changed.channel_description
+        assert current["channel_username"] == changed.channel_username and current["roles"] == changed.roles
+        for photo in photos:
+            assert other.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": photo})["payload"]["content_b64"] == AVATAR_FIXTURE
+        if route == "transfer-owner":
+            probe = {"conversation_id": cid, "title": changed.title,
+                "description": changed.channel_description, "username": changed.channel_username}
+            error(owner, MessageType.CHANNEL_PROFILE_UPDATE_REQUEST, probe, "conversation_permission_denied")
+            with patch.object(app.state, "save_runtime_state", side_effect=AssertionError("Unchanged owner action must not save")):
+                assert other.request(MessageType.CHANNEL_PROFILE_UPDATE_REQUEST, probe)["type"] == "conversation_updated"
+                assert other.request(operation, {"conversation_id": cid, "target_user_id": other.actor})["type"] == "conversation_updated"
+        else:
+            repeated = dict(request)
+            if route.startswith("group"):
+                error(owner, operation, request, "group_profile_conflict")
+                repeated["version"] = changed.change_seq
+            with patch.object(app.state, "save_runtime_state", side_effect=AssertionError("Unchanged peer profile must not save")):
+                assert owner.request(operation, repeated)["type"] == "conversation_updated"
+        assert _peer_profile_state(app) == expected
+        assert _peer_profile_state(_peer_profile_application(storage)) == expected
+    return {
+        "passed": True, "route": route, "storage": storage_name, "concurrent": concurrent,
+        "snapshot_blocked_through_complete_rollback": concurrent,
+        "whole_conversations_users_settings_and_avatar_dependencies_restored": True,
+        "failed_change_not_durable": True, "exact_metadata_roles_sequence_log_retry_durable": True,
+        "old_group_conflict_noop_channel_ownership_and_other_account_permissions_retained": True,
+        "success_only_event_and_original_repeat_fanout_retained": True,
+    }
+
+
+def verify_peer_profile_transactions_main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--evidence-dir", type=Path)
+    args = parser.parse_args()
+    rows = []
+    with TemporaryDirectory(prefix="peer-profile-transactions-") as directory:
+        for route in PEER_PROFILE_ROUTES:
+            for storage_name, key in (("json", "state_file"), ("sqlite", "db_file")):
+                for concurrent in (False, True):
+                    label = f"{route}-{storage_name}-{int(concurrent)}"
+                    rows.append(verify_peer_profile_transaction(
+                        {key: str(Path(directory) / label)}, route, concurrent, storage_name,
+                    ))
+                    print("[ok] peer-profile transaction", label, flush=True)
+    assert len(rows) == 28
+    if args.evidence_dir:
+        args.evidence_dir.mkdir(parents=True, exist_ok=True)
+        (args.evidence_dir / "verification.json").write_text(json.dumps({
+            "passed": True, "cases": rows, "original_storage_scenarios": 11,
+            "original_main_block_and_all_functions_retained": True,
+        }, indent=2))
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="channel-service-") as directory:
         check_channel(state_file=str(Path(directory) / "state.json"))
@@ -432,3 +645,4 @@ if __name__ == "__main__":
     print("[ok] standalone account and channel photos, scoped reads, rotation, removal and reload")
     print("[ok] group and channel creation with an atomic avatar, permission checks and reload")
     print("[ok] channel owner confirmation, denied admins, cross-device removal, rollback and restart")
+    verify_peer_profile_transactions_main()

@@ -3823,7 +3823,7 @@ class ChatService:
             return self._descriptor(channel), True
 
     def set_public_channel_username(self, conversation_id: str, user_id: str, username: str) -> ConversationDescriptor:
-        with self._membership_lock:
+        with self._membership_lock, self._state.persistence_guard():
             channel = self._require_participant(conversation_id, user_id)
             if channel.effective_peer_kind != "channel":
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
@@ -3845,7 +3845,7 @@ class ChatService:
 
     def update_channel_profile(self, conversation_id: str, user_id: str, title: str, description: str,
                                username: str) -> tuple[ConversationDescriptor, bool]:
-        with self._membership_lock:
+        with self._membership_lock, self._state.persistence_guard():
             channel = self._require_participant(conversation_id, user_id)
             if channel.effective_peer_kind != "channel":
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
@@ -3882,7 +3882,7 @@ class ChatService:
         title, description = title.strip(), description.strip()
         if not 1 <= len(title) <= 128 or len(description) > 255:
             raise ServiceError(ErrorCode.INVALID_GROUP_PROFILE, "Enter a group name and a description of up to 255 characters.")
-        with self._membership_lock:
+        with self._membership_lock, self._state.persistence_guard():
             group = self._require_participant(conversation_id, actor)
             if group.effective_peer_kind != "group":
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
@@ -3906,7 +3906,7 @@ class ChatService:
             raise ServiceError(ErrorCode.CHANNEL_USERNAME_TAKEN)
 
     def transfer_channel_owner(self, conversation_id: str, actor: str, target_user_id: str) -> ConversationDescriptor:
-        with self._membership_lock:
+        with self._membership_lock, self._state.persistence_guard():
             channel = self._require_participant(conversation_id, actor)
             if channel.effective_peer_kind != "channel":
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)

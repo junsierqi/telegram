@@ -2971,3 +2971,29 @@ staging. Original legacy/avatar-metadata programs, physical PostgreSQL, actual
 distinct service restarts, Qt-free Core and original native crop/history flows
 require their own current evidence. This adds no API/schema/framework/provider
 or storage policy and does not establish complete platform/stage acceptance.
+
+
+## Channel/group metadata and ownership snapshots
+
+Channel username, channel profile, group profile and channel-owner transfer
+hold the original membership lock before the persistence guard through their
+original staging, save and complete rollback. The original normalization,
+uniqueness, length, actor/owner/member rules, group version/conflict, no-op,
+change sequence/log, errors and App repeat-fanout behavior remain unchanged.
+
+The original channel program retains every old function, assertion/call and
+the entire old main prefix with eleven storage calls, followed by one specific
+28-case transaction extension in the same main entry. Seven operations cover
+serial/concurrent JSON/SQLite with actual authenticated TCP and real avatar
+dependencies. A pre-write fault occurs after actual metadata/roles/log staging;
+an independent original snapshot waits through complete selected-domain-map
+rollback. Reopened data excludes failed changes and no failed update is sent.
+
+Retry checks exact metadata/owner roles/sequence/log, group stale versions and
+existing no-save behavior. A failed transfer retains old authority; a successful
+transfer revokes the former owner's edit permission and authorizes the new owner.
+Original self-transfer/no-op and repeat-fanout policies, other accounts, Bio,
+unselected peers and real avatar bytes remain intact. The unchanged group-policy
+program, physical PostgreSQL, actual distinct service restarts, Qt-free Core and
+original native owner-transfer/group-info workflows require separate evidence.
+No new API/schema/framework/provider/permission policy or full-stage claim.
