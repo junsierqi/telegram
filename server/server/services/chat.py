@@ -3362,7 +3362,7 @@ class ChatService:
         avatar_content_b64: str = "",
     ) -> ConversationDescriptor:
         self._validate_avatar_image(avatar_content_b64)
-        with self._membership_lock:
+        with self.message_mutation():
             if peer_kind not in ("group", "channel"):
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
             if not isinstance(title, str) or not isinstance(other_user_ids, list):
@@ -3439,7 +3439,7 @@ class ChatService:
         if not isinstance(target, str) or target not in self._state.users:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
         participants = [actor] if actor == target else [actor, target]
-        with self._membership_lock:
+        with self.message_mutation():
             existing = self._direct_conversation(actor, target)
             if existing is not None:
                 key = (actor, existing.conversation_id)

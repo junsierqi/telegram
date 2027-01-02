@@ -2997,3 +2997,34 @@ unselected peers and real avatar bytes remain intact. The unchanged group-policy
 program, physical PostgreSQL, actual distinct service restarts, Qt-free Core and
 original native owner-transfer/group-info workflows require separate evidence.
 No new API/schema/framework/provider/permission policy or full-stage claim.
+
+
+## Conversation creation and direct-opening snapshots
+
+Conversation creation and direct opening reuse the existing message_mutation
+context through their original staging, save and complete rollback. Its established
+membership/delivery/preferences/contacts/account-settings order precedes persistence,
+including nested invitation archive and default-period reads. Every original body,
+validation, group-invite/owner rule, identifier allocation, error, no-op and publication
+behavior remains unchanged. No production helper or data/API field is added.
+
+The original direct/Saved Messages functions, assertions/calls, complete two-store
+main prefix and unique entry remain, followed by 28 actual TCP cases. Seven routes
+cover group/channel creation with/without real PNG, new direct/Saved and reopening
+a hidden direct conversation, serial/concurrent JSON/SQLite. Matched instance clocks,
+the existing seven-second default and non-contact invitation archive/mute policy
+exercise original account, preference, notification-rule and avatar dependencies.
+
+Creation pauses after entity/blob staging before the original archive context;
+direct opening pauses at staged save. An independent original snapshot must wait
+through full thirteen-map rollback. Reopened data excludes failure and no failed
+conversation/rules update is published. Successful retry checks independent expected
+records, exact default periods, owner roles, archive/mute/preference/rule values,
+avatar ownership/bytes, private Saved Messages and hidden-view flags. Visible direct
+repeats retain their no-save behavior; creation gains no idempotency contract.
+
+The unchanged channel and conversation-history programs, physical PostgreSQL,
+actual distinct service restarts, Qt-free Core and original native creation/private
+chat/Saved workflows require separate current evidence. Exact unchanged client
+build provenance is carried explicitly; this is not full-page/platform/system/install
+or stage completion, and payment/mobile/Wallet remain outside this item.
